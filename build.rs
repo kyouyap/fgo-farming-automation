@@ -14,7 +14,10 @@ fn main() {
                 "NOBLE_PHANTASMS",
             ][..],
         ),
-        ("support.rs", &["SUPPORT_REFRESH_BUTTON"]),
+        (
+            "support.rs",
+            &["SUPPORT_REFRESH_BUTTON", "SUPPORT_REFRESH_CONFIRM_BUTTON"],
+        ),
         (
             "results.rs",
             &[

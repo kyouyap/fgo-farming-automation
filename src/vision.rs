@@ -7,6 +7,7 @@ use std::process::{Child, ChildStdout, Command, Stdio};
 #[derive(Default)]
 pub struct Frame {
     pub id: u64,
+    pub geometry: crate::mirror::Geometry,
     pub png: Vec<u8>,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -26,6 +27,7 @@ pub struct Row {
 #[serde(default)]
 pub struct Observation {
     pub id: u64,
+    pub geometry: crate::mirror::Geometry,
     pub screen: String,
     pub rows: Vec<Row>,
     pub wave: Option<u8>,
@@ -69,11 +71,15 @@ impl Vision {
         Ok(Self { child, output })
     }
     pub fn observe(&mut self, frame: &Frame, catalog: &Catalog) -> Result<Observation> {
-        let msg = serde_json::json!({"id":frame.id,"pngBase64":STANDARD.encode(&frame.png),"catalog":catalog});
+        let msg = serde_json::json!({"id":frame.id,"pngBase64":STANDARD.encode(&frame.png),"catalog":catalog,"pixels":frame.geometry.pixels});
         writeln!(self.child.stdin.as_mut().unwrap(), "{msg}")?;
         let mut line = String::new();
         ensure!(self.output.read_line(&mut line)? > 0, "vision exited");
-        reply(frame.id, &line)
+        let mut obs = reply(frame.id, &line)?;
+        let rect = obs.geometry.rect;
+        obs.geometry = frame.geometry.clone();
+        obs.geometry.rect = rect;
+        Ok(obs)
     }
 }
 impl Drop for Vision {

@@ -1,0 +1,1 @@
+{"status":"Connected — mirroring active (window: 1200x600 pt, pos=(12,50), landscape)","summary":"Screenshot: 2400x1200 px showing the whole 1200x600 pt window (2 px per point). tap takes points, not pixels: to tap something seen here, pass its position in this image as x and y with image_size [2400, 1200]."}

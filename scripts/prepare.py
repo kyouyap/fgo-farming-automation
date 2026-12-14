@@ -40,6 +40,7 @@ def main():
             sys.exit(f"{dest}: missing, different SHA or modified tracked files")
     mirror=UPSTREAM/"mirror"
     if not args.offline:
+        subprocess.run(["swiftc","scripts/window.swift","-o",".local/window-id"],cwd=ROOT,check=True)
         subprocess.run(["swift","build","-c","release","--product","mirroir-mcp","-j","4"],
                        cwd=mirror,env={**os.environ,"MIRROIR_DISABLE_EMBACLE":"1"},check=True)
     mash=UPSTREAM/"mash"
@@ -49,6 +50,8 @@ def main():
     binary=mirror/".build/release/mirroir-mcp"
     if not os.access(binary,os.X_OK):
         missing.append(str(binary))
+    if not os.access(ROOT/".local/window-id",os.X_OK):
+        missing.append(".local/window-id")
     if missing:
         sys.exit("missing: "+", ".join(missing))
     print("Pinned upstream sources, OCR resources and mirroir-mcp ready")
