@@ -107,6 +107,7 @@ pub fn guard(before: &Observation, now: &Observation, intent: Intent) -> Result<
     let g = now.geometry.clone();
     let pt = match (now.screen.as_str(), intent) {
         ("support", Pick(i)) => Point(0.4, now.rows.get(i).context("support")?.y),
+        ("support", CasterTab) if now.caster_tab == Some(false) => SUPPORT_TAB_CASTER,
         ("support", Scroll) => {
             let [x, y] = g.points([0.48, 0.81])?;
             let [tx, ty] = g.points([0.48, 0.39])?;

@@ -38,6 +38,7 @@ pub struct Observation {
     pub picks: u8,
     pub cards: [Option<crate::config::Color>; 5],
     pub party_ok: bool,
+    pub caster_tab: Option<bool>,
     pub end: bool,
     pub refresh_ready: bool,
     pub ap: Option<u32>,

@@ -15,6 +15,7 @@ pub enum Decision {
 pub enum Intent {
     Pick(usize),
     Scroll,
+    CasterTab,
     Refresh,
     RefreshConfirm,
     Start,

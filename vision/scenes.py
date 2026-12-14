@@ -77,7 +77,9 @@ def scene(reader,img,catalog):
         if element("SupportSelect","dialog_refresh_support"):
             return dict(screen="refresh_confirm",rows=[])
         if reader.anchors(img):
-            result.update(screen="support",rows=reader.rows(img,catalog),
+            on = local("caster-on", (.3355, .178))
+            off = local("caster-off", (.3355, .178))
+            result.update(screen="support", caster_tab=on if on != off else None,rows=reader.rows(img,catalog),
                           end=bool(element("SupportSelect","support_scroll_end")),
                           refresh_ready=bool(element("SupportSelect","refresh_available")))
     elif detected in ("Battle","Attack") or local("target"):

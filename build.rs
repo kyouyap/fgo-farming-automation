@@ -32,6 +32,10 @@ fn main() {
             "actions/helpers.rs",
             &["skill_position", "skill_target_position"],
         ),
+        (
+            "support/class_filter.rs",
+            &["SUPPORT_CLASS_TAB_Y", "SUPPORT_TAB_CASTER"],
+        ),
         ("attack.rs", &["suit_code"]),
         ("ap_recovery.rs", &["ap_recovery_template"]),
     ] {
