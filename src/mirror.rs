@@ -29,7 +29,7 @@ fn pair(s: &str) -> Result<[u32; 2]> {
     Ok([w, h])
 }
 impl Geometry {
-    pub fn parse(status: &str, summary: &str, window: u32) -> Result<Self> {
+    fn window(status: &str, window: u32) -> Result<([u32; 2], [i32; 2])> {
         ensure!(
             window > 0 && !status.contains("Paused by the owner"),
             "ミラーリングが一時停止中です"
@@ -43,6 +43,11 @@ impl Geometry {
             .context("ミラーリング未接続・非表示・縦向き")?;
         let (size, pos) = line.split_once(" pt, pos=(").context("position missing")?;
         let (a, b) = pos.split_once(',').context("position")?;
+        Ok((pair(size)?, [a.parse()?, b.parse()?]))
+    }
+    pub fn parse(status: &str, summary: &str, window: u32) -> Result<Self> {
+        let (points_size, origin) = Self::window(status, window)?;
+        let size = format!("{}x{}", points_size[0], points_size[1]);
         let (px, rest) = summary
             .strip_prefix("Screenshot: ")
             .and_then(|s| s.split_once(" px showing the whole "))
@@ -51,8 +56,8 @@ impl Geometry {
         let pixels = pair(px)?;
         Ok(Self {
             window,
-            origin: [a.parse()?, b.parse()?],
-            points_size: pair(size)?,
+            origin,
+            points_size,
             pixels,
             rect: [0, 0, pixels[0], pixels[1]],
         })
@@ -81,9 +86,12 @@ impl Geometry {
 pub struct CheckedIntent {
     method: &'static str,
     args: Value,
-    geometry: Geometry,
+    snapshot: Box<Observation>,
 }
 impl CheckedIntent {
+    pub fn verify_latest(&self, live: &Observation) -> Result<()> {
+        same_target(&self.snapshot, live)
+    }
     pub fn deliver(self, once: impl FnOnce(&str, Value) -> Result<()>) -> Result<()> {
         once(self.method, self.args)
     }
@@ -95,7 +103,7 @@ impl CheckedIntent {
         &self.args
     }
 }
-pub fn guard(before: &Observation, now: &Observation, intent: Intent) -> Result<CheckedIntent> {
+fn same_target(before: &Observation, now: &Observation) -> Result<()> {
     ensure!(now.id > before.id, "stale frame");
     let mut prev = before.clone();
     prev.id = now.id;
@@ -103,6 +111,10 @@ pub fn guard(before: &Observation, now: &Observation, intent: Intent) -> Result<
         prev == *now && now.geometry.window != 0,
         "直前の画面・候補・寸法が変わりました"
     );
+    Ok(())
+}
+pub fn guard(before: &Observation, now: &Observation, intent: Intent) -> Result<CheckedIntent> {
+    same_target(before, now)?;
     use Intent::*;
     let g = now.geometry.clone();
     let pt = match (now.screen.as_str(), intent) {
@@ -113,7 +125,7 @@ pub fn guard(before: &Observation, now: &Observation, intent: Intent) -> Result<
             let [tx, ty] = g.points([0.48, 0.39])?;
             return Ok(CheckedIntent {
                 method: "swipe",
-                geometry: g,
+                snapshot: Box::new(now.clone()),
                 args: json!({"from_x":x,"from_y":y,"to_x":tx,"to_y":ty,"duration_ms":470,"expect_change":true}),
             });
         }
@@ -130,8 +142,8 @@ pub fn guard(before: &Observation, now: &Observation, intent: Intent) -> Result<
         ("battle", Attack) => ATTACK_BUTTON,
         ("cards", Card(n @ 1..=5)) => COMMAND_CARDS[n as usize - 1],
         ("cards", Np(n @ 1..=3)) if now.nps.contains(&n) => NOBLE_PHANTASMS[n as usize - 1],
-        ("win", Bond) => BATTLE_RESULT_BOND_NEXT,
-        ("exp", Exp) => BATTLE_RESULT_EXP_NEXT,
+        ("win" | "bond_up", Bond) => BATTLE_RESULT_BOND_NEXT,
+        ("exp" | "master_up" | "exp_up", Exp) => BATTLE_RESULT_EXP_NEXT,
         ("loot", Loot) => BATTLE_RESULT_LOOT_NEXT,
         ("friend_request", SkipFriend) => BATTLE_RESULT_FRIEND_SKIP,
         ("repeat", Repeat) => BATTLE_RESULT_CONTINUE_REPEAT,
@@ -148,7 +160,7 @@ pub fn guard(before: &Observation, now: &Observation, intent: Intent) -> Result<
     let [x, y] = g.points([pt.0, pt.1])?;
     Ok(CheckedIntent {
         method: "tap",
-        geometry: g,
+        snapshot: Box::new(now.clone()),
         args: json!({"x":x,"y":y}),
     })
 }
@@ -254,23 +266,22 @@ impl Mirror {
             geometry,
         })
     }
-    pub fn send(&mut self, approved: CheckedIntent) -> Result<()> {
-        self.send_unless_cancelled(approved, &std::sync::atomic::AtomicBool::new(false))
-    }
-    pub fn send_unless_cancelled(
+    pub fn send(
         &mut self,
         approved: CheckedIntent,
+        vision: &mut crate::vision::Vision,
+        catalog: &crate::catalog::Catalog,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<()> {
+        // Re-read after any journal commit. Status alone cannot describe
+        // a changed viewport, pixel scale, or app inside the same window.
+        let frame = self.capture()?;
+        let live = vision.observe(&frame, catalog)?;
+        approved.verify_latest(&live)?;
         let (status, id) = self.status()?;
-        let g = &approved.geometry;
-        let summary = format!(
-            "Screenshot: {}x{} px showing the whole {}x{} pt window ",
-            g.pixels[0], g.pixels[1], g.points_size[0], g.points_size[1]
-        );
-        let live = Geometry::parse(&status, &summary, id)?;
+        let g = &live.geometry;
         ensure!(
-            live.window == g.window && live.origin == g.origin,
+            id == g.window && Geometry::window(&status, id)? == (g.points_size, g.origin),
             "window changed"
         );
         ensure!(

@@ -36,3 +36,17 @@ fn resume_guard() {
     j.apply(&r.id, Event::Finish).unwrap();
     assert!(j.resume(&r.id, "1").is_err());
 }
+
+#[test]
+fn equal_stock_cannot_refund_a_possible_send() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut j = Journal::open(tmp.path()).unwrap();
+    let r = j.start(Path::new("q"), "d").unwrap();
+    j.apply(&r.id, Event::Select(Gold, Some(10), 5)).unwrap();
+    j.apply(&r.id, Event::Reserve(Gold)).unwrap();
+    drop(j);
+    let mut j = Journal::open(tmp.path()).unwrap();
+    j.apply(&r.id, Event::Reconcile(5)).unwrap();
+    let r = j.resume(&r.id, "d").unwrap();
+    assert_eq!(r.usage.counts[&Gold], 1);
+}

@@ -3,7 +3,13 @@ use anyhow::{Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
+use std::time::{Duration, Instant};
 #[derive(Default)]
 pub struct Frame {
     pub id: u64,
@@ -14,6 +20,7 @@ pub struct Frame {
 #[serde(default)]
 pub struct Row {
     pub y: f64,
+    pub fingerprint: Option<String>,
     pub name: Option<String>,
     pub np: Option<String>,
     pub level: Option<u32>,
@@ -59,23 +66,62 @@ pub fn reply(expected: u64, line: &str) -> Result<Observation> {
 }
 pub struct Vision {
     child: Child,
-    output: BufReader<ChildStdout>,
+    requests: mpsc::Sender<String>,
+    replies: mpsc::Receiver<String>,
+    cancel: Arc<AtomicBool>,
 }
 impl Vision {
     pub fn open() -> Result<Self> {
+        Self::with_cancel(Arc::default())
+    }
+    pub fn with_cancel(cancel: Arc<AtomicBool>) -> Result<Self> {
         let mut child = Command::new(".venv/bin/python")
             .args(["-m", "vision.worker"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
         let output = BufReader::new(child.stdout.take().unwrap());
-        Ok(Self { child, output })
+        let mut input = child.stdin.take().unwrap();
+        let (requests, rx) = mpsc::channel::<String>();
+        let (tx, replies) = mpsc::channel();
+        // Keep both potentially blocking pipe operations off the control thread.
+        std::thread::spawn(move || {
+            let mut lines = output.lines();
+            for request in rx {
+                if writeln!(input, "{request}").is_err() {
+                    break;
+                }
+                let Some(Ok(line)) = lines.next() else { break };
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            child,
+            requests,
+            replies,
+            cancel,
+        })
     }
     pub fn observe(&mut self, frame: &Frame, catalog: &Catalog) -> Result<Observation> {
         let msg = serde_json::json!({"id":frame.id,"pngBase64":STANDARD.encode(&frame.png),"catalog":catalog,"pixels":frame.geometry.pixels});
-        writeln!(self.child.stdin.as_mut().unwrap(), "{msg}")?;
-        let mut line = String::new();
-        ensure!(self.output.read_line(&mut line)? > 0, "vision exited");
+        self.requests
+            .send(msg.to_string())
+            .map_err(|_| anyhow::anyhow!("vision exited"))?;
+        let start = Instant::now();
+        let line = loop {
+            ensure!(!self.cancel.load(Ordering::SeqCst), "手動停止");
+            ensure!(
+                start.elapsed() < Duration::from_secs(120),
+                "画像認識タイムアウト"
+            );
+            match self.replies.recv_timeout(Duration::from_millis(100)) {
+                Ok(line) => break line,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(_) => bail!("vision exited"),
+            }
+        };
         let mut obs = reply(frame.id, &line)?;
         let rect = obs.geometry.rect;
         obs.geometry = frame.geometry.clone();
@@ -85,7 +131,6 @@ impl Vision {
 }
 impl Drop for Vision {
     fn drop(&mut self) {
-        self.child.stdin.take();
         let _ = self.child.kill();
         let _ = self.child.wait();
     }

@@ -45,23 +45,34 @@ fn safe_gestures() -> Result<()> {
         templates: ".local/templates".into(),
         ..Default::default()
     };
-    let mut read = |m: &mut Mirror| -> Result<Observation> {
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let read = |m: &mut Mirror, v: &mut Vision| -> Result<Observation> {
         let o = v.observe(&m.capture()?, &cat)?;
         ensure!(o.screen == "support" && !o.rows.is_empty(), "対象外");
         Ok(o)
     };
-    let before = read(&mut m)?;
-    let check = read(&mut m)?;
-    m.send(guard(&before, &check, Intent::CasterTab)?)?;
+    let before = read(&mut m, &mut v)?;
+    let check = read(&mut m, &mut v)?;
+    m.send(
+        guard(&before, &check, Intent::CasterTab)?,
+        &mut v,
+        &cat,
+        &cancel,
+    )?;
     std::thread::sleep(Duration::from_secs(2));
-    let after = read(&mut m)?;
+    let after = read(&mut m, &mut v)?;
     let filter_changed = after.caster_tab == Some(true) && after.geometry == before.geometry;
     ensure!(filter_changed && !after.end, "術への切替未確認または末尾");
-    let check = read(&mut m)?;
-    m.send(guard(&after, &check, Intent::Scroll)?)?;
+    let check = read(&mut m, &mut v)?;
+    m.send(
+        guard(&after, &check, Intent::Scroll)?,
+        &mut v,
+        &cat,
+        &cancel,
+    )?;
     std::thread::sleep(Duration::from_secs(2));
-    let end = read(&mut m)?;
-    let stable = read(&mut m)?;
+    let end = read(&mut m, &mut v)?;
+    let stable = read(&mut m, &mut v)?;
     let list_moved = end.rows != after.rows
         && end.rows == stable.rows
         && end.geometry == after.geometry

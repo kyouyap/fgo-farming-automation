@@ -135,13 +135,11 @@ impl Journal {
                 u.selection = None;
             }
             Event::Reconcile(n) => {
-                let f = u.pending.context("予約なし")?;
+                u.pending.context("予約なし")?;
                 let old = u.before_stock.context("在庫不明")?;
                 ensure!(n == old || n.checked_add(1) == Some(old), "在庫不一致");
-                if n == old {
-                    let count = u.counts.get_mut(&f).context("予約数なし")?;
-                    *count = count.checked_sub(1).context("予約数不一致")?;
-                }
+                // An unchanged inventory can hide a debit followed by a new grant.
+                // Once a confirmation may have left the process, retain the debit.
                 u.pending = None;
                 u.selection = None;
             }

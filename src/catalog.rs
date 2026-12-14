@@ -25,6 +25,9 @@ pub struct Catalog {
     pub digest: String,
 }
 pub fn resolve(q: &Quest, root: &Path) -> Result<Catalog> {
+    resolve_in(q, root, None)
+}
+fn resolve_in(q: &Quest, root: &Path, copy_to: Option<&Path>) -> Result<Catalog> {
     let index = root.join("catalog.json");
     let raw =
         fs::read(&index).with_context(|| format!("登録情報が必要です {}", index.display()))?;
@@ -58,10 +61,23 @@ pub fn resolve(q: &Quest, root: &Path) -> Result<Catalog> {
         }
     }
     files.sort();
+    files.dedup();
     for p in files {
         let bytes = fs::read(&p).with_context(|| p.display().to_string())?;
         ensure!(!bytes.is_empty(), "empty {}", p.display());
         hash.update(p.as_os_str().as_encoded_bytes());
+        if let Some(dir) = copy_to {
+            if p == party {
+                fs::write(dir.join("party.png"), &bytes)?;
+            }
+            if p.parent() == Some(templates.as_path()) {
+                fs::write(
+                    dir.join("templates")
+                        .join(p.file_name().context("template name")?),
+                    &bytes,
+                )?;
+            }
+        }
         hash.update(Sha256::digest(bytes));
     }
     Ok(Catalog {
@@ -74,6 +90,17 @@ pub fn resolve(q: &Quest, root: &Path) -> Result<Catalog> {
     })
 }
 impl Catalog {
+    pub fn pin(&self, q: &Quest, root: &Path) -> Result<(Self, tempfile::TempDir)> {
+        let dir = tempfile::Builder::new()
+            .prefix("session-")
+            .tempdir_in(root)?;
+        fs::create_dir(dir.path().join("templates"))?;
+        let mut frozen = resolve_in(q, root, Some(dir.path()))?;
+        ensure!(frozen.digest == self.digest, "手本が変更されています");
+        frozen.templates = dir.path().join("templates");
+        frozen.party = dir.path().join("party.png");
+        Ok((frozen, dir))
+    }
     pub fn summary(&self, q: &Quest) -> String {
         format!(
             "{} / {:?} / apples [{}]",

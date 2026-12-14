@@ -150,7 +150,7 @@ impl Runner {
             "battle" | "cards" | "target" if self.phase == Phase::Playing => {
                 battle::next(&self.q, &mut self.battle, o)
             }
-            "win" if self.phase == Phase::Playing => {
+            "win" | "bond_up" if self.phase == Phase::Playing => {
                 self.record(j, Event::Victory)?;
                 self.phase = Phase::Results;
                 if matches!(self.q.runs,Runs::Count(n) if self.run.wins>=n) {
@@ -159,7 +159,8 @@ impl Runner {
                     Act(Bond)
                 }
             }
-            "exp" if self.phase == Phase::Results => Act(Exp),
+            "win" | "bond_up" if self.phase == Phase::Results => Act(Bond),
+            "exp" | "master_up" | "exp_up" if self.phase == Phase::Results => Act(Exp),
             "loot" if self.phase == Phase::Results => Act(Loot),
             "friend_request" if self.phase == Phase::Results => Act(SkipFriend),
             "repeat" if self.phase == Phase::Results => {

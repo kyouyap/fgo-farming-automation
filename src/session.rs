@@ -48,6 +48,9 @@ pub trait Device {
     fn send(&mut self, input: CheckedIntent) -> Result<()>;
 }
 struct Live {
+    path: PathBuf,
+    root: PathBuf,
+    digest: String,
     mirror: Mirror,
     vision: Vision,
     catalog: Catalog,
@@ -59,7 +62,9 @@ impl Device for Live {
         self.vision.observe(&frame, &self.catalog)
     }
     fn send(&mut self, input: CheckedIntent) -> Result<()> {
-        self.mirror.send_unless_cancelled(input, &self.cancel)
+        unchanged(&self.path, &self.root, &self.digest)?;
+        self.mirror
+            .send(input, &mut self.vision, &self.catalog, &self.cancel)
     }
 }
 fn report(o: &Observation, q: &Quest, ce: Option<u32>) {
@@ -139,6 +144,13 @@ fn load(path: &Path, root: &Path) -> Result<(Quest, Catalog, String)> {
     hash.update(&cat.digest);
     Ok((q, cat, format!("{:x}", hash.finalize())))
 }
+fn unchanged(path: &Path, root: &Path, expected: &str) -> Result<()> {
+    ensure!(
+        load(path, root)?.2 == expected,
+        "設定・手本が変更されています"
+    );
+    Ok(())
+}
 fn reconcile(j: &mut Journal, run: &Run) -> Result<()> {
     let mut line = String::new();
     if let Some(f) = run.usage.pending {
@@ -203,7 +215,10 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
     if matches!(cmd, Command::Check { .. }) {
         return Ok(ExitCode::SUCCESS);
     }
-    let mut vision = Vision::open()?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))?;
+    let mut vision = Vision::with_cancel(cancel.clone())?;
     if let Command::Inspect {
         image: Some(ref image),
         ..
@@ -217,10 +232,16 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         report(&vision.observe(&frame, &cat)?, &q, ce);
         return Ok(ExitCode::SUCCESS);
     }
-    let cancel = Arc::new(AtomicBool::new(false));
-    let flag = cancel.clone();
-    ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))?;
+    let (cat, _snapshot) = if journal.is_some() {
+        let (pinned, dir) = cat.pin(&q, root)?;
+        (pinned, Some(dir))
+    } else {
+        (cat, None)
+    };
     let mut live = Live {
+        path: path.clone(),
+        root: root.into(),
+        digest: digest.clone(),
         mirror: Mirror::open(journal.is_some())?,
         vision,
         catalog: cat,
@@ -239,7 +260,8 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         let previous = j.get(&id)?;
         ensure!(previous.digest == digest, "設定・手本が変更されています");
         reconcile(&mut j, &previous)?;
-        safe_resume(&mut j, &id, &digest, &first)?
+        unchanged(&path, root, &digest)?;
+        safe_resume(&mut j, &id, &digest, &live.observe()?)?
     } else {
         j.start(&path.canonicalize()?, &digest)?
     };
@@ -255,4 +277,31 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         return Err(e.context(format!("停止 {}", runner.run.id)));
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn revalidate_after_prompt() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let yaml = root.join("q.yaml");
+        let party = root.join("party.png");
+        fs::write(
+            root.join("catalog.json"),
+            r#"{"parties":{"p":"party.png"}}"#,
+        )
+        .unwrap();
+        fs::write(&party, "before").unwrap();
+        let text =
+            "version: 1\nparty: p\nquest: q\nsupport: {}\nruns: 1\nturns: [{wave: 1, actions: []}]";
+        fs::write(&yaml, text).unwrap();
+        let (_, _, digest) = load(&yaml, root).unwrap();
+        fs::write(&party, "after").unwrap();
+        assert!(unchanged(&yaml, root, &digest).is_err());
+        fs::write(&party, "before").unwrap();
+        fs::write(&yaml, text.replace("runs: 1", "runs: 2")).unwrap();
+        assert!(unchanged(&yaml, root, &digest).is_err());
+    }
 }

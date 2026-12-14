@@ -1,4 +1,5 @@
 """Recognition of individual support rows, using Mash's local JP resources."""
+import hashlib
 import os
 import sys
 from pathlib import Path
@@ -10,6 +11,27 @@ sys.path.insert(0, str(CODE))
 os.environ["PYTHONPATH"] = str(CODE)
 from mash_cv.core.session import CvSession
 from mash_cv.support import anchors, skills, recognition as rec
+
+
+def same_row(item, buttons, shape):
+    """Bind both OCR strips and skill slots to one visible row button."""
+    matches = [b for b in buttons if anchors._pick_confirm_button_anchor_for_row(
+        [b], item["rowRegion"], shape) is not None]
+    if len(matches) != 1:
+        return None
+    button = matches[0]
+    top = float(button["y"])
+    if item.get("scoreAnchor") != button:
+        return None
+    if not (0 <= top and top + .24 <= 1):
+        return None
+    name, np = item.get("nameRegion"), item.get("npRegion")
+    if not name or not np or name["y"] >= np["y"]:
+        return None
+    for region in (name, np):
+        if not (top <= region["y"] < region["y"] + region["h"] <= top + .24):
+            return None
+    return button
 
 
 class Recognizer:
@@ -46,12 +68,23 @@ class Recognizer:
         rows = []
         for item in candidates:
             region = item["rowRegion"]
-            button = anchors._pick_confirm_button_anchor_for_row(buttons, region, img.shape[:2])
+            button = (same_row(item, buttons, img.shape[:2]) if name else
+                      anchors._pick_confirm_button_anchor_for_row(buttons, region, img.shape[:2]))
+            if name and not button:
+                raise ValueError("サポートの行を特定できません")
             if not button:
                 continue
             panel, owned, _ = skills._support_extract_skill_details(self.store, img, region)
+            anchor = anchors._support_score_anchor_from_row_anchor(button)
+            kind = anchors._support_panel_kind_from_anchor(img, anchor)
+            if kind != "owned" or panel != kind:
+                panel, owned = kind if kind == "append" else None, None
             y = float(button["y"])+anchors.SUPPORT_CONFIRM_BUTTON_TO_ROW_TOP_DY
-            rows.append(dict(y=y, panel=panel, skills=owned or [None]*3,
+            h, w = img.shape[:2]
+            # Compare the same row's player header without retaining names or pixels.
+            header = img[int(max(0, y-.116)*h):int((y-.052)*h), int(.2*w):int(.62*w)]
+            fingerprint = hashlib.sha256(header.tobytes()).hexdigest()
+            rows.append(dict(y=y, fingerprint=fingerprint, panel=panel, skills=owned or [None]*3,
                              name=name, np=item.get("npMatchedName"), level=item.get("servantLevel"), **badges(self.store,img,y,catalog)))
         return rows
 

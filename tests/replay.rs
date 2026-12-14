@@ -86,3 +86,33 @@ fn stop_reasons() {
         ));
     }
 }
+
+#[test]
+fn bond_overlay_counts_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut r, mut j) = setup(tmp.path());
+    for (id, screen, action) in [
+        (1, "support", Intent::Pick(0)),
+        (2, "party", Intent::Start),
+        (3, "bond_up", Intent::Bond),
+        (4, "win", Intent::Bond),
+        (5, "exp", Intent::Exp),
+        (6, "master_up", Intent::Exp),
+    ] {
+        let o = Observation {
+            id,
+            screen: screen.into(),
+            rows: vec![Row {
+                y: 0.4,
+                ..Default::default()
+            }],
+            party_ok: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            r.step(&o, Duration::ZERO, &mut j).unwrap(),
+            Decision::Act(action)
+        );
+    }
+    assert_eq!(r.run.wins, 1);
+}

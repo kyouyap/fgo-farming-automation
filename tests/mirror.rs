@@ -78,3 +78,33 @@ fn mock_transport_has_one_send() {
     assert_eq!(sent[0].1["from_y"], 486);
     assert_eq!(sent[0].1["expect_change"], true);
 }
+
+#[test]
+fn final_frame_must_match_before_send() {
+    let a = Observation {
+        id: 1,
+        screen: "support".into(),
+        geometry: geometry(),
+        rows: vec![Row {
+            y: 0.4,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut b = a.clone();
+    b.id += 1;
+    let checked = guard(&a, &b, Intent::Pick(0)).unwrap();
+    assert!(checked.verify_latest(&b).is_err());
+    b.id += 1;
+    assert!(checked.verify_latest(&b).is_ok());
+    for i in 0..4 {
+        let mut changed = b.clone();
+        match i {
+            0 => changed.geometry.rect[0] += 5,
+            1 => changed.geometry.pixels[0] *= 2,
+            2 => changed.screen = "party".into(),
+            _ => changed.rows[0].fingerprint = Some("different player".into()),
+        }
+        assert!(checked.verify_latest(&changed).is_err());
+    }
+}

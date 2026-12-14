@@ -45,3 +45,26 @@ fn preflight_lists_every_missing_template() {
     }
     assert!(!err.contains("item-silver"));
 }
+
+#[test]
+fn pinned_templates_do_not_follow_replacements() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let q = parse(
+        "version: 1\nquest: q\nparty: p\nsupport: {}\nruns: 1\nturns: [{wave: 1, actions: []}]",
+    )
+    .unwrap();
+    std::fs::write(root.join("catalog.json"), r#"{"parties":{"p":"p.png"}}"#).unwrap();
+    std::fs::create_dir(root.join("templates")).unwrap();
+    let image = root.join("templates").join("target.png");
+    std::fs::write(&image, b"old").unwrap();
+    std::fs::write(root.join("p.png"), b"party").unwrap();
+    let cat = resolve(&q, root).unwrap();
+    let (pinned, _keep) = cat.pin(&q, root).unwrap();
+    std::fs::write(&image, b"new").unwrap();
+    assert_eq!(
+        std::fs::read(pinned.templates.join("target.png")).unwrap(),
+        b"old"
+    );
+    assert!(cat.pin(&q, root).is_err());
+}

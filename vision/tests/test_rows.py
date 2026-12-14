@@ -34,3 +34,41 @@ def test_skill_fixtures():
             assert list(map(int,p.stem.split('_')[-3:])) in [r['skills'] for r in reader.rows(cv2.imread(str(p)),{})]
     finally:
         reader.close()
+
+
+def test_identical_skills_different_players():
+    reader = Recognizer()
+    try:
+        img = cv2.imread(str(DATA / 'screenshots/support/jp_select.png'))
+        first = reader.rows(img, {})[0]
+        # A different player header with the same servant skills and position.
+        h, w = img.shape[:2]
+        img[int(.30*h):int(.35*h), int(.25*w):int(.52*w)] = 0
+        changed = reader.rows(img, {})[0]
+        assert first['skills'] == changed['skills']
+        assert first['fingerprint'] != changed['fingerprint']
+    finally:
+        reader.close()
+
+
+def test_reject_mixed_or_ambiguous_anchor():
+    from vision.support import same_row
+    button = {"y": .404}
+    item = {"rowRegion": {"y": .520}, "nameRegion": {"y": .50, "h": .04},
+            "npRegion": {"y": .55, "h": .04}, "scoreAnchor": button}
+    assert same_row(item, [button], (1440, 2560)) == button
+    assert same_row(item, [{"y": .370}, {"y": .436}], (1440, 2560)) is None
+    assert same_row(dict(item, npRegion={"y": .83, "h": .04}), [button], (1440, 2560)) is None
+    assert same_row(dict(item, scoreAnchor={"y": .65}), [button], (1440, 2560)) is None
+
+
+def test_uncertain_panel_is_not_owned(monkeypatch):
+    from vision.support import anchors
+    reader = Recognizer()
+    try:
+        img = cv2.imread(str(DATA / 'screenshots/support/jp_select.png'))
+        monkeypatch.setattr(anchors, '_support_panel_kind_from_anchor', lambda *_: None)
+        row = reader.rows(img, {})[0]
+        assert row['panel'] is None and row['skills'] == [None] * 3
+    finally:
+        reader.close()

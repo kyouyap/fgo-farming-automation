@@ -93,3 +93,23 @@ fn missing_yaml_fails_offline() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("no-such-quest.yaml"));
 }
+
+fn offline_bridge(case: &str) {
+    let status = std::process::Command::new(".venv/bin/python")
+        .args(["tests/data/offline_mcp.py", env!("CARGO_BIN_EXE_fgo"), case])
+        .status()
+        .unwrap();
+    assert!(status.success(), "{case}");
+}
+#[test]
+fn changing_scale_never_sends() {
+    offline_bridge("scale")
+}
+#[test]
+fn inspect_over_stdio_is_readonly() {
+    offline_bridge("readonly")
+}
+#[test]
+fn cancel_during_recognition() {
+    offline_bridge("interrupt")
+}

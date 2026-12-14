@@ -1,5 +1,6 @@
 """Read JP HUD with Mash and local, position-specific crops."""
 from pathlib import Path
+import re
 import cv2
 from vision.support import SERVERS
 from mash_cv.battle import cards, predictions
@@ -7,7 +8,8 @@ from mash_cv.battle.scene import _read_battle_scene
 from mash_cv.detection.screen import _detect_screen
 from mash_cv.detection.elements import _find_element_by_name
 
-RESULTS = {"BattleResultBond":"win", "BattleResultExp":"exp",
+RESULTS = {"BattleResultBondLevelUp":"bond_up", "BattleResultMasterLevelUp":"master_up",
+           "BattleResultExpLevelUp":"exp_up", "BattleResultBond":"win", "BattleResultExp":"exp",
            "BattleResultLoot":"loot","BattleResultLootEvent":"loot",
            "BattleResultContinue":"repeat","BattleResultFriendRequest":"friend_request"}
 
@@ -16,6 +18,19 @@ def wave_number(reader, img):
     r = _read_battle_scene(reader.session.digits, reader.store, img,
                            dict(x=.587,y=0.,w=.16,h=.062))
     return r.get("scene")
+
+
+def turn_number(reader, img):
+    label = predictions._read_turn_count_model_label(img)
+    if label.isdecimal():
+        return int(label)
+    # JP layouts can shift the turn digit outside Mash's fixed digit window.
+    h, w = img.shape[:2]
+    hud = img[:round(h * .177), round(w * .547):round(w * .82)]
+    words, _ = reader.session.ocr_service.get_ocr()(hud)
+    turns = [int(text[:-3]) for _, text, score in words or []
+             if score >= .98 and re.fullmatch(r"[1-9][0-9]{0,2}ターン", text)]
+    return turns[0] if len(turns) == 1 else None
 
 
 def card_colors(reader, img):
@@ -55,6 +70,8 @@ def scene(reader,img,catalog):
     result={"screen":"unknown","rows":[]}
     if img.std()<3:
         return result
+    if local("loading") or local("animation"):
+        return dict(screen="loading", rows=[])
     detected=_detect_screen(sess.settings,reader.store,img)["screen"]
     root=Path(catalog["templates"]) if catalog.get("templates") else None
     if root:
@@ -90,14 +107,11 @@ def scene(reader,img,catalog):
                           nps=[i+1 for i,x in enumerate((.319,.497,.68)) if local(f"np-{i+1}",(x,.242))],
                           picks=2 if local("selected-2") else int(local("selected-1")))
         elif element("Battle","attack_button"):
-            turn=predictions._read_turn_count_model_label(img)
             result.update(screen="battle",wave=wave_number(reader,img),
-                          turn=int(turn) if turn.isdecimal() else None)
+                          turn=turn_number(reader,img))
             for state in ("ready","spent"):
                 xs=(.058,.127,.196,.305,.374,.443,.553,.622,.691)
                 result[state]=[i+1 for i,x in enumerate(xs) if local(f"{state}-{i+1}",(x,.807))]
-    if result["screen"] == "unknown" and (local("loading") or local("animation")):
-        result["screen"] = "loading"
     return result
 
 
@@ -133,7 +147,6 @@ def confirm_dialog(img,root):
 
 
 def read_count(reader,img,region):
-    import re
     if not region:
         return None
     x,y,w,h=region
