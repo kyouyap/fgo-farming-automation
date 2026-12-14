@@ -1,0 +1,10 @@
+[project]
+name = "fgo-vision"
+version="0.1.0"
+requires-python="==3.12.*"
+dependencies=["opencv-python-headless","numpy","rapidocr==3.10.0","onnxruntime==1.24.4"]
+[dependency-groups]
+dev=["pytest"]
+[tool.pytest.ini_options]
+pythonpath=["."]
+testpaths=["vision/tests"]

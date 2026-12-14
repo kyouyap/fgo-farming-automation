@@ -1,0 +1,29 @@
+# Local dependencies
+
+- [Mash](https://github.com/ZaiZheTingDun/mash-app) — original code under MIT. See `.local/upstream/mash/LICENSE` and `.local/upstream/mash/THIRD_PARTY_NOTICES` for third-party resources. The Rust integration compiles selected source from the pinned checkout. Keep its notices with any compiled distribution.
+- [mirroir-mcp](https://github.com/jfarcand/mirroir-mcp) — Apache-2.0. See `.local/upstream/mirror/LICENSE`. Built separately, invoked as a subprocess.
+
+This project targets personal local use. No redistribution rights to game content, catalog data or models are assumed. User screenshots, templates, models and upstream checkouts stay outside Git.
+
+## Mash license
+MIT License
+
+Copyright (c) 2026 ZaiZheTingDun
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
