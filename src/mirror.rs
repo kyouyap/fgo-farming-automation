@@ -254,6 +254,13 @@ impl Mirror {
         })
     }
     pub fn send(&mut self, approved: CheckedIntent) -> Result<()> {
+        self.send_unless_cancelled(approved, &std::sync::atomic::AtomicBool::new(false))
+    }
+    pub fn send_unless_cancelled(
+        &mut self,
+        approved: CheckedIntent,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<()> {
         let (status, id) = self.status()?;
         let g = &approved.geometry;
         let summary = format!(
@@ -264,6 +271,10 @@ impl Mirror {
         ensure!(
             live.window == g.window && live.origin == g.origin,
             "window changed"
+        );
+        ensure!(
+            !cancel.load(std::sync::atomic::Ordering::SeqCst),
+            "手動停止"
         );
         approved.deliver(|method, args| self.tool(method, args).map(|_| ()))
     }

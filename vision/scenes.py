@@ -94,6 +94,8 @@ def scene(reader,img,catalog):
             for state in ("ready","spent"):
                 xs=(.058,.127,.196,.305,.374,.443,.553,.622,.691)
                 result[state]=[i+1 for i,x in enumerate(xs) if local(f"{state}-{i+1}",(x,.807))]
+    if result["screen"] == "unknown" and (local("loading") or local("animation")):
+        result["screen"] = "loading"
     return result
 
 

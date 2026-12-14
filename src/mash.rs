@@ -39,6 +39,7 @@ struct RunConfig {
     support_append_skill_level_mins: [Option<u32>; 5],
 }
 #[rustfmt::skip]
+#[allow(clippy::collapsible_if, clippy::nonminimal_bool)]
 #[path="../.local/upstream/mash/src-tauri/src/runner/support/requirements.rs"]
 mod requirements;
 pub(crate) use requirements::SupportLevelFilter as Filter;

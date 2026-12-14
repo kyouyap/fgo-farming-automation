@@ -87,3 +87,54 @@ impl Catalog {
         )
     }
 }
+
+impl Catalog {
+    /// Check only the assets required for this particular quest.
+    pub fn preflight(&self, q: &Quest) -> Result<()> {
+        use crate::config::Action;
+        let mut files = std::collections::BTreeSet::from([self.party.clone()]);
+        let mut add = |name: &str| {
+            files.insert(self.templates.join(format!("{name}.png")));
+        };
+        if q.support.friends_only {
+            add("friend");
+        }
+        if let Some(id) = self.ce {
+            ensure!(id > 0, "礼装IDは正の整数です");
+            add(&format!("ce-{id}"));
+        }
+        add("selected-1");
+        add("selected-2");
+        for action in q.turns.iter().flat_map(|t| &t.actions) {
+            match action {
+                Action::Skill { skill } => {
+                    let key = (skill.servant - 1) * 3 + skill.slot;
+                    add(&format!("ready-{key}"));
+                    add(&format!("spent-{key}"));
+                    if skill.target.is_some() {
+                        add("target");
+                    }
+                }
+                Action::Np { np } => add(&format!("np-{np}")),
+            }
+        }
+        let mut keys = vec![];
+        for apple in q.apples.iter().filter(|a| a.limit > 0) {
+            let key = format!("{:?}", apple.kind).to_lowercase();
+            add(&format!("item-{key}"));
+            add(&format!("confirm-{key}-one"));
+            add("confirm-ok");
+            keys.push(key);
+        }
+        let payload = serde_json::json!({"images": files, "keys":keys,"counts":self.templates.join("counts.json")});
+        let result = std::process::Command::new(".venv/bin/python")
+            .args(["-m", "vision.validate", &payload.to_string()])
+            .output()?;
+        ensure!(
+            result.status.success(),
+            "手本の不足または不正\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        Ok(())
+    }
+}

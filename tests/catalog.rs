@@ -17,3 +17,31 @@ fn check_is_local() {
             && summary.find("Bronze=10").unwrap() < summary.find("Gold=2").unwrap()
     );
 }
+
+#[test]
+fn preflight_lists_every_missing_template() {
+    let tmp = tempfile::tempdir().unwrap();
+    let q = parse(include_str!("../examples/quest.yaml")).unwrap();
+    let cat = fgo::catalog::Catalog {
+        ce: Some(42),
+        templates: tmp.path().into(),
+        party: tmp.path().join("team.png"),
+        ..Default::default()
+    };
+    let err = cat.preflight(&q).unwrap_err().to_string();
+    for file in [
+        "ready-4.png",
+        "spent-5.png",
+        "friend.png",
+        "team.png",
+        "ce-42.png",
+        "target.png",
+        "selected-2.png",
+        "np-1.png",
+        "confirm-gold-one.png",
+        "counts.json",
+    ] {
+        assert!(err.contains(file), "{err}");
+    }
+    assert!(!err.contains("item-silver"));
+}

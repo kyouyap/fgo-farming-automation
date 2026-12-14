@@ -35,3 +35,4 @@ pub mod journal;
 pub mod mirror;
 pub mod recovery;
 pub mod runner;
+pub mod session;

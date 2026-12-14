@@ -28,3 +28,14 @@ def test_recovery_dialog(tmp_path):
     assert data["quantity"]==1 and data["selected"]=="gold"
     cv2.imwrite(str(tmp_path/"confirm-blue-one.png"),img[90:140,200:320])
     assert confirm_dialog(img,tmp_path)["screen"]=="unknown"
+
+def test_only_calibrated_transition_waits(tmp_path):
+    reader=Recognizer()
+    try:
+        img=np.random.default_rng(1).integers(0,255,(360,640,3),dtype=np.uint8)
+        cat={"templates":str(tmp_path)}
+        assert scene(reader,img,cat)["screen"]=="unknown"
+        cv2.imwrite(str(tmp_path/"loading.png"),img[90:140,200:320])
+        assert scene(reader,img,cat)["screen"]=="loading"
+    finally:
+        reader.close()

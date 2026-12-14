@@ -1,19 +1,13 @@
-use std::{path::Path, process::Command};
-fn main() -> anyhow::Result<()> {
-    let mut args = std::env::args().skip(1);
-    anyhow::ensure!(args.next().as_deref() == Some("check"), "fgo check <yaml>");
-    let q = fgo::config::parse(&std::fs::read_to_string(
-        args.next()
-            .ok_or_else(|| anyhow::anyhow!("expected YAML path"))?,
-    )?)?;
-    let cat = fgo::catalog::resolve(&q, Path::new(".local"))?;
-    anyhow::ensure!(
-        Command::new(".venv/bin/python")
-            .args(["scripts/prepare.py", "--offline"])
-            .status()?
-            .success(),
-        "dependencies"
-    );
-    println!("{}", cat.summary(&q));
-    Ok(())
+use clap::Parser;
+use fgo::session::{Command, execute};
+use std::process::ExitCode;
+
+#[derive(Parser)]
+#[command(about = "FGO周回設定の検査・画面認識・実行", version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+fn main() -> anyhow::Result<ExitCode> {
+    execute(Cli::parse().command, std::path::Path::new(".local"))
 }
