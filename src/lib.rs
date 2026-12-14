@@ -13,6 +13,16 @@ pub enum Decision {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub enum Intent {
+    Pick(usize),
+    Scroll,
+    Refresh,
+    RefreshConfirm,
+    Start,
+    Bond,
+    Exp,
+    Loot,
+    SkipFriend,
+    Repeat,
     Apple(config::Fruit),
     Confirm(config::Fruit),
     Skill(u8, u8),
@@ -23,3 +33,4 @@ pub enum Intent {
 }
 pub mod journal;
 pub mod recovery;
+pub mod runner;

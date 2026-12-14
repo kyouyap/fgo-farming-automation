@@ -1,0 +1,12 @@
+[
+ [0, {"screen":"support","rows":[{"y":0.41}]},"Pick"],
+ [1, {"screen":"party","party_ok":true},"Start"],
+ [2, {"screen":"battle","turn":1,"wave":1},"Attack"],
+ [3, {"screen":"cards","cards":["Quick","Arts","Buster",null,null]},"Card(2)"],
+ [4, {"screen":"cards","cards":["Quick","Arts","Buster",null,null],"picks":1},"Card(3)"],
+ [5, {"screen":"cards","cards":["Quick","Arts","Buster",null,null],"picks":2},"Card(1)"],
+ [6, {"screen":"win"},"Bond","battle_result/bond.png"],
+ [7, {"screen":"exp"},"Exp","battle_result/exp.png"],
+ [8, {"screen":"loot"},"Loot","battle_result/loot.png"],
+ [9, {"screen":"repeat"},"Repeat","battle_result/continue.png"]
+]
