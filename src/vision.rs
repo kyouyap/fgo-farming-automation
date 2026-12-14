@@ -28,6 +28,16 @@ pub struct Observation {
     pub id: u64,
     pub screen: String,
     pub rows: Vec<Row>,
+    pub wave: Option<u8>,
+    pub turn: Option<u32>,
+    pub ready: Vec<u8>,
+    pub spent: Vec<u8>,
+    pub nps: Vec<u8>,
+    pub picks: u8,
+    pub cards: [Option<crate::config::Color>; 5],
+    pub party_ok: bool,
+    pub end: bool,
+    pub refresh_ready: bool,
 }
 pub fn reply(expected: u64, line: &str) -> Result<Observation> {
     let v: serde_json::Value = serde_json::from_str(line)?;

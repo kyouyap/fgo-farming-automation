@@ -4,15 +4,14 @@ import base64
 import cv2
 import numpy as np
 from vision.support import Recognizer
+from vision.scenes import scene
 
 
 def recognize(reader, png: bytes, catalog: dict) -> dict:
     image = cv2.imdecode(np.frombuffer(png, dtype=np.uint8), cv2.IMREAD_COLOR)
     if image is None:
         raise ValueError("invalid PNG")
-    if reader.anchors(image):
-        return dict(screen="support", rows=reader.rows(image, catalog))
-    return dict(screen="unknown", rows=[])
+    return scene(reader,image,catalog)
 
 
 def main():

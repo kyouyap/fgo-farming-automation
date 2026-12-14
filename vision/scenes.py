@@ -1,0 +1,85 @@
+"""Read JP HUD with Mash and local, position-specific crops."""
+from pathlib import Path
+import cv2
+from vision.support import SERVERS
+from mash_cv.battle import cards, predictions
+from mash_cv.battle.scene import _read_battle_scene
+from mash_cv.detection.screen import _detect_screen
+from mash_cv.detection.elements import _find_element_by_name
+
+RESULTS = {"BattleResultBond":"win", "BattleResultExp":"exp",
+           "BattleResultLoot":"loot","BattleResultLootEvent":"loot",
+           "BattleResultContinue":"repeat","BattleResultFriendRequest":"friend_request"}
+
+
+def wave_number(reader, img):
+    r = _read_battle_scene(reader.session.digits, reader.store, img,
+                           dict(x=.587,y=0.,w=.16,h=.062))
+    return r.get("scene")
+
+
+def card_colors(reader, img):
+    found=cards._find_command_cards(reader.store,img,list(cards.DEFAULT_COMMAND_CARD_SLOTS),
+                                    [],None,include_critical_chance=False)
+    return [{"a":"Arts","b":"Buster","q":"Quick"}.get(c.get("suit"))
+            if not c["isStunned"] and c.get("iconScore",0)>.5 else None for c in found["cards"]]
+
+
+def match(img, path, center=None, threshold=.94):
+    if not path or not Path(path).is_file():
+        return False
+    ref=cv2.imread(str(path))
+    if ref is None or max(cv2.meanStdDev(ref)[1].ravel()) < 3:
+        return False
+    h,w=img.shape[:2]
+    if center:
+        x,y=center
+        img=img[int(max(y-.085,0)*h):int((y+.085)*h),int(max(x-.058,0)*w):int((x+.058)*w)]
+    if any(a>b for a,b in zip(ref.shape,img.shape)):
+        return False
+    return bool(cv2.matchTemplate(img,ref,cv2.TM_CCOEFF_NORMED).max()>=threshold)
+
+
+def scene(reader,img,catalog):
+    sess=reader.session
+    if not getattr(reader,"configured",False):
+        sess.settings.load_config(str(SERVERS/"shared/cv.json"))
+        sess.settings.load_config(str(SERVERS/"jp/cv.json"),merge=True)
+        reader.configured=True
+    def element(screen,name):
+        return _find_element_by_name(sess.ocr_service,sess.settings,reader.store,img,screen,name).get("found",False)
+    def local(label,center=None):
+        root=catalog.get("templates")
+        return bool(root and match(img,Path(root)/(label+".png"),center))
+
+    result={"screen":"unknown","rows":[]}
+    if img.std()<3:
+        return result
+    detected=_detect_screen(sess.settings,reader.store,img)["screen"]
+    if detected in RESULTS:
+        result["screen"]=RESULTS[detected]
+    elif detected=="TeamConfirm":
+        result.update(screen="party",party_ok=bool(element("TeamConfirm","mission_start") and
+                      match(img,catalog.get("party"))))
+    elif detected=="SupportSelect":
+        if element("SupportSelect","dialog_refresh_support"):
+            return dict(screen="refresh_confirm",rows=[])
+        if reader.anchors(img):
+            result.update(screen="support",rows=reader.rows(img,catalog),
+                          end=bool(element("SupportSelect","support_scroll_end")),
+                          refresh_ready=bool(element("SupportSelect","refresh_available")))
+    elif detected in ("Battle","Attack") or local("target"):
+        if local("target"):
+            return dict(screen="target",rows=[])
+        if detected=="Attack":
+            result.update(screen="cards",cards=card_colors(reader,img),
+                          nps=[i+1 for i,x in enumerate((.319,.497,.68)) if local(f"np-{i+1}",(x,.242))],
+                          picks=2 if local("selected-2") else int(local("selected-1")))
+        elif element("Battle","attack_button"):
+            turn=predictions._read_turn_count_model_label(img)
+            result.update(screen="battle",wave=wave_number(reader,img),
+                          turn=int(turn) if turn.isdecimal() else None)
+            for state in ("ready","spent"):
+                xs=(.058,.127,.196,.305,.374,.443,.553,.622,.691)
+                result[state]=[i+1 for i,x in enumerate(xs) if local(f"{state}-{i+1}",(x,.807))]
+    return result

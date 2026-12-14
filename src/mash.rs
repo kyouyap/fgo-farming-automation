@@ -63,3 +63,18 @@ pub(crate) fn skills(row: &Row, minimum: [Option<u8>; 3]) -> Filter {
         &mut Default::default(),
     )
 }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Point(pub f64, pub f64);
+impl Point {
+    const fn new(x: f64, y: f64) -> Self {
+        Self(x, y)
+    }
+}
+fn parse_index(value: &str, prefix: &str) -> Option<usize> {
+    value
+        .strip_prefix(prefix)?
+        .parse::<usize>()
+        .ok()?
+        .checked_sub(1)
+}
+include!(concat!(env!("OUT_DIR"), "/mash_ops.rs"));
