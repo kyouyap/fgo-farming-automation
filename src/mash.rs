@@ -78,3 +78,22 @@ fn parse_index(value: &str, prefix: &str) -> Option<usize> {
         .checked_sub(1)
 }
 include!(concat!(env!("OUT_DIR"), "/mash_ops.rs"));
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApRecoveryItem {
+    Rainbow,
+    Gold,
+    Silver,
+    Bronze,
+    Copper,
+}
+#[derive(Clone, Copy)]
+enum ApRecoveryPage {
+    Top,
+    Bottom,
+}
+pub(crate) struct ApRecoveryTemplate {
+    item: ApRecoveryItem,
+    page: ApRecoveryPage,
+    label: &'static str,
+    pub template_key: &'static str,
+}

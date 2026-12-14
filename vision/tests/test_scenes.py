@@ -17,3 +17,14 @@ def test_scenes():
         assert len([c for c in card_colors(reader,cards) if c])==5
     finally:
         reader.close()
+
+def test_recovery_dialog(tmp_path):
+    from vision.scenes import confirm_dialog
+    img=np.random.default_rng(1).integers(0,255,(360,640,3),dtype=np.uint8)
+    assert confirm_dialog(img,tmp_path) is None
+    cv2.imwrite(str(tmp_path/"confirm-gold-one.png"),img[90:140,200:320])
+    cv2.imwrite(str(tmp_path/"confirm-ok.png"),img[254:290,380:480])
+    data=confirm_dialog(img,tmp_path)
+    assert data["quantity"]==1 and data["selected"]=="gold"
+    cv2.imwrite(str(tmp_path/"confirm-blue-one.png"),img[90:140,200:320])
+    assert confirm_dialog(img,tmp_path)["screen"]=="unknown"

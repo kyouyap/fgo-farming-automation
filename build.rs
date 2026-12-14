@@ -30,6 +30,7 @@ fn main() {
             &["skill_position", "skill_target_position"],
         ),
         ("attack.rs", &["suit_code"]),
+        ("ap_recovery.rs", &["ap_recovery_template"]),
     ] {
         let p = root.join(path);
         println!("cargo:rerun-if-changed={}", p.display());

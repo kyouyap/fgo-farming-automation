@@ -38,6 +38,12 @@ pub struct Observation {
     pub party_ok: bool,
     pub end: bool,
     pub refresh_ready: bool,
+    pub ap: Option<u32>,
+    pub stock: std::collections::HashMap<crate::config::Fruit, u32>,
+    pub items: std::collections::HashMap<crate::config::Fruit, [f64; 2]>,
+    pub selected: Option<crate::config::Fruit>,
+    pub quantity: Option<u32>,
+    pub confirm_at: Option<[f64; 2]>,
 }
 pub fn reply(expected: u64, line: &str) -> Result<Observation> {
     let v: serde_json::Value = serde_json::from_str(line)?;

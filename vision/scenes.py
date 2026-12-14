@@ -56,6 +56,18 @@ def scene(reader,img,catalog):
     if img.std()<3:
         return result
     detected=_detect_screen(sess.settings,reader.store,img)["screen"]
+    root=Path(catalog["templates"]) if catalog.get("templates") else None
+    if root:
+        import json
+        layout=root/"counts.json"
+        boxes=json.loads(layout.read_text()) if layout.is_file() else {}
+        dialog=confirm_dialog(img,root)
+        if dialog:
+            return dialog
+        if detected=="APRecovery":
+            result.update(recovery_screen(reader,img,root,boxes))
+        if detected in ("APRecovery","SupportSelect","TeamConfirm"):
+            result["ap"]=read_count(reader,img,boxes.get("ap"))
     if detected in RESULTS:
         result["screen"]=RESULTS[detected]
     elif detected=="TeamConfirm":
@@ -82,4 +94,66 @@ def scene(reader,img,catalog):
             for state in ("ready","spent"):
                 xs=(.058,.127,.196,.305,.374,.443,.553,.622,.691)
                 result[state]=[i+1 for i,x in enumerate(xs) if local(f"{state}-{i+1}",(x,.807))]
+    return result
+
+
+FRUITS=("bronze","blue","silver","gold")
+
+
+def locate(img,path):
+    if not path.is_file():
+        return None
+    ref=cv2.imread(str(path))
+    if ref is None or max(cv2.meanStdDev(ref)[1].ravel())<3 or any(a>b for a,b in zip(ref.shape,img.shape)):
+        return None
+    h,w=ref.shape[:2]
+    scores=cv2.matchTemplate(img,ref,cv2.TM_CCOEFF_NORMED)
+    _,score,_,(x,y)=cv2.minMaxLoc(scores)
+    if score<.965:
+        return None
+    scores[max(0,y-h//2):y+h//2+1,max(0,x-w//2):x+w//2+1]=0
+    if scores.max()>=.94:
+        return None
+    return [(x+w/2)/img.shape[1],(y+h/2)/img.shape[0]]
+
+
+def confirm_dialog(img,root):
+    # A crop must include both the fruit identity and the "one" indication.
+    types=[key for key in FRUITS if locate(img,root/f"confirm-{key}-one.png")]
+    if not types:
+        return None
+    button=locate(img,root/"confirm-ok.png")
+    if len(types)!=1 or not button or not (.5<button[0]<.92 and .45<button[1]<.95):
+        return {"screen":"unknown"}
+    return dict(screen="confirm",selected=types[0],quantity=1,confirm_at=button)
+
+
+def read_count(reader,img,region):
+    import re
+    if not region:
+        return None
+    x,y,w,h=region
+    height,width=img.shape[:2]
+    patch=img[int(y*height):int((y+h)*height),int(x*width):int((x+w)*width)]
+    if not patch.size:
+        return None
+    results,_=reader.session.ocr_service.get_ocr()(patch)
+    if results and len(results)==1:
+        _,text,score=results[0][:3]
+        if score>=.95 and re.fullmatch(r"[0-9]{1,6}",text):
+            return int(text)
+    return None
+
+
+def recovery_screen(reader,img,root,boxes):
+    result=dict(screen="refill",items={},stock={})
+    for key in FRUITS:
+        point=locate(img,root/f"item-{key}.png")
+        rect=boxes.get(key)
+        if not point or not rect or abs(point[1]-rect[1]-rect[3]/2)>.045:
+            continue
+        count=read_count(reader,img,rect)
+        if count is not None:
+            result["items"][key]=point
+            result["stock"][key]=count
     return result

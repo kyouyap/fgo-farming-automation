@@ -13,9 +13,12 @@ pub enum Decision {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub enum Intent {
+    Apple(config::Fruit),
+    Confirm(config::Fruit),
     Skill(u8, u8),
     Target(u8),
     Attack,
     Np(u8),
     Card(u8),
 }
+pub mod recovery;
