@@ -52,5 +52,46 @@ class Recognizer:
             panel, owned, _ = skills._support_extract_skill_details(self.store, img, region)
             y = float(button["y"])+anchors.SUPPORT_CONFIRM_BUTTON_TO_ROW_TOP_DY
             rows.append(dict(y=y, panel=panel, skills=owned or [None]*3,
-                             name=name, np=item.get("npMatchedName"), level=item.get("servantLevel")))
+                             name=name, np=item.get("npMatchedName"), level=item.get("servantLevel"), **badges(self.store,img,y,catalog)))
         return rows
+
+
+def friend_badge(img, y, templates):
+    import cv2
+    h = img.shape[0]
+    # Restrict all comparisons to this row, never the adjacent user's label.
+    crop = img[int(max(0,y-.107)*h):int(min(1,y+.138)*h)]
+    matches = []
+    for key in ("friend", "guest", "follow"):
+        path = templates/f"{key}.png"
+        if not path.exists():
+            continue
+        ref = cv2.imread(str(path))
+        if ref is None or ref.std() < 2 or any(a>b for a,b in zip(ref.shape,crop.shape)):
+            continue
+        if cv2.matchTemplate(crop, ref, cv2.TM_CCOEFF_NORMED).max() >= .94:
+            matches.append(key)
+    if len(matches)==1:
+        return matches[0]=="friend"
+    return None
+
+
+def badges(store, img, y, catalog):
+    from mash_cv.support.craft_essence import _verify_support_ce
+    if not catalog.get("templates"):
+        return {}
+    templates = Path(catalog["templates"])
+    info = {"friend":friend_badge(img,y,templates)}
+    ce = catalog.get("ce")
+    path = templates/f"ce-{ce}.png"
+    if ce and path.is_file() and .25 <= y <= .86:
+        region = {"x":.030,"y":y-.116+.200-.040,"w":.145,"h":.080}
+        match = _verify_support_ce(store,img,region,str(path),.85)
+        if match["passed"]:
+            info["ce"] = ce
+            check = _verify_support_ce(store,img,region,str(path),.85,mlb_required=True)
+            if check["passed"]:
+                info["mlb"]=True
+            elif check.get("iconChecks") and check["iconChecks"][0]["score"] < .45:
+                info["mlb"]=False
+    return info
