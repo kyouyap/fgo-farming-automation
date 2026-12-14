@@ -1,0 +1,171 @@
+//! Only the lock holder may mutate a run. Debit before sending the confirm gesture.
+use crate::{config::Fruit, recovery::Usage};
+use anyhow::{Context, Result, ensure};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{File, OpenOptions},
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Run {
+    pub id: String,
+    pub path: PathBuf,
+    pub digest: String,
+    pub wins: u64,
+    pub departure: u64,
+    pub active: bool,
+    pub finished: bool,
+    pub usage: Usage,
+    pub reason: String,
+}
+#[derive(Debug)]
+pub enum Event {
+    Depart,
+    Victory,
+    Abort,
+    Select(Fruit, Option<u32>, u32),
+    Reserve(Fruit),
+    Confirmed,
+    Reconcile(u32),
+    Stop(String),
+    Finish,
+}
+pub struct Journal {
+    db: Connection,
+    _lock: File,
+}
+impl Journal {
+    pub fn open(root: &Path) -> Result<Self> {
+        std::fs::create_dir_all(root)?;
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(root.join("run.lock"))?;
+        lock.try_lock().context("別の実行が進行中です")?;
+        let db = Connection::open(root.join("runs.sqlite3"))?;
+        db.execute_batch("PRAGMA synchronous=FULL;
+ CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,state TEXT NOT NULL,finished INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS events(id TEXT, departure INTEGER, event TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP);
+ CREATE UNIQUE INDEX IF NOT EXISTS active_run ON runs(finished) WHERE finished=0;
+ CREATE UNIQUE INDEX IF NOT EXISTS won ON events(id,departure) WHERE event='Victory';")?;
+        Ok(Self { db, _lock: lock })
+    }
+    pub fn get(&self, id: &str) -> Result<Run> {
+        let state: String =
+            self.db
+                .query_row("SELECT state FROM runs WHERE id=?", [id], |row| row.get(0))?;
+        Ok(serde_json::from_str(&state)?)
+    }
+    pub fn start(&mut self, path: &Path, digest: &str) -> Result<Run> {
+        let pending: Option<String> = self
+            .db
+            .query_row("SELECT id FROM runs WHERE finished=0", [], |row| row.get(0))
+            .optional()?;
+        if let Some(id) = pending {
+            anyhow::bail!("未完了の実行があります: fgo resume {id}")
+        }
+        let r = Run {
+            id: self
+                .db
+                .query_row("SELECT lower(hex(randomblob(12)))", [], |row| row.get(0))?,
+            path: path.into(),
+            digest: digest.into(),
+            ..Default::default()
+        };
+        self.db.execute(
+            "INSERT INTO runs VALUES(?,?,0)",
+            params![r.id, serde_json::to_string(&r)?],
+        )?;
+        Ok(r)
+    }
+    pub fn resume(&mut self, id: &str, digest: &str) -> Result<Run> {
+        let r = self.get(id)?;
+        ensure!(
+            !r.finished && r.digest == digest,
+            "終了済み、または設定・手本が変更されています"
+        );
+        ensure!(
+            !r.active && r.usage.pending.is_none(),
+            "出撃結果か在庫を確認してください"
+        );
+        Ok(r)
+    }
+    pub fn apply(&mut self, id: &str, event: Event) -> Result<Run> {
+        let mut r = self.get(id)?;
+        ensure!(!r.finished, "終了済み");
+        let label = format!("{event:?}");
+        let u = &mut r.usage;
+        match event {
+            Event::Depart => {
+                ensure!(!r.active && u.pending.is_none(), "出撃重複");
+                r.departure += 1;
+                r.active = true;
+            }
+            Event::Victory => {
+                if !r.active {
+                    return Ok(r);
+                }
+                r.wins += 1;
+                r.active = false;
+            }
+            Event::Abort => {
+                ensure!(r.active, "出撃なし");
+                r.active = false;
+            }
+            Event::Select(f, ap, n) => {
+                ensure!(
+                    n > 0 && u.selection.is_none() && u.pending.is_none() && !r.active,
+                    "選択重複"
+                );
+                u.selection = Some(f);
+                u.before_ap = ap;
+                u.before_stock = Some(n);
+            }
+            Event::Reserve(f) => {
+                ensure!(u.selection == Some(f) && u.pending.is_none(), "予約重複");
+                u.pending = Some(f);
+                *u.counts.entry(f).or_default() += 1;
+            }
+            Event::Confirmed => {
+                ensure!(u.pending.is_some(), "予約なし");
+                u.pending = None;
+                u.selection = None;
+            }
+            Event::Reconcile(n) => {
+                let f = u.pending.context("予約なし")?;
+                let old = u.before_stock.context("在庫不明")?;
+                ensure!(n == old || n.checked_add(1) == Some(old), "在庫不一致");
+                if n == old {
+                    let count = u.counts.get_mut(&f).context("予約数なし")?;
+                    *count = count.checked_sub(1).context("予約数不一致")?;
+                }
+                u.pending = None;
+                u.selection = None;
+            }
+            Event::Stop(reason) => {
+                r.reason = reason;
+                if u.pending.is_none() {
+                    u.selection = None
+                }
+            }
+            Event::Finish => {
+                ensure!(!r.active && u.pending.is_none(), "未確定");
+                r.finished = true;
+            }
+        }
+        let tx = self.db.transaction()?;
+        tx.execute(
+            "UPDATE runs SET state=?,finished=? WHERE id=?",
+            params![serde_json::to_string(&r)?, r.finished, id],
+        )?;
+        tx.execute(
+            "INSERT INTO events(id,departure,event) VALUES(?,?,?)",
+            params![id, i64::try_from(r.departure)?, label],
+        )?;
+        tx.commit()?;
+        Ok(r)
+    }
+}

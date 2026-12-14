@@ -21,4 +21,5 @@ pub enum Intent {
     Np(u8),
     Card(u8),
 }
+pub mod journal;
 pub mod recovery;
