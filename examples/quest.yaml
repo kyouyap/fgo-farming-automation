@@ -1,0 +1,32 @@
+version: 1
+quest: 素材集め
+party: 周回編成A
+runs: unlimited
+apples:
+  - { type: bronze, limit: 10 }
+  - { type: gold, limit: 2 }
+support:
+  servant: アルトリア・キャスター
+  ce: カルデア・ティータイム
+  mlb: true
+  min_skills: [10, 10, 8]
+  friends_only: true
+  max_refreshes: 3
+card_priority: [Arts, Buster, Quick]
+turns:
+  - wave: 1
+    actions:
+      - skill: { servant: 2, slot: 1 }
+      - skill: { servant: 2, slot: 2, target: 1 }
+      - np: 1
+    if_enemies_remain:
+      max_turns: 1
+      card_priority: [Buster, Arts, Quick]
+  - wave: 2
+    actions:
+      - skill: { servant: 3, slot: 1 }
+      - np: 1
+  - wave: 3
+    actions:
+      - skill: { servant: 1, slot: 3 }
+      - np: 1
