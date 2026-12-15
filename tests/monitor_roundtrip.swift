@@ -50,7 +50,9 @@ struct Roundtrip {
         """, yaml)
         let empty = try QuestFile.importTurns("", root: root)
         precondition(empty == "turns:\n- wave: 1\n  actions: []\n")
-        for (command, diagnostic) in [("ao", "skillCommand byte 2"), ("--help", "skillCommand byte 1"), ("a\0o", "NUL")] {
+        let charge = try QuestFile.importTurns("o25", root: root)
+        precondition(charge.contains("command_spell_np: 2") && !charge.contains("limit:"))
+        for (command, diagnostic) in [("ao", "skillCommand byte 3: command spell target"), ("--help", "skillCommand byte 1"), ("a\0o", "NUL")] {
             do {
                 _ = try QuestFile.importTurns(command, root: root)
                 fatalError("Invalid FGA command produced a preview")
