@@ -124,6 +124,7 @@ struct Dashboard: View {
     let edit: () -> Void
     let importTurns: () -> Void
     let detectMode: () -> Void
+    let diagnosticMovie: () -> Void
     let panelActions: () -> Void
     let quit: () -> Void
     static let labels = [
@@ -272,6 +273,9 @@ struct Dashboard: View {
                     Button("周回YAMLを編集…", action: edit)
                     Button("FGAコマンドをYAMLに変換…", action: importTurns)
                     Button("保存PNGからモードを判別…", action: detectMode)
+                    if #available(macOS 26.0, *) {
+                        Button("診断画像から動画を作成…", action: diagnosticMovie)
+                    }
                     Button("サポート画像を登録…", action: images).disabled(working || profile == nil)
                     Button("テンプレート画像を切り出す…") { TemplateEditor.open() }
                     Button("クラスの選択状態を登録…", action: classTab).disabled(working || profile == nil)
@@ -570,6 +574,9 @@ final class Monitor: NSObject, NSApplicationDelegate {
                              edit:{ [root] in QuestEditor.open(root: root) },
                              importTurns:{ [root] in TurnImporter.open(root: root) },
                              detectMode:{ [root] in ModeDetector.open(root: root) },
+                             diagnosticMovie:{ [root] in
+                                 if #available(macOS 26.0, *) { DiagnosticMovieWindow.open(root: root) }
+                             },
                              panelActions:{ [weak self] in self?.panelActions.open() },
                              quit:{ NSApp.terminate(nil) })
         let first = host == nil
