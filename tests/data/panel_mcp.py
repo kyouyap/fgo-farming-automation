@@ -36,7 +36,12 @@ def server():
         elif name == "tap":
             with open("touches", "a") as f:
                 print(json.dumps(msg["params"]["arguments"]), file=f)
-            Path("screen").write_text("success")
+            if case.startswith("fp"):
+                Path("screen").write_text({"before": "success", "success": "other", "other": "last"}[Path("screen").read_text()])
+            elif case.startswith("batch") and Path("screen").read_text() == "success":
+                Path("screen").write_text("other" if case == "batch-change" else "before")
+            else:
+                Path("screen").write_text("success")
             if case == "lost":
                 return
             data = {"content": []}
@@ -68,11 +73,13 @@ def exercise(binary, root):
     os.chdir(root)
     Path("touches").touch()
 
-    def run(case, token=None, ok=True):
+    def run(case, token=None, ok=True, limit=None):
         Path("case").write_text(case)
         args = [binary, "task.yaml"]
+        if limit is not None:
+            args += ["--batch-limit", str(limit)]
         if token:
-            args += ["--approve-once", token]
+            args += ["--approve-batch" if limit else "--approve-once", token]
         out = subprocess.run(args, capture_output=True, text=True, timeout=20)
         assert (out.returncode == 0) == ok, (case, out.stdout, out.stderr)
         if ok:
@@ -132,6 +139,58 @@ def exercise(binary, root):
     run("late", token, ok=False)
     run("normal", token, ok=False)
     assert len(Path("touches").read_text().splitlines()) == 4
+    (local / "actions").rename(local / "late-fixture")
+    for case, count in [("batch", 3), ("batch-change", 2), ("batch-no-advance", 1)]:
+        text = profile if case == "batch-no-advance" else profile.replace(
+            "screen: gift_result", "screen: gift_result\n      advance: true")
+        Path("task.yaml").write_text(f"job: {case}\n" + text)
+        Path("screen").write_text("before")
+        Path("touches").write_text("")
+        preview = run(case, limit=3)
+        assert preview["batch_limit"] == 3 and "approve_once" not in preview
+        batch = preview["approve_batch"]
+        run(case, batch, ok=False, limit=4)
+        run(case, batch, ok=False)
+        run(case, run(case)["approve_once"], ok=False, limit=3)
+        assert not Path("touches").read_text()
+        res = run(case, batch, ok=case != "batch-change", limit=3)
+        if res:
+            assert res["completed"] == (2 if case == "batch" else 1)
+            assert res["usage"]["count"] == res["completed"] * 5
+        assert len(Path("touches").read_text().splitlines()) == count
+        with sqlite3.connect(local / f"actions/{case}.sqlite3") as db:
+            assert db.execute("SELECT sum(confirmed) FROM action_receipts").fetchone()[0] == (count+1)//2
+    # Different layouts for successive balances. Every number and label must
+    # have a positive visual match; no scripted observations enter the engine.
+    def fp_panel(image, points, result=False, advance=False):
+        fields = {"pool": "regular", "points": points}
+        if not result:
+            fields.update(draws=10, cost=2000, free_slots=10, balance_after=points-2000)
+        lines = ["    - screen: friend_points" + ("_result" if result else ""),
+                 f"      title: {{image: {image}, rect: [0,0,40,32]}}",
+                 f"      button: {{image: {image}, rect: [200,120,60,25]}}",
+                 "      advance: " + ("true" if advance else "false"), "      fields:"]
+        for index, (name, value) in enumerate(fields.items()):
+            lines.append(f"        {name}: !choices [{{image: {image}, rect: [{45+45*index},40,40,30], value: {value}}}]")
+        return "\n".join(lines) + "\n"
+
+    for case, points, expected in [("fp", 4000, 2), ("fp-budget", 2000, 1)]:
+        text = (f"job: {case}\npolicy: {{mode: friend_points, pool: regular, max_draws: 30, max_points: {points}}}\n"
+                "profile:\n  size: [320,180]\n  panels:\n" + fp_panel("before", 4000)
+                + fp_panel("success", 2000, True, True) + fp_panel("other", 2000)
+                + fp_panel("last", 0, True, True))
+        Path("task.yaml").write_text(text)
+        Path("screen").write_text("before")
+        Path("touches").write_text("")
+        token = run(case, limit=3)["approve_batch"]
+        res = run(case, token, limit=3)
+        assert res["completed"] == expected and res["usage"]["spent"] == points
+        assert res["usage"]["count"] == expected*10
+        assert len(Path("touches").read_text().splitlines()) == 2*expected-1
+        Path("screen").write_text("before")
+        run(case, token, ok=False, limit=3)
+        assert len(Path("touches").read_text().splitlines()) == 2*expected-1
+
     assert not (local / "runs.sqlite3").exists()
 
 

@@ -87,7 +87,7 @@ fn result(
     reader: &mut Reader<'_>,
     journal: &mut Journal,
     attempts: usize,
-) -> Result<Usage> {
+) -> Result<(Usage, Sample)> {
     let (receipt, screen) = journal.pending()?.context("未確定の記録なし")?;
     for i in 0..attempts {
         if i > 0 {
@@ -109,62 +109,131 @@ fn result(
             .chain_update(second.proof)
             .finalize()
             .into();
-        return journal.confirm_result(&receipt, Some(&proof));
+        return Ok((journal.confirm_result(&receipt, Some(&proof))?, second));
     }
     bail!("結果未確認。再送を保留")
 }
 
+fn reached(policy: &Policy, usage: &Usage) -> bool {
+    match policy {
+        Policy::FriendPoints {
+            max_draws,
+            max_points,
+            ..
+        } => usage.count >= *max_draws || usage.spent >= *max_points,
+        Policy::Lottery {
+            max_draws,
+            max_currency,
+            ..
+        } => usage.count >= *max_draws || usage.spent >= *max_currency,
+        Policy::Gifts { max_total, .. } => usage.count >= *max_total,
+        Policy::Enhance { goal, max_qp, .. } => {
+            usage.spent >= *max_qp || usage.level.is_some_and(|level| level >= *goal)
+        }
+    }
+}
+
+// The one-shot GUI never grants permission to advance a result. A batch
+// requires both a separately scoped token and explicit per-result opt-in.
 fn step(
     input: &mut impl Input,
     reader: &mut Reader<'_>,
     journal: &mut Journal,
     pin: &str,
     token: Option<&str>,
+    limit: u8,
 ) -> Result<serde_json::Value> {
+    use serde_json::json;
     if journal.pending()?.is_some() {
         ensure!(
             token.is_none(),
             "結果確認のみ可能です。実行指定を外してください"
         );
-        let usage = result(input, reader, journal, 1)?;
-        return Ok(serde_json::json!({"confirmed":true,"usage":usage,"sent":false}));
+        let (usage, _) = result(input, reader, journal, 1)?;
+        return Ok(json!({"confirmed":true,"usage":usage,"sent":false}));
     }
-    let first = Sample::read(input.next()?, reader)?;
-    let before = first.panel.checked()?;
-    reader.require_result(&before)?;
-    let mut projected = journal.usage()?;
-    journal.policy.review(&before, &mut projected)?;
-    let second = Sample::read(input.next()?, reader)?;
-    first.recheck(&second)?;
-    let receipt = format!(
-        "{:x}",
-        Sha256::new()
-            .chain_update(pin)
-            .chain_update(journal.sequence()?.to_be_bytes())
-            .chain_update(serde_json::to_vec(&before)?)
-            .finalize()
-    );
-    let Some(token) = token else {
-        return Ok(
-            serde_json::json!({"confirmation":before,"projected":projected,"approve_once":receipt,"sent":false}),
+    let mut mapping = None;
+    for round in 1..=limit {
+        if round > 1 {
+            std::thread::sleep(Duration::from_millis(350));
+        }
+        let first = Sample::read(input.next()?, reader)?;
+        let before = first.panel.checked()?;
+        reader.require_result(&before)?;
+        let mut projected = journal.usage()?;
+        journal.policy.review(&before, &mut projected)?;
+        let second = Sample::read(input.next()?, reader)?;
+        first.recheck(&second)?;
+        let receipt = format!(
+            "{:x}",
+            Sha256::new()
+                .chain_update(pin)
+                .chain_update(journal.sequence()?.to_be_bytes())
+                .chain_update(serde_json::to_vec(&before)?)
+                .finalize()
         );
-    };
-    ensure!(token == receipt, "承認時の画面・設定・記録と一致しません");
-    let final_frame = Sample::read(input.next()?, reader)?;
-    second.recheck(&final_frame)?;
-    ensure!(
-        journal.reserve(&receipt, &before, &final_frame.panel.checked()?)? == Reservation::Reserved,
-        "既に処理済みです"
-    );
-    // Any failure after this line is ambiguous. Never dispatch again.
-    let dispatch = Sample::read(input.next()?, reader)?;
-    final_frame.recheck(&dispatch)?;
-    input.send(dispatch.intent()?)?;
-    let usage = result(input, reader, journal, 16)?;
-    Ok(serde_json::json!({"confirmed":true,"usage":usage,"sent":true}))
+
+        ensure!(
+            mapping.get_or_insert_with(|| first.mapping.clone()) == &first.mapping,
+            "連続処理中に表示位置が変わりました"
+        );
+        if round == 1 {
+            let approval = if limit == 1 {
+                receipt.clone()
+            } else {
+                format!(
+                    "{:x}",
+                    Sha256::new()
+                        .chain_update(b"batch-v1")
+                        .chain_update([limit])
+                        .chain_update(receipt.as_bytes())
+                        .finalize()
+                )
+            };
+            let Some(token) = token else {
+                let mut preview = json!({"confirmation":before,"projected":projected,"sent":false});
+                if limit == 1 {
+                    preview["approve_once"] = approval.into();
+                } else {
+                    preview["approve_batch"] = approval.into();
+                    preview["batch_limit"] = limit.into();
+                }
+                return Ok(preview);
+            };
+            ensure!(
+                token == approval,
+                "承認時の画面・設定・記録・回数と一致しません"
+            );
+        }
+        let final_frame = Sample::read(input.next()?, reader)?;
+        second.recheck(&final_frame)?;
+        ensure!(
+            journal.reserve(&receipt, &before, &final_frame.panel.checked()?)?
+                == Reservation::Reserved,
+            "既に処理済みです"
+        );
+        // Any failure after this line is ambiguous. Never dispatch again.
+        let dispatch = Sample::read(input.next()?, reader)?;
+        final_frame.recheck(&dispatch)?;
+        input.send(dispatch.intent()?)?;
+
+        let (usage, ack) = result(input, reader, journal, 16)?;
+        if round == limit || reached(&journal.policy, &usage) || !ack.panel.advance {
+            return Ok(json!({"confirmed":true,"usage":usage,"sent":true,"completed":round}));
+        }
+        ensure!(
+            ack.mapping == dispatch.mapping,
+            "結果画面の位置が変わりました"
+        );
+        let close = Sample::read(input.next()?, reader)?;
+        ack.recheck(&close)?;
+        input.send(close.intent()?)?;
+    }
+    bail!("実行回数の指定が不正です")
 }
 
-pub fn run(yaml: &Path, approve_once: Option<&str>) -> Result<serde_json::Value> {
+pub fn run(yaml: &Path, token: Option<&str>, limit: u8) -> Result<serde_json::Value> {
+    ensure!((1..=100).contains(&limit), "実行上限は1〜100回です");
     let data = std::fs::read(yaml)?;
     let _: serde_yaml_ng::Value = serde_yaml_ng::from_slice(&data)?;
     let task: Task = serde_yaml_ng::from_slice(&data)?;
@@ -187,15 +256,15 @@ pub fn run(yaml: &Path, approve_once: Option<&str>) -> Result<serde_json::Value>
     std::fs::create_dir_all(&folder)?;
     let path = folder.join(format!("{}.sqlite3", task.job));
     Journal::require_settled_siblings(&path)?;
-    let mut journal = if approve_once.is_none() && !path.try_exists()? {
+    let mut journal = if token.is_none() && !path.try_exists()? {
         Journal::memory(&task.policy)?
     } else {
         Journal::live(&path, &task.policy, &pin)?
     };
-    let mut mirror = Mirror::open(approve_once.is_some() && journal.pending()?.is_none())?;
+    let mut mirror = Mirror::open(token.is_some() && journal.pending()?.is_none())?;
     let stop = mirror.cancel.clone();
     ctrlc::set_handler(move || stop.store(true, Ordering::SeqCst))?;
-    let mut response = step(&mut mirror, &mut reader, &mut journal, &pin, approve_once)?;
+    let mut response = step(&mut mirror, &mut reader, &mut journal, &pin, token, limit)?;
     response["job"] = task.job.into();
     response["policy"] = serde_json::to_value(task.policy)?;
     response["usage"] = serde_json::to_value(journal.usage()?)?;

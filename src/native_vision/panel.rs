@@ -24,6 +24,8 @@ struct Panel {
     title: Mark,
     button: Mark,
     #[serde(default)]
+    advance: bool,
+    #[serde(default)]
     reject: Vec<Mark>,
     fields: BTreeMap<String, Field>,
 }
@@ -51,6 +53,7 @@ enum Field {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Reading {
     pub fields: Value,
+    pub(crate) advance: bool,
     pub button: [usize; 2],
     pub size: [usize; 2],
 }
@@ -262,7 +265,9 @@ impl Reader<'_> {
             marks.extend([&panel.title, &panel.button]);
             marks.extend(&panel.reject);
             ensure!(
-                panel.title.rect != panel.button.rect && !panel.fields.contains_key("screen"),
+                panel.title.rect != panel.button.rect
+                    && !panel.fields.contains_key("screen")
+                    && (!panel.advance || panel.screen.ends_with("_result")),
                 "invalid panel"
             );
             collect(&panel.fields, &mut marks, size)?;
@@ -342,6 +347,7 @@ impl Reader<'_> {
             .into();
         Ok((
             Reading {
+                advance: panel.advance,
                 fields: data,
                 button: [(x + bw / 2) * size[0] / w, (y + bh / 2) * size[1] / h],
                 size,

@@ -154,7 +154,7 @@ fn gift_receipt_uses_verified_images_and_survives_an_interrupted_cli() {
 #[test]
 fn live_confirmation_uses_mcp_stub_and_never_retries_ambiguous_delivery() {
     let temp = tempfile::tempdir().unwrap();
-    for (file, seed) in [("before", 1), ("success", 2), ("other", 3)] {
+    for (file, seed) in [("before", 1), ("success", 2), ("other", 3), ("last", 4)] {
         sample_png(&temp.path().join(file), seed);
     }
     let result = std::process::Command::new("/usr/bin/python3")
