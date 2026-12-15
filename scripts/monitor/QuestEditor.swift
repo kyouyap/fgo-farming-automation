@@ -4,6 +4,15 @@ import UniformTypeIdentifiers
 
 enum QuestFile {
     static func validate(_ text: String, root: URL) throws -> String {
+        try read(text, root: root, command: ["check", "--yaml-only"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func notes(_ text: String, root: URL) throws -> String {
+        try read(text, root: root, command: ["notes"])
+    }
+
+    private static func read(_ text: String, root: URL, command: [String]) throws -> String {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try Data(text.utf8).write(to: file, options: .withoutOverwriting)
         defer { try? FileManager.default.removeItem(at: file) }
@@ -11,21 +20,31 @@ enum QuestFile {
         let output = Pipe()
         check.executableURL = root.appendingPathComponent("target/debug/fgo")
         check.currentDirectoryURL = root
-        check.arguments = ["check", "--yaml-only", file.path]
+        check.arguments = command + [file.path]
         check.standardError = output
         check.standardOutput = output
         try check.run()
         let data = output.fileHandleForReading.readDataToEndOfFile()
         check.waitUntilExit()
-        let message = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        let message = String(decoding: data, as: UTF8.self)
         guard check.terminationStatus == 0 else {
-            throw NSError(domain: "QuestFile", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+            throw NSError(domain: "QuestFile", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: message.trimmingCharacters(in: .whitespacesAndNewlines)
+            ])
         }
         return message
     }
 
     static func addingDiagnostics(to text: String, root: URL) throws -> String {
-        let draft = text + (text.hasSuffix("\n") ? "" : "\n") + "diagnostic_frames: 20\n"
+        try adding("diagnostic_frames: 20\n", to: text, root: root)
+    }
+
+    static func addingNotes(to text: String, root: URL) throws -> String {
+        try adding("notes: |-\n", to: text, root: root)
+    }
+
+    private static func adding(_ field: String, to text: String, root: URL) throws -> String {
+        let draft = text + (text.hasSuffix("\n") ? "" : "\n") + field
         _ = try validate(draft, root: root)
         return draft
     }
@@ -42,6 +61,8 @@ struct QuestEditor: View {
     @State var text: String
     @State private var message = "変更は別名で保存します。実行中の周回には反映しません。"
     @State private var failed = false
+    @State private var showNotes = false
+    @State private var notePreview = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -56,6 +77,18 @@ struct QuestEditor: View {
             HStack {
                 Text("画像と端末は検査対象外です").font(.caption)
                 Spacer()
+                Menu("クエストメモ") {
+                    Button("メモを確認…") {
+                        do {
+                            notePreview = try QuestFile.notes(text, root: root)
+                            showNotes = true
+                        } catch { report(error) }
+                    }
+                    Button("YAMLにメモ欄を追加") {
+                        do { text = try QuestFile.addingNotes(to: text, root: root) }
+                        catch { report(error) }
+                    }
+                }.fixedSize()
                 Button("診断画像の設定を追加") {
                     do { text = try QuestFile.addingDiagnostics(to: text, root: root) }
                     catch { report(error) }
@@ -79,7 +112,22 @@ struct QuestEditor: View {
                     } catch { report(error) }
                 }.keyboardShortcut("s")
             }
-        }.padding().frame(minWidth: 570, minHeight: 420)
+        }
+        .padding()
+        .frame(minWidth: 680, minHeight: 420)
+        .sheet(isPresented: $showNotes) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("クエストメモ").font(.title2.bold())
+                ScrollView {
+                    Text(notePreview.isEmpty ? "メモは空です。" : notePreview)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+                Button("閉じる") { showNotes = false }.keyboardShortcut(.cancelAction)
+            }
+            .padding(20)
+            .frame(width: 550, height: 330)
+        }
     }
 
     private func report(_ error: Error) {

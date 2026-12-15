@@ -564,6 +564,7 @@ pub enum ShuffleWhen {
 pub struct Timing {
     pub wait_percent: u16,
     pub before_turn_ms: u16,
+    pub raid_turn_delay_secs: u8,
     pub before_cards_ms: u16,
     pub after_swap_ms: u16,
     pub skill_ms: Option<u16>,
@@ -578,6 +579,7 @@ impl Default for Timing {
         Self {
             wait_percent: 100,
             before_turn_ms: 450,
+            raid_turn_delay_secs: 0,
             before_cards_ms: 1600,
             after_swap_ms: 450,
             skill_ms: None,
@@ -611,6 +613,10 @@ impl Timing {
             .iter()
             .all(|v| *v <= 5000),
             "timing: 待機時間は0〜5000ms"
+        );
+        ensure!(
+            self.raid_turn_delay_secs <= 60,
+            "timing.raid_turn_delay_secs: 0〜60"
         );
         Ok(())
     }
@@ -663,6 +669,8 @@ pub struct Quest {
     pub shuffle: Option<Shuffle>,
     pub version: u8,
     pub quest: String,
+    #[serde(default)]
+    pub notes: String,
     pub party: String,
     pub runs: Runs,
     #[serde(default)]

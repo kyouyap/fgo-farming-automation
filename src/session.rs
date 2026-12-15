@@ -43,6 +43,8 @@ pub enum Command {
         #[arg(long, conflicts_with = "yaml_only")]
         print_digest: bool,
     },
+    /// Print the quest notes exactly as parsed from the YAML
+    Notes { yaml: PathBuf },
     /// Read one frame, or classify a saved PNG offline
     Inspect {
         yaml: PathBuf,
@@ -382,7 +384,10 @@ fn wait_for_feedback(
     cancel: &AtomicBool,
 ) -> Result<()> {
     while !delay.is_zero() {
-        ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
+        ensure!(
+            !cancel.load(Ordering::SeqCst) && device.stop_request()? != Some(Request::Immediate),
+            "手動停止"
+        );
         let chunk = delay.min(Duration::from_millis(100));
         device.pause(chunk);
         delay -= chunk;
@@ -398,6 +403,8 @@ pub fn drive(
     let mut last = d.now();
     let mut entering = false;
     let timing = r.q.timing;
+    let mut raid_departure = None;
+    let mut delayed_raid_turns = std::collections::BTreeSet::new();
     let accelerate =
         r.q.mirrored && timing.skip_skill && std::env::var_os("FGO_NO_SKILL_SKIP").is_none();
     let mut pending_skill: Option<Observation> = None;
@@ -569,6 +576,32 @@ pub fn drive(
             }
             Decision::Act(intent) => intent,
         };
+        if timing.raid_turn_delay_secs > 0
+            && r.run.active
+            && before.screen == "battle"
+            && let (Some(wave), Some(turn)) = (before.wave, before.turn)
+        {
+            // Direct repeat records the departure in plan(), before this wait.
+            if raid_departure != Some(r.run.departure) {
+                raid_departure = Some(r.run.departure);
+                delayed_raid_turns.clear();
+            }
+            if delayed_raid_turns.insert((wave, turn)) {
+                eprintln!(
+                    "レイド追加待機 Wave {wave} / ターン {turn} / {}秒",
+                    timing.raid_turn_delay_secs
+                );
+                wait_for_feedback(
+                    d,
+                    Duration::from_secs(timing.raid_turn_delay_secs.into()),
+                    cancel,
+                )?;
+                ensure!(
+                    !cancel.load(Ordering::SeqCst) && d.stop_request()? != Some(Request::Immediate),
+                    "手動停止"
+                );
+            }
+        }
         if action == Intent::RetryRepeat && r.q.confirm_departure {
             d.accept_departure(&r.q, r.run.wins)?;
             ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
@@ -887,6 +920,11 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
                 frame.geometry.pixels,
                 frame.geometry.points_size
             );
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::Notes { yaml } => {
+            let quest = config::parse_for_inspect(&fs::read_to_string(yaml)?)?;
+            std::io::Write::write_all(&mut std::io::stdout().lock(), quest.notes.as_bytes())?;
             return Ok(ExitCode::SUCCESS);
         }
         Command::Check {

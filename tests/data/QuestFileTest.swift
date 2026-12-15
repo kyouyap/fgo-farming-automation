@@ -31,6 +31,20 @@ enum QuestFileTest {
             _ = try QuestFile.addingDiagnostics(to: diagnostic, root: dir)
             fatalError("Added a second diagnostics setting")
         } catch {}
+        let emptyNotes = try QuestFile.notes(text, root: dir)
+        precondition(emptyNotes.isEmpty)
+        let scaffold = try QuestFile.addingNotes(to: text, root: dir)
+        let noted = scaffold + "  初回: 確認 \"A\"\n\n  # 次の手順を保存\n"
+        let note = "初回: 確認 \"A\"\n\n# 次の手順を保存"
+        let output = dir.appendingPathComponent("notes.yaml")
+        try QuestFile.saveCopy(noted, to: output, root: dir)
+        let edited = try String(contentsOf: output, encoding: .utf8)
+        let readback = try QuestFile.notes(edited, root: dir)
+        precondition(edited == noted && readback == note)
+        do {
+            _ = try QuestFile.addingNotes(to: edited, root: dir)
+            fatalError("Added a second notes field")
+        } catch {}
         let retained = try String(contentsOf: dest, encoding: .utf8)
         precondition(retained == text)
     }
