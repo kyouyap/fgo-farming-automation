@@ -160,3 +160,216 @@ def test_control_stop_only_current_mock(repo, control, tmp_path):
         result = control('stop', pid=mock.pid)
         assert not result.returncode, result.stderr
         assert mock.wait(timeout=3) in (-signal.SIGINT, 128 + signal.SIGINT)
+
+
+@pytest.fixture
+def profiles(repo, binary):
+    import time
+
+    yaml = '''version: 1
+quest: 三波テスト
+party: テスト編成
+runs: 2
+support: {}
+apples: [{type: gold, limit: 4}, {type: blue, limit: 6}]
+turns: [{wave: 1, actions: [{np: 1}]}]
+'''
+    profile = repo / '新しい 周回.yaml'
+    profile.write_text(yaml)
+    other = repo / '別の周回.yaml'
+    other.write_text(yaml.replace('三波テスト', '別クエスト'))
+    digest = 'a' * 64
+    local = repo / '.local'
+    digest_file = local / 'digest'
+    digest_file.write_text(digest)
+    launches = local / 'mock-launches'
+    mock = repo / 'target/debug/fgo'
+    mock.parent.mkdir(parents=True)
+    mock.write_text('''#!/bin/sh
+if [ "$1" = check ]; then
+    [ "$3" = --print-digest ] || exit 1
+    cat .local/digest
+    exit
+fi
+printf '%s\\n' "$@" >> .local/mock-launches
+''')
+    mock.chmod(0o700)
+
+    def invoke(*arguments, selected=profile, run=None, ok=True):
+        cmd = [binary, '--root', repo, '--profile', selected]
+        if run:
+            cmd.extend(['--run', run])
+        result = subprocess.run([*cmd, *arguments], capture_output=True, text=True, timeout=5)
+        if ok:
+            assert result.returncode == 0, result.stderr
+            return json.loads(result.stdout) if result.stdout else None
+        assert result.returncode != 0
+        assert result.stdout == ''
+        return result.stderr
+
+    def add_run(id, path=profile, **updates):
+        state = dict(id=id, path=str(path.resolve()), digest=digest, finished=False,
+                     wins=2, departure=2, reason='表示確認が必要',
+                     usage={'counts': {'gold': 1, 'blue': 8}})
+        state.update(updates)
+        with sqlite3.connect(local / 'runs.sqlite3') as db:
+            db.execute('INSERT INTO runs VALUES(?)', (json.dumps(state),))
+            db.execute('INSERT INTO events(id,event) VALUES(?,?)', (id, 'Stop("表示確認が必要")'))
+
+    def read_launch():
+        for _ in range(100):
+            if launches.exists():
+                return launches.read_text().splitlines()
+            time.sleep(.01)
+        pytest.fail('runner was not launched')
+
+    return invoke, add_run, profile, other, digest_file, launches, read_launch
+
+
+def test_select_profile_and_history_with_separate_budgets(repo, profiles):
+    invoke, add_run, profile, other, *_ = profiles
+    update_run(repo, finished=True)
+    add_run('older', finished=True, wins=7, usage={'counts': {'gold': 4}})
+    add_run('current')
+    add_run('other', path=other, finished=True, wins=9)
+    ledger = repo / '.local/runs.sqlite3'
+    before = ledger.read_bytes()
+
+    current = invoke(selected=profile.name)
+    assert current['profile'] == str(profile)
+    assert current['quest'] == '三波テスト'
+    assert current['runId'] == 'current' and current['wins'] == 2
+    assert current['detail'] == '表示確認が必要'
+    assert current['modes'] == ['support', 'repeat', 'results']
+    assert current['budgets'] == [
+        {'kind': 'gold', 'left': 3, 'limit': 4},
+        {'kind': 'blue', 'left': 0, 'limit': 6},
+    ]
+    assert [run['id'] for run in current['runs']] == ['current', 'older']
+
+    older = invoke(run='older')
+    assert older['state'] == '終了' and older['modes'] == [] and older['wins'] == 7
+    assert [budget['left'] for budget in older['budgets']] == [0, 6]
+    assert invoke(selected=other)['wins'] == 9
+    invoke(run='other', ok=False)
+    invoke('control', 'other', '0', 'support', ok=False)
+    assert ledger.read_bytes() == before
+
+
+def test_explicit_resume_uses_selected_digest_and_budget(repo, profiles):
+    invoke, add_run, profile, _, digest_file, launches, read_launch = profiles
+    update_run(repo, finished=True)
+    add_run('old', finished=True)
+    add_run('live-budget')
+    ledger = repo / '.local/runs.sqlite3'
+    before = ledger.read_bytes()
+    invoke('control', 'old', '0', 'support', run='old', ok=False)
+    invoke('control', 'live-budget', '17', 'support', ok=False)
+    invoke('control', 'live-budget', '0', 'refill', ok=False)
+    digest = digest_file.read_text()
+    digest_file.write_text('b' * 64)
+    invoke('control', 'live-budget', '0', 'support', ok=False)
+    assert not launches.exists()
+    digest_file.write_text(digest)
+    invoke('control', 'live-budget', '0', 'support', run='live-budget')
+    assert read_launch() == ['resume', 'live-budget']
+    invoke('control', 'live-budget', '0', 'support', ok=False)
+    assert ledger.read_bytes() == before
+
+
+def test_confirmed_first_run_requires_preflight_and_no_history(repo, profiles):
+    invoke, add_run, profile, other, digest_file, launches, read_launch = profiles
+    assert invoke()['canStart'] is False  # Another profile has an unfinished run.
+    invoke('preflight', ok=False)
+    update_run(repo, finished=True)
+    add_run('closed', path=other, finished=True)
+    assert invoke(selected=other)['canStart'] is False
+    invoke('preflight', selected=other, ok=False)
+    assert invoke()['canStart'] is True
+    checked = invoke('preflight')
+    digest = checked['digest']
+    assert checked['quest'] == '三波テスト' and checked['target_wins'] == 2
+    assert [budget['left'] for budget in checked['budgets']] == [4, 6]
+    invoke('control', '', '0', 'start', ok=False)
+    digest_file.write_text('c' * 64)
+    invoke('control', '', '0', 'start', '--digest', digest, ok=False)
+    assert not launches.exists()
+    digest_file.write_text(digest)
+    ledger = repo / '.local/runs.sqlite3'
+    before = ledger.read_bytes()
+    invoke('control', '', '0', 'start', '--digest', digest)
+    invoke('control', '', '0', 'start', '--digest', digest, ok=False)
+    assert read_launch() == ['run', str(profile), '--expected-digest', digest]
+    assert ledger.read_bytes() == before
+    add_run('started', finished=True)
+    assert invoke()['canStart'] is False
+    invoke('preflight', ok=False)
+
+
+def test_uninitialized_or_invalid_profile_does_not_create_ledger(repo, profiles):
+    invoke, _, profile, *_ = profiles
+    ledger = repo / '.local/runs.sqlite3'
+    ledger.unlink()
+    assert invoke()['state'] == '開始可能'
+    assert not ledger.exists()
+    profile.write_text('quest: 不十分\n')
+    assert invoke()['state'] == '設定を確認'
+    assert not invoke()['canStart']
+    invoke('preflight', ok=False)
+    assert not ledger.exists()
+
+
+def test_explicit_stop_checks_profile_run_and_process(repo, profiles):
+    import signal
+
+    invoke, add_run, profile, other, _, _, read_launch = profiles
+    update_run(repo, finished=True)
+    add_run('stoppable')
+    invoke('control', 'stoppable', '0', 'support')
+    read_launch()
+    pid_file, = (repo / '.local/monitor').glob('*/run.pid')
+    log_file = pid_file.with_suffix('.log')
+    (repo / 'resume').write_text('read -r stop\n')
+    with subprocess.Popen(['fgo', 'resume', 'stoppable'], executable='/bin/sh',
+                          cwd=repo, stdin=subprocess.PIPE) as runner:
+        pid_file.write_text(str(runner.pid))
+        with log_file.open('a') as log:
+            log.write('stoppable / 2周 / Wave None / Scroll / 使用・予約 {}\n')
+        assert invoke()['state'] == '実行中'
+        assert '一覧を下へ' in invoke()['detail']
+        invoke('control', 'stoppable', str(runner.pid), 'stop', selected=other, ok=False)
+        invoke('control', 'different', str(runner.pid), 'stop', ok=False)
+        invoke('control', 'stoppable', '0', 'stop', ok=False)
+        assert runner.poll() is None
+        profile.write_text('quest: 不十分\n')
+        assert invoke()['state'] == '実行中'
+        invoke('control', 'stoppable', str(runner.pid), 'stop')
+        assert runner.wait(timeout=3) in (-signal.SIGINT, 128 + signal.SIGINT)
+
+
+def test_starting_process_can_stop_before_creating_run_id(repo, profiles):
+    import fcntl
+    import signal
+
+    invoke, _, profile, _, digest_file, _, read_launch = profiles
+    (repo / '.local/runs.sqlite3').unlink()
+    digest = digest_file.read_text()
+    with (repo / '.local/run.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert invoke()['state'] == '実行を確認'
+        assert not invoke()['canStart']
+        invoke('control', '', '0', 'start', '--digest', digest, ok=False)
+
+    invoke('control', '', '0', 'start', '--digest', invoke('preflight')['digest'])
+    read_launch()
+    pid_file, = (repo / '.local/monitor').glob('*/run.pid')
+    (repo / 'run').write_text('read -r stop\n')
+    with subprocess.Popen(['fgo', 'run', str(profile), '--expected-digest', digest],
+                          executable='/bin/sh', cwd=repo, stdin=subprocess.PIPE) as runner:
+        pid_file.write_text(str(runner.pid))
+        snapshot = invoke()
+        assert snapshot['runId'] == '' and snapshot['state'] == '実行中'
+        assert snapshot['pid'] == runner.pid and not snapshot['canStart']
+        invoke('control', '', str(runner.pid), 'stop')
+        assert runner.wait(timeout=3) in (-signal.SIGINT, 128 + signal.SIGINT)
+    assert not (repo / '.local/runs.sqlite3').exists()

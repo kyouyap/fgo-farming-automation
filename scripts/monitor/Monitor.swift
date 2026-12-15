@@ -1,12 +1,16 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct Snapshot: Decodable {
     let state, detail, victory, updated, quest: String
     let runId: String
     let modes: [String]
     let wins, departures, refresh, pid: Int
-    let left, limits: [Int]
+    let profile: String
+    let runs: [RunChoice]
+    let budgets: [Budget]
+    let canStart: Bool
     let events: [String]
     var tone: Color {
         switch state {
@@ -18,11 +22,54 @@ struct Snapshot: Decodable {
     }
 }
 
+struct RunChoice: Decodable, Identifiable {
+    let id: String
+    let wins: Int
+    let finished: Bool
+
+    var label: String {
+        "\(String(id.prefix(8))) · \(wins)勝 · \(finished ? "終了" : "未終了")"
+    }
+}
+
+struct Budget: Decodable, Identifiable {
+    let kind: String
+    let left, limit: Int
+    var id: String { kind }
+    var label: String {
+        switch kind {
+        case "bronze": return "赤銅"
+        case "blue": return "青銅"
+        case "silver": return "白銀"
+        case "gold": return "黄金"
+        default: return kind
+        }
+    }
+}
+
+struct Preflight: Decodable {
+    let quest, digest: String
+    let targetWins: UInt64?
+    let budgets: [Budget]
+}
+
+struct Selection: Equatable {
+    let profile: URL
+    var run: String?
+
+    var arguments: [String] {
+        ["--profile", profile.path] + (run.map { ["--run", $0] } ?? [])
+    }
+}
+
 struct Dashboard: View {
     let s: Snapshot?
     let control: (String) -> Void
     let message: String
     let working: Bool
+    let profile: URL
+    let chooseProfile: () -> Void
+    let chooseRun: (String) -> Void
     let close: () -> Void
     let images: () -> Void
     let edit: () -> Void
@@ -59,6 +106,18 @@ struct Dashboard: View {
                 Button(action: close) { Image(systemName:"xmark.circle.fill") }
                     .buttonStyle(.plain).foregroundStyle(.secondary).help("メニューバーにしまう")
             }
+            HStack {
+                Text(profile.lastPathComponent).lineLimit(1).truncationMode(.middle).help(profile.path)
+                Spacer()
+                Button("YAMLを選ぶ…", action: chooseProfile).disabled(working).fixedSize()
+            }
+            if let s, let run = s.runs.first(where: { $0.id == s.runId }) {
+                Menu(run.label) {
+                    ForEach(s.runs) { choice in
+                        Button(choice.label) { chooseRun(choice.id) }
+                    }
+                }.help(run.id).disabled(working || s.runs.count < 2)
+            }
             if let s {
                 VStack(alignment: .leading, spacing: 6) {
                     Label(s.state, systemImage: s.state == "実行中" ? "play.circle.fill" : "exclamationmark.circle.fill")
@@ -67,7 +126,7 @@ struct Dashboard: View {
                 }.padding(14).frame(maxWidth:.infinity,alignment:.leading)
                     .background(s.tone.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
                 if !capture || !input {
-                    Text("GUIからの再開にはMacの許可が必要です。許可後にモニターを開き直してください。").font(.caption).fixedSize(horizontal:false, vertical:true)
+                    Text("GUIからの開始・再開にはMacの許可が必要です。許可後にモニターを開き直してください。").font(.caption).fixedSize(horizontal:false, vertical:true)
                     HStack {
                         if !capture { permission("画面収録", "ScreenCapture") }
                         if !input { permission("アクセシビリティ", "Accessibility") }
@@ -79,6 +138,10 @@ struct Dashboard: View {
                     Button { control("stop") } label: {
                         Label("周回を停止", systemImage: "stop.fill").frame(maxWidth:.infinity)
                     }.controlSize(.large).accessibilityLabel("周回を停止")
+                } else if s.canStart {
+                    Button { control("start") } label: {
+                        Label("新しい周回を開始…", systemImage: "play.fill")
+                    }.disabled(!capture || !input)
                 } else if s.state == "停止" && !s.modes.isEmpty {
                     Menu {
                         ForEach(s.modes, id: \.self) { mode in
@@ -88,12 +151,7 @@ struct Dashboard: View {
                         Label("再開する画面を選ぶ", systemImage: "play.fill")
                     }.disabled(!capture || !input).menuStyle(.borderlessButton).padding(10)
                         .background(Color.teal.opacity(0.14), in: RoundedRectangle(cornerRadius:8))
-                    Text("研鑽戦Ⅵの現在の画面を選択。残り予算で再開します。").font(.caption).foregroundStyle(.secondary)
-                } else if s.state == "停止" {
-                    Text("回復履歴を照合するまで再開できません。").font(.caption)
-                }
-                if !message.isEmpty {
-                    Text(message).font(.caption).fixedSize(horizontal:false, vertical:true)
+                    Text("現在の画面を選択すると、表示中の実行を残り予算で再開します。").font(.caption).foregroundStyle(.secondary)
                 }
                 HStack(spacing: 0) {
                     metric("勝利", s.wins)
@@ -107,12 +165,14 @@ struct Dashboard: View {
                 }
                 Divider()
                 Text("りんごの残り予算").font(.headline)
-                ForEach(0..<2, id: \.self) { i in
+                if s.budgets.isEmpty && s.state != "設定を確認" {
+                    Text("回復予算の設定なし").foregroundStyle(.secondary)
+                }
+                ForEach(s.budgets) { budget in
                     HStack {
-                        Text(i == 0 ? "赤銅" : "白銀")
-                        ProgressView(value: Double(max(s.left[i],0)), total:Double(max(s.limits[i],1)))
-                            .tint(i == 0 ? .orange : .gray)
-                        Text("\(s.left[i]) / \(s.limits[i])").frame(width:78, alignment:.trailing)
+                        Text(budget.label)
+                        ProgressView(value: Double(budget.left), total: Double(max(budget.limit, 1)))
+                        Text("\(budget.left) / \(budget.limit)").frame(width:78, alignment:.trailing)
                     }
                 }
                 Divider()
@@ -122,8 +182,12 @@ struct Dashboard: View {
                         Text(event)
                     }
                 }
-            } else {
-                Text("台帳を読み取れません。自動で再確認します。").foregroundStyle(.orange)
+            } else if working {
+                ProgressView().controlSize(.small)
+            }
+            if !message.isEmpty {
+                Text(message).font(.caption).foregroundStyle(.orange)
+                    .lineLimit(5).fixedSize(horizontal:false, vertical:true).textSelection(.enabled).help(message)
             }
             Divider()
             HStack {
@@ -146,45 +210,116 @@ final class Monitor: NSObject, NSApplicationDelegate {
                         backing:.buffered, defer:false)
     var host: NSHostingView<Dashboard>?
     let root = URL(fileURLWithPath: Bundle.main.object(forInfoDictionaryKey:"FarmWorkspace") as! String)
+    lazy var selection = Selection(profile: root.appendingPathComponent("examples/lancer-vi.yaml"))
     var busy = false
     var working = false
     var message = ""
+    var pollError = ""
+
+    static func request(root: URL, arguments: [String]) throws -> Data {
+        let p = Process(), pipe = Pipe()
+        p.executableURL = root.appendingPathComponent("target/debug/farm-status")
+        p.arguments = ["--root", root.path] + arguments
+        p.standardError = pipe
+        p.standardOutput = pipe
+        try p.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        guard p.terminationStatus == 0 else {
+            throw NSError(domain: "FarmStatus", code: Int(p.terminationStatus), userInfo: [
+                NSLocalizedDescriptionKey: String(decoding: data, as: UTF8.self)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            ])
+        }
+        return data
+    }
+
+    func chooseProfile() {
+        let picker = NSOpenPanel()
+        picker.allowedContentTypes = [.yaml]
+        picker.directoryURL = selection.profile.deletingLastPathComponent()
+        NSApp.activate(ignoringOtherApps: true)
+        guard picker.runModal() == .OK, let url = picker.url else { return }
+        choose(Selection(profile: url.resolvingSymlinksInPath()))
+    }
+
+    func choose(_ next: Selection) {
+        guard !working else { return }
+        selection = next
+        message = ""
+        pollError = ""
+        render(nil)
+        poll()
+    }
 
     func control(_ mode: String, _ snapshot: Snapshot) {
         guard !working else { return }
+        guard mode == "stop" || (CGPreflightScreenCaptureAccess() && AXIsProcessTrusted()) else {
+            message = "画面収録とアクセシビリティの許可を確認してください"
+            render(snapshot)
+            return
+        }
         working = true
         message = ""
         render(snapshot)
+        let target = Selection(profile: URL(fileURLWithPath: snapshot.profile),
+                               run: snapshot.runId.isEmpty ? nil : snapshot.runId)
+        guard mode == "start" else {
+            sendControl(mode, snapshot, target)
+            return
+        }
         let base = root
         DispatchQueue.global(qos:.userInitiated).async {
-            let p = Process(), pipe = Pipe()
-            p.executableURL = base.appendingPathComponent("target/debug/farm-status")
-            p.arguments = ["--root", base.path, "control", snapshot.runId, String(snapshot.pid), mode]
-            p.standardError = pipe
-            p.standardOutput = pipe
-            var notice = ""
-            do {
-                if mode != "stop" {
-                    let open = Process()
-                    open.executableURL = URL(fileURLWithPath:"/usr/bin/open")
-                    open.arguments = ["-a","iPhone Mirroring"]
-                    try open.run()
-                    open.waitUntilExit()
+            let result = Result {
+                let data = try Self.request(root: base, arguments: target.arguments + ["preflight"])
+                let decoder = JSONDecoder()
+                decoder.keyDecodingStrategy = .convertFromSnakeCase
+                return try decoder.decode(Preflight.self, from: data)
+            }
+            DispatchQueue.main.async {
+                switch result {
+                case .success(let checked):
+                    let alert = NSAlert()
+                    alert.messageText = "\(checked.quest)を開始しますか？"
+                    let budgets = checked.budgets.map { "\($0.label) \($0.limit)個" }.joined(separator: "、")
+                    let goal = checked.targetWins.map { "\($0)勝" } ?? "上限なし"
+                    alert.informativeText = target.profile.path + "\n勝利目標  " + goal + "\n回復予算  "
+                        + (budgets.isEmpty ? "なし" : budgets)
+                        + "\n同じクエストのサポート選択画面を開いてから開始してください。"
+                    alert.addButton(withTitle: "キャンセル")
+                    alert.addButton(withTitle: "開始")
+                    NSApp.activate(ignoringOtherApps: true)
+                    if alert.runModal() == .alertSecondButtonReturn {
+                        self.sendControl(mode, snapshot, target, digest: checked.digest)
+                    } else {
+                        self.controlFinished("")
+                    }
+                case .failure(let error):
+                    self.controlFinished(error.localizedDescription)
                 }
-                try p.run()
-                let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                p.waitUntilExit()
-                if p.terminationStatus != 0 {
-                    notice = String(decoding:data, as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)
-                }
-            } catch { notice = "周回プログラムを呼び出せません" }
-            let result = notice
-            DispatchQueue.main.asyncAfter(deadline:.now() + 0.5) {
-                self.message = result
-                self.working = false
-                self.poll()
             }
         }
+    }
+
+    func sendControl(_ mode: String, _ snapshot: Snapshot, _ target: Selection, digest: String? = nil) {
+        let base = root
+        let arguments = target.arguments + ["control", snapshot.runId, String(snapshot.pid), mode]
+            + (digest.map { ["--digest", $0] } ?? [])
+        DispatchQueue.global(qos:.userInitiated).async {
+            var notice = ""
+            do { _ = try Self.request(root: base, arguments: arguments) }
+            catch { notice = error.localizedDescription }
+            let result = notice
+            DispatchQueue.main.asyncAfter(deadline:.now() + 0.5) {
+                self.controlFinished(result)
+            }
+        }
+    }
+
+    func controlFinished(_ notice: String) {
+        message = notice
+        working = false
+        poll()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -217,19 +352,25 @@ final class Monitor: NSObject, NSApplicationDelegate {
         guard !busy, !working else { return }
         busy = true
         let base = root
+        let target = selection
         DispatchQueue.global(qos:.utility).async {
-            let p = Process(), pipe = Pipe()
-            p.executableURL = base.appendingPathComponent("target/debug/farm-status")
-            p.arguments = ["--root", base.path]
-            p.standardOutput = pipe
-            let result: Snapshot?
-            do {
-                try p.run()
-                let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                p.waitUntilExit()
-                result = p.terminationStatus == 0 ? try JSONDecoder().decode(Snapshot.self, from:data) : nil
-            } catch { result = nil }
-            DispatchQueue.main.async { self.render(result); self.busy = false }
+            let result = Result {
+                let data = try Self.request(root: base, arguments: target.arguments)
+                return try JSONDecoder().decode(Snapshot.self, from:data)
+            }
+            DispatchQueue.main.async {
+                self.busy = false
+                guard !self.working else { return }
+                guard self.selection == target else { self.poll(); return }
+                switch result {
+                case .success(let snapshot):
+                    self.pollError = ""
+                    self.render(snapshot)
+                case .failure(let error):
+                    self.pollError = error.localizedDescription
+                    self.render(nil)
+                }
+            }
         }
     }
 
@@ -239,7 +380,12 @@ final class Monitor: NSObject, NSApplicationDelegate {
         item.button?.toolTip = value?.detail
         let view = Dashboard(s:value, control:{ [weak self] mode in
             if let value { self?.control(mode, value) }
-        }, message:message, working:working, close:{ [weak self] in self?.panel.orderOut(nil) },
+        }, message:message.isEmpty ? pollError : message, working:working, profile:selection.profile,
+                             chooseProfile:{ [weak self] in self?.chooseProfile() },
+                             chooseRun:{ [weak self] id in
+                                 guard let self else { return }
+                                 self.choose(Selection(profile:self.selection.profile, run:id))
+                             }, close:{ [weak self] in self?.panel.orderOut(nil) },
                              images:{ [root] in SupportImages.open(root: root) },
                              edit:{ [root] in QuestEditor.open(root: root) }, quit:{ NSApp.terminate(nil) })
         let first = host == nil

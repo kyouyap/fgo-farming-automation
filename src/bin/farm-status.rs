@@ -1,15 +1,16 @@
-//! Read monitor snapshots and control an existing run on explicit request.
+//! Read monitor snapshots and launch or stop an explicitly selected run.
 use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
 use fgo::{
-    config::{Apple, Fruit},
+    config::{self, Apple, Fruit, Runs},
     recovery::Usage,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -18,10 +19,14 @@ use std::{
 use unicode_normalization::UnicodeNormalization;
 
 #[derive(Parser)]
-#[command(about = "周回状態を取得します。control 指定時のみ既存の周回を再開・停止します")]
+#[command(about = "周回状態を取得します。control 指定時のみ開始・再開・停止します")]
 struct Args {
     #[arg(long)]
     root: PathBuf,
+    #[arg(long)]
+    profile: Option<PathBuf>,
+    #[arg(long, requires = "profile")]
+    run: Option<String>,
     #[command(subcommand)]
     action: Option<Action>,
 }
@@ -32,13 +37,23 @@ enum Action {
         run_id: String,
         pid: i32,
         mode: String,
+        #[arg(long)]
+        digest: Option<String>,
     },
+    Preflight,
 }
 
 #[derive(Deserialize)]
 struct Profile {
     quest: String,
+    #[serde(default)]
     apples: Vec<Apple>,
+    #[serde(skip)]
+    can_refill_on_repeat: bool,
+    #[serde(skip)]
+    target_wins: Option<u64>,
+    #[serde(skip)]
+    confirm_departure: bool,
     #[serde(default)]
     support: Support,
 }
@@ -54,10 +69,11 @@ struct Route {
     label: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Run {
     id: String,
-    path: String,
+    #[serde(default)]
+    digest: String,
     wins: u64,
     departure: u64,
     // Only ledgers without this field fall back to the accumulated win count.
@@ -88,9 +104,11 @@ struct Snapshot {
     live: bool,
     #[serde(skip)]
     finished: bool,
+    #[serde(skip)]
+    digest: String,
     run_id: String,
     pid: i32,
-    modes: &'static [&'static str],
+    modes: Vec<&'static str>,
     state: &'static str,
     detail: String,
     wins: u64,
@@ -102,6 +120,135 @@ struct Snapshot {
     events: Vec<String>,
     updated: String,
     quest: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    runs: Option<Vec<RunChoice>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    budgets: Option<Vec<Budget>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    can_start: Option<bool>,
+}
+
+#[derive(Serialize)]
+struct RunChoice {
+    id: String,
+    wins: u64,
+    finished: bool,
+}
+
+#[derive(Serialize)]
+struct Budget {
+    kind: Fruit,
+    left: u32,
+    limit: u32,
+}
+
+#[derive(Serialize)]
+struct Preflight {
+    digest: String,
+    quest: String,
+    target_wins: Option<u64>,
+    budgets: Vec<Budget>,
+}
+
+struct Selection {
+    root: PathBuf,
+    profile: PathBuf,
+    identity: String,
+    run_id: Option<String>,
+    explicit: bool,
+    pid_file: PathBuf,
+    log_file: PathBuf,
+}
+
+impl Selection {
+    fn new(root: &Path, profile: Option<&Path>, run_id: Option<String>) -> Result<Self> {
+        let explicit = profile.is_some();
+        let root = root.canonicalize()?;
+        let default = root.join("examples/lancer-vi.yaml");
+        let requested = profile
+            .map(|path| root.join(path))
+            .unwrap_or_else(|| default.clone());
+        let profile = match requested.canonicalize() {
+            Ok(path) => path,
+            Err(error) if error.kind() == io::ErrorKind::NotFound && explicit => {
+                match (requested.parent(), requested.file_name()) {
+                    (Some(parent), Some(name)) => parent
+                        .canonicalize()
+                        .map_or_else(|_| requested.clone(), |parent| parent.join(name)),
+                    _ => requested,
+                }
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let identity: String = profile
+            .to_str()
+            .context("設定パスが不正です")?
+            .nfc()
+            .collect();
+        let (folder, stem) = if profile == default.canonicalize().unwrap_or(default) {
+            (root.join(".local/verify2"), "vi")
+        } else {
+            let key = format!("{:x}", Sha256::digest(&identity));
+            (root.join(".local/monitor").join(key), "run")
+        };
+        Ok(Self {
+            root,
+            profile,
+            identity,
+            run_id,
+            explicit,
+            pid_file: folder.join(format!("{stem}.pid")),
+            log_file: folder.join(format!("{stem}.log")),
+        })
+    }
+
+    fn config(&self) -> Result<Profile> {
+        self.parse_config(&fs::read_to_string(&self.profile)?)
+    }
+
+    fn parse_config(&self, text: &str) -> Result<Profile> {
+        if !self.explicit {
+            return Ok(serde_yaml_ng::from_str(text)?);
+        }
+        let quest = config::parse(text)?;
+        Ok(Profile {
+            quest: quest.quest,
+            can_refill_on_repeat: quest.mirrored
+                && !quest.confirm_departure
+                && quest.apples.iter().any(|apple| apple.limit > 0)
+                && quest.runs == Runs::Unlimited,
+            target_wins: match quest.runs {
+                Runs::Count(target) => Some(target),
+                Runs::Unlimited => None,
+            },
+            confirm_departure: quest.confirm_departure,
+            apples: quest.apples,
+            support: Support {
+                routes: quest
+                    .support
+                    .routes
+                    .into_iter()
+                    .map(|route| Route { label: route.label })
+                    .collect(),
+            },
+        })
+    }
+}
+
+fn budgets(config: &Profile, usage: &Usage) -> Vec<Budget> {
+    config
+        .apples
+        .iter()
+        .map(|apple| Budget {
+            kind: apple.kind,
+            limit: apple.limit,
+            left: apple
+                .limit
+                .saturating_sub(usage.counts.get(&apple.kind).copied().unwrap_or_default()),
+        })
+        .collect()
 }
 
 struct Event {
@@ -110,28 +257,32 @@ struct Event {
     name: String,
 }
 
-fn read_run(db: &Connection, profile: &str) -> Result<Run> {
-    let mut statement = db.prepare("SELECT state FROM runs")?;
+fn read_runs(db: &Connection, selection: &Selection) -> Result<(Vec<Run>, bool)> {
+    let mut statement = db.prepare("SELECT state FROM runs ORDER BY rowid DESC")?;
     let mut rows = statement.query([])?;
-    let mut run = None;
+    let mut runs = Vec::new();
+    let mut pending = false;
     while let Some(row) = rows.next()? {
         let state: String = row.get(0)?;
         let value: serde_json::Value = serde_json::from_str(&state)?;
         let path = value["path"].as_str().context("台帳の設定パスが不正です")?;
-        if path.nfc().eq(profile.chars()) {
-            ensure!(run.is_none(), "対象の台帳を特定できません");
-            run = Some(serde_json::from_value(value)?);
+        if path.nfc().eq(selection.identity.chars()) {
+            runs.push(serde_json::from_value(value)?);
+        } else {
+            pending |= !value["finished"]
+                .as_bool()
+                .context("台帳の終了状態が不正です")?;
         }
     }
-    run.context("対象の台帳を特定できません")
+    Ok((runs, pending))
 }
 
-fn process_matches(pid: i32, run: &Run) -> Result<bool> {
+fn process_matches(pid: i32, id: Option<&str>, selection: &Selection) -> Result<bool> {
     if pid <= 1 {
         return Ok(false);
     }
     let mut process = Command::new("/bin/ps")
-        .args(["-p", &pid.to_string(), "-o", "command="])
+        .args(["-ww", "-p", &pid.to_string(), "-o", "command="])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
@@ -146,14 +297,27 @@ fn process_matches(pid: i32, run: &Run) -> Result<bool> {
     }
     let output = process.wait_with_output()?;
     let command = std::str::from_utf8(&output.stdout)?.trim();
-    let resume = format!("fgo resume {}", run.id);
-    let start = format!("fgo run {}", run.path);
-    Ok(command == resume
-        || command
-            .strip_prefix(&resume)
-            .is_some_and(|suffix| suffix.starts_with(' '))
-        || command == start
-        || command.strip_prefix(&start) == Some(" --repeat-refill"))
+    let resume = id.is_some_and(|id| {
+        let resume = format!("fgo resume {id}");
+        command == resume
+            || matches!(
+                command.strip_prefix(&resume),
+                Some(" --repeat-support" | " --turn-one" | " --results" | " --repeat-refill")
+            )
+    });
+    let command: String = command.nfc().collect();
+    let start = format!("fgo run {}", selection.identity);
+    let start = command.strip_prefix(&start).is_some_and(|suffix| {
+        matches!(suffix, "" | " --repeat-refill")
+            || suffix
+                .strip_prefix(" --expected-digest ")
+                .is_some_and(valid_digest)
+    });
+    Ok(resume || start)
+}
+
+fn valid_digest(digest: &str) -> bool {
+    digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn open_if_present(path: &Path) -> Result<Option<File>> {
@@ -173,8 +337,9 @@ fn tail(file: &mut File, bytes: u64) -> Result<String> {
     Ok(String::from_utf8_lossy(&data).into_owned())
 }
 
-fn last_action(log: &str, run_id: &str) -> &'static str {
+fn last_action(log: &str, run_id: &str, quest: &str) -> &'static str {
     let prefix = format!("{run_id} / ");
+    let summary = format!("{quest} /");
     let mut animation = None;
     for line in log.lines().rev() {
         match line {
@@ -197,7 +362,7 @@ fn last_action(log: &str, run_id: &str) -> &'static str {
             }
             _ => {}
         }
-        if ["座標タップ ", "Error:", "ランサー冠位研鑽戦Ⅵ /"]
+        if ["座標タップ ", "Error:", "周回モニター起動", &summary]
             .iter()
             .any(|prefix| line.starts_with(prefix))
         {
@@ -270,6 +435,7 @@ fn events_for_display(rows: &[Event], mut started: Option<&str>) -> Vec<String> 
             "ChooseRoute" => "戦闘手順を選択",
             "Depart" => "出撃",
             "Victory" => "勝利",
+            "Loot" => "戦利品を記録",
             "RefreshSupport" => "サポート更新",
             "EnableBatchRefill" => "まとめ回復を設定",
             "EnableFollowUp" => "追撃設定を反映",
@@ -295,58 +461,87 @@ fn events_for_display(rows: &[Event], mut started: Option<&str>) -> Vec<String> 
     events
 }
 
-fn read_snapshot(root: &Path) -> Result<Snapshot> {
-    let profile = fs::canonicalize(root)?.join("examples/lancer-vi.yaml");
-    let config: Profile = serde_yaml_ng::from_reader(File::open(&profile)?)?;
-    let kinds = [Fruit::Bronze, Fruit::Silver];
-    let limit = |kind| {
-        config
-            .apples
-            .iter()
-            .rfind(|apple| apple.kind == kind)
-            .map(|apple| apple.limit)
-            .context("りんごの上限を確認できません")
+fn runner_busy(root: &Path) -> Result<bool> {
+    let Some(lock) = open_if_present(&root.join(".local/run.lock"))? else {
+        return Ok(false);
     };
-    let limits = [limit(kinds[0])?, limit(kinds[1])?];
-    let profile: String = profile
-        .to_str()
-        .context("設定パスが不正です")?
-        .nfc()
-        .collect();
+    match lock.try_lock() {
+        Ok(()) => Ok(false),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+        Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+    }
+}
 
-    let local = root.join(".local");
-    let folder = local.join("verify2");
-    let mut db =
-        Connection::open_with_flags(local.join("runs.sqlite3"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+fn read_snapshot(selection: &Selection, check_runner: bool) -> Result<Snapshot> {
+    let config = selection.config();
+    if !selection.explicit
+        && let Err(error) = &config
+    {
+        bail!("{error:#}");
+    }
+    let ledger = selection.root.join(".local/runs.sqlite3");
+    let no_ledger = selection.explicit && !ledger.try_exists()?;
+    let mut db = if no_ledger {
+        Connection::open_in_memory()?
+    } else {
+        Connection::open_with_flags(ledger, OpenFlags::SQLITE_OPEN_READ_ONLY)?
+    };
     db.busy_timeout(Duration::from_millis(500))?;
     let transaction = db.transaction()?;
-    let run = read_run(&transaction, &profile)?;
-    let events = transaction
-        .prepare(
-            "SELECT datetime(created,'localtime'), unixepoch(created), event
-         FROM events WHERE id=? ORDER BY rowid DESC LIMIT 12",
-        )?
-        .query_map([&run.id], |row| {
-            Ok(Event {
-                stamp: row.get(0)?,
-                epoch: row.get(1)?,
-                name: row.get(2)?,
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let victory: Option<String> = transaction
-        .query_row(
-            "SELECT strftime('%m-%d %H:%M',created,'localtime')
-         FROM events WHERE id=? AND event='Victory' ORDER BY rowid DESC LIMIT 1",
-            [&run.id],
-            |row| row.get(0),
-        )
-        .optional()?;
+    let (runs, other_pending) = if no_ledger {
+        (Vec::new(), false)
+    } else {
+        read_runs(&transaction, selection)?
+    };
+    if !selection.explicit {
+        ensure!(runs.len() == 1, "対象の台帳を特定できません");
+    }
+    let selected = match &selection.run_id {
+        Some(id) => Some(
+            runs.iter()
+                .find(|run| &run.id == id)
+                .context("指定の実行IDはこの設定の台帳にありません")?,
+        ),
+        None => runs
+            .iter()
+            .find(|run| !run.finished)
+            .or_else(|| runs.first()),
+    };
+    let no_run = Run::default();
+    let run = selected.unwrap_or(&no_run);
+    let (events, victory) = if let Some(run) = selected {
+        let events = transaction
+            .prepare(
+                "SELECT datetime(created,'localtime'), unixepoch(created), event
+             FROM events WHERE id=? ORDER BY rowid DESC LIMIT 12",
+            )?
+            .query_map([&run.id], |row| {
+                Ok(Event {
+                    stamp: row.get(0)?,
+                    epoch: row.get(1)?,
+                    name: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let victory = transaction
+            .query_row(
+                "SELECT strftime('%m-%d %H:%M',created,'localtime')
+             FROM events WHERE id=? AND event='Victory' ORDER BY rowid DESC LIMIT 1",
+                [&run.id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        (events, victory)
+    } else {
+        (Vec::new(), None)
+    };
     transaction.commit()?;
 
     let mut pid = 0;
     let mut start = None;
-    if let Some(mut file) = open_if_present(&folder.join("vi.pid"))? {
+    if !(selection.explicit && run.finished)
+        && let Some(mut file) = open_if_present(&selection.pid_file)?
+    {
         let mut content = String::new();
         file.read_to_string(&mut content)?;
         if !content.trim().is_empty() {
@@ -354,7 +549,7 @@ fn read_snapshot(root: &Path) -> Result<Snapshot> {
         }
         start = Some(file.metadata()?.modified()?);
     }
-    let live = process_matches(pid, &run)?;
+    let live = process_matches(pid, selected.map(|run| run.id.as_str()), selection)?;
     let started = match start.filter(|_| live) {
         Some(start) => {
             let epoch = i64::try_from(start.duration_since(UNIX_EPOCH)?.as_secs())?;
@@ -366,15 +561,19 @@ fn read_snapshot(root: &Path) -> Result<Snapshot> {
         }
         None => None,
     };
-    let (state, mut detail) = if run.finished {
+    let (mut state, mut detail) = if run.finished {
         ("終了", "この周回は終了しました".into())
     } else if let Some(start) = start.filter(|_| live) {
         let mut action = "";
         let mut updated = start;
-        if let Some(mut file) = open_if_present(&folder.join("vi.log"))? {
+        if let Some(mut file) = open_if_present(&selection.log_file)? {
             let modified = file.metadata()?.modified()?;
             if modified >= start {
-                action = last_action(&tail(&mut file, 65_536)?, &run.id);
+                action = last_action(
+                    &tail(&mut file, 65_536)?,
+                    &run.id,
+                    config.as_ref().map_or("", |config| config.quest.as_str()),
+                );
                 if !action.is_empty() {
                     updated = modified;
                 }
@@ -413,7 +612,7 @@ fn read_snapshot(root: &Path) -> Result<Snapshot> {
                     .as_u64()
                     .and_then(|index| usize::try_from(index).ok())
                     .filter(|_| step == "戦闘中")
-                    .and_then(|index| config.support.routes.get(index));
+                    .and_then(|index| config.as_ref().ok()?.support.routes.get(index));
                 match route {
                     Some(route) => format!("{step} · {}  /  {action}", route.label),
                     None => format!("{step}  /  {action}"),
@@ -438,7 +637,7 @@ fn read_snapshot(root: &Path) -> Result<Snapshot> {
         }.to_owned();
         if (newer || stopped.is_none())
             && let Some(start) = start
-            && let Some(mut file) = open_if_present(&folder.join("vi.log"))?
+            && let Some(mut file) = open_if_present(&selection.log_file)?
             && file.metadata()?.modified()? >= start
             && let Some(error) = log_error(&tail(&mut file, 4096)?)
         {
@@ -447,11 +646,12 @@ fn read_snapshot(root: &Path) -> Result<Snapshot> {
         ("停止", detail)
     };
 
-    let modes: &[_] = if run.finished
+    let mut modes = if selected.is_none()
+        || run.finished
         || run.usage.pending.is_some()
         || run.usage.selection.is_some()
     {
-        &[]
+        Vec::new()
     } else if run.active {
         if !live {
             detail = format!(
@@ -459,25 +659,95 @@ fn read_snapshot(root: &Path) -> Result<Snapshot> {
                 run.departure
             );
         }
-        &["battle", "results"]
+        vec!["battle", "results"]
     } else if run.departure != 0
         && run.last_victory.unwrap_or(Some(run.wins)) != Some(run.departure)
     {
         if !live {
             detail = "敗北・撤退後は通常のサポート選択から再開してください".into();
         }
-        &["support"]
+        vec!["support"]
     } else if run.wins != 0 {
-        &["support", "repeat", "results", "refill"]
+        vec!["support", "repeat", "results", "refill"]
     } else {
-        &["support"]
+        vec!["support"]
     };
+
+    let busy = selection.explicit
+        && !live
+        && (other_pending || (check_runner && runner_busy(&selection.root)?));
+    if selection.explicit {
+        if let Ok(config) = &config {
+            modes.retain(|mode| match *mode {
+                "support" | "repeat" => !config.confirm_departure,
+                "refill" => config.can_refill_on_repeat,
+                _ => true,
+            });
+        }
+        if let Err(error) = &config {
+            if !live {
+                state = "設定を確認";
+            }
+            detail = format!("周回YAMLを確認してください。{error:#}");
+            modes.clear();
+        } else if busy && !run.finished {
+            state = "実行を確認";
+            detail = if other_pending {
+                "別の設定の未完了実行があります"
+            } else {
+                "CLIなどから起動された実行があります"
+            }
+            .into();
+            modes.clear();
+        } else if selected.is_none() && !live {
+            state = "開始可能";
+            if start.is_none() {
+                detail = "対象の実行履歴はありません".into();
+            }
+        } else if state == "停止" && modes.is_empty() {
+            if run.usage.pending.is_some() || run.usage.selection.is_some() {
+                detail = format!("{detail}。回復履歴を照合してください");
+            } else if config.as_ref().is_ok_and(|config| config.confirm_departure) {
+                detail = format!("{detail}。出撃確認が必要な設定ではCLIから再開してください");
+            }
+        }
+    }
+    let budget = config
+        .as_ref()
+        .map_or_else(|_| Vec::new(), |q| budgets(q, &run.usage));
+    let legacy_budget = |kind| budget.iter().find(|entry| entry.kind == kind);
+    let kinds = [Fruit::Bronze, Fruit::Silver];
+    let limits = kinds.map(|kind| legacy_budget(kind).map_or(0, |entry| entry.limit));
+    if !selection.explicit {
+        ensure!(
+            kinds.iter().all(|kind| legacy_budget(*kind).is_some()),
+            "りんごの上限を確認できません"
+        );
+    }
+    let left = kinds.map(|kind| legacy_budget(kind).map_or(0, |entry| entry.left));
+    let can_start = selection.explicit
+        && runs.is_empty()
+        && !busy
+        && !live
+        && config
+            .as_ref()
+            .is_ok_and(|config| !config.confirm_departure);
+    if selection.explicit
+        && selected.is_none()
+        && !busy
+        && !live
+        && config.as_ref().is_ok_and(|config| config.confirm_departure)
+    {
+        state = "CLIで開始";
+        detail = "出撃確認が必要な設定ではCLIから開始してください".into();
+    }
 
     let updated = db.query_row("SELECT time('now','localtime')", [], |row| row.get(0))?;
     Ok(Snapshot {
         live,
         finished: run.finished,
-        run_id: run.id,
+        digest: run.digest.clone(),
+        run_id: run.id.clone(),
         pid,
         modes,
         state,
@@ -486,19 +756,86 @@ fn read_snapshot(root: &Path) -> Result<Snapshot> {
         departures: run.departure,
         refresh: run.support_refreshes,
         victory: victory.unwrap_or_else(|| "未記録".into()),
-        left: std::array::from_fn(|i| {
-            limits[i].saturating_sub(run.usage.counts.get(&kinds[i]).copied().unwrap_or_default())
-        }),
+        left,
         limits,
         events: events_for_display(&events, started.as_deref()),
         updated,
+        quest: config.map_or_else(
+            |_| {
+                selection
+                    .profile
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            },
+            |config| config.quest,
+        ),
+        profile: selection.explicit.then(|| selection.profile.clone()),
+        runs: selection.explicit.then(|| {
+            runs.into_iter()
+                .map(|run| RunChoice {
+                    id: run.id,
+                    wins: run.wins,
+                    finished: run.finished,
+                })
+                .collect()
+        }),
+        budgets: selection.explicit.then_some(budget),
+        can_start: selection.explicit.then_some(can_start),
+    })
+}
+
+fn check_profile(selection: &Selection, path: &Path) -> Result<String> {
+    let check = Command::new(selection.root.join("target/debug/fgo"))
+        .current_dir(&selection.root)
+        .arg("check")
+        .arg(path)
+        .arg("--print-digest")
+        .output()
+        .context("周回設定の検査を実行できません")?;
+    ensure!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr).trim()
+    );
+    let digest = std::str::from_utf8(&check.stdout)?.trim();
+    ensure!(valid_digest(digest), "設定・手本の識別値を読み取れません");
+    Ok(digest.into())
+}
+
+fn preflight(selection: &Selection) -> Result<Preflight> {
+    ensure!(selection.explicit, "周回YAMLを指定してください");
+    ensure!(
+        read_snapshot(selection, true)?.can_start == Some(true),
+        "実行履歴・実行中の処理・周回YAMLを確認してください"
+    );
+    let yaml = fs::read_to_string(&selection.profile)?;
+    let config = selection.parse_config(&yaml)?;
+    ensure!(
+        !config.confirm_departure,
+        "出撃確認が必要な設定ではCLIから開始してください"
+    );
+    let mut pinned = tempfile::NamedTempFile::new()?;
+    pinned.write_all(yaml.as_bytes())?;
+    let digest = check_profile(selection, pinned.path())?;
+    Ok(Preflight {
+        digest,
+        budgets: budgets(&config, &Usage::default()),
         quest: config.quest,
+        target_wins: config.target_wins,
     })
 }
 
 #[cfg(unix)]
-fn control(root: &Path, id: &str, expected_pid: i32, mode: &str) -> Result<()> {
-    use std::{io::Write, os::unix::process::CommandExt};
+fn control(
+    selection: &Selection,
+    id: &str,
+    expected_pid: i32,
+    mode: &str,
+    digest: Option<&str>,
+) -> Result<()> {
+    use std::os::unix::process::CommandExt;
 
     fn lock(path: &Path) -> Result<File> {
         let file = File::options().create(true).append(true).open(path)?;
@@ -506,26 +843,29 @@ fn control(root: &Path, id: &str, expected_pid: i32, mode: &str) -> Result<()> {
         Ok(file)
     }
 
-    let root = root.canonicalize()?;
-    let local = root.join(".local");
-    let folder = local.join("verify2");
-    ensure!(
-        local.join("runs.sqlite3").is_file(),
-        "周回台帳が見つかりません"
-    );
-    fs::create_dir_all(&folder)?;
-    let _launcher = lock(&folder.join("vi.launch"))?;
+    let local = selection.root.join(".local");
+    let legacy = local.join("verify2");
+    if mode != "start" && !selection.explicit {
+        ensure!(
+            local.join("runs.sqlite3").is_file(),
+            "周回台帳が見つかりません"
+        );
+    }
+    fs::create_dir_all(&legacy)?;
+    let _launcher = lock(&legacy.join("vi.launch"))?;
     let runner = (mode != "stop")
         .then(|| lock(&local.join("run.lock")))
         .transpose()?;
-    let snapshot = read_snapshot(&root)?;
+    let snapshot = read_snapshot(selection, false)?;
     ensure!(
         snapshot.run_id == id && snapshot.pid == expected_pid,
         "実行プロセスまたは台帳が変わりました。再確認してください"
     );
     if mode == "stop" {
         ensure!(
-            expected_pid > 1 && snapshot.live && !snapshot.finished,
+            snapshot.live
+                && !snapshot.finished
+                && process_matches(expected_pid, (!id.is_empty()).then_some(id), selection)?,
             "対象プロセスを確認できません"
         );
         ensure!(
@@ -537,29 +877,62 @@ fn control(root: &Path, id: &str, expected_pid: i32, mode: &str) -> Result<()> {
         );
         return Ok(());
     }
-    ensure!(
-        !snapshot.live && !snapshot.finished && snapshot.modes.contains(&mode),
-        "台帳と再開位置が一致しません。回復・出撃履歴を確認してください"
-    );
-    let flag = match mode {
-        "support" => None,
-        "repeat" => Some("--repeat-support"),
-        "battle" => Some("--turn-one"),
-        "results" => Some("--results"),
-        "refill" => Some("--repeat-refill"),
-        _ => bail!("再開位置を選択してください"),
-    };
-    let log = File::options()
+
+    let mut command = Command::new(selection.root.join("target/debug/fgo"));
+    if mode == "start" {
+        ensure!(
+            snapshot.can_start == Some(true),
+            "この設定で新規開始できません"
+        );
+        let digest = digest
+            .filter(|value| valid_digest(value))
+            .context("検査済みの開始確認が必要です")?;
+        ensure!(
+            check_profile(selection, &selection.profile)? == digest,
+            "確認後に設定・手本が変わりました"
+        );
+        command
+            .arg("run")
+            .arg(&selection.profile)
+            .args(["--expected-digest", digest]);
+    } else {
+        ensure!(
+            !snapshot.live && !snapshot.finished && snapshot.modes.contains(&mode),
+            "台帳と再開位置が一致しません。回復・出撃履歴を確認してください"
+        );
+        if selection.explicit {
+            ensure!(
+                check_profile(selection, &selection.profile)? == snapshot.digest,
+                "設定・手本が台帳と一致しません"
+            );
+        }
+        let flag = match mode {
+            "support" => None,
+            "repeat" => Some("--repeat-support"),
+            "battle" => Some("--turn-one"),
+            "results" => Some("--results"),
+            "refill" => Some("--repeat-refill"),
+            _ => bail!("再開位置を選択してください"),
+        };
+        command.args(["resume", id]).args(flag);
+    }
+
+    let folder = selection
+        .pid_file
+        .parent()
+        .context("実行記録の保存先が不明です")?;
+    fs::create_dir_all(folder)?;
+    let mut log = File::options()
         .create(true)
         .append(true)
-        .open(folder.join("vi.log"))?;
-    let mut pid = tempfile::NamedTempFile::new_in(&folder)?;
-    let mut command = Command::new(root.join("target/debug/fgo"));
+        .open(&selection.log_file)?;
+    if selection.explicit {
+        writeln!(log, "周回モニター起動")?;
+    }
+    let mut pid = tempfile::NamedTempFile::new_in(folder)?;
     command
-        .current_dir(&root)
+        .current_dir(&selection.root)
         .arg0("fgo")
-        .args(["resume", id])
-        .args(flag)
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
@@ -569,7 +942,7 @@ fn control(root: &Path, id: &str, expected_pid: i32, mode: &str) -> Result<()> {
     let mut child = command.spawn().context("周回プログラムを開始できません")?;
     let publish = || -> Result<()> {
         write!(pid, "{}", child.id())?;
-        pid.persist(folder.join("vi.pid"))?;
+        pid.persist(&selection.pid_file)?;
         Ok(())
     };
     if let Err(error) = publish() {
@@ -581,15 +954,30 @@ fn control(root: &Path, id: &str, expected_pid: i32, mode: &str) -> Result<()> {
 }
 
 #[cfg(not(unix))]
-fn control(_: &Path, _: &str, _: i32, _: &str) -> Result<()> {
+fn control(_: &Selection, _: &str, _: i32, _: &str, _: Option<&str>) -> Result<()> {
     bail!("この環境ではモニターから操作できません")
 }
 
 fn main() -> Result<()> {
     let args = Args::parse();
-    if let Some(Action::Control { run_id, pid, mode }) = args.action {
-        return control(&args.root, &run_id, pid, &mode);
+    let selection = Selection::new(&args.root, args.profile.as_deref(), args.run)?;
+    match args.action {
+        Some(Action::Control {
+            run_id,
+            pid,
+            mode,
+            digest,
+        }) => control(&selection, &run_id, pid, &mode, digest.as_deref()),
+        Some(Action::Preflight) => {
+            println!("{}", serde_json::to_string(&preflight(&selection)?)?);
+            Ok(())
+        }
+        None => {
+            println!(
+                "{}",
+                serde_json::to_string(&read_snapshot(&selection, true)?)?
+            );
+            Ok(())
+        }
     }
-    println!("{}", serde_json::to_string(&read_snapshot(&args.root)?)?);
-    Ok(())
 }
