@@ -23,7 +23,7 @@ PP-OCRv6 の出典は、Mash の一般通知にある PP-OCRv4 の記載とは�
 
 ## 配布前の未確認項目
 
-- `vision/skill-level.png` は Git で追跡中の 30×19 PNG で、Rust のスキル演出判定が `include_bytes!` でバイナリに埋め込む。導入コミットと用途は確認できた。元画像の入手元と配布条件は未確認のため、この画像を含むソースやバイナリの配布判定は保留する。 [画像](../../vision/skill-level.png) · [埋め込み箇所](../../src/native_vision/animation.rs) · [導入コミット](https://github.com/kyouyap/fgo-farming-automation/commit/88e334c05770497195c0f9c727c94dfaa3db8746)
+- `vision/skill-level.png` は Git で追跡中の 30×19 PNG で、Rust の実行ファイルへの埋め込みは廃止した。既存のソース環境ではファイルのハッシュを確認して読み込む。導入コミットと用途は確認できた。元画像の入手元と配布条件は未確認のため、この画像を含むソースやバイナリの配布判定は保留する。 [画像](../../vision/skill-level.png) · [読取箇所](../../src/native_vision/animation.rs) · [導入コミット](https://github.com/kyouyap/fgo-farming-automation/commit/88e334c05770497195c0f9c727c94dfaa3db8746)
 - ゲームの画面、切り出し画像、カタログの再配布条件は確認できていない。ランタイムが読む固定版 Mash の画像と利用者が登録した手本はローカルで参照する。 [Mash のゲーム素材の記載][mash-notices] · [画像登録手順](../../README.md#画像を登録する)
 - キャッシュ内の `block2`、`dispatch2`、`objc2`、`objc2-encode` はマニフェストにライセンス表記があり、crate 内の通知ファイルは見つからなかった。配布候補ができたら、選んだライセンスに対応する原文と通知を取得し、実際の同梱物と照合する。ONNX Runtime 側も、配布に使うバイナリの由来と付属通知を照合する。
 

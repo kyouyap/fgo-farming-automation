@@ -86,11 +86,27 @@ fn glyph(
     found.map(u32::from)
 }
 
+// A locally registered label is part of the party digest. Older source
+// checkouts can still use the pinned reference without bundling it.
+fn skill_label(root: &Path, legacy: &Path) -> Option<Pixels> {
+    use sha2::{Digest, Sha256};
+    let path = root.join("preview-skill-level.png");
+    let label = if path.try_exists().ok()? {
+        reference(&path)?
+    } else {
+        let bytes = fs::read(legacy).ok()?;
+        if format!("{:x}", Sha256::digest(&bytes))
+            != "3ef2ce8d34a0c10d79a613c1d754d9522a138c5a0b57465d2b49ebf57804b776"
+        {
+            return None;
+        }
+        Pixels::read(std::io::Cursor::new(bytes)).ok()?
+    };
+    ((label.width, label.height) == (30, 19)).then_some(label)
+}
+
 pub(super) fn skill(frame: &Pixels, root: &Path) -> Option<(u8, u32)> {
-    let label = Pixels::read(std::io::Cursor::new(include_bytes!(
-        "../../vision/skill-level.png"
-    )))
-    .ok()?;
+    let label = skill_label(root, Path::new("vision/skill-level.png"))?;
     if !matches(frame, Rect(395, 325, 270, 25), &label, 0.84) {
         return None;
     }
@@ -162,4 +178,22 @@ pub(super) fn cooldown(frame: &Pixels, root: &Path) -> bool {
             })
         })
     })
+}
+
+#[test]
+fn skill_label_is_optional_and_never_falls_back_over_a_broken_registration() {
+    let tmp = tempfile::tempdir().unwrap();
+    let legacy = Path::new("vision/skill-level.png");
+    let registration = tmp.path().join("preview-skill-level.png");
+    let absent = tmp.path().join("absent");
+    assert!(skill_label(tmp.path(), &absent).is_none());
+    assert!(skill_label(tmp.path(), legacy).is_some());
+    let mut bytes = fs::read(legacy).unwrap();
+    bytes.push(0);
+    fs::write(&absent, bytes).unwrap();
+    assert!(skill_label(tmp.path(), &absent).is_none());
+    fs::write(&registration, b"broken").unwrap();
+    assert!(skill_label(tmp.path(), legacy).is_none());
+    fs::copy(legacy, &registration).unwrap();
+    assert!(skill_label(tmp.path(), &absent).is_some());
 }
