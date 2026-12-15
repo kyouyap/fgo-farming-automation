@@ -1,4 +1,4 @@
-use crate::vision::Observation;
+use crate::{native_vision::AnchorCheck, vision::Observation};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -9,6 +9,7 @@ const MAX_SAMPLE_AGE_MS: u64 = 4_000;
 // Bound the bytes appended even if the observation loop runs indefinitely
 // without writing a decision. The monitor reads a 64 KiB tail.
 const SAMPLES_BETWEEN_ACTIONS: u8 = 120;
+const BYTE_LIMIT: usize = 48 * 1024;
 
 type Rect = [u32; 4];
 
@@ -25,6 +26,8 @@ pub struct RecognitionArea {
     master: Option<Rect>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cards: Option<Rect>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    checks: Vec<AnchorCheck>,
 }
 
 fn epoch_ms(time: SystemTime) -> Option<u64> {
@@ -119,6 +122,7 @@ impl RecognitionArea {
             skills: None,
             master: None,
             cards: None,
+            checks: Vec::new(),
         };
         if let Some(origins) = &observation.capture_origins {
             if !g.calibrated_viewport(observation.mirror_canvas) {
@@ -143,6 +147,12 @@ impl RecognitionArea {
         w > h
             && contains([0, 0, w, h], self.canvas)
             && contains(self.canvas, self.viewport)
+            && self.checks.len() <= 17
+            && self
+                .checks
+                .iter()
+                .enumerate()
+                .all(|(i, c)| contains(self.canvas, c.rect) && c.unique(&self.checks[..i]))
             && [self.skills, self.master, self.cards]
                 .into_iter()
                 .flatten()
@@ -163,6 +173,7 @@ pub(crate) struct Publisher {
     last: Option<Instant>,
     samples: u8,
     visible: bool,
+    bytes_left: usize,
 }
 
 impl Publisher {
@@ -171,6 +182,7 @@ impl Publisher {
             last: None,
             samples: SAMPLES_BETWEEN_ACTIONS,
             visible: false,
+            bytes_left: BYTE_LIMIT,
         }
     }
 
@@ -179,6 +191,7 @@ impl Publisher {
             eprintln!("{ACTION_PREFIX}{epoch}");
         }
         self.samples = SAMPLES_BETWEEN_ACTIONS;
+        self.bytes_left = BYTE_LIMIT;
     }
 
     pub(crate) fn observe(
@@ -186,11 +199,17 @@ impl Publisher {
         observation: &Observation,
         captured_at: SystemTime,
         publish: bool,
+        checks: Vec<AnchorCheck>,
     ) {
-        let Some(area) = RecognitionArea::from_observation(observation, captured_at) else {
+        let Some(mut area) = RecognitionArea::from_observation(observation, captured_at) else {
             self.clear();
             return;
         };
+        area.checks = checks;
+        if !area.valid() {
+            self.clear();
+            return;
+        }
         let now = Instant::now();
         if publish
             && self.samples != 0
@@ -199,6 +218,12 @@ impl Publisher {
                 .is_none_or(|last| now.duration_since(last) >= SAMPLE_INTERVAL)
             && let Ok(payload) = serde_json::to_string(&area)
         {
+            // Reserve room for an invalidation after every sample.
+            let bytes = payload.len() + 2 * PREFIX.len() + 6;
+            if bytes > self.bytes_left {
+                return;
+            }
+            self.bytes_left -= bytes;
             eprintln!("{PREFIX}{payload}");
             self.last = Some(now);
             self.samples -= 1;
@@ -336,6 +361,17 @@ mod tests {
         let sample = format!(
             r#"{PREFIX}{{"captured_at_ms":6000,"pixels":[650,330],"canvas":[0,0,650,330],"viewport":[73,29,522,294]}}"#
         );
+        let check = r#"{"role":"support","rect":[100,30,50,20],"matched":true}"#;
+        let with =
+            |checks: &str| format!("{},\"checks\":[{}]}}", sample.trim_end_matches('}'), checks);
+        assert!(latest(&with(check), time(5900), time(6010)).is_some());
+        for bad in [
+            check.replace("support", "untrusted"),
+            check.replace("100", "640"),
+            format!("{check},{check}"),
+        ] {
+            assert!(latest(&with(&bad), time(5900), time(6010)).is_none());
+        }
         assert!(latest(&sample, time(5900), time(10_000)).is_some());
         assert!(latest(&sample, time(5900), time(10_001)).is_none());
         assert!(latest(&sample, time(6001), time(6010)).is_none());

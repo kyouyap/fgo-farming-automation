@@ -8,6 +8,44 @@ use anyhow::Context;
 use sha2::{Digest, Sha256};
 use std::io::Cursor;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Role {
+    FruitDialog,
+    RefillBottom,
+    RefillTop,
+    RefillList,
+    Support,
+    Party,
+    Refresh,
+    Repeat,
+    Loot,
+    Defeat,
+    Win,
+    Result,
+    Hud,
+    Cards,
+    Attack,
+    Start,
+    Prompt,
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AnchorCheck {
+    role: Role,
+    pub(crate) rect: [u32; 4],
+    matched: bool,
+}
+
+impl AnchorCheck {
+    pub(crate) fn unique(&self, earlier: &[Self]) -> bool {
+        !earlier.iter().any(|other| other.role == self.role)
+    }
+}
+
+pub(crate) type Analysis = (Observation, Option<CalibratedLoot>, Vec<AnchorCheck>);
+
 pub(crate) struct CalibratedLoot(Pixels);
 
 impl CalibratedLoot {
@@ -40,14 +78,15 @@ impl LiveReader {
 
     #[cfg(test)]
     pub(super) fn observe(&mut self, input: &Frame, catalog: &Catalog) -> Result<Observation> {
-        self.observe_with_loot(input, catalog).map(|(obs, _)| obs)
+        self.observe_with_loot(input, catalog)
+            .map(|(obs, _, _)| obs)
     }
 
     pub(crate) fn observe_with_loot(
         &mut self,
         input: &Frame,
         catalog: &Catalog,
-    ) -> Result<(Observation, Option<CalibratedLoot>)> {
+    ) -> Result<Analysis> {
         let result = self.read(input, catalog);
         if result.is_err() {
             self.details = None;
@@ -57,11 +96,7 @@ impl LiveReader {
         result
     }
 
-    fn read(
-        &mut self,
-        input: &Frame,
-        catalog: &Catalog,
-    ) -> Result<(Observation, Option<CalibratedLoot>)> {
+    fn read(&mut self, input: &Frame, catalog: &Catalog) -> Result<Analysis> {
         let (info, bytes) = pixels::decode(Cursor::new(&input.png))?;
         let size = [info.width, info.height];
         ensure!(
@@ -78,6 +113,7 @@ impl LiveReader {
         let raw = Pixels::from_decoded(&info, &bytes)?;
         let (w, h) = (raw.width, raw.height);
         let mut calibrated_loot = None;
+        let mut checks = Vec::new();
         if catalog.mirrored {
             let (area, raw) = if let Some(canvas) = catalog.mirror_canvas {
                 let rect = canvas.resolve(size)?;
@@ -128,7 +164,7 @@ impl LiveReader {
                 reader
             };
             self.readings
-                .observe(|| reader.mirrored(&frame, rgb, catalog, battle, &mut out))?;
+                .observe(|| reader.mirrored(&frame, rgb, catalog, battle, &mut out, &mut checks))?;
             let choices = catalog
                 .battle_choice_dialogs
                 .as_deref()
@@ -228,6 +264,15 @@ impl LiveReader {
             }
             let sx = |x: u32| (x as f64 * w as f64 / 868.).round_ties_even() as u32;
             let sy = |y: u32| (y as f64 * h as f64 / 440.).round_ties_even() as u32;
+            for check in &mut checks {
+                let [x, y, w, h] = check.rect;
+                check.rect = [
+                    left as u32 + sx(x),
+                    top as u32 + sy(y),
+                    sx(x + w) - sx(x),
+                    sy(y + h) - sy(y),
+                ];
+            }
             out.geometry.rect = [left as u32 + sx(98), top as u32 + sy(39), sx(697), sy(392)];
             if let Some(ref mut origins) = out.capture_origins {
                 origins.skills = left as u32 + sx(origins.skills);
@@ -252,7 +297,7 @@ impl LiveReader {
             }
             out.geometry.rect[0] = x as u32;
         }
-        Ok((out, calibrated_loot))
+        Ok((out, calibrated_loot, checks))
     }
 }
 
@@ -271,6 +316,7 @@ impl Recognizer {
         catalog: &Catalog,
         battle: &Recognizer,
         out: &mut Observation,
+        checks: &mut Vec<AnchorCheck>,
     ) -> Result<()> {
         let viewport = frame
             .patch(Rect(98, 39, 770, 392))
@@ -287,18 +333,32 @@ impl Recognizer {
             catalog.flow.observe(&centered, out, true);
             return Ok(());
         }
-        let has = |rule| self.locate(&viewport, rule).is_some();
-        let fruit = has(&FRUIT_DIALOG);
-        let bottom = has(&REFILL_BOTTOM);
-        let top = has(&REFILL_TOP) && has(&REFILL_LIST);
-        let support = has(&SUPPORT);
-        let party = has(&PARTY);
-        let refresh = has(&REFRESH);
-        let repeat = has(&REPEAT);
-        let loot = has(&LOOT);
-        let defeat = has(&DEFEAT);
-        let win = has(&WIN);
-        let result = has(&RESULT) || win;
+        let has = |rule: &Anchor| self.locate(&viewport, rule).is_some();
+        // Reuse the actual search, including its short circuits. Keep this
+        // metadata separate from Observation so it cannot affect decisions.
+        let mut probe = |role, rule: &Anchor| {
+            let matched = has(rule);
+            let Rect(x, y, w, h) = rule.area;
+            if !checks.iter().any(|check| check.role == role) {
+                checks.push(AnchorCheck {
+                    role,
+                    rect: [98 + x, 39 + y, w, h].map(|v| v as u32),
+                    matched,
+                });
+            }
+            matched
+        };
+        let fruit = probe(Role::FruitDialog, &FRUIT_DIALOG);
+        let bottom = probe(Role::RefillBottom, &REFILL_BOTTOM);
+        let top = probe(Role::RefillTop, &REFILL_TOP) && probe(Role::RefillList, &REFILL_LIST);
+        let support = probe(Role::Support, &SUPPORT);
+        let party = probe(Role::Party, &PARTY);
+        let refresh = probe(Role::Refresh, &REFRESH);
+        let repeat = probe(Role::Repeat, &REPEAT);
+        let loot = probe(Role::Loot, &LOOT);
+        let defeat = probe(Role::Defeat, &DEFEAT);
+        let win = probe(Role::Win, &WIN);
+        let result = probe(Role::Result, &RESULT) || win;
         let hits = [
             fruit, bottom, top, support, party, refresh, repeat, loot, defeat, result,
         ]
@@ -307,14 +367,18 @@ impl Recognizer {
         .count();
         // A row or a start button can survive a partial redraw. Do not treat a
         // mixed support/battle capture as a selectable list or a debit receipt.
-        if hits > 1 || ((support || party || refresh) && (has(&HUD) || has(&CARDS) || has(&ATTACK)))
+        if hits > 1
+            || ((support || party || refresh)
+                && (probe(Role::Hud, &HUD)
+                    || probe(Role::Cards, &CARDS)
+                    || probe(Role::Attack, &ATTACK)))
         {
             out.screen_overlap = true;
             catalog.flow.observe(&centered, out, true);
             return Ok(());
         }
         if fruit || bottom || top {
-            if has(&HUD) || has(&CARDS) {
+            if probe(Role::Hud, &HUD) || probe(Role::Cards, &CARDS) {
                 out.screen_overlap = true;
                 catalog.flow.observe(&centered, out, true);
                 return Ok(());
@@ -361,7 +425,7 @@ impl Recognizer {
         } else if party {
             out.screen = "party".into();
             let primary = catalog.battle_party.as_ref().unwrap_or(&catalog.party);
-            if has(&START) {
+            if probe(Role::Start, &START) {
                 out.party_ok = party_matches(&viewport, primary, root)?;
                 if let Some(reader) = &catalog.party_selection {
                     out.party_selection = reader.observe(&viewport);
@@ -390,8 +454,9 @@ impl Recognizer {
             let rgb = rgb.as_slice();
             combat::observe(frame, rgb, battle, &viewport, catalog, out)?;
             if out.screen == "unknown" {
-                ordinary_mark =
-                    has(&HUD) || has(&CARDS) || classic::classify(&centered, catalog, out, true);
+                ordinary_mark = probe(Role::Hud, &HUD)
+                    || probe(Role::Cards, &CARDS)
+                    || classic::classify(&centered, catalog, out, true);
             }
             if out.screen == "cards" {
                 let selected = cards::selection(&centered, root, catalog.similarity)?;
@@ -425,7 +490,7 @@ impl Recognizer {
             }
         }
         if out.screen == "win" {
-            out.bond_prompt = has(&PROMPT);
+            out.bond_prompt = probe(Role::Prompt, &PROMPT);
         }
         catalog.flow.observe(&centered, out, ordinary_mark);
         Ok(())
@@ -626,7 +691,28 @@ mod tests {
                 assert!(reader.observe(&frame, &catalog).is_err());
                 frame.geometry.points_size = original;
             }
-            let first = reader.observe(&frame, &catalog)?;
+            let (first, _, checks) =
+                super::LiveReader::default().observe_with_loot(&frame, &catalog)?;
+            let loot = checks.iter().find(|c| c.role == super::Role::Loot).unwrap();
+            assert!(loot.matched);
+            assert!(
+                checks
+                    .iter()
+                    .any(|c| c.role == super::Role::Party && !c.matched)
+            );
+            assert!(!checks.iter().any(|c| c.role == super::Role::Start));
+            if w == 868 {
+                assert_eq!(
+                    loot.rect,
+                    [
+                        (left + 125) * scale,
+                        (top + 39) * scale,
+                        183 * scale,
+                        51 * scale
+                    ]
+                    .map(|x| x as u32)
+                );
+            }
             frame.id = 2;
             let checked = reader.observe(&frame, &catalog)?;
             crate::mirror::same_target(&first, &checked)?;

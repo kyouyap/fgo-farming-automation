@@ -412,7 +412,7 @@ pub struct Vision {
     pub(crate) screen_movie: Option<crate::session::recording::ScreenMovie>,
     pub(crate) recognition_area: Option<crate::session::recognition_area::Publisher>,
     requests: mpsc::SyncSender<(Frame, Catalog)>,
-    replies: mpsc::Receiver<Result<(Observation, Option<CalibratedLoot>)>>,
+    replies: mpsc::Receiver<Result<crate::native_vision::Analysis>>,
     cancel: Arc<AtomicBool>,
 }
 impl Vision {
@@ -474,10 +474,11 @@ impl Vision {
         collect_clip: bool,
     ) -> Result<Observation> {
         let captured_at = self.recognition_area.as_ref().map(|_| SystemTime::now());
-        let result = self.observe(frame, catalog);
+        let mut checks = Vec::new();
+        let result = self.observe_with_checks(frame, catalog, &mut checks);
         if let Some((area, captured_at)) = self.recognition_area.as_mut().zip(captured_at) {
             match &result {
-                Ok(observation) => area.observe(observation, captured_at, collect_clip),
+                Ok(observation) => area.observe(observation, captured_at, collect_clip, checks),
                 Err(_) => area.clear(),
             }
         }
@@ -492,6 +493,15 @@ impl Vision {
     }
 
     pub fn observe(&mut self, frame: &Frame, catalog: &Catalog) -> Result<Observation> {
+        self.observe_with_checks(frame, catalog, &mut Vec::new())
+    }
+
+    fn observe_with_checks(
+        &mut self,
+        frame: &Frame,
+        catalog: &Catalog,
+        checks: &mut Vec<crate::native_vision::AnchorCheck>,
+    ) -> Result<Observation> {
         self.loot_png = None;
         self.bond_png = None;
         self.diagnostic_png = None;
@@ -500,7 +510,7 @@ impl Vision {
             .try_send((frame.clone(), catalog.clone()))
             .map_err(|_| anyhow::anyhow!("画像認識を開始できません"))?;
         let start = Instant::now();
-        let (mut obs, calibrated_loot) = loop {
+        let (mut obs, calibrated_loot, anchors) = loop {
             ensure!(!self.cancel.load(Ordering::SeqCst), "手動停止");
             ensure!(
                 start.elapsed() < Duration::from_secs(120),
@@ -514,6 +524,7 @@ impl Vision {
         };
         ensure!(!self.cancel.load(Ordering::SeqCst), "手動停止");
         ensure!(obs.id == frame.id, "stale frame");
+        *checks = anchors;
         obs.filter_ready_skills(catalog);
         if let Some(loot) = catalog.loot.as_ref().filter(|loot| loot.save_png)
             && obs.loot_capture_eligible()
@@ -612,6 +623,7 @@ mod tests {
                     ..Default::default()
                 },
                 None,
+                Vec::new(),
             )))
             .unwrap();
         });
