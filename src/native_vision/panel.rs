@@ -436,19 +436,16 @@ impl Reader<'_> {
         let mut confirmations = BTreeSet::new();
         let mut results = BTreeSet::new();
         for panel in &self.profile.panels {
-            let (slots, names): (_, &[_]) = match panel.screen.as_str() {
-                "enhance" | "enhance_ready" => (
-                    &mut confirmations,
-                    &[
-                        "current",
-                        "after",
-                        "level_cap",
-                        "qp",
-                        "cost",
-                        "selected_total",
-                    ],
-                ),
-                "enhance_result" => (&mut results, &["level", "qp"]),
+            let names: &[_] = match panel.screen.as_str() {
+                "enhance" | "enhance_ready" => &[
+                    "current",
+                    "after",
+                    "level_cap",
+                    "qp",
+                    "cost",
+                    "selected_total",
+                ],
+                "enhance_result" => &["level", "qp"],
                 _ => continue,
             };
             let Some(Field::Group(target)) = panel.fields.get("target") else {
@@ -494,7 +491,11 @@ impl Reader<'_> {
                 );
                 occupied.extend(regions);
             }
-            slots.extend(applicable);
+            match panel.screen.as_str() {
+                "enhance" => confirmations.extend(applicable),
+                "enhance_result" => results.extend(applicable),
+                _ => {}
+            }
         }
         ensure!(
             skill_goals
@@ -548,17 +549,14 @@ impl Reader<'_> {
                 .context("スキル枠不明")?;
             let target = serde_json::json!({"kind":"skill","id":servant,"slot":slot});
             ensure!(
-                self.profile.panels.iter().any(|p| matches!(
-                    p.screen.as_str(),
-                    "enhance_ready" | "enhance"
-                ) && p
-                    .fields
-                    .get("target")
-                    .is_some_and(|f| f.accepts(&target))
-                    && p.fields
-                        .get("current")
-                        .is_some_and(|f| f.accepts(&current.into()))),
-                "指定したスキル枠の現在レベルを確認できる手本がありません"
+                self.profile.panels.iter().any(|p| {
+                    p.screen == "enhance"
+                        && p.fields.get("target").is_some_and(|f| f.accepts(&target))
+                        && p.fields
+                            .get("current")
+                            .is_some_and(|f| f.accepts(&current.into()))
+                }),
+                "指定したスキル枠の現在レベルに対応する強化確認の手本がありません"
             );
             return Ok(());
         }

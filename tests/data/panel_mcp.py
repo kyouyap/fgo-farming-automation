@@ -444,6 +444,26 @@ def exercise_skill_upgrades(workspace, task, run, reject, touches):
         run("preview", ok=False, cwd=cwd)
         assert not touches(cwd)
 
+    ready = profiles["slot2-lv8"].replace("screen: enhance", "screen: enhance_ready").replace("image: slot2-lv8", "image: success")
+    other_level = panel("enhance", "slot2-lv8", dict(
+        target=dict(kind="skill", id="base", slot=2), current=7, after=8, level_cap=10,
+        qp=200, cost=20, selected_total=1, selected=[material]))
+    for name, consuming, error in [
+        ("menu-ready-only", [], "全スキル枠"),
+        ("menu-ready-wrong-level", [other_level], "現在レベルに対応する強化確認"),
+    ]:
+        cwd = workspace(name)
+        configure(cwd)
+        (cwd / "screen").write_text("before")
+        task(cwd, policy, *profiles.values(), ready, menu())
+        token = run("preview", cwd=cwd)["approve_once"]
+        remaining = [body for key, body in profiles.items() if key != "slot2-lv8"]
+        task(cwd, policy, *remaining, ready, *consuming, menu())
+        run("preview", ok=False, error=error, cwd=cwd)
+        run("normal", token, ok=False, error=error, cwd=cwd)
+        assert not touches(cwd)
+        assert not list((cwd / ".local/actions").glob("*.sqlite3"))
+
     cwd = workspace("menu-recover")
     configure(cwd)
     task(cwd, policy, *profiles.values(), menu((9, 8, 9)))
