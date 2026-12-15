@@ -19,6 +19,34 @@ struct Task {
     profile: Profile,
 }
 
+impl Task {
+    fn parse(data: &[u8]) -> Result<Self> {
+        let _: serde_yaml_ng::Value = serde_yaml_ng::from_slice(data)?;
+        let task: Self = serde_yaml_ng::from_slice(data)?;
+        ensure!(
+            (1..=64).contains(&task.job.len())
+                && task.job.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_')
+                }),
+            "job名は半角小文字・数字・ハイフン・下線のみ"
+        );
+        Ok(task)
+    }
+
+    fn reader<'a>(&'a self, yaml: &'a Path) -> Result<Reader<'a>> {
+        let mut reader = self
+            .profile
+            .reader(yaml.parent().context("設定ディレクトリ不明")?);
+        reader.select_policy(&self.policy);
+        Ok(reader)
+    }
+}
+
+pub fn validate(yaml: &Path, data: &[u8]) -> Result<()> {
+    Task::parse(data)?.reader(yaml)?.pin(data)?;
+    Ok(())
+}
+
 pub(crate) struct PanelTap {
     mapping: Geometry,
     point: [u32; 2],
@@ -293,23 +321,11 @@ pub fn run(
     );
     ensure!((1..=100).contains(&limit), "実行上限は1〜100回です");
     let data = std::fs::read(yaml)?;
-    let _: serde_yaml_ng::Value = serde_yaml_ng::from_slice(&data)?;
-    let task: Task = serde_yaml_ng::from_slice(&data)?;
-    ensure!(
-        (1..=64).contains(&task.job.len())
-            && task
-                .job
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_')),
-        "job名は半角小文字・数字・ハイフン・下線のみ"
-    );
+    let task = Task::parse(&data)?;
     let root = Path::new(".local");
     crate::preflight::dependencies(root)?;
     let _lock = crate::journal::lock_device(root)?;
-    let mut reader = task
-        .profile
-        .reader(yaml.parent().context("設定ディレクトリ不明")?);
-    reader.select_policy(&task.policy);
+    let mut reader = task.reader(yaml)?;
     let pin = reader.pin(&data)?;
     let folder = root.join("actions");
     std::fs::create_dir_all(&folder)?;

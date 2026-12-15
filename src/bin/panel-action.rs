@@ -16,9 +16,23 @@ struct Cli {
     approve_batch: Option<String>,
     #[arg(long, conflicts_with_all=["approve_once","approve_batch","batch_limit"],help="未確定なら結果画面を照合、確定済みなら台帳の累計を表示")]
     check_result: bool,
+    #[arg(
+        long,
+        conflicts_with_all = ["approve_once", "approve_batch", "batch_limit", "check_result"],
+        help = "標準入力のYAMLと参照画像を検証。画像はYAML引数のディレクトリを基準に読む"
+    )]
+    validate_stdin: bool,
 }
 fn main() -> anyhow::Result<()> {
     let args = Cli::parse();
+    if args.validate_stdin {
+        use std::io::Read;
+        let mut data = Vec::new();
+        std::io::stdin().lock().read_to_end(&mut data)?;
+        fgo::actions::operation::validate(&args.yaml, &data)?;
+        println!("YAMLと参照画像を検証しました。");
+        return Ok(());
+    }
     println!(
         "{}",
         fgo::actions::operation::run(

@@ -23,7 +23,7 @@ final class PanelWindow: NSObject, NSWindowDelegate {
 
     func open() {
         if window == nil {
-            let view = PanelDashboard(session: session, choose: { [weak self] in self?.choose() })
+            let view = PanelDashboard(root: root, session: session, choose: { [weak self] in self?.choose() })
             let window = NSWindow(contentViewController: NSHostingController(rootView: view))
             window.title = "周回外の操作"
             window.isReleasedWhenClosed = false
@@ -64,8 +64,10 @@ final class PanelWindow: NSObject, NSWindowDelegate {
 }
 
 private struct PanelDashboard: View {
+    let root: URL
     @ObservedObject var session: PanelSession
     let choose: () -> Void
+    @State private var editing = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -77,6 +79,14 @@ private struct PanelDashboard: View {
                 }
                 Spacer()
                 Button("YAMLを選ぶ…", action: choose).fixedSize().disabled(session.busy)
+                Button("編集…") { editing = true }
+                    .fixedSize()
+                    .disabled(session.file == nil || session.busy || session.approval != nil)
+                    .sheet(isPresented: $editing) {
+                        if let file = session.file {
+                            PanelTaskEditor(root: root, original: file)
+                        }
+                    }
             }
             HStack {
                 Toggle("連続実行を使う", isOn: Binding(

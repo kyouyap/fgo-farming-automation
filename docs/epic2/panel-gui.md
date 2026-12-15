@@ -7,6 +7,15 @@
 3. iPhoneにその操作の確認画面を表示し、**操作の条件を確認** を選びます。Macの画面収録の許可が必要です。
 4. 検出した条件、累計、上限、残り予算を確認します。実行後の見込みも表示します。
 
+## 操作用YAMLを編集する
+
+1. **周回外の操作…** で **YAMLを選ぶ…** を押し、対象のYAMLを選びます。
+2. **編集…** を開き、設定を変更します。**設定を検証** を押すと、YAMLの項目、画像の読み込み、領域を検証します。iPhoneへの接続や台帳の読み込みは発生しません。
+3. **別名で保存…** で元と同じフォルダに新しいファイル名を指定します。相対パスの起点が保たれ、既存ファイルは上書きされません。
+4. 保存したコピーを使うときは、**YAMLを選ぶ…** で選び直します。同じジョブで台帳が作成済みの場合、実行時に登録済みのYAMLや画像との一致が必要です。別名保存だけでは台帳の設定は変わりません。
+
+コマンドラインで同じ検証を行うには、`panel-action path/to/task.yaml --validate-stdin < draft.yaml` を使います。相対画像パスの起点は、引数で指定した `path/to/task.yaml` のフォルダです。
+
 ## 確認操作を1回送信する
 
 1. **1回の実行を確認…** を選びます。
@@ -35,4 +44,14 @@
 test_dir=$(mktemp -d)
 swiftc -swift-version 5 scripts/monitor/PanelResponse.swift scripts/monitor/PanelSession.swift tests/data/PanelSessionTest.swift -o "$test_dir/PanelSessionTest"
 "$test_dir/PanelSessionTest"
+```
+
+
+エディターの保存と検証は、PNGを生成するSwiftテストから実際の検証コマンドを呼び出して確認できます。
+
+```sh
+cargo build --locked --bin panel-action
+test_dir=$(mktemp -d)
+swiftc -swift-version 5 scripts/monitor/PanelTaskEditor.swift tests/data/PanelTaskEditorTest.swift -o "$test_dir/PanelTaskEditorTest"
+"$test_dir/PanelTaskEditorTest" "$PWD/target/debug/panel-action"
 ```
