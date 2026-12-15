@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Color {
     Arts,
@@ -86,6 +86,14 @@ fn refreshes() -> u32 {
 pub struct Follow {
     pub max_turns: u32,
     pub card_priority: Option<Priority>,
+    pub chain_priority: Option<Vec<Chain>>,
+}
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WaveCards {
+    pub card_priority: Option<Priority>,
+    #[serde(default)]
+    pub chain_priority: Vec<Chain>,
 }
 #[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -113,8 +121,9 @@ pub enum Action {
 pub struct Turn {
     pub wave: u8,
     pub card_priority: Option<Priority>,
+    pub chain_priority: Option<Vec<Chain>>,
     #[serde(default)]
-    pub chain_priority: Vec<Chain>,
+    pub cards_before_np: u8,
     pub actions: Vec<Action>,
     pub if_enemies_remain: Option<Follow>,
 }
@@ -168,10 +177,15 @@ pub struct Quest {
     pub loot: Option<LootPolicy>,
     #[serde(default = "priority")]
     pub card_priority: Priority,
+    #[serde(default)]
+    pub wave_cards: BTreeMap<u8, WaveCards>,
     pub turns: Vec<Turn>,
 }
 fn colors(p: Priority) -> bool {
     p.into_iter().collect::<HashSet<_>>().len() == 3
+}
+fn distinct_chains(chains: &[Chain]) -> bool {
+    chains.iter().collect::<HashSet<_>>().len() == chains.len()
 }
 pub fn parse(text: &str) -> Result<Quest> {
     let q = parse_for_inspect(text)?;
@@ -343,35 +357,37 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
             "turns[{i}].card_priority"
         );
         ensure!(
-            t.chain_priority.iter().collect::<HashSet<_>>().len() == t.chain_priority.len()
-                && (t.chain_priority.is_empty()
-                    || !t.actions.iter().any(|a| matches!(a, Action::Np { .. }))),
-            "turns[{i}].chain_priority は重複なし・通常カードのみ対応"
+            t.chain_priority.as_deref().is_none_or(distinct_chains),
+            "turns[{i}].chain_priority に重複があります"
         );
         if let Some(f) = &t.if_enemies_remain {
             ensure!(
                 f.max_turns > 0
                     && f.card_priority.is_none_or(colors)
+                    && f.chain_priority.as_deref().is_none_or(distinct_chains)
                     && q.turns.get(i + 1).is_none_or(|n| n.wave != wave),
                 "turns[{i}].if_enemies_remain"
             );
         }
-        validate_actions(&t.actions, i)?;
+        validate_actions(&q, t, &t.actions, &format!("turns[{i}]"))?;
+    }
+    for (&n, cards) in &q.wave_cards {
+        ensure!(
+            (1..=wave).contains(&n)
+                && cards.card_priority.is_none_or(colors)
+                && distinct_chains(&cards.chain_priority),
+            "wave_cards[{n}]"
+        );
     }
     for (i, route) in s.routes.iter().enumerate() {
-        if let Some(actions) = &route.actions {
-            ensure!(
-                q.turns.first().is_none_or(|t| t.chain_priority.is_empty())
-                    || !actions.iter().any(|a| matches!(a, Action::Np { .. })),
-                "routes[{i}] の宝具と初手の chain_priority は併用できません"
-            );
-            validate_actions(actions, i)?;
+        if let (Some(t), Some(actions)) = (q.turns.first(), &route.actions) {
+            validate_actions(&q, t, actions, &format!("support.routes[{i}]"))?;
         }
     }
     Ok(q)
 }
 
-fn validate_actions(actions: &[Action], i: usize) -> Result<()> {
+fn validate_actions(q: &Quest, t: &Turn, actions: &[Action], path: &str) -> Result<()> {
     let mut nps = HashSet::new();
     for (j, act) in actions.iter().enumerate() {
         let valid = |n: u8| (1..=3).contains(&n);
@@ -388,13 +404,40 @@ fn validate_actions(actions: &[Action], i: usize) -> Result<()> {
                     nps.is_empty() && (1..=6).contains(enemy_target),
                 Action::Np { np } => valid(*np) && nps.insert(*np),
             },
-            "turns[{i}].actions[{j}]"
+            "{path}.actions[{j}]"
         );
     }
+    let (_, chains) = q.card_policy(t.wave, t.card_priority, t.chain_priority.as_deref());
+    ensure!(
+        nps.is_empty() || chains.is_empty(),
+        "{path}: 宝具と chain_priority は併用できません"
+    );
+    ensure!(
+        t.cards_before_np == 0
+            || (!nps.is_empty() && usize::from(t.cards_before_np) + nps.len() <= 3),
+        "{path}.cards_before_np: 宝具を指定し、先行カードと宝具を合計3枚以内にしてください"
+    );
     Ok(())
 }
 
 impl Quest {
+    pub(crate) fn card_policy<'a>(
+        &'a self,
+        wave: u8,
+        priority: Option<Priority>,
+        chains: Option<&'a [Chain]>,
+    ) -> (Priority, &'a [Chain]) {
+        let wave_cards = self.wave_cards.get(&wave);
+        (
+            priority
+                .or(wave_cards.and_then(|w| w.card_priority))
+                .unwrap_or(self.card_priority),
+            chains
+                .or(wave_cards.map(|w| w.chain_priority.as_slice()))
+                .unwrap_or_default(),
+        )
+    }
+
     pub fn recovery_ap_cap(&self) -> u32 {
         self.ap_cap.unwrap_or(142)
     }

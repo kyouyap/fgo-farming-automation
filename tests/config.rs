@@ -122,3 +122,40 @@ fn rejects_unknown_np_color_and_duplicate_chain_preferences() {
         assert!(parse(&yaml).is_err());
     }
 }
+
+#[test]
+fn rejects_invalid_wave_card_rules_and_np_position() {
+    let config =
+        |fields: &str| format!("version: 1\nquest: q\nparty: p\nruns: 1\nsupport: {{}}\n{fields}");
+    let np = "turns: [{wave: 1, actions: [{np: 2}]}]";
+    for wave_cards in [
+        "0: {card_priority: [Arts, Buster, Quick]}",
+        "2: {card_priority: [Arts, Buster, Quick]}",
+        "1: {card_priority: [Arts, Arts, Quick]}",
+        "1: {chain_priority: [Arts, Arts]}",
+        "1: {chain_priority: [Arts]}",
+    ] {
+        assert!(parse(&config(&format!("wave_cards: {{{wave_cards}}}\n{np}"))).is_err());
+    }
+    for turn in [
+        "{wave: 1, cards_before_np: 1, actions: []}",
+        "{wave: 1, cards_before_np: 2, actions: [{np: 1}, {np: 2}]}",
+        "{wave: 1, cards_before_np: 3, actions: [{np: 1}]}",
+        "{wave: 1, actions: [], if_enemies_remain: {max_turns: 1, chain_priority: [Mighty, Mighty]}}",
+    ] {
+        assert!(
+            parse(&config(&format!("turns: [{turn}]"))).is_err(),
+            "{turn}"
+        );
+    }
+    let valid = "wave_cards: {1: {chain_priority: [Mighty]}}\nturns: [{wave: 1, chain_priority: [], cards_before_np: 2, actions: [{np: 1}]}]";
+    assert!(parse(&config(valid)).is_ok());
+}
+
+#[test]
+fn rejects_np_position_that_cannot_fit_support_route() {
+    let yaml = include_str!("../examples/lancer-vi.yaml")
+        .replace("  - wave: 1\n", "  - wave: 1\n    cards_before_np: 2\n")
+        .replace("      - np: 3\n      - np: 1", "      - np: 1");
+    assert!(parse(&yaml).is_err());
+}

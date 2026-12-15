@@ -30,8 +30,8 @@ pub struct Battle {
     menu_request: Option<bool>,
     locked_enemy: Option<u8>,
     attacking: bool,
-    picks: Vec<Intent>,
-    chain: Option<[(u8, Color); 3]>,
+    picks: usize,
+    faces: Vec<(u8, Color)>,
     np_check: Option<NpCheck>,
 }
 impl Battle {
@@ -144,7 +144,7 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
         && (o.screen != "cards"
             || o.geometry != check.geometry
             || o.capture_origins.as_ref() != Some(&check.origins)
-            || o.picks as usize != s.picks.len())
+            || o.picks as usize != s.picks)
     {
         return Stop("宝具再確認中に画面・選択数が変化");
     }
@@ -166,7 +166,7 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
                 || wave == 0
                 || wave < s.wave
                 || wave > s.wave.saturating_add(1)
-                || (s.turn > 0 && s.picks.len() != 3)
+                || (s.turn > 0 && s.picks != 3)
             {
                 return Stop("戦闘進行が一致しません");
             }
@@ -184,15 +184,21 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
     } else if o.screen != "cards" || !s.attacking {
         return Stop("予期しない戦闘画面");
     }
-    let turns: Vec<_> = q.turns.iter().filter(|t| t.wave == s.wave).collect();
-    let (actions, priority, chains) = if let Some(t) = turns.get(s.within) {
+    let start = q.turns.partition_point(|t| t.wave < s.wave);
+    let turns = &q.turns[start..];
+    let turns = &turns[..turns.partition_point(|t| t.wave == s.wave)];
+    let (actions, cards_before_np, priority, chains) = if let Some(t) = turns.get(s.within) {
         (
             t.actions.as_slice(),
-            t.card_priority.unwrap_or(q.card_priority),
-            t.chain_priority.as_slice(),
+            usize::from(t.cards_before_np),
+            t.card_priority,
+            t.chain_priority.as_deref(),
         )
     } else {
-        let Some(f) = turns.last().and_then(|t| t.if_enemies_remain.as_ref()) else {
+        let Some(last) = turns.last() else {
+            return Stop("Waveの戦闘手順なし");
+        };
+        let Some(f) = &last.if_enemies_remain else {
             return Stop("追撃指定なし");
         };
         if s.within - turns.len() >= f.max_turns as usize {
@@ -201,7 +207,7 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
         if q.mirrored && o.screen == "battle" && o.master_open != Some(false) {
             return Stop("追撃時の戦闘画面を確認できません");
         }
-        (&[][..], f.card_priority.unwrap_or(q.card_priority), &[][..])
+        (&[][..], 0, f.card_priority, f.chain_priority.as_deref())
     };
     if o.screen == "battle" {
         if s.attacking {
@@ -209,12 +215,13 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
         }
         return prepare(actions, s, o);
     }
-    if o.picks as usize > s.picks.len() {
+    if o.picks as usize > s.picks {
         return Stop("カード選択数不一致");
     }
-    if (o.picks as usize) < s.picks.len() || s.picks.len() == 3 {
+    if (o.picks as usize) < s.picks || s.picks == 3 {
         return Wait;
     }
+    let (priority, chains) = q.card_policy(s.wave, priority, chains);
     let planned = actions
         .iter()
         .filter_map(|a| {
@@ -227,7 +234,8 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
         .collect::<Vec<_>>();
     // Portraits can still be animating after the card controls appear.
     // Never combine partial detections or retry an input.
-    let remaining = &planned[s.picks.len().min(planned.len())..];
+    let nps_picked = s.picks.saturating_sub(cards_before_np).min(planned.len());
+    let remaining = &planned[nps_picked..];
     if remaining.iter().any(|n| !o.nps.contains(n)) {
         if q.mirrored
             && let Some(origins) = &o.capture_origins
@@ -252,38 +260,40 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
     if let Some(check) = s.np_check.take() {
         eprintln!("宝具照合成功 再確認{}回 検出枠 {:?}", check.attempts, o.nps);
     }
-    let pick = if !chains.is_empty() {
-        if s.picks.is_empty() {
-            s.chain = choose_chain(o.cards, priority, chains);
-        }
-        let Some(hand) = s.chain else {
-            return Stop("通常カード3枚を識別できません");
-        };
-        if hand[s.picks.len()..]
-            .iter()
-            .any(|&(slot, color)| o.cards[slot as usize - 1] != Some(color))
-        {
-            return Stop("チェイン選択中に手札が変化");
-        }
-        Intent::Card(hand[s.picks.len()].0)
-    } else if let Some(n) = planned.get(s.picks.len()) {
+    let faces_picked = s.picks - nps_picked;
+    if s.faces[faces_picked..]
+        .iter()
+        .any(|&(slot, color)| o.cards[slot as usize - 1] != Some(color))
+    {
+        return Stop("カード選択中に手札が変化");
+    }
+    let pick = if s.picks >= cards_before_np
+        && let Some(n) = remaining.first()
+    {
         Intent::Np(*n)
     } else {
-        let slot = priority.iter().find_map(|color| {
-            o.cards
-                .iter()
+        if s.faces.is_empty() {
+            let mut known: Vec<_> = o
+                .cards
+                .into_iter()
                 .enumerate()
-                .find(|(i, c)| {
-                    **c == Some(*color) && !s.picks.contains(&Intent::Card(*i as u8 + 1))
-                })
-                .map(|(i, _)| i)
-        });
-        let Some(slot) = slot else {
-            return Stop("通常カード不明");
-        };
-        Intent::Card(slot as u8 + 1)
+                .filter_map(|(i, c)| c.map(|color| (i as u8 + 1, color)))
+                .collect();
+            known.sort_by_key(|(_, c)| priority.iter().position(|color| color == c));
+            let needed = 3 - planned.len();
+            if known.len() < needed {
+                return Stop("必要な通常カードを識別できません");
+            }
+            s.faces = if chains.is_empty() {
+                known.truncate(needed);
+                known
+            } else {
+                choose_chain(&known, chains).to_vec()
+            };
+        }
+        Intent::Card(s.faces[faces_picked].0)
     };
-    s.picks.push(pick.clone());
+    s.picks += 1;
     Act(pick)
 }
 
@@ -302,7 +312,7 @@ fn acknowledge(s: &mut Battle, o: &Observation) -> Option<Decision> {
     if let Some(pending) = &mut s.pending {
         match pending {
             Pending::Servant { key, target } => {
-                if target.is_some() || !o.spent.contains(key) {
+                if target.is_some() || !o.spent.contains(key) || o.ready.contains(key) {
                     return Some(Wait);
                 }
             }
@@ -413,19 +423,9 @@ fn prepare(actions: &[Action], s: &mut Battle, o: &Observation) -> Decision {
     }
 }
 
-fn choose_chain(
-    cards: [Option<Color>; 5],
-    priority: Priority,
-    chains: &[Chain],
-) -> Option<[(u8, Color); 3]> {
-    let mut known: Vec<_> = cards
-        .into_iter()
-        .enumerate()
-        .filter_map(|(i, c)| c.map(|color| (i as u8 + 1, color)))
-        .collect();
-    known.sort_by_key(|(_, c)| priority.iter().position(|color| color == c));
+fn choose_chain(known: &[(u8, Color)], chains: &[Chain]) -> [(u8, Color); 3] {
     // At most ten triples. Equal ranks preserve color priority and left-to-right order.
-    let mut best = None;
+    let mut best = [known[0], known[1], known[2]];
     let mut rank = usize::MAX;
     for (i, &a) in known.iter().enumerate() {
         for (j, &b) in known.iter().enumerate().skip(i + 1) {
@@ -443,7 +443,7 @@ fn choose_chain(
                     .unwrap_or(chains.len());
                 if score < rank {
                     rank = score;
-                    best = Some([a, b, c]);
+                    best = [a, b, c];
                 }
             }
         }

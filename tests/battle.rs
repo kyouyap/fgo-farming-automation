@@ -67,6 +67,17 @@ fn no_follow_up() {
     ));
 }
 #[test]
+fn wave_without_a_plan_stops_before_attack() {
+    let mut quest = q();
+    quest.turns.truncate(1);
+    let mut s = Battle::default();
+    play(&mut s, &quest, 1, 1);
+    assert_eq!(
+        next(&quest, &mut s, &frame(20, 2, 2)),
+        Decision::Stop("Waveの戦闘手順なし")
+    );
+}
+#[test]
 fn skills_require_ack() {
     let q = parse(include_str!("../examples/quest.yaml")).unwrap();
     let mut s = Battle::default();
@@ -219,4 +230,160 @@ fn chain_never_selects_an_unknown_card_or_substitutes_after_a_change() {
     obs.id += 1;
     obs.cards[4] = None;
     assert!(matches!(next(&quest, &mut state, &obs), Decision::Stop(_)));
+}
+
+#[test]
+fn wave_card_rules_apply_to_planned_turns_and_follow_up() {
+    use Color::*;
+    let quest = parse(
+        r#"
+version: 1
+quest: q
+party: p
+runs: 1
+support: {}
+wave_cards:
+  1: {card_priority: [Buster, Arts, Quick], chain_priority: [Arts]}
+  2: {card_priority: [Quick, Buster, Arts], chain_priority: [Mighty]}
+turns:
+  - {wave: 1, actions: []}
+  - wave: 1
+    actions: []
+    chain_priority: []
+    if_enemies_remain: {max_turns: 1, card_priority: [Quick, Arts, Buster]}
+  - wave: 2
+    actions: []
+    if_enemies_remain: {max_turns: 1, chain_priority: [Avoid]}
+"#,
+    )
+    .unwrap();
+    let mut state = Battle::default();
+    for (turn, wave, expected) in [
+        (1, 1, [1, 2, 5]),
+        (2, 1, [3, 1, 2]),
+        (3, 1, [1, 2, 5]),
+        (4, 2, [4, 3, 1]),
+        (5, 2, [4, 1, 2]),
+    ] {
+        let mut obs = frame(u64::from(turn) * 10, wave, turn);
+        assert_eq!(
+            next(&quest, &mut state, &obs),
+            Decision::Act(Intent::Attack)
+        );
+        obs.screen = "cards".into();
+        obs.cards = [Arts, Arts, Buster, Quick, Arts].map(Some);
+        for (index, card) in expected.into_iter().enumerate() {
+            obs.id += 1;
+            obs.picks = index as u8;
+            assert_eq!(
+                next(&quest, &mut state, &obs),
+                Decision::Act(Intent::Card(card))
+            );
+        }
+    }
+}
+
+#[test]
+fn later_wave_uses_targeted_skills_then_cards_and_nps_in_yaml_order() {
+    use Decision::*;
+    use Intent::*;
+    use serde_json::json;
+    let quest = parse(
+        r#"
+version: 1
+quest: q
+party: p
+runs: 1
+support: {}
+wave_cards:
+  2: {card_priority: [Quick, Arts, Buster]}
+turns:
+  - {wave: 1, actions: []}
+  - wave: 2
+    cards_before_np: 1
+    actions:
+      - {enemy_target: 2}
+      - {skill: {servant: 2, slot: 3, target: 1}}
+      - {master_skill: {slot: 2, target: 3}}
+      - {np: 3}
+      - {np: 1}
+"#,
+    )
+    .unwrap();
+    let mut state = Battle::default();
+    play(&mut state, &quest, 1, 1);
+    let steps = [
+        (json!({"enemy_target": 3}), Act(EnemyTarget(2))),
+        (json!({"ready": [6]}), Act(Skill(2, 3))),
+        (json!({"screen": "target"}), Act(Target(1))),
+        (json!({"ready": [6], "spent": [6]}), Wait),
+        (json!({"spent": [6]}), Act(MasterMenu(true))),
+        (
+            json!({"master_open": true, "master_ready": [2]}),
+            Act(MasterSkill(2)),
+        ),
+        (json!({"screen": "target"}), Act(Target(3))),
+        (
+            json!({"master_open": true, "master_spent": [2]}),
+            Act(MasterMenu(false)),
+        ),
+        (json!({}), Act(Attack)),
+        (
+            json!({"screen": "cards", "nps": [1, 3], "cards": ["Arts", "Quick", null, null, null]}),
+            Act(Card(2)),
+        ),
+        (
+            json!({"screen": "cards", "nps": [1, 3], "picks": 1}),
+            Act(Np(3)),
+        ),
+        (
+            json!({"screen": "cards", "nps": [1], "picks": 2}),
+            Act(Np(1)),
+        ),
+        (json!({"screen": "win"}), Done),
+    ];
+    for (i, (fields, expected)) in steps.into_iter().enumerate() {
+        let mut data = json!({"screen":"battle","id":20 + i,"turn":2,"wave":2,"master_open":false,"enemies":[2,3],"enemy_target":2});
+        data.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let obs = serde_json::from_value(data).unwrap();
+        assert_eq!(
+            next(&quest, &mut state, &obs),
+            expected,
+            "observation {obs:?}"
+        );
+    }
+}
+
+#[test]
+fn missing_np_or_insufficient_cards_prevents_selection_before_np() {
+    let quest = parse(
+        r#"
+version: 1
+quest: q
+party: p
+runs: 1
+support: {}
+turns:
+  - {wave: 1, cards_before_np: 1, actions: [{np: 2}]}
+"#,
+    )
+    .unwrap();
+    for (nps, hand) in [
+        (vec![], [Some(Color::Arts); 5]),
+        (vec![2], [Some(Color::Arts), None, None, None, None]),
+    ] {
+        let mut state = Battle::default();
+        let mut obs = frame(1, 1, 1);
+        assert_eq!(
+            next(&quest, &mut state, &obs),
+            Decision::Act(Intent::Attack)
+        );
+        obs.id += 1;
+        obs.screen = "cards".into();
+        obs.nps = nps;
+        obs.cards = hand;
+        assert!(matches!(next(&quest, &mut state, &obs), Decision::Stop(_)));
+    }
 }
