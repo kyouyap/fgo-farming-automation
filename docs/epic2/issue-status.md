@@ -22,7 +22,7 @@
 | #14 | [複数ページの素材](material-inventory.md)、経験値、大成功・極大成功、QP返還、再臨、遷移 | 実画面でのページ移動と在庫の再確認 |
 | #15 | [複数枠の目標](skill-goals.md)と[強化の模擬試験](panel-regression.md)でスキル枠、レベル、素材、QPを照合 | 日本版の対象選択、強化前後、在庫不足 |
 | #16 | [候補リストと連続作成](ce-base.md)、同名素材、レア度、保護・装備、作成数の制限 | 同一個体の判別を日本版画面で検証し、連続作成を確認 |
-| #17 | [出撃承認](gui-confirm.md)、[GUI](panel-gui.md)、[更新確認](updates.md)、[診断画像](diagnostic-frames.md)、[設定往復](../../tests/monitor_roundtrip.swift)、[サーバーの選択と手本](servers.md) | 署名済みの新版で権限・停止・再開と表示を照合。診断動画・APNGの実機確認と全画面の連続録画が残る |
+| #17 | [出撃承認](gui-confirm.md)、[GUI](panel-gui.md)、[更新確認](updates.md)、[診断画像](diagnostic-frames.md)、[パネルの照合範囲](panel-regions.md)、[設定往復](../../tests/monitor_roundtrip.swift)、[サーバーの選択と手本](servers.md) | 署名済みの新版で権限・停止・再開と表示を照合。診断動画・APNGの実機確認と全画面の連続録画が残る |
 | #18 | [別のソース展開先からのビルド](../../tests/clean_checkout.sh)、[アプリ起動検査](../../tests/monitor_bundle.sh) | キャッシュを引き継がない新しいMac、[台帳移行](migration.md)の別環境検証、最終レビューと再監査 |
 
 ## 検証を再開する手順
