@@ -124,6 +124,111 @@ fn brave_modes_distinguish_no_np_single_np_and_color_priority() {
 }
 
 #[test]
+fn fga_always_needs_chain_priority_for_a_brave_chain_without_np() {
+    for (options, turn, expected) in [
+        ("", "", [Card(1), Card(3), Card(4)]),
+        ("card_order: fga", "", [Card(1), Card(2), Card(3)]),
+        (
+            "card_order: fga\nwave_cards: {1: {chain_priority: [Arts]}}",
+            "",
+            [Card(1), Card(3), Card(4)],
+        ),
+        (
+            "card_order: fga\nwave_cards: {1: {chain_priority: [Arts]}}",
+            ", chain_priority: []",
+            [Card(1), Card(2), Card(3)],
+        ),
+    ] {
+        let q = quest(
+            &format!("brave_chain: always\n{options}"),
+            &format!("[{{wave: 1, actions: []{turn}}}]"),
+        );
+        let mut state = Battle::default();
+        assert_eq!(next(&q, &mut state, &hud(1, 1)), Act(Attack));
+        select(&q, &mut state, hand(2, &[]), expected);
+    }
+}
+
+#[test]
+fn fga_without_chain_priority_promotes_even_one_verified_np_owner_card() {
+    for (mode, actions, ready, order) in [
+        ("with_np", "[{np: 3}]", &[3][..], [Np(3), Card(5), Card(1)]),
+        ("always", "[{np: 3}]", &[3][..], [Np(3), Card(5), Card(1)]),
+        (
+            "with_np",
+            "[{np: 3}, {np: 1}]",
+            &[1, 3][..],
+            [Np(3), Np(1), Card(5)],
+        ),
+    ] {
+        let q = quest(
+            &format!("card_order: fga\nbrave_chain: {mode}"),
+            &format!("[{{wave: 1, actions: {actions}}}]"),
+        );
+        let mut state = Battle::default();
+        assert_eq!(next(&q, &mut state, &hud(1, 1)), Act(Attack));
+        let mut cards = hand(2, ready);
+        cards.cards[1] = None;
+        select(&q, &mut state, cards, order);
+    }
+}
+
+#[test]
+fn fga_rearranges_across_np_with_chain_priority_or_with_np_mode() {
+    for (options, order) in [
+        ("", [Card(1), Np(3), Card(2)]),
+        ("brave_chain: with_np", [Card(1), Np(3), Card(5)]),
+        ("brave_chain: always", [Card(1), Np(3), Card(5)]),
+        (
+            "wave_cards: {1: {chain_priority: [Arts]}}",
+            [Card(2), Np(3), Card(1)],
+        ),
+    ] {
+        let q = quest(
+            &format!("card_order: fga\nrearrange_cards: true\n{options}"),
+            "[{wave: 1, cards_before_np: 1, actions: [{np: 3}]}]",
+        );
+        let mut state = Battle::default();
+        assert_eq!(next(&q, &mut state, &hud(1, 1)), Act(Attack));
+        let mut cards = hand(2, &[3]);
+        cards.np_colors[2] = Some(Arts);
+        select(&q, &mut state, cards, order);
+    }
+}
+
+#[test]
+fn fga_waits_for_np_pick_and_rechecks_a_preferred_face_owner() {
+    let q = quest(
+        "card_order: fga\nbrave_chain: with_np",
+        "[{wave: 1, actions: [{np: 3}]}]",
+    );
+    let fresh_cards = |state: &mut Battle| {
+        assert_eq!(next(&q, state, &hud(1, 1)), Act(Attack));
+        hand(2, &[3])
+    };
+    let mut state = Battle::default();
+    let mut cards = fresh_cards(&mut state);
+    cards.nps.clear();
+    assert!(matches!(next(&q, &mut state, &cards), Decision::Stop(_)));
+
+    let mut state = Battle::default();
+    let mut cards = fresh_cards(&mut state);
+    cards.cards = [None; 5];
+    assert!(matches!(next(&q, &mut state, &cards), Decision::Stop(_)));
+
+    let mut state = Battle::default();
+    let mut cards = fresh_cards(&mut state);
+    assert_eq!(next(&q, &mut state, &cards), Act(Np(3)));
+    cards.id += 1;
+    assert_eq!(next(&q, &mut state, &cards), Decision::Wait);
+    cards.id += 1;
+    cards.picks = 1;
+    cards.nps.clear();
+    cards.card_owners[4] = None;
+    assert!(matches!(next(&q, &mut state, &cards), Decision::Stop(_)));
+}
+
+#[test]
 fn avoiding_a_brave_chain_uses_verified_owners_and_stops_on_lost_evidence() {
     let q = quest("brave_chain: avoid", "[{wave: 1, actions: []}]");
     let mut cards = hand(2, &[]);
@@ -187,6 +292,45 @@ fn no_np_brave_modes_require_registered_names_and_faces() {
     let q = quest("brave_chain: with_np", "[{wave: 1, actions: [{np: 1}]}]");
     let error = cat.preflight(&q).unwrap_err();
     assert!(!format!("{error:#}").contains("card-owner-1-name.png"));
+}
+
+#[test]
+fn fga_preflight_checks_portraits_on_effective_turns_and_follow_ups() {
+    use fgo::catalog::Catalog;
+    let tmp = tempfile::tempdir().unwrap();
+    let cat = Catalog {
+        templates: tmp.path().into(),
+        ..Default::default()
+    };
+    for (options, turn, needs_portraits) in [
+        ("", "", false),
+        ("wave_cards: {1: {chain_priority: [Arts]}}", "", true),
+        (
+            "wave_cards: {1: {chain_priority: [Arts]}}",
+            ", chain_priority: []",
+            false,
+        ),
+        (
+            "wave_cards: {1: {chain_priority: [Arts]}}",
+            ", chain_priority: [], if_enemies_remain: {max_turns: 1}",
+            true,
+        ),
+        (
+            "wave_cards: {1: {chain_priority: [Arts]}}",
+            ", chain_priority: [], if_enemies_remain: {max_turns: 1, chain_priority: []}",
+            false,
+        ),
+    ] {
+        let q = quest(
+            &format!("card_order: fga\nbrave_chain: always\n{options}"),
+            &format!("[{{wave: 1, actions: []{turn}}}]"),
+        );
+        let error = cat.preflight(&q).unwrap_err();
+        assert_eq!(
+            format!("{error:#}").contains("card-owner-1-name.png"),
+            needs_portraits
+        );
+    }
 }
 
 #[test]

@@ -434,9 +434,18 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
     }
     let next_np = remaining.first().filter(|_| s.picks >= cards_before_np);
     let only_listed_owners = policy.servants.is_none() && !q.card_owner_priority.is_empty();
-    let need_owner = ranked || only_listed_owners;
+    let fga_without_chains = q.card_order.fga_without_chains(policy.chains);
+    let preferred_np_owner = if fga_without_chains && policy.brave == BraveChain::WithNp {
+        planned.first().copied()
+    } else {
+        None
+    };
+    let need_owner = ranked || only_listed_owners || preferred_np_owner.is_some();
     let need_affinity = policy.priority.uses_affinity();
-    let rearrange = policy.rearrange && planned.len() <= 1 && cards_before_np <= 1;
+    let rearrange = policy.rearrange
+        && planned.len() <= 1
+        && cards_before_np <= 1
+        && (!fga_without_chains || cards_before_np == 0 || preferred_np_owner.is_some());
     policy.brave = policy.brave.for_np_count(planned.len());
     if s.card_plan.is_none()
         && needed > 0
@@ -480,7 +489,7 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
             })
             .collect();
         if known.len() < needed {
-            return Stop(if need_owner {
+            return Stop(if ranked || only_listed_owners {
                 "指定した前衛の通常カードを必要枚数確認できません"
             } else {
                 "必要な通常カードを識別できません"
@@ -495,6 +504,7 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
         known.sort_by_key(|card| {
             let owner_rank = owner_rank(card.owner);
             (
+                preferred_np_owner.is_some_and(|slot| card.owner != Some(slot)),
                 owner_rank.unwrap_or(owner_order.len()),
                 if ranked && owner_rank.is_none() {
                     None

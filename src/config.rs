@@ -69,6 +69,20 @@ impl BraveChain {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CardOrder {
+    #[default]
+    Native,
+    Fga,
+}
+
+impl CardOrder {
+    pub(crate) fn fga_without_chains(self, chains: &[Chain]) -> bool {
+        self == Self::Fga && chains.is_empty()
+    }
+}
+
 pub(crate) struct CardPolicy<'a> {
     pub priority: Priority,
     pub chains: &'a [Chain],
@@ -908,6 +922,8 @@ pub struct Quest {
     pub stop_on_ce_get: bool,
     #[serde(default)]
     pub screenshot_bond: bool,
+    #[serde(default)]
+    pub card_order: CardOrder,
     #[serde(default = "priority")]
     pub card_priority: Priority,
     #[serde(default)]
@@ -1418,11 +1434,27 @@ impl Quest {
     }
 
     pub(crate) fn requires_card_owner_templates(&self) -> bool {
-        self.shuffle
+        if self
+            .shuffle
             .is_some_and(|rule| matches!(rule.when, ShuffleWhen::NoNpMatching))
-            || self
-                .brave_modes()
-                .any(|mode| matches!(mode, BraveChain::Always | BraveChain::Avoid))
+        {
+            return true;
+        }
+        let needs_owners = |mode| matches!(mode, BraveChain::Always | BraveChain::Avoid);
+        if self.card_order == CardOrder::Native {
+            return self.brave_modes().copied().any(needs_owners);
+        }
+        self.turns.iter().any(|t| {
+            let for_scope = |chains, brave| {
+                let wave = self.wave_cards.get(&t.wave);
+                let chains = Self::resolved_chains(wave, chains);
+                needs_owners(self.resolved_brave(wave, brave, chains))
+            };
+            for_scope(t.chain_priority.as_deref(), t.brave_chain)
+                || t.if_enemies_remain.as_ref().is_some_and(|follow| {
+                    for_scope(follow.chain_priority.as_deref(), follow.brave_chain)
+                })
+        })
     }
 
     pub(crate) fn uses_card_affinity(&self) -> bool {
@@ -1442,6 +1474,31 @@ impl Quest {
             .any(Priority::uses_affinity)
     }
 
+    fn resolved_chains<'a>(
+        wave: Option<&'a WaveCards>,
+        chains: Option<&'a [Chain]>,
+    ) -> &'a [Chain] {
+        chains
+            .or(wave.map(|w| w.chain_priority.as_slice()))
+            .unwrap_or_default()
+    }
+
+    fn resolved_brave(
+        &self,
+        wave: Option<&WaveCards>,
+        brave: Option<BraveChain>,
+        chains: &[Chain],
+    ) -> BraveChain {
+        let brave = brave
+            .or(wave.and_then(|w| w.brave_chain))
+            .unwrap_or(self.brave_chain);
+        if self.card_order.fga_without_chains(chains) && brave == BraveChain::Always {
+            BraveChain::WithNp
+        } else {
+            brave
+        }
+    }
+
     pub(crate) fn card_policy<'a>(
         &'a self,
         wave: u8,
@@ -1452,19 +1509,16 @@ impl Quest {
         servants: Option<&'a [ServantTarget]>,
     ) -> CardPolicy<'a> {
         let wave_cards = self.wave_cards.get(&wave);
+        let chains = Self::resolved_chains(wave_cards, chains);
         CardPolicy {
             priority: priority
                 .or(wave_cards.and_then(|w| w.card_priority))
                 .unwrap_or(self.card_priority),
-            chains: chains
-                .or(wave_cards.map(|w| w.chain_priority.as_slice()))
-                .unwrap_or_default(),
+            chains,
             rearrange: rearrange
                 .or(wave_cards.and_then(|w| w.rearrange_cards))
                 .unwrap_or(self.rearrange_cards),
-            brave: brave
-                .or(wave_cards.and_then(|w| w.brave_chain))
-                .unwrap_or(self.brave_chain),
+            brave: self.resolved_brave(wave_cards, brave, chains),
             servants: servants
                 .or(wave_cards.and_then(|w| w.servant_priority.as_deref()))
                 .or(self.servant_priority.as_deref()),

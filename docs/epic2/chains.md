@@ -73,6 +73,14 @@ turns:
 
 `brave_chain` の有効化には `mirrored: true` が必要。`with_np` は使用可能な宝具の顔で所属を照合する。`always` と `avoid` は宝具の準備状況に依存しない照合に備え、前衛3枠の名前と通常カードの顔の手本を事前に検査する。設定例の追撃にある `avoid` にも手本が必要。 [名前と通常カードの顔の登録方法](shuffle.md)
 
-Brave チェインを確認できない場合、`with_np` と `always` は通常の優先順に従う。`avoid` では、候補すべての所属を確認し、同じ前衛の組み合わせしか成立しない場合に通常の優先順に従う。所属が不明で回避の成否を確認できない場合は選択前に停止する。選択開始後は、照合に使った未選択カードの所属を再確認する。
+Brave チェインを確認できない場合、`with_np` と `always` は通常の優先順に従う。`avoid` では、候補すべての所属を確認し、同じ前衛の組み合わせしか成立しない場合に通常の優先順に従う。所属が不明で回避の成否を確認できない場合は選択前に停止する。選択開始後は、照合に使った未選択カードの所属を再確認する。 [Brave の比較元](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/attack/BraveChainHandler.kt) [回避の比較元](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/attack/AvoidChainHandler.kt)
 
-並べ替えは固定した FGA の `AttackPriorityHandler` の規則に従う。Rust では色を識別できた通常カードを候補にし、使用予定の宝具も照合する。選択中に必要な証拠が失われた場合は停止する。 [並べ替えの比較元](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/attack/AttackPriorityHandler.kt) [Brave の比較元](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/attack/BraveChainHandler.kt) [回避の比較元](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/attack/AvoidChainHandler.kt)
+## FGA に合わせたカード順
+
+クエストに `card_order: fga` を指定すると、ターンや追撃で有効な `chain_priority` に応じて、宝具を含むカード順を FGA に合わせる。指定を省略したクエストには、上記の選び方を適用する。
+
+- `chain_priority` が空のときは、`brave_chain: always` を `with_np` として扱う。最初に押す宝具と所属が一致する通常カードを、1枚だけでも優先する。宝具がなければ通常の優先順に従う。この場合、`always` の指定だけであれば、名前と通常カードの顔の手本は不要。 [設定分岐の比較元](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/Card.kt#L90-L98)
+- `chain_priority` が空で、宝具1枚の前に通常カードを1枚押すときは、`with_np` と `always` で `rearrange_cards: true` を使うと優先度の高い通常カードを宝具の後に回す。`none` は選んだ通常カードの順序を保つ。
+- `chain_priority` に指定があれば、上記の Brave チェイン判定と並べ替え表を適用する。`avoid` は照合できた所属から、前衛が混ざる組み合わせを選ぶ。
+
+使用予定の宝具と通常カードの色を確認してから選ぶ。照合に使った未選択カードの所属が選択中に変わったり、読めなくなったりした場合は停止する。 [チェイン指定を使わない場合の比較元](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/ApplyBraveChains.kt) [チェイン指定を使う場合の比較元](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/attack/AttackPriorityHandler.kt)
