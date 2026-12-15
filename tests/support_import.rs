@@ -202,6 +202,92 @@ fn invalid_fga_proof_leaves_the_library_untouched() {
 }
 
 #[test]
+fn proportional_fga_footprints_match_at_two_input_resolutions() {
+    for (servant, friend) in [([125, 44], [200, 55]), ([188, 66], [600, 165])] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        setup(root, false);
+        let mut frame = vec![24; WIDTH * HEIGHT];
+        for (row, y) in ROWS.into_iter().enumerate() {
+            insert(&mut frame, WIDTH, [2178, y], ANCHOR[0], &texture(ANCHOR, 1));
+            for (dims, x, dy, seed) in [([250, 88], 106, 66, 2), (FRIEND, 470, -29, 3)] {
+                insert(
+                    &mut frame,
+                    WIDTH,
+                    [x, y.checked_add_signed(dy).unwrap()],
+                    dims[0],
+                    &smooth_pattern(dims, seed + row as u32),
+                );
+            }
+        }
+        png(&root.join("frame.png"), [WIDTH, HEIGHT], &frame);
+        for (name, dims, kind, group, prefix) in [
+            ("servant.png", servant, "servant", "actor", "portrait"),
+            ("friend.png", friend, "friend", "player", "player"),
+        ] {
+            let seed = if kind == "servant" { 2 } else { 3 };
+            png(&root.join(name), dims, &smooth_pattern(dims, seed));
+            failure(run_import(root, name, kind, "2", group), "指定した行にだけ");
+            let path = success(run_import(root, name, kind, "1", group));
+            assert!(path.contains(&format!("/{group}/{prefix}-fga-")));
+        }
+    }
+}
+
+#[test]
+fn scaled_import_rejects_bad_dimensions_and_duplicate_rows_before_writes() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    setup(root, true);
+    for (dims, error) in [
+        ([61, 22], "寸法"),
+        ([501, 176], "寸法"),
+        ([188, 65], "縦横比"),
+        ([188, 66], "指定した行にだけ"),
+    ] {
+        let [w, h] = dims;
+        let original = texture(SERVANT, 2);
+        let scaled: Vec<_> = (0..w * h)
+            .map(|i| original[(i / w * 44 / h) * 125 + (i % w * 125 / w)])
+            .collect();
+        png(&root.join("scaled.png"), dims, &scaled);
+        failure(
+            run_import(root, "scaled.png", "servant", "1", "actor"),
+            error,
+        );
+        assert!(!root.join(".local/support-library").exists());
+    }
+}
+
+#[test]
+fn import_rejects_two_matching_footprints_even_in_one_row() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    setup(root, false);
+    // A diagonal is self-similar across the two servant footprints.
+    let [w, h] = [250, 88];
+    let servant: Vec<_> = (0..w * h)
+        .map(|i| if (i % w) * h > (i / w) * w { 224 } else { 32 })
+        .collect();
+    let mut frame = vec![24; WIDTH * HEIGHT];
+    insert(
+        &mut frame,
+        WIDTH,
+        [2178, ROWS[0]],
+        ANCHOR[0],
+        &texture(ANCHOR, 1),
+    );
+    insert(&mut frame, WIDTH, [106, ROWS[0] + 66], w, &servant);
+    png(&root.join("frame.png"), [WIDTH, HEIGHT], &frame);
+    png(&root.join("servant.png"), [w, h], &servant);
+    failure(
+        run_import(root, "servant.png", "servant", "1", "actor"),
+        "指定した行にだけ",
+    );
+    assert!(!root.join(".local/support-library").exists());
+}
+
+#[test]
 fn import_rejects_a_symlink_group() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

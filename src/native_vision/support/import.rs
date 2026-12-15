@@ -9,7 +9,7 @@ use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
-    io::{ErrorKind, Write},
+    io::{BufReader, ErrorKind, Seek, Write},
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
 };
@@ -22,11 +22,41 @@ pub enum FgaKind {
 }
 
 impl FgaKind {
-    fn dimensions(self) -> [usize; 2] {
+    fn footprints(self) -> &'static [[usize; 2]] {
         match self {
-            Self::Servant => [125, 44],
-            Self::Friend => [400, 110],
+            // The legacy import assumes a script-space crop. FGA crops
+            // these same pixel dimensions from a pattern already at 720p.
+            Self::Servant => &[[125, 44], [250, 88]],
+            Self::Friend => &[[400, 110]],
         }
+    }
+
+    fn validate_dimensions(self, [w, h]: [usize; 2]) -> Result<()> {
+        let [base_w, base_h] = self.footprints()[0];
+        ensure!(
+            (base_w / 2..=base_w * 4).contains(&w) && (base_h / 2..=base_h * 4).contains(&h),
+            "FGA画像の寸法は基準の0.5〜4倍が必要です"
+        );
+        // Width and height must admit one uniform scale within half a pixel
+        // of integer rounding on either axis.
+        ensure!(
+            (w * base_h).abs_diff(h * base_w) * 2 <= base_w + base_h,
+            "FGA画像の縦横比が対象の寸法と一致しません"
+        );
+        Ok(())
+    }
+
+    fn read_crop(self, path: &Path) -> Result<Pixels> {
+        let mut file = BufReader::new(File::open(path)?);
+        {
+            let mut decoder = png::Decoder::new(&mut file);
+            let info = decoder.read_header_info()?;
+            self.validate_dimensions([info.width as usize, info.height as usize])?;
+        }
+        file.rewind()?;
+        let crop = Pixels::read(file)?;
+        self.validate_dimensions([crop.width, crop.height])?;
+        Ok(crop)
     }
 
     fn relative_origin(self, grand: bool) -> [isize; 2] {
@@ -68,11 +98,7 @@ pub fn import_fga(import: FgaImport<'_>, root: &Path) -> Result<PathBuf> {
             && !group.chars().any(char::is_control),
         "登録名が不正です"
     );
-    let original = Pixels::read(File::open(import.fga_crop)?)?;
-    ensure!(
-        [original.width, original.height] == import.kind.dimensions(),
-        "FGA画像の寸法は未対応です"
-    );
+    let original = import.kind.read_crop(import.fga_crop)?;
     let frame = Pixels::read(File::open(import.source)?)?;
     let sample = frame
         .patch(Rect(0, 0, frame.width, frame.height))
@@ -192,41 +218,146 @@ fn verify_source(
 ) -> Result<Rect> {
     let sx = width as f64 / 2560.;
     let sy = height as f64 / 1440.;
-    let w = (original.width as f64 * sx).round() as usize;
-    let h = (original.height as f64 * sy).round() as usize;
     // Below half the script resolution the short servant crop loses too
     // much detail to prove identity against a corresponding row.
     ensure!(
         sx >= 0.5 && sy >= 0.5,
         "照合画像はゲーム領域が1280×720以上必要です"
     );
-    let sample = original.resize_area(w, h);
-    let template = Template::new(&sample).context("FGA画像に十分な特徴がありません")?;
     let mut matches = Vec::new();
     let margin = (2. * sx.max(sy)).ceil().max(1.) as usize;
-    for (index, row) in rows.iter().enumerate() {
-        let [dx, dy] = kind.relative_origin(row.grand);
-        let x = (row.button[0] * width as f64 + dx as f64 * sx).round() as isize;
-        let y = (row.button[1] * height as f64 + dy as f64 * sy).round() as isize;
-        let (Ok(x), Ok(y)) = (usize::try_from(x), usize::try_from(y)) else {
-            continue;
-        };
-        if x < margin || y < margin || x + w + margin > width || y + h + margin > height {
-            continue;
-        }
-        let area = Rect(
-            left + x - margin,
-            top + y - margin,
-            w + margin * 2,
-            h + margin * 2,
-        );
-        if let Some(hit) = template.locate(frame, area, MIN_SIMILARITY) {
-            let [x, y] = hit.point;
-            matches.push((index, Rect(x - w / 2, y - h / 2, w, h)));
+    for &[script_w, script_h] in kind.footprints() {
+        let w = (script_w as f64 * sx).round() as usize;
+        let h = (script_h as f64 * sy).round() as usize;
+        // Compare at the common resolution. Upsampling a lower-resolution
+        // crop cannot recover detail from the original FGA capture.
+        let resolution = [w.min(original.width), h.min(original.height)];
+        let sample = original.resize_area(resolution[0], resolution[1]);
+        let template = Template::new(&sample).context("FGA画像に十分な特徴がありません")?;
+        for (index, row) in rows.iter().enumerate() {
+            let [dx, dy] = kind.relative_origin(row.grand);
+            let x = (row.button[0] * width as f64 + dx as f64 * sx).round() as isize;
+            let y = (row.button[1] * height as f64 + dy as f64 * sy).round() as isize;
+            let (Ok(x), Ok(y)) = (usize::try_from(x), usize::try_from(y)) else {
+                continue;
+            };
+            if x < margin || y < margin || x + w + margin > width || y + h + margin > height {
+                continue;
+            }
+            let area = Rect(
+                left + x - margin,
+                top + y - margin,
+                w + margin * 2,
+                h + margin * 2,
+            );
+            let proof = if resolution == [w, h] {
+                template.locate(frame, area, MIN_SIMILARITY).map(|hit| {
+                    let [x, y] = hit.point;
+                    Rect(x - w / 2, y - h / 2, w, h)
+                })
+            } else {
+                locate_resized(frame, area, [w, h], resolution, &template)
+            };
+            if let Some(proof) = proof {
+                matches.push((index, proof));
+            }
         }
     }
     match matches.as_slice() {
         [(index, proof)] if *index == expected => Ok(*proof),
         _ => anyhow::bail!("FGA画像が指定した行にだけ一致することを確認できません"),
+    }
+}
+
+fn locate_resized(
+    frame: &Pixels,
+    area: Rect,
+    [w, h]: [usize; 2],
+    [width, height]: [usize; 2],
+    template: &Template,
+) -> Option<Rect> {
+    let mut best = None;
+    for y in area.1..=area.1 + area.3 - h {
+        for x in area.0..=area.0 + area.2 - w {
+            let rect = Rect(x, y, w, h);
+            let source = frame.patch(rect)?.resize_area(width, height);
+            if let Some(hit) = template.locate(&source, Rect(0, 0, width, height), MIN_SIMILARITY)
+                && best.is_none_or(|(_, score)| hit.score > score)
+            {
+                best = Some((rect, hit.score));
+            }
+        }
+    }
+    best.map(|(rect, _)| rect)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scaled_fga_import_uses_the_same_native_crop_from_a_saved_jp_screen() -> Result<()> {
+        let source = Path::new(
+            ".local/upstream/mash/sidecar/cv-code/tests/test_data/screenshots/support/jp_score_grand_14_16_62_16.png",
+        );
+        let anchor = GameServer::Jp.support_anchor();
+        let saved = SavedRows::read(source, &anchor, None)?;
+        let row_number = 2;
+        let row = saved
+            .rows
+            .get(row_number - 1)
+            .context("保存画像に完全な行がありません")?;
+        assert!(row.grand);
+        let [left, top, width, height] =
+            saved.source_rect([0, 0, saved.image.width, saved.image.height]);
+        assert_eq!([width, height], [2560, 1440]);
+        let frame = Pixels::read(File::open(source)?)?;
+        let button_x = left + (row.button[0] * width as f64).round() as usize;
+        let button_y = top + (row.button[1] * height as f64).round() as usize;
+
+        for (kind, region, sizes, dimension) in [
+            (
+                FgaKind::Servant,
+                Rect(button_x - 2072, button_y + 66, 250, 88),
+                [[125, 44], [375, 132]],
+                [85, 68],
+            ),
+            (
+                FgaKind::Friend,
+                Rect(button_x - 1410, button_y - 29, 400, 110),
+                [[200, 55], [600, 165]],
+                [180, 21],
+            ),
+        ] {
+            let mut registered = Vec::new();
+            let reference = frame.patch(region).context("FGA切り抜き範囲")?;
+            for [width, height] in sizes {
+                let temp = tempfile::tempdir()?;
+                let fga_crop = temp.path().join("fga.png");
+                fs::write(
+                    &fga_crop,
+                    encode_png(&reference.resize_area(width, height))?,
+                )?;
+                let path = import_fga(
+                    FgaImport {
+                        source,
+                        fga_crop: &fga_crop,
+                        kind,
+                        row: row_number,
+                        group: "fixture",
+                        anchor: &anchor,
+                        server: GameServer::Jp,
+                        canvas: None,
+                    },
+                    &temp.path().join(".local"),
+                )
+                .with_context(|| format!("FGA fixture {width}×{height}"))?;
+                let saved = Pixels::read(File::open(&path)?)?;
+                assert_eq!([saved.width, saved.height], dimension);
+                registered.push(fs::read(path)?);
+            }
+            assert_eq!(registered[0], registered[1]);
+        }
+        Ok(())
     }
 }

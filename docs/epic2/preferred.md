@@ -24,7 +24,9 @@ support:
 
 ## FGA から画像を持ち込む
 
-FGA の標準切り抜きはサーヴァントが 125×44、フレンド名が 400×110 です。対応する行が写ったサポート選択画面の保存 PNG を用意します。ゲーム部分が 1280×720 以上の画像を使い、同じ再臨・ロック表示の対象を写してください。指定した画面行で FGA 画像が一意に一致すると、その行から顔画像（85×68）または名前画像（180×21）を切り出して登録します。 [FGA の切り抜き位置](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/entrypoints/SupportImageMaker.kt)
+FGA の標準の出力は、720p の比較画像上でサーヴァントが 125×44、フレンド名が 200×55 です。縦横比を保った PNG も取り込めます。サーヴァントは 125×44、フレンド名は FGA のスクリプト上の 400×110 を基準に、整数ピクセルへの丸めを含めて 0.5〜4 倍が入力範囲です。 [FGA の切り抜き位置](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/entrypoints/SupportImageMaker.kt) [FGA の画面解像度](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/FgoGameAreaManager.kt)
+
+対応する行が写ったサポート選択画面の保存 PNG を用意します。ゲーム部分が 1280×720 以上の画像を使い、同じ再臨・ロック表示の対象を写してください。切り抜きと画面を共通の解像度にそろえて照合します。指定した行の一か所だけで画像を確認できると、その行の保存画面から顔画像（85×68）または名前画像（180×21）を切り出して登録します。
 
 ```sh
 cargo run --bin support-crops -- support.png --import-fga servant.png \
@@ -35,7 +37,7 @@ cargo run --bin support-crops -- support.png --import-fga friend.png \
 
 `--row` は、確認ボタンで識別した完全に見える行を上から数えた番号です。既定の保存先は `.local/support-library/<登録名>/` です。周回 YAML にサーバーや `mirror_canvas` がある場合は `--quest <YAML>` を指定して同じ設定を使います。`--group` の登録名を上記の `servants` または `friend_names` で参照できます。
 
-対象が別の行や複数の行にある場合、照合位置と登録範囲が十分に重ならない場合、すでに別の登録名と一致する場合は保存が失敗します。同じ保存先のファイルは上書きされません。固定版の同梱サーヴァント画像には別寸法のものも含まれるため、その場合は FGA の画像作成機能で標準寸法の画像を作り直すか、既存の画像登録を使います。
+別の行や複数の候補に一致した場合、照合位置と登録範囲が十分に重ならない場合、すでに別の登録名と一致する場合は保存が失敗します。サーヴァントは従来の 125×44 のスクリプト領域と、FGA の標準出力に対応する 250×88 のスクリプト領域を照合します。両方に一致した場合も保存できません。圧縮や縮小で特徴を確認できない画像や、同梱画像のうち対象と縦横比が異なるものには、FGA の画像作成機能で撮り直すか、既存の画像登録を使います。同じ保存先のファイルは上書きされません。
 
 ## 初回の手動選択から編成確認に戻る
 
