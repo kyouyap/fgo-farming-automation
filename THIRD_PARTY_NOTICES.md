@@ -54,3 +54,9 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Offline recognition tools
+
+- The Rust `png` crate 0.18.1 is available under MIT or Apache-2.0. Retain the applicable license and notices when distributing a build.
+- Tesseract is invoked separately for offline OCR. The installed engine is licensed under Apache-2.0. Language data (`eng`, `jpn`) is supplied by the local installation. Check the origin and terms of the exact traineddata files before distribution.
+- JP button and bond templates remain in the user-provided local Mash checkout. The Rust binaries read them at runtime. This repository grants no rights to redistribute them.

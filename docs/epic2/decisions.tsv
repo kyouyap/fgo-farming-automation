@@ -1,3 +1,9 @@
 ts	phase	decision	why	evidence	result
 2026-12-15T13:23:19Z	#3	移植前の周回を固定	追撃と停止の両方を含む	docs/epic2/baseline.txt	22 actions, 2 stops
 2026-12-15T13:25:37Z	#1 #8	Wave番号を画像から特定	複数一致なら入力を保留	vision/tests/test_preview.py	18 passed, synthetic HUD
+2026-12-15T22:27:16+09:00	#4	実機と保存PNGで判断処理を共有	送信直前の再照合も検証する	tests/data/offline_replay.py	8 planned inputs, no device
+2026-12-15T22:32:12+09:00	#10	手動消費の記録IDを保存	同じ消費を再計上しない	tests/journal.rs	temporary SQLite verified
+2026-12-15T22:34:38+09:00	#6 #17	選択した画像だけを別保存	実行中の設定と個人画像を保護	tests/data/SupportImagesTest.swift	12 previews, 1 saved to temporary storage
+2026-12-15T22:34:54+09:00	#9	出撃ごとに報酬を記録	勝利と報酬の確定時点が異なる	tests/loot.rs	registered slots only
+2026-12-15T13:41:29Z	#5	Rust認識を単独検証に限定	AP確認3枚が判定不能	docs/epic2/recognition.tsv	9/12 matched
+2026-12-15T13:41:29Z	#11-16	消費条件の再生に限定	日本版の画面証跡が不足	src/bin/review-actions.rs	4 tests passed, device unverified
