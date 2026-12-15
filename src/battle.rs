@@ -290,7 +290,7 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
     }
     if let Some(decision) = shuffle::advance(s, o) {
         if decision == Act(Intent::Attack) {
-            return open_hand(s, o, q.servant_details.is_some());
+            return open_hand(s, o, q.detail_scan().is_some());
         }
         return decision;
     }
@@ -1185,7 +1185,7 @@ fn prepare(
                     actors: Default::default(),
                     named_nps: Default::default(),
                 });
-                open_hand(s, o, q.servant_details.is_some())
+                open_hand(s, o, q.detail_scan().is_some())
             }
         };
     }

@@ -1230,6 +1230,10 @@ pub struct Quest {
     #[serde(default)]
     pub card_owner_priority: Vec<u8>,
     #[serde(default)]
+    pub skip_servant_face_card_check: bool,
+    #[serde(default = "default_true")]
+    pub treat_support_like_own_servant: bool,
+    #[serde(default)]
     pub wave_cards: BTreeMap<u8, WaveCards>,
     #[serde(default)]
     pub skill_choice_dialogs: BTreeMap<String, SkillChoiceDialog>,
@@ -1297,6 +1301,9 @@ impl Similarity {
     pub(crate) fn checks_np_type(self) -> bool {
         self.np_card_type.is_some()
     }
+}
+fn default_true() -> bool {
+    true
 }
 fn distinct_chains(chains: &[Chain]) -> bool {
     chains.iter().collect::<HashSet<_>>().len() == chains.len()
@@ -1376,6 +1383,15 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
         "card_owner_priority: ミラーリングで前衛の枠番号1〜3を重複なく指定してください"
     );
     validate_servant_priority(q.servant_priority.as_deref(), q.mirrored)?;
+    ensure!(
+        !q.skip_servant_face_card_check
+            || (q.treat_support_like_own_servant && !q.uses_card_owner_policy()),
+        "skip_servant_face_card_check: 所属指定、Brave、所属シャッフル、サポート印の照合とは併用できません"
+    );
+    ensure!(
+        q.mirrored || q.treat_support_like_own_servant,
+        "treat_support_like_own_servant: false はミラーリングのみ"
+    );
     let mirrored_recovery = q.mirrored && q.apples.iter().any(|a| a.limit > 0);
     ensure!(
         q.ap_cap.is_none_or(|cap| (1..=999).contains(&cap))
@@ -1941,6 +1957,34 @@ impl Quest {
                         .filter_map(|f| f.brave_chain.as_ref()),
                 )
             }))
+    }
+
+    pub(crate) fn detail_scan(&self) -> Option<&ServantDetails> {
+        self.servant_details
+            .as_ref()
+            .filter(|_| !self.skip_servant_face_card_check)
+    }
+
+    pub(crate) fn card_chains(&self) -> impl Iterator<Item = &Chain> {
+        self.wave_cards
+            .values()
+            .flat_map(|cards| &cards.chain_priority)
+            .chain(self.turns.iter().flat_map(|turn| {
+                turn.chain_priority.iter().flatten().chain(
+                    turn.if_enemies_remain
+                        .iter()
+                        .filter_map(|follow| follow.chain_priority.as_ref())
+                        .flatten(),
+                )
+            }))
+    }
+
+    pub(crate) fn uses_card_owner_policy(&self) -> bool {
+        self.uses_servant_priority()
+            || !self.card_owner_priority.is_empty()
+            || self.brave_modes().any(|mode| *mode != BraveChain::None)
+            || self.requires_card_owner_templates()
+            || self.card_chains().any(|chain| *chain == Chain::Brave)
     }
 
     pub(crate) fn requires_card_owner_templates(&self) -> bool {

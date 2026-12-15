@@ -101,3 +101,32 @@ fn wait_and_registration_require_supported_geometry() {
         assert!(parse(&bad).is_err());
     }
 }
+
+#[test]
+fn skipping_face_checks_bypasses_details_and_rejects_owner_dependent_plans() {
+    let yaml = format!("{DOC}skip_servant_face_card_check: true\n");
+    let q = parse(&yaml).unwrap();
+    let mut state = Battle::default();
+    assert_eq!(
+        next(&q, &mut state, &observation(1, "battle", 1)),
+        Act(Attack)
+    );
+    let mut hand = observation(2, "cards", 1);
+    hand.cards = [Some(fgo::config::Color::Arts); 5];
+    assert_eq!(next(&q, &mut state, &hand), Act(Card(1)));
+
+    for setting in [
+        "card_owner_priority: [1]",
+        "servant_priority: [1]",
+        "brave_chain: with_np",
+        "wave_cards: {1: {chain_priority: [Brave]}}",
+        "shuffle: {wave: 1, when: no_np_matching}",
+        "treat_support_like_own_servant: false",
+    ] {
+        let error = parse(&format!("{yaml}{setting}\n")).unwrap_err();
+        assert!(
+            error.to_string().contains("skip_servant_face_card_check"),
+            "{setting}: {error}"
+        );
+    }
+}

@@ -21,6 +21,7 @@ pub(crate) use cards::AffinityMarkers;
 pub(crate) mod details;
 mod faces;
 use crate::{config::Fruit, vision::CaptureOrigins};
+pub use faces::SupportCardBadges;
 pub(crate) use faces::{OwnerTemplates, validate_cast_actor};
 use std::collections::HashMap;
 mod ocr;

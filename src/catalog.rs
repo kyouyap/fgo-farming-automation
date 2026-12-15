@@ -69,6 +69,8 @@ pub struct Catalog {
     #[serde(skip)]
     pub servant_details: Option<crate::config::ServantDetails>,
     #[serde(skip)]
+    pub support_card_badges: Option<std::sync::Arc<crate::native_vision::SupportCardBadges>>,
+    #[serde(skip)]
     pub track_card_owners: bool,
     #[serde(skip)]
     pub use_card_owner_templates: bool,
@@ -348,19 +350,11 @@ fn resolve_in(
                 )?,
             ))
         };
-    let mut chains = q
-        .wave_cards
-        .values()
-        .flat_map(|cards| &cards.chain_priority)
-        .chain(q.turns.iter().flat_map(|turn| {
-            turn.chain_priority.iter().flatten().chain(
-                turn.if_enemies_remain
-                    .iter()
-                    .filter_map(|follow| follow.chain_priority.as_ref())
-                    .flatten(),
-            )
-        }));
     let flow_root = copy_to.map_or_else(|| templates.clone(), |dir| dir.join("templates"));
+    let track_card_owners = q.detail_scan().is_some() || q.uses_card_owner_policy();
+    let support_card_badges = (track_card_owners && !q.treat_support_like_own_servant)
+        .then(|| crate::native_vision::SupportCardBadges::open(&flow_root).map(std::sync::Arc::new))
+        .transpose()?;
     let track_card_affinities = q.uses_card_affinity();
     if track_card_affinities {
         crate::native_vision::AffinityMarkers::open(&flow_root)?;
@@ -421,15 +415,10 @@ fn resolve_in(
                 .any(|route| route.bond_ce_effect.is_some()),
         mirror_canvas: q.mirror_canvas,
         natural_ap_wait: q.natural_ap_wait_secs.is_some(),
-        servant_details: q.servant_details.clone(),
-        track_card_owners: q.servant_details.is_some()
-            || q.uses_servant_priority()
-            || !q.card_owner_priority.is_empty()
-            || q.brave_modes()
-                .any(|mode| *mode != crate::config::BraveChain::None)
-            || q.requires_card_owner_templates()
-            || chains.clone().any(|chain| *chain == Chain::Brave),
-        use_card_owner_templates: q.servant_details.is_none() && q.requires_card_owner_templates(),
+        servant_details: q.detail_scan().cloned(),
+        support_card_badges,
+        track_card_owners,
+        use_card_owner_templates: q.detail_scan().is_none() && q.requires_card_owner_templates(),
         track_servant_priority: q.uses_servant_priority(),
         track_card_affinities,
         transformation_forms: q
@@ -447,7 +436,7 @@ fn resolve_in(
             .collect::<Result<_>>()?,
         track_np_colors: q.similarity.checks_np_type()
             || !q.transformation_forms.is_empty()
-            || chains.any(|chain| *chain != Chain::Brave),
+            || q.card_chains().any(|chain| *chain != Chain::Brave),
         loot: q.loot.clone(),
         min_level: q.support.min_level,
         class_tab: q.support.class_tab,
@@ -475,6 +464,8 @@ impl Catalog {
             self.battle_party = Some(sub.party.clone());
             self.battle_templates = Some(sub.templates.clone());
             self.battle_choice_dialogs = Some(sub.skill_choice_dialogs.clone());
+            self.support_card_badges
+                .clone_from(&sub.support_card_badges);
         }
         Ok(())
     }
@@ -520,7 +511,7 @@ impl Catalog {
                 sub.preflight(&variant)?;
             }
         }
-        if let Some(spec) = &q.servant_details {
+        if let Some(spec) = q.detail_scan() {
             crate::native_vision::details::Reader::open(&self.templates, spec)?;
         } else if q.requires_card_owner_templates() || q.uses_servant_priority() {
             crate::native_vision::OwnerTemplates::open(&self.templates, q.uses_servant_priority())?;

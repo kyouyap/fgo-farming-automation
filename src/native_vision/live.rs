@@ -152,6 +152,7 @@ impl LiveReader {
                     root,
                     catalog.use_card_owner_templates,
                     catalog.servant_details.is_none() && catalog.track_servant_priority,
+                    catalog.support_card_badges.as_deref(),
                     &mut out,
                 );
                 if !catalog.track_servant_priority {

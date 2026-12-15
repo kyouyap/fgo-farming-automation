@@ -88,7 +88,7 @@ pub(crate) fn validate(q: &Quest) -> Result<()> {
         "令呪には1回限定の固定編成、固定手順、出撃確認と対象が必要です"
     );
     ensure!(
-        q.servant_details.is_none(),
+        q.detail_scan().is_none(),
         "令呪のNPチャージは servant_details と併用できません"
     );
     ensure!(

@@ -67,6 +67,56 @@ pub(super) fn observe_cast_actors(
     Ok(())
 }
 
+pub struct SupportCardBadges {
+    hud: Template,
+    card: Template,
+}
+
+impl std::fmt::Debug for SupportCardBadges {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SupportCardBadges").finish_non_exhaustive()
+    }
+}
+
+impl SupportCardBadges {
+    pub(crate) fn open(root: &Path) -> Result<Self> {
+        let load = |name: &str, width: std::ops::RangeInclusive<usize>| {
+            let path = root.join(format!("card-support-{name}.png"));
+            let pixels =
+                Pixels::read(File::open(&path).with_context(|| path.display().to_string())?)
+                    .with_context(|| path.display().to_string())?;
+            ensure!(
+                width.contains(&pixels.width) && (6..=28).contains(&pixels.height),
+                "サポート印の手本の寸法が不正です {}",
+                path.display()
+            );
+            Template::new(&pixels)
+                .with_context(|| format!("サポート印の手本が不鮮明です {}", path.display()))
+        };
+        Ok(Self {
+            hud: load("hud", 30..=85)?,
+            card: load("face", 16..=65)?,
+        })
+    }
+
+    fn slot(&self, frame: &Pixels, origin: usize) -> Option<usize> {
+        let mut matching = FIELD_CENTERS.into_iter().enumerate().filter(|&(_, x)| {
+            self.hud
+                .locate(frame, Rect(origin + x - 46, 220, 145, 69), 0.94)
+                .is_some()
+        });
+        let (slot, _) = matching.next()?;
+        matching.next().is_none().then_some(slot)
+    }
+
+    fn is_tagged(&self, frame: &Pixels, origin: usize, index: usize) -> bool {
+        let left = origin + (index * 697 + 2) / 5;
+        self.card
+            .locate(frame, Rect(left + 60, 222, 77, 82), 0.94)
+            .is_some()
+    }
+}
+
 struct OwnerTemplate {
     name: Template,
     portrait: Template,
@@ -148,6 +198,7 @@ enum Portraits {
     ReadyNp([Option<Template>; 3]),
     Registered([Template; 3]),
     Details([Template; 3]),
+    BadgeOnly,
 }
 
 pub(super) struct Faces {
@@ -155,6 +206,8 @@ pub(super) struct Faces {
     portraits: Portraits,
     geometry: Geometry,
     origins: CaptureOrigins,
+    canvas: Option<[u32; 4]>,
+    support_slot: Option<usize>,
     root: PathBuf,
     id: u64,
     picks: u8,
@@ -170,6 +223,7 @@ impl Faces {
         root: &Path,
         registered: bool,
         flexible: bool,
+        badges: Option<&SupportCardBadges>,
         out: &mut Observation,
     ) -> Option<Self> {
         let origins = out.capture_origins.as_ref()?;
@@ -191,9 +245,13 @@ impl Faces {
                         templates.match_roster(frame, &name_search)
                     }
                 });
+            let support_slot = badges
+                .filter(|_| !out.screen_overlap && out.geometry.window != 0)
+                .and_then(|badges| badges.slot(frame, skills));
             let portraits = match matched {
                 Some(portraits) => Portraits::Registered(portraits),
                 None if !registered => Portraits::ReadyNp(Default::default()),
+                None if support_slot.is_some() => Portraits::BadgeOnly,
                 None => return None,
             };
             return Some(Self {
@@ -201,6 +259,8 @@ impl Faces {
                 portraits,
                 geometry: out.geometry.clone(),
                 origins: origins.clone(),
+                canvas: out.mirror_canvas,
+                support_slot,
                 root: root.into(),
                 id: out.id,
                 picks: 0,
@@ -210,10 +270,16 @@ impl Faces {
         if out.screen != "cards"
             || out.geometry != hand.geometry
             || origins != &hand.origins
+            || out.mirror_canvas != hand.canvas
             || root != hand.root
             || out.id <= hand.id
             || out.picks < hand.picks
-            || (!flexible && registered != matches!(hand.portraits, Portraits::Registered(_)))
+            || (!flexible
+                && registered
+                    != matches!(
+                        hand.portraits,
+                        Portraits::Registered(_) | Portraits::BadgeOnly
+                    ))
         {
             return None;
         }
@@ -242,8 +308,11 @@ impl Faces {
             });
         }
 
-        out.card_owner_roster_verified = !matches!(hand.portraits, Portraits::ReadyNp(_))
-            && unique.into_iter().all(|has_unique_name| has_unique_name);
+        out.card_owner_roster_verified =
+            matches!(
+                hand.portraits,
+                Portraits::Registered(_) | Portraits::Details(_)
+            ) && unique.into_iter().all(|has_unique_name| has_unique_name);
         out.card_owners = std::array::from_fn(|index| {
             out.cards[index]?;
             let area = Rect(cards + index * 697 / 5 + 24, 240, 90, 70);
@@ -253,12 +322,21 @@ impl Faces {
                     Portraits::Registered(portraits) | Portraits::Details(portraits) => {
                         Some(&portraits[i])
                     }
+                    Portraits::BadgeOnly => None,
                 };
                 portrait
                     .and_then(|p| p.locate_best(frame, area, 0.80))
                     .map_or(0.0, |hit| hit.score)
             });
-            owner(scores, unique)
+            let portrait_owner = owner(scores, unique);
+            if badges.is_some_and(|badges| badges.is_tagged(frame, cards, index)) {
+                let support = hand.support_slot?;
+                let slot = support as u8 + 1;
+                (!out.screen_overlap && portrait_owner.is_none_or(|portrait| portrait == slot))
+                    .then_some(slot)
+            } else {
+                portrait_owner
+            }
         });
         hand.id = out.id;
         hand.picks = out.picks;
@@ -299,6 +377,167 @@ mod tests {
         assert_eq!(owner([0.89, 0.47, 0.0], [true; 3]), None);
         assert_eq!(owner([0.98, 0.47, 0.0], [false, true, false]), None);
         assert_eq!(owner([0.98, 0.47, 0.0], [true; 3]), Some(1));
+    }
+
+    #[test]
+    fn borrowed_cards_require_both_labels_in_the_same_view() {
+        use crate::config::Color::Arts;
+        use std::io::Cursor;
+
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let pattern = |seed: u32, count| {
+            let mut state = seed;
+            std::iter::repeat_with(|| {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                (state >> 24) as u8
+            })
+            .take(count)
+            .collect::<Vec<_>>()
+        };
+        let png = |width, height, pixels: &[u8]| {
+            let mut result = Vec::new();
+            {
+                let mut encoder = png::Encoder::new(&mut result, width, height);
+                encoder.set_color(png::ColorType::Grayscale);
+                encoder
+                    .write_header()
+                    .unwrap()
+                    .write_image_data(pixels)
+                    .unwrap();
+            }
+            result
+        };
+        let hud_badge = pattern(1, 48 * 15);
+        let face_badge = pattern(2, 25 * 10);
+        fs::write(root.join("card-support-hud.png"), png(48, 15, &hud_badge)).unwrap();
+        assert!(SupportCardBadges::open(root).is_err());
+        fs::write(root.join("card-support-face.png"), png(25, 10, &face_badge)).unwrap();
+        let badges = SupportCardBadges::open(root).unwrap();
+
+        let name = pattern(3, 82 * 12);
+        let dimmed = name
+            .iter()
+            .map(|&b| ((u16::from(b) * 70 + 50) / 100) as u8)
+            .collect::<Vec<_>>();
+        let portrait = pattern(4, 23 * 25);
+        for slot in 1..=3 {
+            fs::write(
+                root.join(format!("card-owner-{slot}-name.png")),
+                png(82, 12, &name),
+            )
+            .unwrap();
+            fs::write(
+                root.join(format!("card-owner-{slot}-face.png")),
+                png(23, 25, &portrait),
+            )
+            .unwrap();
+        }
+        let frame = |hud_slots: &[usize], tagged_cards: &[usize], cards: bool| {
+            let mut pixels = vec![47; 868 * 440];
+            let mut stamp = |x, y, width, data: &[u8]| {
+                for (row, line) in data.chunks_exact(width).enumerate() {
+                    let start = (y + row) * 868 + x;
+                    pixels[start..start + width].copy_from_slice(line);
+                }
+            };
+            for x in FIELD_CENTERS {
+                stamp(98 + x - 17, 407, 82, if cards { &dimmed } else { &name });
+            }
+            for &slot in hud_slots {
+                stamp(98 + FIELD_CENTERS[slot], 241, 48, &hud_badge);
+            }
+            if cards {
+                for index in 0..5 {
+                    let left = 98 + index * 697 / 5;
+                    stamp(left + 40, 271, 23, &portrait);
+                    if tagged_cards.contains(&index) {
+                        stamp(left + 105, 259, 25, &face_badge);
+                    }
+                }
+            }
+            Pixels::read(Cursor::new(png(868, 440, &pixels))).unwrap()
+        };
+
+        let quest = config::parse(
+            "version: 1
+quest: q
+party: p
+runs: 1
+mirrored: true
+support: {}
+treat_support_like_own_servant: false
+card_owner_priority: [2]
+turns: [{wave: 1, actions: []}]",
+        )
+        .unwrap();
+        let observation = |window| Observation {
+            id: 1,
+            geometry: Geometry {
+                window,
+                ..Default::default()
+            },
+            screen: "battle".into(),
+            wave: Some(1),
+            turn: Some(1),
+            master_open: Some(false),
+            capture_origins: Some(CaptureOrigins {
+                skills: 98,
+                master: 98,
+                cards: 98,
+            }),
+            ..Default::default()
+        };
+        for (hud_slots, tagged_cards, recognition, window, registered, selectable) in [
+            (&[1][..], &[1, 3, 4][..], Some(&badges), 1, false, true),
+            (&[1][..], &[1, 3, 4][..], Some(&badges), 1, true, true),
+            (&[1][..], &[1, 3, 4][..], None, 1, false, false),
+            (&[][..], &[1, 3, 4][..], Some(&badges), 1, false, false),
+            (&[0, 1][..], &[1, 3, 4][..], Some(&badges), 1, false, false),
+            (&[1][..], &[1, 3, 4][..], Some(&badges), 2, false, false),
+            (&[1][..], &[1, 4][..], Some(&badges), 1, false, false),
+        ] {
+            let mut hud = observation(1);
+            let faces = Faces::observe(
+                None,
+                &frame(hud_slots, &[], false),
+                root,
+                registered,
+                false,
+                recognition,
+                &mut hud,
+            );
+            let mut hand = Observation {
+                id: 2,
+                screen: "cards".into(),
+                cards: [Some(Arts); 5],
+                turn: None,
+                wave: None,
+                ..observation(window)
+            };
+            Faces::observe(
+                faces,
+                &frame(&[], tagged_cards, true),
+                root,
+                registered,
+                false,
+                recognition,
+                &mut hand,
+            );
+            assert!(!hand.card_owner_roster_verified);
+            let mut battle = battle::Battle::default();
+            assert_eq!(
+                battle::next(&quest, &mut battle, &hud),
+                Decision::Act(Intent::Attack)
+            );
+            let next = battle::next(&quest, &mut battle, &hand);
+            if selectable {
+                assert_eq!(hand.card_owners, [None, Some(2), None, Some(2), Some(2)]);
+                assert_eq!(next, Decision::Act(Intent::Card(2)));
+            } else {
+                assert!(matches!(next, Decision::Stop(_)));
+            }
+        }
     }
 
     #[test]
@@ -747,7 +986,7 @@ fn registered_reserve_priority_follows_actor_across_front_positions() {
             capture_origins: Some(origins.clone()),
             ..Default::default()
         };
-        let faces = Faces::observe(None, &image, root, false, true, &mut hud);
+        let faces = Faces::observe(None, &image, root, false, true, None, &mut hud);
         let mut hand = Observation {
             id: 2,
             screen: "cards".into(),
@@ -757,7 +996,7 @@ fn registered_reserve_priority_follows_actor_across_front_positions() {
         };
         let image = frame(roster, Some(dealt));
         observe_cast_actors(&image, root, &BTreeSet::from(["reserve".into()]), &mut hand).unwrap();
-        Faces::observe(faces, &image, root, false, true, &mut hand).unwrap();
+        Faces::observe(faces, &image, root, false, true, None, &mut hand).unwrap();
         assert_eq!(
             hand.front_actors[reserve_slot - 1].as_deref(),
             Some("reserve")
@@ -789,7 +1028,15 @@ fn registered_reserve_priority_follows_actor_across_front_positions() {
         capture_origins: Some(origins.clone()),
         ..Default::default()
     };
-    let faces = Faces::observe(None, &frame(roster, None), root, false, true, &mut hud);
+    let faces = Faces::observe(
+        None,
+        &frame(roster, None),
+        root,
+        false,
+        true,
+        None,
+        &mut hud,
+    );
     let mut hand = Observation {
         id: 2,
         screen: "cards".into(),
@@ -800,7 +1047,7 @@ fn registered_reserve_priority_follows_actor_across_front_positions() {
     };
     let image = frame(roster, Some([4; 5]));
     observe_cast_actors(&image, root, &BTreeSet::from(["reserve".into()]), &mut hand).unwrap();
-    Faces::observe(faces, &image, root, false, true, &mut hand).unwrap();
+    Faces::observe(faces, &image, root, false, true, None, &mut hand).unwrap();
     assert_eq!(hand.card_owners, [Some(1); 5]);
     let mut battle = Battle::default();
     assert_eq!(next(&q, &mut battle, &hud), Act(Attack));
