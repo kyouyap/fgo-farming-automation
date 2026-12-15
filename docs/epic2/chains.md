@@ -29,4 +29,50 @@ turns:
 
 通常カードの所属照合は現在表示されている宝具の顔を参照する。`shuffle.when: no_np_matching` を使う編成では、前衛の名前と通常カードの顔を登録する。 [シャッフルの手本](shuffle.md)
 
-FGA では色チェインと Mighty チェインの候補に宝具色を含める。Brave チェインは前衛枠を照合する。FGA の宝具色は詳細ダイアログで読み、形態変化などに応じて読み直す。Rust は戦闘手順にダイアログ操作を追加せず、カード画面で確認した宝具色を使う。Rust では YAML の優先順に `Brave` を置く。 [チェイン判定の比較元](https://github.com/Fate-Grand-Automata/FGA/tree/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/attack) [宝具色の読み取り](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/ServantTracker.kt)
+FGA では色チェインと Mighty チェインの候補に宝具色を含める。Brave チェインは前衛枠を照合する。FGA の宝具色は詳細ダイアログで読み、形態変化などに応じて読み直す。Rust は戦闘手順にダイアログ操作を追加せず、カード画面で確認した宝具色を使う。[チェイン判定の比較元](https://github.com/Fate-Grand-Automata/FGA/tree/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/attack) [宝具色の読み取り](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/ServantTracker.kt)
+
+## 通常カードの並べ替えと Brave チェイン
+
+`rearrange_cards` と `brave_chain` はクエスト、`wave_cards`、`turns`、`if_enemies_remain` で設定できる。初期値は `false` と `none`。ターンや追撃の指定を優先し、省略した項目は Wave、クエストの順に継承する。
+
+```yaml
+mirrored: true
+wave_cards:
+  1:
+    rearrange_cards: true
+    brave_chain: with_np
+    chain_priority: [Buster, Mighty]
+turns:
+  - wave: 1
+    cards_before_np: 1
+    actions: [{np: 3}]
+    if_enemies_remain:
+      max_turns: 1
+      rearrange_cards: false
+      brave_chain: avoid
+```
+
+`rearrange_cards: true` は選んだ通常カードの最後の2枚を入れ替える。下表の A、B、C は選出した通常カードを優先順に並べたもの。自動宝具は使用可能と確認したものを数える。Brave と色チェインの候補を決めた後に並べ替える。
+
+| 攻撃枠 | 並べ替え後の順序 |
+|---|---|
+| 通常カード3枚 | A → C → B |
+| 宝具1枚が先頭 | 宝具 → B → A |
+| 宝具1枚の前に通常カード1枚 | B → 宝具 → A |
+| 宝具1枚の前に通常カード2枚 | A → B → 宝具 |
+| 宝具2枚以上 | YAML に従った宝具と通常カードの順序 |
+
+`brave_chain` を有効にすると、通常カードと宝具を合わせた3枚で前衛の組み合わせを判定する。同じ条件で選べる組み合わせは `chain_priority`、通常カードの優先順で比較する。宝具が2枚以上の場合は `brave_chain` の指定を適用せず、`chain_priority` で比較する。
+
+| 指定 | 選び方 |
+|---|---|
+| `none` | `chain_priority` と通常カードの優先順に従う |
+| `with_np` | 宝具が1枚のとき、同じ前衛の通常カード2枚を確認できれば優先する |
+| `always` | 宝具がないときも、同じ前衛の3枚を確認できれば優先する |
+| `avoid` | 所属を確認できた組み合わせから、前衛が混ざる3枚を優先する。通常カードを続けて選ぶときは前衛を切り替える組み合わせを優先する |
+
+`brave_chain` の有効化には `mirrored: true` が必要。`with_np` は使用可能な宝具の顔で所属を照合する。`always` と `avoid` は宝具の準備状況に依存しない照合に備え、前衛3枠の名前と通常カードの顔の手本を事前に検査する。設定例の追撃にある `avoid` にも手本が必要。 [名前と通常カードの顔の登録方法](shuffle.md)
+
+Brave チェインを確認できない場合、`with_np` と `always` は通常の優先順に従う。`avoid` では、候補すべての所属を確認し、同じ前衛の組み合わせしか成立しない場合に通常の優先順に従う。所属が不明で回避の成否を確認できない場合は選択前に停止する。選択開始後は、照合に使った未選択カードの所属を再確認する。
+
+並べ替えは固定した FGA の `AttackPriorityHandler` の規則に従う。Rust では色を識別できた通常カードを候補にし、使用予定の宝具も照合する。選択中に必要な証拠が失われた場合は停止する。 [並べ替えの比較元](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/attack/AttackPriorityHandler.kt) [Brave の比較元](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/attack/BraveChainHandler.kt) [回避の比較元](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/attack/AvoidChainHandler.kt)

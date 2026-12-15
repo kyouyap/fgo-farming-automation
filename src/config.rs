@@ -16,6 +16,32 @@ pub enum Chain {
     Brave,
     Avoid,
 }
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BraveChain {
+    #[default]
+    None,
+    WithNp,
+    Always,
+    Avoid,
+}
+
+impl BraveChain {
+    pub(crate) fn for_np_count(self, count: usize) -> Self {
+        match (self, count) {
+            (Self::WithNp, 0) | (_, 2..) => Self::None,
+            _ => self,
+        }
+    }
+}
+
+pub(crate) struct CardPolicy<'a> {
+    pub priority: Priority,
+    pub chains: &'a [Chain],
+    pub rearrange: bool,
+    pub brave: BraveChain,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 pub enum Affinity {
     Weak,
@@ -220,6 +246,8 @@ fn refreshes() -> u32 {
 pub struct Follow {
     pub max_turns: u32,
     pub card_priority: Option<Priority>,
+    pub rearrange_cards: Option<bool>,
+    pub brave_chain: Option<BraveChain>,
     pub chain_priority: Option<Vec<Chain>>,
     #[serde(default)]
     pub auto_casts: AutoCasts,
@@ -228,6 +256,8 @@ pub struct Follow {
 #[serde(deny_unknown_fields)]
 pub struct WaveCards {
     pub card_priority: Option<Priority>,
+    pub rearrange_cards: Option<bool>,
+    pub brave_chain: Option<BraveChain>,
     #[serde(default)]
     pub chain_priority: Vec<Chain>,
 }
@@ -411,6 +441,8 @@ pub enum Action {
 pub struct Turn {
     pub wave: u8,
     pub card_priority: Option<Priority>,
+    pub rearrange_cards: Option<bool>,
+    pub brave_chain: Option<BraveChain>,
     pub chain_priority: Option<Vec<Chain>>,
     #[serde(default)]
     pub cards_before_np: u8,
@@ -655,6 +687,10 @@ pub struct Quest {
     pub withdraw_on_defeat: bool,
     #[serde(default = "priority")]
     pub card_priority: Priority,
+    #[serde(default)]
+    pub rearrange_cards: bool,
+    #[serde(default)]
+    pub brave_chain: BraveChain,
     #[serde(default)]
     pub card_owner_priority: Vec<u8>,
     #[serde(default)]
@@ -976,6 +1012,10 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
             "wave_cards[{n}]"
         );
     }
+    ensure!(
+        q.mirrored || !q.brave_modes().any(|mode| *mode != BraveChain::None),
+        "brave_chain: mirrored: true が必要です"
+    );
     for (i, route) in s.routes.iter().enumerate() {
         if let (Some(t), Some(actions)) = (q.turns.first(), &route.actions) {
             validate_actions(q.mirrored, t, actions, &format!("support.routes[{i}]"))?;
@@ -1031,9 +1071,28 @@ impl Quest {
             .collect()
     }
 
+    pub(crate) fn brave_modes(&self) -> impl Iterator<Item = &BraveChain> {
+        std::iter::once(&self.brave_chain)
+            .chain(
+                self.wave_cards
+                    .values()
+                    .filter_map(|w| w.brave_chain.as_ref()),
+            )
+            .chain(self.turns.iter().flat_map(|t| {
+                t.brave_chain.iter().chain(
+                    t.if_enemies_remain
+                        .iter()
+                        .filter_map(|f| f.brave_chain.as_ref()),
+                )
+            }))
+    }
+
     pub(crate) fn requires_card_owner_templates(&self) -> bool {
         self.shuffle
             .is_some_and(|rule| matches!(rule.when, ShuffleWhen::NoNpMatching))
+            || self
+                .brave_modes()
+                .any(|mode| matches!(mode, BraveChain::Always | BraveChain::Avoid))
     }
 
     pub(crate) fn uses_card_affinity(&self) -> bool {
@@ -1058,16 +1117,24 @@ impl Quest {
         wave: u8,
         priority: Option<Priority>,
         chains: Option<&'a [Chain]>,
-    ) -> (Priority, &'a [Chain]) {
+        rearrange: Option<bool>,
+        brave: Option<BraveChain>,
+    ) -> CardPolicy<'a> {
         let wave_cards = self.wave_cards.get(&wave);
-        (
-            priority
+        CardPolicy {
+            priority: priority
                 .or(wave_cards.and_then(|w| w.card_priority))
                 .unwrap_or(self.card_priority),
-            chains
+            chains: chains
                 .or(wave_cards.map(|w| w.chain_priority.as_slice()))
                 .unwrap_or_default(),
-        )
+            rearrange: rearrange
+                .or(wave_cards.and_then(|w| w.rearrange_cards))
+                .unwrap_or(self.rearrange_cards),
+            brave: brave
+                .or(wave_cards.and_then(|w| w.brave_chain))
+                .unwrap_or(self.brave_chain),
+        }
     }
 
     pub fn battle_variant(&self, index: usize) -> Option<Self> {

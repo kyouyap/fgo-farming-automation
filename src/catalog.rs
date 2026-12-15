@@ -305,6 +305,8 @@ fn resolve_in(
         mirror_canvas: q.mirror_canvas,
         natural_ap_wait: q.natural_ap_wait_secs.is_some(),
         track_card_owners: !q.card_owner_priority.is_empty()
+            || q.brave_modes()
+                .any(|mode| *mode != crate::config::BraveChain::None)
             || q.requires_card_owner_templates()
             || chains.clone().any(|chain| *chain == Chain::Brave),
         use_card_owner_templates: q.requires_card_owner_templates(),

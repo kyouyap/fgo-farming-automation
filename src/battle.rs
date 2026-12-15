@@ -1,5 +1,6 @@
 use crate::{Decision, Decision::*, Intent, config::*, vision::Observation};
 
+mod cards;
 mod shuffle;
 
 enum Pending {
@@ -229,36 +230,45 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
     let start = q.turns.partition_point(|t| t.wave < s.wave);
     let turns = &q.turns[start..];
     let turns = &turns[..turns.partition_point(|t| t.wave == s.wave)];
-    let (actions, auto_casts, cards_before_np, priority, chains) =
-        if let Some(t) = turns.get(s.within) {
-            (
-                t.actions.as_slice(),
-                &t.auto_casts,
-                usize::from(t.cards_before_np),
+    let (actions, auto_casts, cards_before_np, mut policy) = if let Some(t) = turns.get(s.within) {
+        (
+            t.actions.as_slice(),
+            &t.auto_casts,
+            usize::from(t.cards_before_np),
+            q.card_policy(
+                s.wave,
                 t.card_priority,
                 t.chain_priority.as_deref(),
-            )
-        } else {
-            let Some(last) = turns.last() else {
-                return Stop("Waveの戦闘手順なし");
-            };
-            let Some(f) = &last.if_enemies_remain else {
-                return Stop("追撃指定なし");
-            };
-            if s.within - turns.len() >= f.max_turns as usize {
-                return Stop("追撃上限");
-            }
-            if q.mirrored && o.screen == "battle" && o.master_open != Some(false) {
-                return Stop("追撃時の戦闘画面を確認できません");
-            }
-            (
-                &[][..],
-                &f.auto_casts,
-                0,
+                t.rearrange_cards,
+                t.brave_chain,
+            ),
+        )
+    } else {
+        let Some(last) = turns.last() else {
+            return Stop("Waveの戦闘手順なし");
+        };
+        let Some(f) = &last.if_enemies_remain else {
+            return Stop("追撃指定なし");
+        };
+        if s.within - turns.len() >= f.max_turns as usize {
+            return Stop("追撃上限");
+        }
+        if q.mirrored && o.screen == "battle" && o.master_open != Some(false) {
+            return Stop("追撃時の戦闘画面を確認できません");
+        }
+        (
+            &[][..],
+            &f.auto_casts,
+            0,
+            q.card_policy(
+                s.wave,
                 f.card_priority,
                 f.chain_priority.as_deref(),
-            )
-        };
+                f.rearrange_cards,
+                f.brave_chain,
+            ),
+        )
+    };
     if o.screen == "battle" {
         if s.attack.is_some() {
             return Wait;
@@ -271,7 +281,6 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
     if (o.picks as usize) < s.picks || s.picks == 3 {
         return Wait;
     }
-    let (priority, chains) = q.card_policy(s.wave, priority, chains);
     let attack = s.attack.as_mut().unwrap();
     // Portraits can still be animating after the card controls appear.
     // Never combine partial detections or retry an input.
@@ -350,11 +359,18 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
     }
     let next_np = remaining.first().filter(|_| s.picks >= cards_before_np);
     let need_owner = !q.card_owner_priority.is_empty();
-    let need_affinity = priority.uses_affinity();
+    let need_affinity = policy.priority.uses_affinity();
     let needed = 3 - planned.len();
+    let rearrange = policy.rearrange && planned.len() <= 1 && cards_before_np <= 1;
+    policy.brave = policy.brave.for_np_count(planned.len());
     if s.card_plan.is_none()
         && needed > 0
-        && (need_owner || need_affinity || !chains.is_empty() || next_np.is_none())
+        && (need_owner
+            || need_affinity
+            || !policy.chains.is_empty()
+            || policy.brave != BraveChain::None
+            || rearrange
+            || next_np.is_none())
     {
         let owner_rank = |owner| q.card_owner_priority.iter().position(|n| Some(*n) == owner);
         let mut known: Vec<_> = o
@@ -385,11 +401,22 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
         known.sort_by_key(|card| {
             (
                 owner_rank(card.owner),
-                priority.rank(card.color, card.affinity),
+                policy.priority.rank(card.color, card.affinity),
             )
         });
-        let (mut faces, chain) = choose_chain(&known, needed, chains, planned, &o.np_colors);
-        if !need_owner && chain != Some(Chain::Brave) {
+        let Some(cards::Selection {
+            mut faces,
+            chain,
+            verify_owner,
+        }) = cards::choose(&known, &policy, planned, &o.np_colors)
+        else {
+            return Stop("Brave チェイン回避に必要な前衛を確認できません");
+        };
+        if rearrange {
+            let end = faces.len();
+            faces.swap(end - 2, end - 1);
+        }
+        if !need_owner && !verify_owner {
             for face in &mut faces {
                 face.owner = None;
             }
@@ -690,55 +717,4 @@ fn prepare(
             }
         };
     }
-}
-
-fn choose_chain(
-    known: &[FacePick],
-    needed: usize,
-    chains: &[Chain],
-    nps: &[u8],
-    np_colors: &[Option<Color>; 3],
-) -> (Vec<FacePick>, Option<Chain>) {
-    let mut best = (known[..needed].to_vec(), None);
-    let mut rank = chains.len();
-    if rank == 0 {
-        return best;
-    }
-    let limit = 1_u8 << known.len();
-    for mask in (1..limit)
-        .rev()
-        .filter(|mask| mask.count_ones() as usize == needed)
-    {
-        let faces: Vec<_> = known
-            .iter()
-            .zip((0..known.len()).rev())
-            .filter_map(|(&card, bit)| (mask & (1 << bit) != 0).then_some(card))
-            .collect();
-        let brave = faces[0].owner.is_some_and(|owner| {
-            faces.iter().all(|face| face.owner == Some(owner)) && nps.iter().all(|&np| np == owner)
-        });
-        let [a, b, c] = std::array::from_fn(|i| match faces.get(i) {
-            Some(card) => Some(card.color),
-            None => np_colors[usize::from(nps[i - needed] - 1)],
-        });
-        let color_chain = match (a, b, c) {
-            (Some(Color::Arts), Some(Color::Arts), Some(Color::Arts)) => Some(Chain::Arts),
-            (Some(Color::Buster), Some(Color::Buster), Some(Color::Buster)) => Some(Chain::Buster),
-            (Some(Color::Quick), Some(Color::Quick), Some(Color::Quick)) => Some(Chain::Quick),
-            (Some(a), Some(b), Some(c)) if a != b && b != c && a != c => Some(Chain::Mighty),
-            (Some(_), Some(_), Some(_)) => Some(Chain::Avoid),
-            _ => None,
-        };
-        if let Some(score) = chains[..rank]
-            .iter()
-            .position(|&kind| (kind == Chain::Brave && brave) || Some(kind) == color_chain)
-        {
-            best = (faces, Some(chains[score]));
-            rank = score;
-            if rank == 0 {
-                break;
-            }
-        }
-    }
-    best
 }
