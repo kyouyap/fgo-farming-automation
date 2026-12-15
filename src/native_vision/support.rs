@@ -1,3 +1,6 @@
+mod import;
+pub use import::{FgaImport, FgaKind, import_fga};
+
 use super::{Pixels, Rect, Template, live, rows};
 use crate::config::MirrorCanvas;
 use anyhow::{Context, Result, ensure};
@@ -32,6 +35,7 @@ pub fn candidates_in(
     Ok(saved
         .rows
         .iter()
+        .map(|row| &row.crops)
         .map(|row| Candidate {
             portrait: saved.source_rect(row.portrait),
             player: saved.source_rect(row.player),
@@ -41,9 +45,16 @@ pub fn candidates_in(
         .collect())
 }
 
+struct SavedRow {
+    crops: Candidate,
+    // Relative to the game viewport at any capture resolution.
+    button: [f64; 2],
+    grand: bool,
+}
+
 struct SavedRows {
     image: Pixels,
-    rows: Vec<Candidate>,
+    rows: Vec<SavedRow>,
     source: Rect,
     mirrored: bool,
 }
@@ -62,32 +73,41 @@ fn canvas_frame(raw: Pixels, canvas: Option<MirrorCanvas>) -> Result<(Rect, Pixe
 
 impl SavedRows {
     fn read(source: &Path, anchor: &Path, canvas: Option<MirrorCanvas>) -> Result<Self> {
-        let (source_area, frame) = canvas_frame(Pixels::read(File::open(source)?)?, canvas)?;
+        Self::from_pixels(Pixels::read(File::open(source)?)?, anchor, canvas)
+    }
+
+    fn from_pixels(raw: Pixels, anchor: &Path, canvas: Option<MirrorCanvas>) -> Result<Self> {
+        let (source_area, frame) = canvas_frame(raw, canvas)?;
         let mirrored = live::mirrored_dimensions(frame.width, frame.height);
         let (viewport, rows, source) = if mirrored {
             let source = source_area;
             let frame = live::mirror_size(frame);
-            let rows = mirror_rows(&frame, anchor)?;
             let viewport = frame.patch(live::SUPPORT_VIEW).context("ゲーム領域不明")?;
+            let rows = mirror_rows(&frame, anchor)?;
             (viewport, rows, source)
         } else {
             let source = live::normal_view(&frame).context("未対応の画面サイズ")?;
             let viewport = frame.patch(source).context("ゲーム領域不明")?;
             let game = viewport.resize_cubic(rows::SIZE[0], rows::SIZE[1]);
             let mark = rows::grand_template()?;
-            let rows = rows::button_tops(&viewport, anchor)?
+            let rows = rows::button_anchors(&viewport, anchor)?
                 .into_iter()
-                .filter_map(|y| {
-                    let (_, top, _) = rows::complete_row(y, viewport.height)?;
+                .filter_map(|[x, y]| {
+                    let (button_y, top, _) = rows::complete_row(y, viewport.height)?;
                     let grand = rows::grand_row(&game, &mark, top);
-                    Some(candidate(
-                        y * live::SUPPORT_VIEW.3 / viewport.height,
-                        false,
+                    Some(SavedRow {
+                        crops: candidate(y * live::SUPPORT_VIEW.3 / viewport.height, false, grand),
+                        button: [x as f64 / viewport.width as f64, button_y],
                         grand,
-                    ))
+                    })
                 })
                 .collect();
-            (viewport, rows, source)
+            let Rect(x, y, width, height) = source;
+            (
+                viewport,
+                rows,
+                Rect(source_area.0 + x, source_area.1 + y, width, height),
+            )
         };
         Ok(Self {
             image: registration_frame(viewport),
@@ -139,7 +159,7 @@ pub(super) fn confirm_button(anchor: &Path) -> Result<Pixels> {
 
 const MIRROR_VISIBLE_TOPS: std::ops::RangeInclusive<usize> = 111..=298;
 
-fn mirror_rows(frame: &Pixels, anchor: &Path) -> Result<Vec<Candidate>> {
+fn mirror_rows(frame: &Pixels, anchor: &Path) -> Result<Vec<SavedRow>> {
     let icon = confirm_button(anchor)?;
     let width = (icon.width * 697 + 1280) / 2560;
     let height = (icon.height * 392 + 720) / 1440;
@@ -157,7 +177,15 @@ fn mirror_rows(frame: &Pixels, anchor: &Path) -> Result<Vec<Candidate>> {
             continue;
         }
         previous = top;
-        rows.push(candidate(top, true, false));
+        let x = hit.point[0] - width / 2 - live::SUPPORT_VIEW.0;
+        rows.push(SavedRow {
+            crops: candidate(top, true, false),
+            button: [
+                x as f64 / live::SUPPORT_VIEW.2 as f64,
+                top as f64 / live::SUPPORT_VIEW.3 as f64,
+            ],
+            grand: false,
+        });
     }
     Ok(rows)
 }
@@ -288,7 +316,8 @@ fn matched_rows(
         .rows
         .iter()
         .map(|row| {
-            row.regions()
+            row.crops
+                .regions()
                 .into_iter()
                 .map(|(kind, rect)| {
                     let [x, y, width, height] = rect;
@@ -309,11 +338,15 @@ fn matched_rows(
 
 fn encode_crop(frame: &Pixels, area: Rect) -> Result<String> {
     let crop = frame.patch(area).context("登録画像の範囲が不正です")?;
+    Ok(STANDARD.encode(encode_png(&crop)?))
+}
+
+fn encode_png(crop: &Pixels) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut encoder = png::Encoder::new(&mut bytes, crop.width as u32, crop.height as u32);
     encoder.set_color(png::ColorType::Grayscale);
     encoder.write_header()?.write_image_data(crop.bytes())?;
-    Ok(STANDARD.encode(bytes))
+    Ok(bytes)
 }
 
 impl Candidate {

@@ -21,3 +21,18 @@ support:
 サーヴァントまたは共通の礼装候補を指定します。共通の `ce` と `preferred_ces` を省略する場合は、`fga_preferred.equipped_ces: [イベント礼装, 経験値礼装]` のように装備を確認できる礼装を登録します。どれかの画像が通常礼装枠に一致した行だけが対象です。未登録の礼装や空欄の表示を読み取れなかった行は選択しません。礼装名と画像の登録方法は従来の礼装候補と共通です。 [礼装候補](ce-options.md) [FGA の礼装照合](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/supportSelection/CESelection.kt)
 
 一覧の更新上限と代替選択は既存の設定に従います。先頭行への代替選択でも、指定した名前と `equipped_ces` の照合が必要です。
+
+## FGA から画像を持ち込む
+
+FGA の標準切り抜きはサーヴァントが 125×44、フレンド名が 400×110 です。対応する行が写ったサポート選択画面の保存 PNG を用意します。ゲーム部分が 1280×720 以上の画像を使い、同じ再臨・ロック表示の対象を写してください。指定した画面行で FGA 画像が一意に一致すると、その行から顔画像（85×68）または名前画像（180×21）を切り出して登録します。 [FGA の切り抜き位置](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/entrypoints/SupportImageMaker.kt)
+
+```sh
+cargo run --bin support-crops -- support.png --import-fga servant.png \
+  --kind servant --row 1 --group caster_a
+cargo run --bin support-crops -- support.png --import-fga friend.png \
+  --kind friend --row 1 --group player_a
+```
+
+`--row` は、確認ボタンで識別した完全に見える行を上から数えた番号です。既定の保存先は `.local/support-library/<登録名>/` です。周回 YAML にサーバーや `mirror_canvas` がある場合は `--quest <YAML>` を指定して同じ設定を使います。`--group` の登録名を上記の `servants` または `friend_names` で参照できます。
+
+対象が別の行や複数の行にある場合、照合位置と登録範囲が十分に重ならない場合、すでに別の登録名と一致する場合は保存が失敗します。同じ保存先のファイルは上書きされません。固定版の同梱サーヴァント画像には別寸法のものも含まれるため、その場合は FGA の画像作成機能で標準寸法の画像を作り直すか、既存の画像登録を使います。

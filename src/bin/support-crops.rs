@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(
-    about = "保存PNGからサポート画像の候補範囲を取得します。クラス登録を明示したときだけ保存します"
+    about = "保存PNGからサポート画像の候補範囲を取得します。登録を明示したときだけ保存します"
 )]
 struct Args {
     image: PathBuf,
@@ -31,6 +31,23 @@ struct Args {
         help = "正規化が必要な候補に登録用PNGを含めます"
     )]
     include_crops: bool,
+    #[arg(
+        long,
+        requires_all = ["kind", "row", "group"],
+        conflicts_with_all = ["profile_library", "library", "tab_yaml"],
+        help = "FGAの元画像を保存スクリーンショットと照合して登録します"
+    )]
+    import_fga: Option<PathBuf>,
+    #[arg(long, value_enum, requires = "import_fga")]
+    kind: Option<support::FgaKind>,
+    #[arg(
+        long,
+        requires = "import_fga",
+        help = "画面上から数えた完全な行の番号（1始まり）"
+    )]
+    row: Option<usize>,
+    #[arg(long, requires = "import_fga", help = "ローカル登録名")]
+    group: Option<String>,
 }
 
 fn main() -> Result<()> {
@@ -53,6 +70,25 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let anchor = args.anchor.unwrap_or_else(|| server.support_anchor());
+    if let (Some(fga_crop), Some(kind), Some(row), Some(group)) =
+        (args.import_fga, args.kind, args.row, args.group)
+    {
+        let path = support::import_fga(
+            support::FgaImport {
+                source: &args.image,
+                fga_crop: &fga_crop,
+                kind,
+                row,
+                group: &group,
+                anchor: &anchor,
+                server,
+                canvas,
+            },
+            std::path::Path::new(".local"),
+        )?;
+        println!("{}", path.display());
+        return Ok(());
+    }
     let json = match args.library {
         Some(path) => serde_json::to_string(&support::match_library(
             &args.image,

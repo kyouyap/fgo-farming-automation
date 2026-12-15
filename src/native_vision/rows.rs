@@ -323,6 +323,13 @@ pub(super) fn complete_row(source_y: usize, height: usize) -> Option<(f64, usize
 }
 
 pub(super) fn button_tops(game: &Pixels, anchor: &Path) -> Result<Vec<usize>> {
+    Ok(button_anchors(game, anchor)?
+        .into_iter()
+        .map(|[_, top]| top)
+        .collect())
+}
+
+pub(super) fn button_anchors(game: &Pixels, anchor: &Path) -> Result<Vec<[usize; 2]>> {
     let icon = support::confirm_button(anchor)?;
     let width = (game.width * icon.width + 1280) / 2560;
     let height = (game.height * icon.height + 720) / 1440;
@@ -331,7 +338,7 @@ pub(super) fn button_tops(game: &Pixels, anchor: &Path) -> Result<Vec<usize>> {
     }
     let button =
         Template::new(&icon.resize_area(width, height)).context("blank support template")?;
-    let mut tops: Vec<(usize, f64)> = Vec::new();
+    let mut anchors: Vec<([usize; 2], f64)> = Vec::new();
     // Overlap by more than a full button so a row can straddle any search boundary.
     let left = game.width * 84 / 100;
     for y in (game.height / 6..game.height * 4 / 5).step_by((game.height / 9).max(1)) {
@@ -340,17 +347,18 @@ pub(super) fn button_tops(game: &Pixels, anchor: &Path) -> Result<Vec<usize>> {
             continue;
         };
         let top = hit.point[1].saturating_sub(height / 2);
-        if let Some(last) = tops.last_mut()
-            && top.abs_diff(last.0) < game.height / 8
+        let origin = [hit.point[0] - width / 2, top];
+        if let Some(last) = anchors.last_mut()
+            && top.abs_diff(last.0[1]) < game.height / 8
         {
             if hit.score > last.1 {
-                *last = (top, hit.score);
+                *last = (origin, hit.score);
             }
         } else {
-            tops.push((top, hit.score));
+            anchors.push((origin, hit.score));
         }
     }
-    Ok(tops.into_iter().map(|(top, _)| top).collect())
+    Ok(anchors.into_iter().map(|(origin, _)| origin).collect())
 }
 
 pub(super) fn grand_template() -> Result<Template> {
