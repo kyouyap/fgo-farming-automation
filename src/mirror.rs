@@ -344,6 +344,7 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
         class_tab,
         all_tab,
         first_portrait,
+        support_empty,
         end,
         scroll_position,
         last_level,
@@ -426,6 +427,13 @@ pub(crate) fn prepare_card(now: &Observation, intent: Intent) -> Result<CheckedI
 
 fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
     use Intent::*;
+    ensure!(
+        !now.support_empty
+            || (now.verified_empty_support()
+                && now.geometry.calibrated_viewport(now.mirror_canvas)
+                && matches!(intent, Refresh | SupportTab(_))),
+        "サポートなしの表示・操作が一致しません"
+    );
     let mut g = now.geometry.clone();
     if let Some(layout) = &now.capture_origins {
         g.rect[0] = match intent {
@@ -514,7 +522,8 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
             )
         }
         ("support", SupportTab(tab))
-            if now.tab_selected(tab) == Some(false) && now.first_portrait.len() == 144 =>
+            if now.tab_selected(tab) == Some(false)
+                && (now.support_empty || now.first_portrait.len() == 144) =>
         {
             let [x, y] = tab.center();
             Point(x as f64 / 1920., y as f64 / 1080.)

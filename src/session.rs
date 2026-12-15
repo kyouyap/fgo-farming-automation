@@ -421,7 +421,9 @@ fn report(o: &Observation, q: &Quest, ce: Option<u32>) {
             o.last_level, o.end
         );
     }
-    if o.screen == "support" && o.rows.is_empty() {
+    if o.screen == "support" && o.support_empty {
+        println!("サポートなしの表示を確認しました");
+    } else if o.screen == "support" && o.rows.is_empty() {
         println!("この画面で条件に合うサーヴァント・宝具を読み取れませんでした");
     }
     let number = |n: Option<u32>| n.map_or_else(|| "?".to_string(), |v| v.to_string());
@@ -668,7 +670,9 @@ pub fn drive(
             }
         }
         let opening = entering && before.screen == "battle";
-        let support_list = before.screen == "support" && before.scroll_position.is_some();
+        let empty_support = before.verified_empty_support();
+        let support_list =
+            before.screen == "support" && (before.scroll_position.is_some() || empty_support);
         let verify_list_or_opening = (opening || support_list)
             && r.q.mirrored
             && d.now().duration_since(last) < Duration::from_secs(120);
@@ -688,7 +692,9 @@ pub fn drive(
             if !stable_pick && let Err(e) = crate::mirror::same_target(&before, &check) {
                 if support_list {
                     ensure!(
-                        check.screen == "support"
+                        (check.screen == "support"
+                            || (empty_support
+                                && matches!(check.screen.as_str(), "unknown" | "loading")))
                             && check.capture_origins == before.capture_origins,
                         "一覧から画面が変わりました"
                     );

@@ -170,6 +170,10 @@ pub(super) fn execute(
             {
                 report["selected_widgets"] = json!(selected);
             }
+            if obs.verified_empty_support() {
+                report["support_empty"] = json!(true);
+                report["refresh_ready"] = json!(obs.refresh_ready);
+            }
             println!("{report}");
         }
         return Ok(());

@@ -2,6 +2,15 @@ use fgo::{config::parse, journal::Journal, runner::Runner, vision::*, *};
 use std::{path::Path, time::Duration};
 
 #[test]
+fn empty_support_cli_requires_the_header_message_and_enabled_control() {
+    let status = std::process::Command::new(".venv/bin/python")
+        .args(["tests/data/empty_support.py", env!("CARGO_BIN_EXE_fgo")])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
 fn saved_card_diagnostics_distinguish_equal_counts() {
     use serde_json::{Value, json};
     use std::{fs, process::Command};
@@ -629,4 +638,64 @@ fn also_all_checks_each_tab_once_per_update_and_waits_for_new_portrait() {
     frame.rows[0].y = 0.41;
     assert_eq!(step(&mut r, &mut frame), Decision::Act(Intent::Pick(0)));
     assert_eq!(r.run.support_refreshes, 1);
+}
+
+#[test]
+fn empty_repeat_support_checks_all_and_respects_the_refresh_journal() {
+    use config::SupportClass::{All, Caster};
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut r, mut j) = setup(tmp.path());
+    r.q.mirrored = true;
+    r.q.confirm_departure = true;
+    r.q.support.class_tab = Some(Caster);
+    r.q.support.also_check_all = true;
+    r.q.support.max_refreshes = 1;
+    let mut empty: Observation = serde_json::from_str(r#"{"screen":"support","support_empty":true,"refresh_ready":true,"capture_origins":{"skills":43,"master":117,"cards":86},"geometry":{"rect":[98,39,697,392],"window":1,"points_size":[868,440],"pixels":[868,440]}}"#).unwrap();
+    empty.class_tab = Some((Caster, true));
+    empty.all_tab = Some(false);
+    r.record(&mut j, journal::Event::Depart).unwrap();
+    r.record(&mut j, journal::Event::Victory).unwrap();
+    r.resume_repeat_support(&empty).unwrap();
+    let mut step = |r: &mut Runner, o: &mut Observation| {
+        o.id += 1;
+        r.step(o, Duration::ZERO, &mut j).unwrap()
+    };
+    assert_eq!(
+        step(&mut r, &mut empty),
+        Decision::Act(Intent::SupportTab(All))
+    );
+    let mut changed = empty.clone();
+    changed.id += 1;
+    assert!(mirror::guard(&empty, &changed, Intent::SupportTab(All)).is_ok());
+    changed.scroll_position = Some(96);
+    assert!(mirror::guard(&empty, &changed, Intent::SupportTab(All)).is_err());
+    empty.class_tab = Some((Caster, false));
+    empty.all_tab = Some(true);
+    assert_eq!(step(&mut r, &mut empty), Decision::Act(Intent::Refresh));
+    let mut confirm = Observation {
+        id: empty.id,
+        screen: "refresh_confirm".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        step(&mut r, &mut confirm),
+        Decision::Act(Intent::RefreshConfirm)
+    );
+    empty.id = confirm.id;
+    assert_eq!(
+        step(&mut r, &mut empty),
+        Decision::Act(Intent::SupportTab(Caster))
+    );
+    empty.class_tab = Some((Caster, true));
+    empty.all_tab = Some(false);
+    assert_eq!(
+        step(&mut r, &mut empty),
+        Decision::Act(Intent::SupportTab(All))
+    );
+    empty.class_tab = Some((Caster, false));
+    empty.all_tab = Some(true);
+    assert!(matches!(step(&mut r, &mut empty), Decision::Stop(_)));
+    let run = j.get(&r.run.id).unwrap();
+    assert_eq!((run.departure, run.wins, run.support_refreshes), (1, 1, 1));
+    assert!(!run.repeat_support_pending);
 }

@@ -388,6 +388,10 @@ fn natural_ap_never_confirms_a_pending_apple() -> anyhow::Result<()> {
     let mut o = Observation {
         id: 1,
         screen: "support".into(),
+        geometry: fgo::mirror::Geometry {
+            window: 1,
+            ..Default::default()
+        },
         capture_origins: Some(CaptureOrigins {
             skills: 43,
             master: 117,
@@ -395,7 +399,6 @@ fn natural_ap_never_confirms_a_pending_apple() -> anyhow::Result<()> {
         }),
         ..Default::default()
     };
-    o.geometry.window = 12;
     r.resume_repeat_support(&o)?;
     r.record(&mut j, Event::Select(Bronze, None, 20))?;
     o.screen = "confirm".into();
@@ -429,6 +432,16 @@ fn natural_ap_never_confirms_a_pending_apple() -> anyhow::Result<()> {
     o.after_ap = Some(41);
     assert_eq!(r.step(&o, Duration::ZERO, &mut j)?, Decision::Wait);
     assert_eq!(j.get(&id)?.usage.pending, Some(Bronze));
+
+    o.id += 1;
+    o.screen = "support".into();
+    o.support_empty = true;
+    o.refresh_ready = true;
+    assert_eq!(r.step(&o, Duration::ZERO, &mut j)?, Decision::Wait);
+    let pending = j.get(&id)?;
+    assert_eq!(pending.usage.pending, Some(Bronze));
+    assert_eq!(pending.support_refreshes, 0);
+    o.support_empty = false;
 
     o.id += 1;
     o.screen = "refill".into();

@@ -318,6 +318,12 @@ impl Recognizer {
         let mut ordinary_mark = hits > 0 && !defeat;
         if support {
             rows::observe(frame, rgb, catalog, out)?;
+            if out.support_empty && (has(&HUD) || has(&CARDS) || has(&ATTACK)) {
+                out.screen = "unknown".into();
+                out.screen_overlap = true;
+                out.support_empty = false;
+                out.refresh_ready = false;
+            }
         } else if party {
             out.screen = "party".into();
             let primary = catalog.battle_party.as_ref().unwrap_or(&catalog.party);

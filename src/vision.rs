@@ -208,6 +208,7 @@ pub struct Observation {
     pub party_selection: Option<PartySelection>,
     pub caster_tab: Option<bool>,
     pub first_portrait: Vec<u8>,
+    pub support_empty: bool,
     pub all_tab: Option<bool>,
     pub class_tab: Option<(crate::config::SupportClass, bool)>,
     pub end: bool,
@@ -275,6 +276,17 @@ impl TurnView {
 }
 
 impl Observation {
+    pub(crate) fn verified_empty_support(&self) -> bool {
+        self.support_empty
+            && self.screen == "support"
+            && !self.screen_overlap
+            && self.geometry.window != 0
+            && self.capture_origins.is_some()
+            && self.scroll_position.is_none()
+            && self.rows.is_empty()
+            && self.first_portrait.is_empty()
+    }
+
     pub fn card_selection_complete(&self) -> bool {
         self.selected_widgets
             .is_none_or(|selected| match (self.picks, selected) {

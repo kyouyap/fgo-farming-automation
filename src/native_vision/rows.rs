@@ -136,16 +136,57 @@ pub(crate) fn observe(
             "screen_support/button_support_form_confirm.png",
         ),
     )?;
+    let position = catalog
+        .mirrored
+        .then(|| scroll(native, frame.width, rect[0] + 687, rect[1]))
+        .unwrap_or(ScrollThumb::Missing);
+    let preview = |key, area, threshold| {
+        ["", "-2x"].iter().find_map(|suffix| {
+            let path = catalog.templates.join(format!("preview-{key}{suffix}.png"));
+            let image = Pixels::read(File::open(path).ok()?).ok()?;
+            let hit = Template::new(&image)?.locate(frame, area, threshold)?;
+            Some((image, hit))
+        })
+    };
+    let refresh_area = Rect(530, 82, 84, 51);
+    if catalog.mirrored && preview("support-empty", Rect(390, 250, 115, 67), 0.97).is_some() {
+        if !tops.is_empty() || !matches!(position, ScrollThumb::Missing) {
+            out.screen_overlap = true;
+            out.screen = "unknown".into();
+            return Ok(());
+        }
+        out.screen = "support".into();
+        out.support_empty = true;
+        out.refresh_ready = preview("refresh", refresh_area, 0.96).is_some_and(|(image, hit)| {
+            let [x, y] = hit.point;
+            let area = Rect(
+                x - image.width / 2,
+                y - image.height / 2,
+                image.width,
+                image.height,
+            );
+            frame.patch(area).is_some_and(|observed| {
+                observed
+                    .bytes()
+                    .iter()
+                    .zip(image.bytes())
+                    .map(|(a, b)| usize::from(a.abs_diff(*b)))
+                    .sum::<usize>()
+                    <= 12 * image.width * image.height
+            })
+        });
+        return Ok(());
+    }
     if tops.is_empty() {
         out.screen = "unknown".into();
         return Ok(());
     }
     let position = if catalog.mirrored {
-        let Some(pos) = scroll(native, frame.width, rect[0] + 687, rect[1]) else {
+        let ScrollThumb::Found(pos, end) = position else {
             out.screen = "unknown".into();
             return Ok(());
         };
-        Some(pos)
+        Some((pos, end))
     } else if catalog.keep_unmatched_supports {
         // The normal viewport has a different scrollbar track. Never
         // synthesize the list origin from the first fully visible row.
@@ -155,21 +196,14 @@ pub(crate) fn observe(
             Rect(rect[0], rect[1], rect[2], rect[3]),
             [697, 392],
         );
-        out.scroll_position = scroll(&strip, 697, 683, 0).map(|(y, _)| y);
+        if let ScrollThumb::Found(y, _) = scroll(&strip, 697, 683, 0) {
+            out.scroll_position = Some(y);
+        }
         None
     } else {
         None
     };
-    let badge = |key: &str, area: Rect, threshold| {
-        ["", "-2x"].iter().any(|suffix| {
-            let path = catalog.templates.join(format!("preview-{key}{suffix}.png"));
-            File::open(path)
-                .ok()
-                .and_then(|f| Pixels::read(f).ok())
-                .and_then(|img| Template::new(&img))
-                .is_some_and(|t| t.locate(frame, area, threshold).is_some())
-        })
-    };
+    let badge = |key, area, threshold| preview(key, area, threshold).is_some();
     let registration = catalog
         .registration
         .as_ref()
@@ -318,7 +352,7 @@ pub(crate) fn observe(
             out.end |= last.is_some_and(|n| n < min);
         }
         out.refresh_ready =
-            (out.end || catalog.early_refresh) && badge("refresh", Rect(530, 82, 84, 51), 0.96);
+            (out.end || catalog.early_refresh) && badge("refresh", refresh_area, 0.96);
     }
     out.screen = "support".into();
     Ok(())
@@ -422,7 +456,13 @@ fn check_ce<'a>(
     )))
 }
 
-fn scroll(rgb: &[u8], width: usize, x: usize, y: usize) -> Option<(u32, bool)> {
+enum ScrollThumb {
+    Missing,
+    Found(u32, bool),
+    Ambiguous,
+}
+
+fn scroll(rgb: &[u8], width: usize, x: usize, y: usize) -> ScrollThumb {
     let mut start = None;
     let mut thumb = None;
     for line in 93..=387 {
@@ -440,12 +480,12 @@ fn scroll(rgb: &[u8], width: usize, x: usize, y: usize) -> Option<(u32, bool)> {
             && line - first >= 15
         {
             if thumb.is_some() {
-                return None;
+                return ScrollThumb::Ambiguous;
             }
             thumb = Some((first as u32, line >= 382));
         }
     }
-    thumb
+    thumb.map_or(ScrollThumb::Missing, |(y, end)| ScrollThumb::Found(y, end))
 }
 
 fn fingerprint(header: Pixels) -> String {

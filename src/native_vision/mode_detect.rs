@@ -315,7 +315,9 @@ fn classify(
                 );
                 let mode = match observation.screen.as_str() {
                     "unknown" => return Ok(None),
-                    "support" if support_images => Mode::SupportImageMaker,
+                    "support" if support_images && !observation.support_empty => {
+                        Mode::SupportImageMaker
+                    }
                     "quest_menu" | "support" | "party" | "battle" | "cards" | "target"
                     | "order_change" | "win" | "bond_up" | "exp" | "exp_up" | "master_up"
                     | "loot" | "repeat" | "friend_request" | "refill" | "refill_top"

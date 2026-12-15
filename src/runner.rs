@@ -36,6 +36,23 @@ pub fn manual_party_profile(q: &Quest) -> bool {
             || q.support.fallback == Some(config::SupportFallback::Manual))
 }
 
+enum SupportListWitness {
+    Empty,
+    FirstPortrait(Vec<u8>),
+}
+
+impl SupportListWitness {
+    fn capture(o: &Observation) -> Option<Self> {
+        if o.verified_empty_support() {
+            Some(Self::Empty)
+        } else if o.first_portrait.len() == 144 {
+            Some(Self::FirstPortrait(o.first_portrait.clone()))
+        } else {
+            None
+        }
+    }
+}
+
 pub struct Runner {
     manual_party: Option<Box<Observation>>,
     pub q: Quest,
@@ -52,7 +69,7 @@ pub struct Runner {
     scroll_from: Option<u32>,
     correcting: Option<u32>,
     scroll_retries: u8,
-    prior_portrait: Option<Vec<u8>>,
+    prior_list: Option<SupportListWitness>,
     entering_quest: bool,
     entry_view: Option<CaptureView>,
     checking_all: bool,
@@ -101,7 +118,7 @@ impl Runner {
             scroll_from: None,
             correcting: None,
             scroll_retries: 0,
-            prior_portrait: None,
+            prior_list: None,
             entering_quest: false,
             entry_view: None,
             checking_all: false,
@@ -390,16 +407,22 @@ impl Runner {
     fn list_changed(&self, o: &Observation) -> bool {
         // Header and rows can repaint separately. A new badge or a few
         // animated pixels are insufficient evidence of a new list.
-        self.prior_portrait.as_ref().is_none_or(|old| {
+        self.prior_list.as_ref().is_none_or(|old| {
+            if o.verified_empty_support() {
+                return true;
+            }
             let new = &o.first_portrait;
-            old.len() == 144
-                && old.len() == new.len()
-                && old
-                    .iter()
-                    .zip(new)
-                    .map(|(a, b)| u32::from(a.abs_diff(*b)))
-                    .sum::<u32>()
-                    > 12 * 144
+            new.len() == 144
+                && match old {
+                    SupportListWitness::Empty => true,
+                    SupportListWitness::FirstPortrait(old) => {
+                        old.iter()
+                            .zip(new)
+                            .map(|(a, b)| u32::from(a.abs_diff(*b)))
+                            .sum::<u32>()
+                            > 12 * 144
+                    }
+                }
         })
     }
     fn requested_class(&self) -> Option<config::SupportClass> {
@@ -429,7 +452,7 @@ impl Runner {
         {
             return None;
         }
-        if self.search.mode(&self.q) == SupportMode::First {
+        if self.search.mode(&self.q) == SupportMode::First && !o.verified_empty_support() {
             if !self.q.mirrored && !support::at_top(o.scroll_position, false) {
                 return Some(Choice::Manual);
             }
@@ -785,6 +808,9 @@ impl Runner {
         Ok(d)
     }
     fn decide(&mut self, o: &Observation, j: &mut Journal, elapsed: Duration) -> Result<Decision> {
+        if o.support_empty && !o.verified_empty_support() {
+            return Ok(Stop("サポートなしの表示と一覧が矛盾しています"));
+        }
         if self
             .entry_view
             .as_ref()
@@ -1213,15 +1239,15 @@ impl Runner {
                 if let Some(tab) = self.requested_class() {
                     match o.tab_selected(tab) {
                         Some(true) if self.tabs_clear(o) && self.list_changed(o) => {
-                            self.prior_portrait = None
+                            self.prior_list = None
                         }
                         Some(false)
                             if self.tabs_clear(o)
-                                && self.prior_portrait.is_none()
-                                && o.first_portrait.len() == 144
-                                && self.scroll_from.is_none() =>
+                                && self.prior_list.is_none()
+                                && self.scroll_from.is_none()
+                                && let Some(witness) = SupportListWitness::capture(o) =>
                         {
-                            self.prior_portrait = Some(o.first_portrait.clone());
+                            self.prior_list = Some(witness);
                             return Ok(Act(SupportTab(tab)));
                         }
                         _ if elapsed >= Duration::from_secs(10) => {
@@ -1265,7 +1291,8 @@ impl Runner {
                     self.correcting = None;
                     self.scroll_from = None;
                 }
-                self.search.end = o.end
+                self.search.end = o.verified_empty_support()
+                    || o.end
                     || self
                         .q
                         .support
@@ -1279,12 +1306,13 @@ impl Runner {
                     && !self.checking_all
                     && self.search.mode(&self.q) == SupportMode::Preferred
                 {
-                    if o.all_tab != Some(false) || o.first_portrait.len() != 144 {
+                    let (Some(false), Some(witness)) = (o.all_tab, SupportListWitness::capture(o))
+                    else {
                         return Ok(Wait);
-                    }
+                    };
                     self.checking_all = true;
                     self.swipes = 0;
-                    self.prior_portrait = Some(o.first_portrait.clone());
+                    self.prior_list = Some(witness);
                     return Ok(Act(SupportTab(config::SupportClass::All)));
                 }
                 match visible.unwrap_or_else(|| support::advance(&self.q, &mut self.search)) {
