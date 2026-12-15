@@ -964,7 +964,7 @@ struct PanelPolicy: Decodable {
     }
 
     func acceptsGiftPlan(_ action: PanelConfirmation, usage: PanelUsage, run: PanelRun) -> Bool {
-        if action.checkboxGift != nil, run != .once, (gifts ?? onFull)?.maxGiftRows ?? 1 > 1 {
+        if action.checkboxGift != nil, run != .once {
             return !action.giftPlan.isEmpty && acceptsCheckbox(action.giftPlan, usage: usage)
         }
         return action.giftPlan.isEmpty

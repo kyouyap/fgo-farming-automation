@@ -380,14 +380,21 @@ fn step(
         if let Some(last) = landing.take() {
             last.recheck(&first)?;
         }
-        // An approval for multiple rows covers one displayed selection only.
-        // Never inherit it across a scroll, lottery transition, or new page.
+        // A checkbox approval covers the displayed rows, including a single row.
+        // Opening a list or scrolling does not authorize rows revealed afterward.
         if round == 1 {
             gift_plan = first.panel.gift_plan().to_vec();
         } else if first.panel.gift_plan() != gift_plan {
             return Ok(json!({"confirmed":true,"usage":projected,"sent":true,"completed":round-1}));
         }
         let before = first.panel.checked()?;
+        ensure!(
+            !matches!(
+                before,
+                Screen::SelectGift { .. } | Screen::ReceiveGift { .. }
+            ) || !gift_plan.is_empty(),
+            "承認対象の受取行を確認できません"
+        );
         // Require new approval at a skill menu or material page boundary.
         if round > 1
             && matches!(

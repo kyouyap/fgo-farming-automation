@@ -273,7 +273,7 @@ final class PanelSession: ObservableObject {
                     phase = .failed("召喚操作の結果が承認した回数と一致しませんでした。", requiresResult: true)
                     return
                 }
-                if prior.policy.usesMixedGifts, preview.offer.confirmation.checkboxGift != nil {
+                if preview.offer.confirmation.checkboxGift != nil {
                     let confirmation = preview.offer.confirmation
                     let plan = confirmation.giftPlan.isEmpty ? confirmation.giftRows : confirmation.giftPlan
                     let alreadySelected = prior.usage.giftRows.count
@@ -281,23 +281,12 @@ final class PanelSession: ObservableObject {
                     let selecting = count <= toSelect
                     let rows = selecting ? Array(plan.prefix(alreadySelected + count)) : plan
                     guard count <= toSelect + 1, summary.policy.matchesGiftPolicy(prior.policy),
-                          summary.usage.matchesGift(rows, from: prior.usage, selecting: selecting, mixed: true, steps: count) else {
+                          summary.usage.matchesGift(rows, from: prior.usage, selecting: selecting, mixed: prior.policy.usesMixedGifts, steps: count) else {
                         phase = .failed("プレゼントの操作結果が承認内容と一致しませんでした。", requiresResult: true)
                         return
                     }
                     if selecting {
                         phase = .completed("プレゼント\(count)行を選択しました。受取には別の承認が必要です。", summary)
-                        return
-                    }
-                } else if count == 1, preview.offer.confirmation.checkboxGift != nil {
-                    let selecting = preview.offer.confirmation.selectsGift
-                    guard summary.policy.selectsGifts,
-                          summary.usage.matchesGift(preview.offer.confirmation.giftRows, from: prior.usage, selecting: selecting, mixed: false) else {
-                        phase = .failed("プレゼントの操作結果が承認内容と一致しませんでした。", requiresResult: true)
-                        return
-                    }
-                    if selecting {
-                        phase = .completed("プレゼント1行を選択しました。受取には別の承認が必要です。", summary)
                         return
                     }
                 }

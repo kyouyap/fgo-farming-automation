@@ -101,6 +101,15 @@ def server():
                 Path("screen").write_text(destination)
                 if case == "pages-lost":
                     return
+            elif case == "checkbox-bound":
+                frame = Path("screen").read_text()
+                Path("screen").write_text({
+                    "checkbox-base": "checkbox-wrong",
+                    "checkbox-wrong": "checkbox-receipt",
+                    "checkbox-receipt": "checkbox-following",
+                    "checkbox-following": "checkbox-following-checked",
+                    "checkbox-following-checked": "checkbox-last-receipt",
+                }[frame])
             elif case == "checkbox-two":
                 frame = Path("screen").read_text()
                 Path("screen").write_text({"checkbox-base": "checkbox-wrong", "checkbox-wrong": "checkbox-two",
@@ -677,7 +686,7 @@ def exercise_skill_upgrades(workspace, task, run, reject, touches):
     print("Skill goals verify ordered slots, share budgets, and recover exactly one matching result")
 
 
-def exercise_checkboxes(root, run):
+def exercise_checkboxes(root, run, *, boundary_only=False):
     def png(path, pixels):
         def chunk(tag, data):
             return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
@@ -736,6 +745,12 @@ def exercise_checkboxes(root, run):
         # Only one of the two checked gifts appears in the visible rows.
         "checkbox-hidden-checked": with_patches(second, two, enabled),
     }
+    following_title = ([0, 0, 40, 32], noise.randbytes(40 * 32))
+    pictures.update({
+        "checkbox-following": with_patches(following_title),
+        "checkbox-following-checked": with_patches(following_title, second, one, enabled),
+        "checkbox-last-receipt": noise.randbytes(320 * 180),
+    })
     for name, pixels in pictures.items():
         png(root / name, pixels)
 
@@ -774,6 +789,35 @@ def exercise_checkboxes(root, run):
     for rect, reference in zip(boxes, ["checkbox-wrong", "checkbox-checked"]):
         mark = f"          button: {{image: checkbox-base, rect: [{','.join(map(str, rect))}]}}"
         checkboxes = checkboxes.replace(mark, mark + f"\n          checked_button: {{image: {reference}, rect: {rect}}}")
+
+    visible = checkboxes.replace("value: 6", "value: 2")
+    top, middle, bottom = visible.partition("        - band: [100,160]")
+    for name, one_row, first_item, second_item in [
+        ("checkbox-bound-mixed", {
+            "mode": "gifts", "max_total": 10, "select_gifts": True,
+            "items": [{"item": "silver_xp", "max_stack": 3}, {"item": "gold_xp", "max_stack": 5}],
+        }, "silver_xp", "gold_xp"),
+        ("checkbox-bound-legacy", dict(policy, max_total=10, max_gift_rows=1), "ember", "ember"),
+    ]:
+        before = top.replace("value: ember", f"value: {first_item}") + middle + bottom.replace("value: ember", f"value: {second_item}")
+        following = before.replace("checkbox-base", "checkbox-following").replace("checkbox-checked", "checkbox-following-checked")
+        following_top, divider, following_bottom = following.partition("        - band: [100,160]")
+        following = following_top.replace("value: r2", "value: excluded").replace(f"value: {first_item}", "value: discarded") + divider + following_bottom
+        approved = dict(row="r2", item=first_item, quantity=2)
+        next_gift = dict(row="r1", item=second_item, quantity=5)
+        receipts = (panel("gift_result", "checkbox-receipt", approved, advance=True)
+                    + panel("gift_result", "checkbox-last-receipt", next_gift))
+        cwd = file(name, one_row, listing=before + following, result_panel=receipts)
+        (cwd / "screen").write_text("checkbox-base")
+        offer = run("preview", limit=4, cwd=cwd)
+        assert offer["confirmation"]["gift"] == approved
+        result = run("checkbox-bound", offer["approve_batch"], limit=4, cwd=cwd)
+        assert touches(cwd) == [{"x": 230, "y": 62}, {"x": 289, "y": 17}], (name, touches(cwd))
+        assert (cwd / "screen").read_text() == "checkbox-receipt"
+        assert result["completed"] == 2 and result["usage"]["count"] == 2
+        assert offer["confirmation"]["gift_plan"] == [approved]
+    if boundary_only:
+        return
 
     alias = [dict(image=image, rect=boxes[1], value=n)
              for n, image in enumerate(["checkbox-base", "checkbox-checked"])]
@@ -919,7 +963,12 @@ def exercise_checkboxes(root, run):
     (cwd / "screen").write_text("other")
     approval = run("preview", limit=3, cwd=cwd)["approve_batch"]
     response = run("checkbox-normal", approval, limit=3, cwd=cwd)
-    assert response["completed"] == 3 and response["usage"]["received"] == 5 and response["usage"]["count"] == 0
+    assert response["completed"] == 1 and response["usage"]["received"] == 0
+    assert touches(cwd) == [click]
+    gift_approval = run("preview", limit=3, cwd=cwd)
+    assert gift_approval["confirmation"]["gift_plan"] == [expected]
+    response = run("checkbox-normal", gift_approval["approve_batch"], limit=3, cwd=cwd)
+    assert response["completed"] == 2 and response["usage"]["received"] == 5 and response["usage"]["count"] == 0
     assert touches(cwd) == [click, click, receive_click]
     preceding = checkboxes.replace("image: checkbox-base", "image: checkbox-prior")
     preceding = (preceding.replace("value: r2", "value: r3").replace("value: r1", "value: r2")
@@ -935,9 +984,13 @@ def exercise_checkboxes(root, run):
         assert offer["confirmation"]["screen"] == "scroll_gifts"
         if name == "checkbox-scroll":
             response = run(name, offer["approve_batch"], limit=3, cwd=cwd)
-            assert response["completed"] == 3 and response["usage"]["count"] == 5 and response["usage"]["scrolls"] == 1
-            log = touches(cwd)
-            assert log == [gesture, click, receive_click]
+            assert response["completed"] == 1 and response["usage"]["count"] == 0 and response["usage"]["scrolls"] == 1
+            assert touches(cwd) == [gesture]
+            gift_approval = run("preview", limit=3, cwd=cwd)
+            assert gift_approval["confirmation"]["gift_plan"] == [expected]
+            response = run("checkbox-normal", gift_approval["approve_batch"], limit=3, cwd=cwd)
+            assert response["completed"] == 2 and response["usage"]["count"] == 5 and response["usage"]["scrolls"] == 1
+            assert touches(cwd) == [gesture, click, receive_click]
         else:
             run(name, offer["approve_batch"], limit=3, ok=False, cwd=cwd)
             assert touches(cwd) == [gesture]
@@ -1721,8 +1774,8 @@ def exercise(binary, root, *, only=None):
     if only == "skill":
         exercise_lottery_and_enhancement(root, run, only_skill=True)
         return
-    if only == "checkbox":
-        exercise_checkboxes(root, run)
+    if only in ("checkbox", "checkbox-bound"):
+        exercise_checkboxes(root, run, boundary_only=only == "checkbox-bound")
         return
     if only == "ce-repeat":
         exercise_material_inventory(root, run, ce_base=True, ce_repeat=True)

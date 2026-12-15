@@ -362,9 +362,7 @@ impl Reader<'_> {
                 count == checked.len() as u64,
                 "一覧全体の選択数と表示行が一致しません"
             );
-            if max_rows > 1 {
-                page.plan.clone_from(&planned);
-            }
+            page.plan.clone_from(&planned);
             if let Some(last) = planned.pop() {
                 let receive = Screen::ReceiveGift {
                     previous_gifts: planned,
