@@ -281,23 +281,23 @@ fn step(
         journal.consume_approval(&receipt)?;
         let dispatch = Sample::read(input.next()?, reader)?;
         final_frame.recheck(&dispatch)?;
-        input.send(&dispatch, reader, || {
+        // Only *_ready and friend_points_home may declare a non-consuming
+        // navigation. A fresh approval is mandatory if the dialog is interrupted.
+        let mut reserve = || -> Result<()> {
             ensure!(
                 journal.reserve_checked(
                     &receipt,
                     &before,
                     &dispatch.panel.checked()?,
                     None,
-                    (!opens).then_some(&dispatch.mapping)
+                    Some(&dispatch.mapping)
                 )? == Reservation::Reserved,
                 "既に処理済みです"
             );
             Ok(())
-        })?;
-
+        };
         if opens {
-            // A single reservation covers opening and confirming. Interruption
-            // cannot cause either tap to be retried on restart.
+            input.send(&dispatch, reader, || Ok(()))?;
             std::thread::sleep(Duration::from_millis(350));
             let dialog = Sample::read(input.next()?, reader)?;
             ensure!(
@@ -307,7 +307,9 @@ fn step(
             dialog.panel.confirm_dialog(&before)?;
             let checked = Sample::read(input.next()?, reader)?;
             dialog.recheck(&checked)?;
-            input.send(&checked, reader, || journal.arm(&receipt, &checked.mapping))?;
+            input.send(&checked, reader, &mut reserve)?;
+        } else {
+            input.send(&dispatch, reader, &mut reserve)?;
         }
         let (usage, ack) = result(input, reader, journal, 16)?;
         if round == limit || reached(&journal.policy, &usage) || !ack.panel.advance {

@@ -223,17 +223,6 @@ impl Journal {
         Ok(Reservation::Reserved)
     }
 
-    // Written only once, after final validation and immediately before the consuming tap.
-    pub(super) fn arm(&self, receipt: &str, mapping: &crate::mirror::Geometry) -> Result<()> {
-        let rows = self.db.execute(
-            "INSERT INTO action_dispatch(receipt,geometry)
-             SELECT receipt,? FROM action_receipts WHERE receipt=? AND confirmed=0",
-            params![serde_json::to_string(mapping)?, receipt],
-        )?;
-        ensure!(rows == 1, "未確定の予約がありません");
-        Ok(())
-    }
-
     pub(super) fn dispatched_to(&self, receipt: &str) -> Result<crate::mirror::Geometry> {
         let saved: Option<String> = self
             .db

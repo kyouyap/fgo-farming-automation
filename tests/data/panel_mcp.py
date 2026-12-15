@@ -160,6 +160,12 @@ def exercise_lottery_and_enhancement(root, run):
             assert len(touches(cwd)) == (2 if valid else 1)
             if valid:
                 assert response["confirmed"] and response["usage"] == offer["projected"]
+            else:
+                assert run("ledger", cwd=cwd)["usage"] == usage
+                (cwd / "screen").write_text("before")
+                run("dialog-ok", offer["approve_once"], ok=False, cwd=cwd)
+                assert len(touches(cwd)) == 1
+                assert run("preview", cwd=cwd)["approve_once"] != offer["approve_once"]
 
     usage = dict(daily_free=False, count=0, spent=0, resets=0, level=None, materials={})
     cwd = workspace("lottery")
@@ -465,7 +471,9 @@ def exercise(binary, root):
             assert len(Path("touches").read_text().splitlines()) == 1
             run(name, token, ok=False)
             assert len(Path("touches").read_text().splitlines()) == 1
-            (local / "actions").rename(local / name)
+            assert run("ledger")["settled_count"] == 0
+            Path("screen").write_text("before")
+            assert run("preview")["approve_once"] != token
         else:
             assert res["confirmed"] and res["usage"]["spent"] == 2000
             assert run("ledger")["settled_count"] == 1
