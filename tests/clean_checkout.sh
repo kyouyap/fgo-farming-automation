@@ -25,4 +25,5 @@ for name in Monitor target/debug/{fgo,farm-status,panel-action,review-actions,re
     fi
 done
 tests/native_runtime.sh
+tests/monitor_bundle.sh
 echo "clean source smoke passed $revision"

@@ -55,3 +55,13 @@ test_dir=$(mktemp -d)
 swiftc -swift-version 5 scripts/monitor/PanelTaskEditor.swift tests/data/PanelTaskEditorTest.swift -o "$test_dir/PanelTaskEditorTest"
 "$test_dir/PanelTaskEditorTest" "$PWD/target/debug/panel-action"
 ```
+
+## インストール前の起動検査
+
+`tests/monitor_bundle.sh` はビルド済みの5コマンドを一時作業フォルダにコピーし、
+`scripts/monitor/install.sh --stage-only` で検査用のアプリを作る。
+アプリに記録された作業フォルダから5コマンドの `--help` を呼び出す。
+検査中はネットワークとファイル書き込みを禁止し、通常のPATHを使わない。
+この検査では署名・インストール・権限変更・ミラーリング接続は行わない。
+モニターは作業フォルダの `target/debug` を使うため、アプリだけを移動しても
+別のMacで実行できない。

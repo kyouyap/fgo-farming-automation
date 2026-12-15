@@ -259,7 +259,11 @@ final class Monitor: NSObject, NSApplicationDelegate {
     let panel = NSPanel(contentRect:.zero, styleMask:[.titled,.nonactivatingPanel,.fullSizeContentView],
                         backing:.buffered, defer:false)
     var host: NSHostingView<Dashboard>?
-    let root = URL(fileURLWithPath: Bundle.main.object(forInfoDictionaryKey:"FarmWorkspace") as! String)
+    let root: URL
+    init(root: URL) {
+        self.root = root
+        super.init()
+    }
     private lazy var panelActions = PanelWindow(root: root)
     private lazy var updates = UpdateNotice(root: root, build: MonitorBuildRevision(bundle: .main))
     lazy var selection = Selection.restored(in: root)
@@ -525,9 +529,38 @@ final class Monitor: NSObject, NSApplicationDelegate {
 enum FarmMonitor {
     @MainActor
     static func main() {
+        guard let path = Bundle.main.object(forInfoDictionaryKey: "FarmWorkspace") as? String,
+              path.hasPrefix("/") else {
+            fputs("周回モニターの作業フォルダが未設定です\n", stderr)
+            exit(1)
+        }
+        let root = URL(fileURLWithPath: path, isDirectory: true)
+        if CommandLine.arguments.dropFirst().first == "--check-workspace" {
+            // Exercise only the help parsers. No UI, mirroring or ledger access.
+            guard CommandLine.arguments.count == 2 else { exit(2) }
+            for name in ["fgo", "farm-status", "panel-action", "support-crops", "detect-mode"] {
+                let helper = Process()
+                helper.currentDirectoryURL = root
+                helper.executableURL = root.appendingPathComponent("target/debug/" + name)
+                helper.arguments = ["--help"]
+                let output = Pipe()
+                helper.standardOutput = output
+                do {
+                    try helper.run()
+                    _ = output.fileHandleForReading.readDataToEndOfFile()
+                    helper.waitUntilExit()
+                    guard helper.terminationStatus == 0 else { exit(1) }
+                    print("OK " + name)
+                } catch {
+                    fputs("起動できません " + name + " " + error.localizedDescription + "\n", stderr)
+                    exit(1)
+                }
+            }
+            return
+        }
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
-        let monitor = Monitor()
+        let monitor = Monitor(root: root)
         app.delegate = monitor
         app.run()
         withExtendedLifetime(monitor) {}
