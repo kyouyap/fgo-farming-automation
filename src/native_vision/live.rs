@@ -12,12 +12,14 @@ pub(crate) struct LiveReader {
     calibrated: Option<Recognizer>,
     variant: Option<Recognizer>,
     faces: Option<faces::Faces>,
+    details: Option<details::Reader>,
 }
 
 impl LiveReader {
     pub(crate) fn observe(&mut self, input: &Frame, catalog: &Catalog) -> Result<Observation> {
         let result = self.read(input, catalog);
         if result.is_err() {
+            self.details = None;
             self.faces = None;
         }
         result
@@ -85,6 +87,11 @@ impl LiveReader {
                 reader
             };
             reader.mirrored(&frame, &rgb, catalog, battle, &mut out)?;
+            let portraits = if let Some(spec) = &catalog.servant_details {
+                details::Reader::read(&mut self.details, spec, &battle.root, &frame, &mut out)?
+            } else {
+                None
+            };
             faces::observe_cast_actors(&frame, &battle.root, &catalog.cast_actors, &mut out)?;
             if catalog.track_card_owners {
                 let root = catalog
@@ -98,6 +105,9 @@ impl LiveReader {
                     catalog.use_card_owner_templates,
                     &mut out,
                 );
+                if let (Some(faces), Some(portraits)) = (&mut self.faces, portraits) {
+                    faces.set_details(portraits);
+                }
             } else {
                 self.faces = None;
             }

@@ -313,6 +313,10 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
         master_ready,
         master_spent,
         order_change,
+        detail_slot,
+        detail_button,
+        detail_pixels,
+        details_ready,
         enemies,
         priority_enemies,
         enemy_target,
@@ -417,7 +421,7 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
             MasterMenu(_) | MasterSkill(_) | OrderChangeSkill | Attack => layout.master,
             OrderChangeSelect(..) | OrderChangeConfirm(_) => layout.cards,
             Card(_) | Np(_) | Bond | Exp | Loot | Repeat | RetryRepeat | SkipFriend => layout.cards,
-            Flow(_) => layout.cards,
+            DetailOpen(_) | DetailInfo(_) | DetailClose(_) | Flow(_) => layout.cards,
             _ => g.rect[0],
         };
     }
@@ -556,6 +560,19 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
                 "戻るボタンの範囲外"
             );
             Point((x - 98) as f64 / 697., (y - 39) as f64 / 392.)
+        }
+        ("battle", DetailOpen(n))
+        | ("detail_tab", DetailInfo(n))
+        | ("detail_info", DetailClose(n))
+            if calibrated
+                && (1..=3).contains(&n)
+                && now.detail_slot == Some(n)
+                && (now.screen != "battle" || now.master_open == Some(false))
+                && (now.screen != "detail_info" || now.detail_pixels.len() == 23 * 25) =>
+        {
+            let [x, y] = now.detail_button.context("詳細ボタン不明")?;
+            ensure!(x < 697 && y < 392, "詳細ボタンの範囲外");
+            Point(x as f64 / 697., y as f64 / 392.)
         }
         ("battle", Attack) if now.master_open != Some(true) => ATTACK_BUTTON,
         ("cards", Card(n @ 1..=5)) => COMMAND_CARDS[n as usize - 1],

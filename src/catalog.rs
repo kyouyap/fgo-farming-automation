@@ -52,6 +52,8 @@ pub struct Catalog {
     pub require_max_ascended: bool,
     pub mirror_canvas: Option<crate::config::MirrorCanvas>,
     #[serde(skip)]
+    pub servant_details: Option<crate::config::ServantDetails>,
+    #[serde(skip)]
     pub track_card_owners: bool,
     #[serde(skip)]
     pub use_card_owner_templates: bool,
@@ -325,12 +327,14 @@ fn resolve_in(
         require_max_ascended: q.support.max_ascended,
         mirror_canvas: q.mirror_canvas,
         natural_ap_wait: q.natural_ap_wait_secs.is_some(),
-        track_card_owners: !q.card_owner_priority.is_empty()
+        servant_details: q.servant_details.clone(),
+        track_card_owners: q.servant_details.is_some()
+            || !q.card_owner_priority.is_empty()
             || q.brave_modes()
                 .any(|mode| *mode != crate::config::BraveChain::None)
             || q.requires_card_owner_templates()
             || chains.clone().any(|chain| *chain == Chain::Brave),
-        use_card_owner_templates: q.requires_card_owner_templates(),
+        use_card_owner_templates: q.servant_details.is_none() && q.requires_card_owner_templates(),
         track_card_affinities,
         track_np_colors: chains.any(|chain| *chain != Chain::Brave),
         loot: q.loot.clone(),
@@ -402,7 +406,9 @@ impl Catalog {
                 sub.preflight(&variant)?;
             }
         }
-        if q.requires_card_owner_templates() {
+        if let Some(spec) = &q.servant_details {
+            crate::native_vision::details::Reader::open(&self.templates, spec)?;
+        } else if q.requires_card_owner_templates() {
             crate::native_vision::OwnerTemplates::open(&self.templates)?;
         }
         use crate::config::Action;

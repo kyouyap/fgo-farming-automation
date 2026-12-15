@@ -776,6 +776,8 @@ pub fn drive(
                 .unwrap_or(if r.q.mirrored { 100 } else { 450 }),
             Intent::Scroll | Intent::ScrollTop | Intent::ScrollBack(_) => timing.scroll_ms,
             Intent::Attack if r.q.mirrored => timing.before_cards_ms,
+            Intent::DetailOpen(_) | Intent::DetailInfo(_) => timing.servant_details_wait_ms,
+            Intent::DetailClose(_) => 250,
             Intent::OrderChangeConfirm(_) => timing.after_swap_ms,
             Intent::EnemyTarget(_) | Intent::MasterMenu(_) if r.q.mirrored => 100,
             Intent::Np(_) | Intent::Card(_) if r.q.mirrored => timing.card_ms,

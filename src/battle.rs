@@ -69,6 +69,7 @@ pub struct Battle {
     card_plan: Option<CardPlan>,
     np_check: Option<NpCheck>,
     shuffle: shuffle::Stage,
+    details: Option<DetailScan>,
 }
 impl Battle {
     // Resume a verified prefix of untargeted servant skills. Require a
@@ -174,6 +175,39 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
         return Wait;
     }
     s.last_id = Some(o.id);
+    if let Some(scan) = &mut s.details {
+        if o.geometry != scan.geometry || o.capture_origins != scan.origins {
+            return Stop("詳細確認中に表示位置が変更されました");
+        }
+        if o.screen == "battle" {
+            if !scan.closing {
+                return Wait;
+            }
+            if o.turn != Some(s.turn)
+                || o.wave != Some(s.wave)
+                || (scan.slot < 3 && o.detail_slot != Some(scan.slot + 1))
+                || (scan.slot == 3 && !o.details_ready)
+            {
+                return Stop("詳細確認後に前衛が一致しません");
+            }
+            s.details = None;
+        } else if o.detail_slot != Some(scan.slot) {
+            return Stop("詳細の前衛が一致しません");
+        } else if scan.closing {
+            return Wait;
+        } else if o.screen == "detail_tab" {
+            if scan.tab_requested {
+                return Wait;
+            }
+            scan.tab_requested = true;
+            return Act(Intent::DetailInfo(scan.slot));
+        } else if o.screen == "detail_info" && o.detail_pixels.len() == 23 * 25 {
+            scan.closing = true;
+            return Act(Intent::DetailClose(scan.slot));
+        } else {
+            return Stop("詳細の状態が不明です");
+        }
+    }
     if let Some(check) = &s.np_check
         && (o.screen != "cards"
             || o.geometry != check.geometry
@@ -273,7 +307,7 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
         if s.attack.is_some() {
             return Wait;
         }
-        return prepare(actions, auto_casts, s, o);
+        return prepare(actions, auto_casts, s, o, q.servant_details.is_some());
     }
     if o.picks as usize > s.picks {
         return Stop("カード選択数不一致");
@@ -590,11 +624,19 @@ fn auto_matches(
         && actor_matches(o, actor_slot, condition.actor.as_deref())
 }
 
+struct DetailScan {
+    slot: u8,
+    geometry: crate::mirror::Geometry,
+    origins: Option<crate::vision::CaptureOrigins>,
+    tab_requested: bool,
+    closing: bool,
+}
 fn prepare(
     actions: &[Action],
     auto_casts: &AutoCasts,
     s: &mut Battle,
     o: &Observation,
+    details: bool,
 ) -> Decision {
     if let Some(decision) = acknowledge(s, o) {
         return decision;
@@ -708,6 +750,19 @@ fn prepare(
                     })
                     .cloned()
                     .collect();
+                if details && !o.details_ready {
+                    let Some(slot @ 1..=3) = o.detail_slot else {
+                        return Stop("詳細を開く前衛を照合できません");
+                    };
+                    s.details = Some(DetailScan {
+                        slot,
+                        geometry: o.geometry.clone(),
+                        origins: o.capture_origins.clone(),
+                        tab_requested: false,
+                        closing: false,
+                    });
+                    return Act(Intent::DetailOpen(slot));
+                }
                 s.attack = Some(Attack {
                     nps,
                     auto_nps,

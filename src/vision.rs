@@ -80,6 +80,14 @@ impl OrderChangeSelection {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Observation {
+    #[serde(skip)]
+    pub detail_slot: Option<u8>,
+    #[serde(skip)]
+    pub detail_button: Option<[usize; 2]>,
+    #[serde(skip)]
+    pub detail_pixels: Vec<u8>,
+    #[serde(skip)]
+    pub details_ready: bool,
     pub bond_prompt: bool,
     pub flow_button: Option<[f64; 2]>,
     pub loot: Option<std::collections::BTreeMap<String, u32>>,

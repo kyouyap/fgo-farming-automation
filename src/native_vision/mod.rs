@@ -15,6 +15,7 @@ mod text;
 pub(crate) use live::LiveReader;
 mod cards;
 pub(crate) use cards::AffinityMarkers;
+pub(crate) mod details;
 mod faces;
 use crate::{config::Fruit, vision::CaptureOrigins};
 pub(crate) use faces::{OwnerTemplates, validate_cast_actor};

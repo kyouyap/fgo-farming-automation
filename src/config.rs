@@ -596,6 +596,7 @@ pub enum ShuffleWhen {
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Timing {
+    pub servant_details_wait_ms: u16,
     pub wait_percent: u16,
     pub before_turn_ms: u16,
     pub raid_turn_delay_secs: u8,
@@ -611,6 +612,7 @@ pub struct Timing {
 impl Default for Timing {
     fn default() -> Self {
         Self {
+            servant_details_wait_ms: 500,
             wait_percent: 100,
             before_turn_ms: 450,
             raid_turn_delay_secs: 0,
@@ -637,6 +639,7 @@ impl Timing {
         );
         ensure!(
             [
+                self.servant_details_wait_ms,
                 self.before_turn_ms,
                 self.before_cards_ms,
                 self.after_swap_ms,
@@ -697,6 +700,7 @@ impl MirrorCanvas {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Quest {
+    pub servant_details: Option<ServantDetails>,
     pub mirror_canvas: Option<MirrorCanvas>,
     #[serde(default)]
     pub timing: Timing,
@@ -757,6 +761,13 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
     let _: serde_yaml_ng::Value = serde_yaml_ng::from_str(text)?;
     let q: Quest = serde_yaml_ng::from_str(text).context("quest YAML")?;
     q.timing.validate()?;
+    ensure!(
+        q.servant_details.is_none() || q.mirrored,
+        "servant_details はミラーリングのみ"
+    );
+    if let Some(details) = &q.servant_details {
+        details.validate()?;
+    }
     if let Some(canvas) = q.mirror_canvas {
         ensure!(q.mirrored, "mirror_canvas requires mirrored: true");
         canvas.resolve(canvas.window)?;
@@ -1221,5 +1232,50 @@ impl Quest {
         q.batch_refill = false;
         q.natural_ap_wait_secs = None;
         Some(q)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServantDetails {
+    pub open: [[usize; 4]; 3],
+    pub identity: [usize; 4],
+    pub tab: [usize; 4],
+    pub info: [usize; 4],
+    pub close: [usize; 4],
+    pub face: [usize; 2],
+}
+
+impl ServantDetails {
+    pub(crate) fn validate(&self) -> Result<()> {
+        let [x, y] = self.face;
+        let face = [x, y, 23, 25];
+        for [x, y, w, h] in
+            self.open
+                .into_iter()
+                .chain([self.identity, self.tab, self.info, self.close, face])
+        {
+            ensure!(
+                w >= 8 && h >= 8 && x.saturating_add(w) <= 697 && y.saturating_add(h) <= 392,
+                "詳細の画像範囲が不正です"
+            );
+        }
+        ensure!(
+            self.open.windows(2).all(|m| m[0][0] + m[0][2] <= m[1][0]),
+            "詳細を開く位置は左から前衛順に登録してください"
+        );
+        let disjoint = |[x, y, w, h]: [usize; 4], [a, b, c, d]: [usize; 4]| {
+            x + w <= a || a + c <= x || y + h <= b || b + d <= y
+        };
+        for tab in [self.tab, self.info] {
+            let marks = [self.identity, self.close, tab, face];
+            for (i, mark) in marks.iter().enumerate() {
+                ensure!(
+                    marks[..i].iter().all(|other| disjoint(*other, *mark)),
+                    "前衛の識別・タブ・閉じる・顔の範囲が重なっています"
+                );
+            }
+        }
+        Ok(())
     }
 }

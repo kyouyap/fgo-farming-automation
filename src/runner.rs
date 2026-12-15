@@ -611,7 +611,15 @@ impl Runner {
         if self.last.as_deref() == Some(&o.screen)
             && !matches!(
                 o.screen.as_str(),
-                "support" | "battle" | "cards" | "target" | "order_change" | "refill" | "bond_up"
+                "support"
+                    | "battle"
+                    | "cards"
+                    | "target"
+                    | "order_change"
+                    | "detail_info"
+                    | "detail_tab"
+                    | "refill"
+                    | "bond_up"
             )
         {
             return Ok(Wait);
@@ -767,7 +775,9 @@ impl Runner {
                 self.phase = Phase::Playing;
                 battle::next(&self.q, &mut self.battle, o)
             }
-            "battle" | "cards" | "target" | "order_change" if self.phase == Phase::Playing => {
+            "battle" | "cards" | "target" | "order_change" | "detail_info" | "detail_tab"
+                if self.phase == Phase::Playing =>
+            {
                 battle::next(&self.q, &mut self.battle, o)
             }
             "exp" | "loot" | "repeat" if self.phase == Phase::Playing => {

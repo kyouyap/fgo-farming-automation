@@ -114,6 +114,7 @@ impl OwnerTemplates {
 enum Portraits {
     ReadyNp([Option<Template>; 3]),
     Registered([Template; 3]),
+    Details([Template; 3]),
 }
 
 pub(super) struct Faces {
@@ -127,6 +128,9 @@ pub(super) struct Faces {
 }
 
 impl Faces {
+    pub(super) fn set_details(&mut self, portraits: [Template; 3]) {
+        self.portraits = Portraits::Details(portraits);
+    }
     pub(super) fn observe(
         previous: Option<Self>,
         frame: &Pixels,
@@ -201,7 +205,9 @@ impl Faces {
             let scores = std::array::from_fn(|i| {
                 let portrait = match &hand.portraits {
                     Portraits::ReadyNp(portraits) => portraits[i].as_ref(),
-                    Portraits::Registered(portraits) => Some(&portraits[i]),
+                    Portraits::Registered(portraits) | Portraits::Details(portraits) => {
+                        Some(&portraits[i])
+                    }
                 };
                 portrait
                     .and_then(|p| p.locate_best(frame, area, 0.80))
@@ -266,8 +272,7 @@ mod tests {
             .flatten()
         {
             if entry.path().is_file() {
-                std::os::unix::fs::symlink(entry.path(), templates.join(entry.file_name()))
-                    .unwrap();
+                fs::copy(entry.path(), templates.join(entry.file_name())).unwrap();
             }
         }
         for prefix in ["master-ready", "master-spent"] {
@@ -372,6 +377,124 @@ turns: [{wave: 1, actions: [{np: 1}]}]",
             Decision::Act(Intent::Np(1))
         );
 
+        // Private JP HUD and cards, with synthetic detail dialogs. No slot
+        // portraits are loaded from card-owner files on this path.
+        let mut dynamic = catalog.clone();
+        dynamic.use_card_owner_templates = false;
+        let mut quest = q.clone();
+        let spec = config::ServantDetails {
+            open: [[34, 368, 82, 12], [207, 368, 82, 12], [378, 368, 82, 12]],
+            identity: [300, 40, 82, 12],
+            close: [595, 220, 24, 24],
+            tab: [112, 50, 25, 20],
+            info: [112, 50, 25, 20],
+            face: [142, 150],
+        };
+        let dir = tempfile::tempdir().unwrap();
+        for item in fs::read_dir(&catalog.templates).unwrap().flatten() {
+            let name = item.file_name();
+            if item.path().is_file() && !name.to_string_lossy().starts_with("card-owner-") {
+                fs::copy(item.path(), dir.path().join(name)).unwrap();
+            }
+        }
+        dynamic.templates = dir.path().into();
+        dynamic.servant_details = Some(spec.clone());
+        quest.servant_details = Some(spec.clone());
+        let mut base = vec![0; 868 * 440 * 3];
+        let patch =
+            |image: &mut [u8], area: [usize; 4], origin: &[u8], source: Rect, label: &str| {
+                let [x, y, w, h] = area;
+                let piece = crop(origin, source);
+                fs::write(
+                    dir.path().join(format!("details-{label}.png")),
+                    png(&piece, w, h),
+                )
+                .unwrap();
+                for (j, line) in piece.chunks_exact(w * 3).enumerate() {
+                    let start = ((y + 39 + j) * 868 + x + 86) * 3;
+                    image[start..start + line.len()].copy_from_slice(line);
+                }
+            };
+        patch(
+            &mut base,
+            spec.close,
+            &cards,
+            Rect(250, 265, 24, 24),
+            "close",
+        );
+        let mut tab = base.clone();
+        patch(&mut tab, spec.tab, &cards, Rect(500, 265, 25, 20), "tab");
+        patch(&mut base, spec.info, &cards, Rect(600, 265, 25, 20), "info");
+        let dialogs: Vec<_> = [415, 276, 135]
+            .into_iter()
+            .enumerate()
+            .map(|(i, x)| {
+                let [left, y, w, h] = spec.open[i];
+                let label = Rect(left + 86, y + 39, w, h);
+                let mut info = base.clone();
+                let mut menu = tab.clone();
+                for p in [&mut info, &mut menu] {
+                    patch(
+                        p,
+                        spec.identity,
+                        &hud,
+                        label,
+                        &format!("identity-{}", i + 1),
+                    );
+                }
+                fs::copy(
+                    dir.path().join(format!("details-identity-{}.png", i + 1)),
+                    dir.path().join(format!("details-open-{}.png", i + 1)),
+                )
+                .unwrap();
+                patch(
+                    &mut info,
+                    [142, 150, 23, 25],
+                    &cards,
+                    Rect(x, 265, 23, 25),
+                    "fixture",
+                );
+                (menu, info)
+            })
+            .collect();
+        let mut state = battle::Battle::default();
+        let mut vision = LiveReader::default();
+        let mut id = 10;
+        for (i, (menu, info)) in dialogs.iter().enumerate() {
+            let n = (i + 1) as u8;
+            for (image, intent) in [
+                (&hud, Intent::DetailOpen(n)),
+                (menu, Intent::DetailInfo(n)),
+                (info, Intent::DetailClose(n)),
+            ] {
+                let o = vision.observe(&frame(id, image), &dynamic).unwrap();
+                assert_eq!(
+                    battle::next(&quest, &mut state, &o),
+                    Decision::Act(intent.clone()),
+                    "screen {} slot {:?}",
+                    o.screen,
+                    o.detail_slot
+                );
+                let check = vision.observe(&frame(id + 1, image), &dynamic).unwrap();
+                guard(&o, &check, intent).unwrap();
+                id += 2;
+            }
+        }
+        let seen = vision.observe(&frame(id, &hud), &dynamic).unwrap();
+        assert!(seen.details_ready);
+        assert_eq!(
+            battle::next(&quest, &mut state, &seen),
+            Decision::Act(Intent::Attack)
+        );
+        let dealt = vision.observe(&frame(id + 1, &cards), &dynamic).unwrap();
+        assert_eq!(dealt.card_owners, original.card_owners);
+        let mut blank = dialogs[0].1.clone();
+        for y in 189..214 {
+            blank[(y * 868 + 228) * 3..(y * 868 + 251) * 3].fill(0);
+        }
+        let mut another = LiveReader::default();
+        another.observe(&frame(1, &hud), &dynamic).unwrap();
+        assert!(another.observe(&frame(2, &blank), &dynamic).is_err());
         let mut no_match = cards.clone();
         let blond = crop(&cards, Rect(249, 240, 90, 65));
         for (j, row) in blond.chunks_exact(90 * 3).enumerate() {
