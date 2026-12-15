@@ -13,6 +13,15 @@ pub struct Review {
     pub observations: Vec<Pair>,
 }
 
+#[derive(Debug, Default, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ResetWhen {
+    #[default]
+    Empty,
+    PrizeClaimed,
+    Never,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Policy {
@@ -26,6 +35,8 @@ pub enum Policy {
     Lottery {
         event: String,
         first_box: u32,
+        #[serde(default)]
+        reset_when: ResetWhen,
         max_boxes: u32,
         max_draws: u32,
         max_currency: u32,
@@ -102,6 +113,8 @@ pub enum Screen {
         box_number: u32,
         remaining: u32,
         reset_available: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        prize_claimed: Option<bool>,
     },
     Gift {
         row: String,
@@ -200,6 +213,7 @@ impl Policy {
                     max_boxes,
                     max_draws,
                     max_currency,
+                    ..
                 },
                 Screen::Lottery {
                     event: shown,
@@ -232,14 +246,24 @@ impl Policy {
                     max_boxes,
                     max_draws,
                     max_currency,
+                    reset_when,
                 },
                 Screen::Reset {
                     event: shown,
                     box_number,
-                    remaining: 0,
+                    remaining,
+                    prize_claimed,
                     reset_available: true,
                 },
             ) => {
+                ensure!(
+                    match reset_when {
+                        ResetWhen::Never => false,
+                        ResetWhen::Empty => *remaining == 0 && *prize_claimed != Some(false),
+                        ResetWhen::PrizeClaimed => *prize_claimed == Some(true),
+                    },
+                    "箱切替条件を満たしていません"
+                );
                 ensure!(
                     !event.trim().is_empty()
                         && shown == event

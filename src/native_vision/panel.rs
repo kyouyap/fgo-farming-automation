@@ -433,6 +433,11 @@ impl Reading {
     pub fn checked(&self) -> Result<crate::actions::Screen> {
         use crate::actions::Screen;
         let mut fields = self.fields.clone();
+        // An unregistered optional badge differs from an unreadable registered one.
+        ensure!(
+            fields.get("prize_claimed").is_none_or(Value::is_boolean),
+            "当たり景品の取得状況が不明です"
+        );
         let projected = fields
             .as_object_mut()
             .context("invalid panel")?

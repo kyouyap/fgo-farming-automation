@@ -159,7 +159,15 @@ def exercise_lottery_and_enhancement(root, run):
         task(cwd, policy, panel("lottery", "before", fields), draw_result)
         reject(cwd, "before", reason)
     task(cwd, policy, panel("reset", "other", dict(reset, remaining=1)), reset_result)
-    reject(cwd, "other", "許可されていない操作")
+    reject(cwd, "other", "箱切替条件")
+    for rule, facts in [("never", reset), ("empty", dict(reset, prize_claimed=False)),
+                        ("prize_claimed", reset), ("prize_claimed", dict(reset, prize_claimed=False))]:
+        task(cwd, dict(policy, reset_when=rule), panel("reset", "other", facts), reset_result)
+        reject(cwd, "other", "箱切替条件")
+    prize = workspace("prize")
+    task(prize, dict(policy, reset_when="prize_claimed"),
+         panel("reset", "other", dict(reset, remaining=13, prize_claimed=True)), reset_result)
+    confirm(prize, "other", "last", dict(usage, resets=1))
     task(cwd, policy, panel("lottery", "before", draw), draw_result,
          panel("reset", "other", reset), reset_result)
     confirm(cwd, "before", "success", dict(usage, count=10, spent=20))

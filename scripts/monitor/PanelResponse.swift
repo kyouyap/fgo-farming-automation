@@ -7,7 +7,7 @@ struct PanelField {
 
 private enum PanelKey: String, CodingKey {
     case screen, mode, pool, draws, points, cost, freeSlots, event, boxNumber, currency, giftSlots
-    case remaining, resetAvailable, row, item, quantity, target, current, after, levelCap, qp, selected
+    case resetWhen, prizeClaimed, remaining, resetAvailable, row, item, quantity, target, current, after, levelCap, qp, selected
     case maxDraws, maxPoints, firstBox, maxBoxes, maxCurrency, maxStack, maxTotal, goal, maxQp, materials
     case allowDailyFree, free
 }
@@ -105,7 +105,7 @@ struct PanelConfirmation: Decodable {
             fields = try [values.field(.event, "イベント", String.self),
                           values.field(.boxNumber, "切替前の箱番号", UInt32.self),
                           values.field(.remaining, "箱の残りの景品数", UInt32.self),
-                          values.field(.resetAvailable, "切替可能", Bool.self)]
+                          values.field(.resetAvailable, "切替可能", Bool.self)] + (values.contains(.prizeClaimed) ? [values.field(.prizeClaimed, "当たり景品を取得済み", Bool.self)] : [])
         case .gift:
             mode = .gifts
             title = "プレゼント受取"
@@ -164,12 +164,21 @@ struct PanelPolicy: Decodable {
                                          used: { $0.dailyFree == true ? 1 : 0 })]
             fields = []
         case .lottery:
+            let rule = try values.decodeIfPresent(String.self, forKey: .resetWhen) ?? "empty"
+            let condition: String
+            switch rule {
+            case "empty": condition = "空箱のみ"
+            case "prize_claimed": condition = "当たり取得後（残り景品を放棄）"
+            case "never": condition = "切替なし"
+            default: throw DecodingError.dataCorruptedError(forKey: .resetWhen, in: values, debugDescription: "箱切替条件が不正")
+            }
             let boxes = try values.decode(UInt32.self, forKey: .maxBoxes)
             limits = try [limit(.maxDraws, "抽選回数", \.count),
                           limit(.maxCurrency, "イベント通貨", \.spent),
-                          PanelLimit(label: "箱切替の回数", maximum: boxes > 0 ? boxes - 1 : 0, used: { $0.resets })]
+                          PanelLimit(label: "箱切替の回数", maximum: rule != "never" && boxes > 0 ? boxes - 1 : 0, used: { $0.resets })]
             fields = try [values.field(.firstBox, "開始時の箱番号", UInt32.self),
-                          values.field(.maxBoxes, "対象にする箱の上限", UInt32.self)]
+                          values.field(.maxBoxes, "対象にする箱の上限", UInt32.self),
+                          PanelField(label: "箱切替条件", value: condition)]
         case .gifts:
             limits = try [limit(.maxTotal, "受取個数", \.count)]
             fields = try [values.field(.maxStack, "1回の受取上限", UInt32.self)]
