@@ -323,3 +323,29 @@ fn first_mirrored_debit_marks_repeat_without_changing_classic_resume() -> anyhow
     }
     Ok(())
 }
+
+#[test]
+fn only_first_victory_rearms_story_and_preserves_other_reservations() {
+    use fgo::config::FlowScreen::{NetworkRetry, StoryConfirm, StorySkip};
+    let tmp = tempfile::tempdir().unwrap();
+    let mut journal = Journal::open(tmp.path()).unwrap();
+    let id = journal.start(Path::new("a"), "q").unwrap().id;
+    journal.apply(&id, Event::Depart).unwrap();
+    for kind in [StorySkip, StoryConfirm, NetworkRetry] {
+        journal.apply(&id, Event::ReserveFlow(kind)).unwrap();
+        assert!(journal.apply(&id, Event::ReserveFlow(kind)).is_err());
+    }
+    journal.apply(&id, Event::Victory).unwrap();
+    assert!(
+        journal
+            .apply(&id, Event::ReserveFlow(NetworkRetry))
+            .is_err()
+    );
+    for kind in [StorySkip, StoryConfirm] {
+        journal.apply(&id, Event::ReserveFlow(kind)).unwrap();
+    }
+    assert_eq!(journal.apply(&id, Event::Victory).unwrap().wins, 1);
+    for kind in [StorySkip, StoryConfirm] {
+        assert!(journal.apply(&id, Event::ReserveFlow(kind)).is_err());
+    }
+}

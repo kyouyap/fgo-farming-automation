@@ -1198,3 +1198,49 @@ fn initial_refill_only_follows_an_approved_quest_and_never_reserves_repeat() {
         assert_eq!(saved.wins, 1);
     }
 }
+
+#[test]
+fn story_skip_is_once_before_combat_and_once_after_proven_victory() {
+    use FlowScreen::*;
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut q, catalog) = setup(tmp.path(), false);
+    q.loot = parse(&format!("{BASE}loot: {{save_png: true}}\n"))
+        .unwrap()
+        .loot;
+    let (mut journal, mut runner) = runner(tmp.path(), q.clone());
+    let id = runner.run.id.clone();
+    let mut reader = Vision::open().unwrap();
+    let skip = flow_frame(&mut reader, &catalog, StorySkip);
+    let confirm = flow_frame(&mut reader, &catalog, StoryConfirm);
+    let exp = ordinary("exp");
+    let cancel = AtomicBool::new(false);
+    let mut mock = Mock::new();
+    for observation in [
+        &ordinary("support"),
+        &ordinary("party"),
+        &skip,
+        &confirm,
+        &ordinary("win"),
+        &skip,
+        &confirm,
+        &exp,
+    ] {
+        mock.push(observation, 3);
+    }
+    mock.push(&ordinary("flow_uncertain"), 1);
+    assert!(drive(&mut mock, &mut runner, &mut journal, &cancel).is_err());
+    assert_eq!(mock.taps.len(), 8);
+    assert_eq!(mock.taps[2..4], mock.taps[5..7]);
+    drop(journal);
+    let mut journal = Journal::open(tmp.path()).unwrap();
+    let mut resumed = Runner::new(q, journal.get(&id).unwrap(), None);
+    resumed.resume_results(&exp).unwrap();
+    let mut mock = Mock::new();
+    mock.push(&exp, 3);
+    mock.push(&skip, 3);
+    let err = drive(&mut mock, &mut resumed, &mut journal, &cancel).unwrap_err();
+    assert!(err.to_string().contains("同じ中断画面"), "{err}");
+    assert_eq!(mock.taps.len(), 1);
+    let run = journal.get(&id).unwrap();
+    assert_eq!((run.departure, run.wins), (1, 1));
+}

@@ -516,6 +516,10 @@ impl Journal {
                 if !r.active {
                     return Ok(r);
                 }
+                // A proven win separates opening and closing story controls.
+                // Duplicate victory reports return above and cannot rearm taps.
+                r.flow_reserved.remove(&FlowScreen::StorySkip);
+                r.flow_reserved.remove(&FlowScreen::StoryConfirm);
                 r.wins += 1;
                 r.last_victory = Some(r.departure);
                 r.repeat_support_pending = false;
