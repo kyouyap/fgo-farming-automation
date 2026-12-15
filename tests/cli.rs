@@ -484,11 +484,22 @@ fn skill_delay_applies_without_skip_and_checks_cancellation_while_waiting() {
     ] {
         assert!(parse(&input.replace(a, b)).is_err());
     }
-    for interrupt in [true, false] {
+    // Interrupting the turn delay must send nothing. Disable that delay
+    // separately to exercise interruption during the post-skill pause.
+    for (before_turn, interrupt, sent, elapsed) in [
+        (0, true, 1, 100),
+        (0, false, 1, 507),
+        (450, true, 0, 100),
+        (450, false, 1, 563 + 507),
+    ] {
+        let yaml = input.replace(
+            "skip_skill:",
+            &format!("before_turn_ms: {before_turn}, skip_skill:"),
+        );
         let t = tempfile::tempdir().unwrap();
         let mut j = Journal::open(t.path()).unwrap();
         let run = j.start(Path::new("q"), "h").unwrap();
-        let mut r = fgo::runner::Runner::new(parse(input).unwrap(), run, None);
+        let mut r = fgo::runner::Runner::new(parse(&yaml).unwrap(), run, None);
         r.record(&mut j, Event::Depart).unwrap();
         let cancel = AtomicBool::new(false);
         let mut d = Sim {
@@ -500,7 +511,7 @@ fn skill_delay_applies_without_skip_and_checks_cancellation_while_waiting() {
         r.resume_turn_one(&d.observe().unwrap()).unwrap();
         let res = drive(&mut d, &mut r, &mut j, &cancel);
         assert_eq!(res.is_err(), interrupt, "{res:?}");
-        assert_eq!(d.sent, 1);
-        assert_eq!(d.elapsed.as_millis(), if interrupt { 100 } else { 507 });
+        assert_eq!(d.sent, sent);
+        assert_eq!(d.elapsed.as_millis(), elapsed);
     }
 }
