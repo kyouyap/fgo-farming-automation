@@ -132,6 +132,20 @@ enum MonitorHostingTest {
         try require(abs(sheetSize.height - 500) < 1, "Approval sheet content doesn't fit its fixed height")
         session.dismissApproval()
         try require(session.approval == nil, "Dismissal must clear approval")
+
+        guard case .offer(let scrolling) = try decoder.decode(PanelResponse.self, from: Data(scrollJSON.utf8)) else {
+            throw HostingFailure(description: "Fixture must produce a scroll offer")
+        }
+        let scrollPreview = PanelSession.Preview(file: file, offer: scrolling)
+        let scrollDetails = PanelOfferDetails(preview: scrollPreview)
+        _ = try measure("Gift scroll preview with visible rows and budget", width: 526, scrollDetails)
+        let scrollSheet = PanelApprovalSheet(preview: scrollPreview, cancel: {
+            fatalError("Layout must not cancel approval")
+        }, send: { _, _ in
+            fatalError("Layout must not send a scroll")
+        })
+        let scrollSize = try measure("Gift scroll approval sheet", width: 570, scrollSheet)
+        try require(abs(scrollSize.height - 500) < 1, "Gift scroll approval must fit the sheet")
     }
 
     private static func detection(root: URL) throws {
@@ -151,6 +165,20 @@ enum MonitorHostingTest {
             _ = try measure("Saved PNG detector suggestion", width: width, view)
         }
     }
+
+    private static let scrollJSON = """
+    {
+      "job": "fixture-scroll",
+      "policy": {"mode":"gifts","item":"種火","max_stack":9,"max_total":20,"max_scrolls":2},
+      "usage": {"count":0,"spent":0,"resets":0,"materials":{}},
+      "projected": {"count":0,"spent":0,"resets":0,"materials":{},"scrolls":1},
+      "confirmation": {"screen":"scroll_gifts","free_slots":7,"rows":[
+        {"row":"r3","item":"種火","quantity":9},{"row":"r2","item":"別の品目","quantity":6}
+      ]},
+      "approve_once": "\(String(repeating: "a", count: 64))",
+      "sent": false
+    }
+    """
 
     private static let offerJSON = """
     {

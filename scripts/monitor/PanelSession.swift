@@ -237,6 +237,18 @@ final class PanelSession: ObservableObject {
         case (.execute(let preview), .success(.sent(let summary, let completed)))
             where summary.job == preview.offer.summary.job && summary.policy.mode == preview.offer.summary.policy.mode:
             if let count = preview.offer.run.confirmedCount(completed) {
+                if preview.offer.confirmation.isGiftScroll {
+                    guard summary.policy.maxScrolls == preview.offer.summary.policy.maxScrolls,
+                          summary.usage.scrollCount >= preview.offer.projected.scrollCount,
+                          count > 1 || summary.usage.matchesScroll(from: preview.offer.summary.usage) else {
+                        phase = .failed("スクロールの結果が承認内容と一致しませんでした。", requiresResult: true)
+                        return
+                    }
+                    if count == 1 {
+                        phase = .completed("プレゼント一覧を1回スクロールしました。", summary)
+                        return
+                    }
+                }
                 if count == 1, let selection = preview.offer.confirmation.materialSelection {
                     guard summary.policy.pickMaterials,
                           summary.usage.matchesSelection(selection, before: preview.offer.summary.usage) else {
@@ -265,6 +277,13 @@ final class PanelSession: ObservableObject {
             phase = .completed("未確定だった操作の結果を確認しました。", summary)
         case (.acceptRelocation(let review), .success(.reconciled(let summary)))
             where review.summary.job == summary.job && review.summary.policy.mode == summary.policy.mode:
+            if review.offer.action.hasPendingState {
+                guard summary.usage == review.summary.usage,
+                      summary.policy.acceptsRelocation(review.offer.action, usage: summary.usage) else {
+                    phase = .failed("照合結果が確認した操作の記録と一致しませんでした。", requiresResult: true)
+                    return
+                }
+            }
             phase = .completed("ウィンドウ変更後に、未確定だった操作の結果を確認しました。", summary)
         case (.result, .success(.relocation(let summary, let offer))) where !stopping:
             phase = .relocation(RelocationReview(file: file, summary: summary, offer: offer))
@@ -316,7 +335,7 @@ final class PanelSession: ObservableObject {
         guard active === process,
               case .running(let request, let stopping, let previous) = phase,
               case .execute(let preview) = request,
-              event.usage.staged == nil || preview.offer.summary.policy.pickMaterials,
+              preview.offer.summary.policy.acceptsUsage(event.usage),
               event.limit == (preview.offer.run.batchLimit ?? 1),
               (1...event.limit).contains(event.round),
               previous.map({ $0.event.round <= event.round }) ?? true else { return }

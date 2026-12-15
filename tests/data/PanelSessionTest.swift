@@ -17,7 +17,12 @@ enum PanelSessionTest {
                         "progress-once", "progress-batch", "progress-fail",
                         "material-once", "material-batch", "material-enhance", "material-mismatched-enhance",
                         "material-disabled", "material-protected", "material-selected", "material-bad-projected",
-                        "material-false-result"]
+                        "material-false-result",
+                        "scroll-once", "scroll-batch-lottery", "scroll-disabled", "scroll-exhausted", "scroll-too-high", "scroll-receivable",
+                        "scroll-bad-rows", "scroll-bad-projection", "scroll-before-transfer", "scroll-bad-result",
+                        "scroll-lottery-navigation", "changed-lottery", "changed-lottery-nonzero", "changed-material",
+                        "changed-material-mismatch",
+                        "changed-scroll"]
         for name in fixtures {
             try "fixture: true\n".write(to: root.appendingPathComponent(name + ".yaml"), atomically: true, encoding: .utf8)
         }
@@ -144,6 +149,103 @@ enum PanelSessionTest {
         print("終了前の進捗・確定済みと予約込みの予算・操作エラーの表示を確認")
         try await verifyMaterialSelection(root)
         print("素材選択の承認・選択後の予算・強化との分離・矛盾する応答の停止を確認")
+        try await verifyGiftScrolling(root)
+        try await verifyPendingNavigation(root)
+        print("一覧スクロールの個別承認と上限、画面移動後の未確定操作と実行承認の分離を確認")
+    }
+
+    private static func verifyGiftScrolling(_ root: URL) async throws {
+        let session = PanelSession(root: root) { _ in nil }
+        for (name, batch) in [("scroll-once", false), ("scroll-batch-lottery", true)] {
+            let file = root.appendingPathComponent(name + ".yaml")
+            session.choose(file)
+            if batch { session.setRun(.batch(2)) }
+            session.preview()
+            try await finish(session)
+            let preview = previewOf(session)
+            let offer = preview.offer
+            precondition(offer.confirmation.isGiftScroll && offer.scrollsOnly == !batch)
+            precondition(offer.confirmation.fields.contains { $0.label.contains("r3") && $0.value == "種火 ×9" })
+            guard let scroll = offer.summary.policy.limits.last else { fatalError("Missing scroll limit") }
+            precondition(scroll.maximum == 2 && scroll.used(offer.summary.usage) == 0 && scroll.used(offer.projected) == 1)
+            precondition(offer.projected.count == offer.summary.usage.count)
+            precondition(offer.projected.received == offer.summary.usage.received)
+            session.requestApproval(preview.id)
+            session.approve(preview.id, reviewed: true)
+            try await finish(session)
+            guard case .completed(let message, let summary) = session.phase else { fatalError("Missing scroll confirmation") }
+            precondition(summary.usage.scrollCount == 1)
+            if batch {
+                precondition(summary.usage.received == 6 && message.contains("2回"))
+            } else {
+                precondition(summary.usage.count == 2 && message.contains("スクロール"))
+            }
+        }
+
+        for name in ["scroll-disabled", "scroll-exhausted", "scroll-too-high", "scroll-receivable", "scroll-bad-rows",
+                     "scroll-bad-projection", "scroll-before-transfer"] {
+            session.choose(root.appendingPathComponent(name + ".yaml"))
+            session.preview()
+            try await finish(session)
+            guard case .failed(_, requiresResult: false) = session.phase else { fatalError("Invalid scroll offer: " + name) }
+            precondition(session.approval == nil)
+        }
+
+        session.choose(root.appendingPathComponent("scroll-bad-result.yaml"))
+        session.preview()
+        try await finish(session)
+        let preview = previewOf(session)
+        session.requestApproval(preview.id)
+        session.approve(preview.id, reviewed: true)
+        try await finish(session)
+        guard case .failed(_, requiresResult: true) = session.phase else { fatalError("A single scroll reported a gift receipt") }
+    }
+
+    private static func verifyPendingNavigation(_ root: URL) async throws {
+        let session = PanelSession(root: root) { sendsInput in
+            precondition(!sendsInput, "Relocation must be read-only")
+            return nil
+        }
+        session.choose(root.appendingPathComponent("scroll-lottery-navigation.yaml"))
+        session.preview()
+        try await finish(session)
+        let navigation = previewOf(session).offer
+        precondition(navigation.confirmation.isLotteryFull && navigation.summary.usage.received == nil
+                     && navigation.projected.received == 0)
+
+        for name in ["changed-lottery", "changed-material", "changed-scroll"] {
+            let file = root.appendingPathComponent(name + ".yaml")
+            session.choose(file)
+            session.preview()
+            try await finish(session)
+            if name != "changed-scroll" {
+                guard case .failed(_, requiresResult: false) = session.phase else { fatalError("Pending action armed a fresh preview") }
+            }
+            session.checkResult()
+            try await finish(session)
+            let review = relocationOf(session)
+            switch name {
+            case "changed-lottery": precondition(review.offer.action.isLotteryFull && review.summary.usage.received == 0)
+            case "changed-material": precondition(review.offer.action.materialSelection == review.summary.usage.staged)
+            default: precondition(review.offer.action.isGiftScroll && review.summary.usage.scrollCount == 1)
+            }
+            session.reviewRelocation(review.id)
+            session.acceptRelocation(review.id, attested: true)
+            try await finish(session)
+            guard case .completed(_, let summary) = session.phase else { fatalError("Missing read-only reconciliation") }
+            precondition(summary.usage == review.summary.usage)
+            let history = try calls(root)
+            precondition(history.suffix(2) == [[file.path, "--check-result"],
+                                              [file.path, "--check-result", "--accept-relocation", relocationToken]])
+        }
+
+        for name in ["changed-lottery-nonzero", "changed-material-mismatch"] {
+            session.choose(root.appendingPathComponent(name + ".yaml"))
+            session.checkResult()
+            try await finish(session)
+            guard case .failed = session.phase else { fatalError("Accepted mismatched pending state") }
+            precondition(session.relocationReview == nil)
+        }
     }
 
     private static func verifyMaterialSelection(_ root: URL) async throws {
@@ -502,6 +604,67 @@ enum PanelSessionTest {
         policy = dict(mode="gifts", item="種火", max_stack=4, max_total=10)
         confirmation = dict(screen="gift", row="row1", item="種火", quantity=3, free_slots=9)
         projected = dict(usage, count=5)
+        if path.stem.startswith(("scroll-", "changed-")):
+            name = path.stem
+            plan = dict(item="種火", max_stack=9, max_total=20, max_scrolls=2)
+            policy = dict(mode="gifts", **plan)
+            rows = [dict(row="r3", item="種火", quantity=9), dict(row="r2", item="別の品目", quantity=6)]
+            action = dict(screen="scroll_gifts", free_slots=7, rows=rows)
+            if name in ("scroll-batch-lottery", "scroll-before-transfer", "scroll-lottery-navigation",
+                        "changed-lottery", "changed-lottery-nonzero"):
+                policy = dict(mode="lottery", max_draws=100, max_currency=200, first_box=1,
+                              max_boxes=3, on_full=plan)
+                if name not in ("scroll-before-transfer", "scroll-lottery-navigation"):
+                    usage["received"] = 1 if name == "changed-lottery-nonzero" else 0
+                if name.startswith("changed-lottery") or name == "scroll-lottery-navigation":
+                    action = dict(screen="lottery_full", event="fixture", box_number=1, gift_slots=0, full=True)
+            if name.startswith("changed-material"):
+                target = dict(kind="servant", id="fixture")
+                candidate = dict(item="種火", quantity=1, stock=3, protected=False, equipped=False)
+                staged = dict(current=10, level_cap=20, material=candidate)
+                policy = dict(mode="enhance", pick_materials=True, target=target, goal=20, max_qp=100,
+                              materials={"種火": 10})
+                action = dict(screen="pick_material", target=target, selected_total=0, **staged)
+                usage["staged"] = dict(staged, current=11) if name.endswith("mismatch") else staged
+            if name == "scroll-disabled":
+                del policy["max_scrolls"]
+            if name == "scroll-too-high":
+                policy["max_scrolls"] = 101
+            if name == "scroll-exhausted":
+                usage["scrolls"] = 2
+            if name == "changed-scroll":
+                usage["scrolls"] = 1
+            if name == "scroll-bad-rows":
+                rows[1] = rows[0]
+            if name == "scroll-receivable":
+                rows[1]["item"] = plan["item"]
+            projected = dict(usage, scrolls=usage.get("scrolls", 0) + 1) if action["screen"] == "scroll_gifts" else usage
+            if name == "scroll-lottery-navigation":
+                projected = dict(usage, received=0)
+            if name == "scroll-bad-projection":
+                projected["count"] = 3
+            response = dict(job="fixture", policy=policy, usage=usage, sent=False)
+            if check:
+                if accept:
+                    response["confirmed"] = True
+                else:
+                    original = dict(window=20, origin=[-80, 25], points_size=[868, 440], pixels=[868, 440], rect=[0, 0, 868, 440])
+                    current = dict(original, window=21, origin=[0, 25])
+                    response["relocation"] = dict(token="c" * 64, previous=original, current=current, action=action)
+            elif approved:
+                result = dict(projected, received=6) if batch else projected
+                if name == "scroll-bad-result":
+                    result["count"] = 3
+                response.update(usage=result, sent=True, confirmed=True, completed=limit)
+            else:
+                response.update(confirmation=action, projected=projected)
+                if batch:
+                    response.update(approve_batch=token, batch_limit=limit)
+                else:
+                    response["approve_once"] = token
+            print(json.dumps(response))
+            sys.exit()
+
         if path.stem.startswith("material-"):
             name = path.stem
             target = dict(kind="servant", id="fixture")

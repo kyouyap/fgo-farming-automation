@@ -252,7 +252,8 @@ private struct PanelApprovalSheet: View {
             HStack {
                 Spacer()
                 Button("キャンセル", action: cancel).keyboardShortcut(.cancelAction)
-                Button(offer.selectsMaterialOnly ? "承認して素材を選択"
+                Button(offer.scrollsOnly ? "承認してスクロール"
+                       : offer.selectsMaterialOnly ? "承認して素材を選択"
                        : offer.run == .once ? "承認して1回実行" : "承認して連続実行") { send(preview.id, reviewed) }
                     .buttonStyle(.borderedProminent).disabled(!reviewed)
             }
@@ -290,11 +291,18 @@ private struct PanelOfferDetails: View {
                 case .gifts:
                     EmptyView()
                 }
+                if offer.summary.policy.maxScrolls != nil {
+                    Text("一覧のスクロールも1回に数えます。次の画面で受取条件と残りの上限が合えば、登録した品目を受け取ります。")
+                        .foregroundStyle(.orange)
+                }
                 Divider()
                 Text("初回の確認内容").font(.headline)
             }
             if offer.selectsMaterialOnly {
                 Text("今回は素材の選択までです。QPと素材を消費する強化には別の承認が必要です。")
+            }
+            if offer.scrollsOnly {
+                Text("今回は一覧のスクロールまでです。プレゼントを受け取るには別の承認が必要です。")
             }
             if offer.opensDialog {
                 Text("確認画面を開き、対象と消費条件を再照合してから決定します。1回の処理につき2回タップします。").foregroundStyle(.orange)
