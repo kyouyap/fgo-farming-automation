@@ -4,7 +4,7 @@ cd "$(dirname "$0")/../.."
 app="$HOME/Applications/FGO 周回モニター.app"
 contents="$app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources"
-swiftc -swift-version 5 scripts/monitor/Monitor.swift scripts/monitor/QuestEditor.swift -o "$contents/MacOS/FarmMonitor"
+swiftc -swift-version 5 scripts/monitor/Monitor.swift scripts/monitor/QuestEditor.swift scripts/monitor/SupportImages.swift -o "$contents/MacOS/FarmMonitor"
 if [ -L "$contents/Resources/root" ]; then unlink "$contents/Resources/root"; fi
 cat > "$contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

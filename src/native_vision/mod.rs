@@ -1,3 +1,4 @@
+pub mod support;
 mod pixels;
 
 use anyhow::{Result, ensure};

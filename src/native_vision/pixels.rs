@@ -97,6 +97,27 @@ impl Pixels {
         }
     }
 
+    pub fn resize_area(&self, width: usize, height: usize) -> Self {
+        let mut data = Vec::with_capacity(width * height);
+        for y in 0..height {
+            for x in 0..width {
+                let left = x * self.width / width;
+                let right = ((x + 1) * self.width).div_ceil(width);
+                let top = y * self.height / height;
+                let bottom = ((y + 1) * self.height).div_ceil(height);
+                let sum: usize = (top..bottom)
+                    .flat_map(|y| (left..right).map(move |x| usize::from(self.pixel(x, y))))
+                    .sum();
+                data.push((sum / ((right - left) * (bottom - top))) as u8);
+            }
+        }
+        Self {
+            width,
+            height,
+            data,
+        }
+    }
+
     pub fn pgm(&self, scale: usize, invert: bool) -> Vec<u8> {
         let (width, height) = (self.width * scale + 16, self.height * scale + 16);
         let mut bytes = format!("P5\n{width} {height}\n255\n").into_bytes();

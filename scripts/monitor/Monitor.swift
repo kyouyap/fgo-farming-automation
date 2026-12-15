@@ -24,6 +24,7 @@ struct Dashboard: View {
     let message: String
     let working: Bool
     let close: () -> Void
+    let images: () -> Void
     let edit: () -> Void
     let quit: () -> Void
     static let labels = [
@@ -128,7 +129,10 @@ struct Dashboard: View {
             HStack {
                 Text(s.map { "確認 " + $0.updated } ?? "状態不明").foregroundStyle(.secondary)
                 Spacer()
-                Button("設定…", action: edit).controlSize(.small)
+                Menu("設定") {
+                    Button("周回YAMLを編集…", action: edit)
+                    Button("サポート画像を登録…", action: images)
+                }.fixedSize().controlSize(.small)
                 Button("モニターを終了", action: quit).controlSize(.small)
                     .help("周回は停止しません")
             }
@@ -237,6 +241,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
         let view = Dashboard(s:value, control:{ [weak self] mode in
             if let value { self?.control(mode, value) }
         }, message:message, working:working, close:{ [weak self] in self?.panel.orderOut(nil) },
+                             images:{ [root] in SupportImages.open(root: root) },
                              edit:{ [root] in QuestEditor.open(root: root) }, quit:{ NSApp.terminate(nil) })
         let first = host == nil
         if let host { host.rootView = view }
