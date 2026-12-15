@@ -9,10 +9,6 @@ impl Panel {
             return Ok(());
         }
         ensure!(
-            self.screen == "enhance_result",
-            "強化結果の証拠は enhance_result に指定してください"
-        );
-        ensure!(
             self.fields.contains_key("target")
                 && self.fields.contains_key("level")
                 && self.fields.contains_key("qp")
@@ -57,25 +53,81 @@ impl Panel {
     }
 
     pub(super) fn has_enhancement_evidence(&self) -> bool {
-        self.fields.contains_key("success") || self.fields.contains_key("refund")
+        self.screen == "enhance_result"
+            && (self.fields.contains_key("success") || self.fields.contains_key("refund"))
     }
 
     pub(super) fn can_prove_enhancement(&self, before: &Screen, expected: &Value) -> bool {
-        matches!(
-            before,
-            Screen::Enhance {
-                target: Target::Servant { .. } | Target::CraftEssence { .. },
-                ..
-            }
-        ) && self.screen == "enhance_result"
-            && self.has_enhancement_evidence()
-            && ["target", "base_slot", "base_rarity"].iter().all(|key| {
+        let Screen::Enhance {
+            target: Target::Servant { .. } | Target::CraftEssence { .. },
+            after,
+            level_cap,
+            qp,
+            cost,
+            ..
+        } = before
+        else {
+            return false;
+        };
+        if !self.has_enhancement_evidence()
+            || !["target", "base_slot", "base_rarity"].iter().all(|key| {
                 match (expected.get(key), self.fields.get(*key)) {
                     (Some(value), Some(field)) => field.accepts(value),
                     (None, None) => true,
                     _ => false,
                 }
             })
+        {
+            return false;
+        }
+
+        let Some(balance) = qp.checked_sub(*cost) else {
+            return false;
+        };
+        let final_qp = self.fields.get("qp");
+        let supported_qp = match self.fields.get("refund") {
+            Some(Field::Group(refund)) => match refund.get("qp") {
+                Some(Field::Choices(choices)) => choices.iter().any(|choice| {
+                    choice
+                        .value
+                        .as_u64()
+                        .and_then(|value| u32::try_from(value).ok())
+                        .filter(|amount| amount <= cost)
+                        .is_some_and(|amount| {
+                            can_read_amount(final_qp, balance + amount, balance + amount)
+                        })
+                }),
+                Some(Field::Digits(_)) => can_read_amount(final_qp, balance, *qp),
+                _ => false,
+            },
+            _ => can_read_amount(final_qp, balance, balance),
+        };
+        let bonus = self.fields.get("success").is_some_and(|field| {
+            field.accepts(&Value::from("great")) || field.accepts(&Value::from("super"))
+        });
+        let highest = if bonus { *level_cap } else { *after };
+        let level = self.fields.get("level");
+        let exp = self.fields.get("remaining_exp");
+        let below_cap = can_read_amount(level, *after, highest.min(level_cap.saturating_sub(1)))
+            && can_read_amount(exp, 1, u32::MAX);
+        let at_cap = highest == *level_cap
+            && can_read_amount(level, *level_cap, *level_cap)
+            && (exp.is_none() || can_read_amount(exp, 0, 0));
+        supported_qp && (below_cap || at_cap)
+    }
+}
+
+fn can_read_amount(field: Option<&Field>, min: u32, max: u32) -> bool {
+    let range = u64::from(min)..=u64::from(max);
+    match field {
+        Some(Field::Digits(_)) => min <= max,
+        Some(Field::Choices(choices)) => choices.iter().any(|choice| {
+            choice
+                .value
+                .as_u64()
+                .is_some_and(|amount| range.contains(&amount))
+        }),
+        _ => false,
     }
 }
 

@@ -1349,15 +1349,23 @@ def exercise_enhancement_outcomes(root, run):
             exact.update(base_slot="alpha", base_rarity=2)
         if before.get("exp"):
             exact["remaining_exp"] = 400
-        config = f"job: {job}\n" + common + before_panel + result_panel + panel("enhance_result", "other", exact) + next_step
+        if job == "great-and-refund":
+            exact.update(level=10, qp=15, remaining_exp=2300)
+        config = (f"job: {job}\n" + common + before_panel + result_panel
+                  + panel("enhance_result", "other", exact) + next_step)
         if job == "great-and-refund":
             overlapping = result_panel.replace("[150, 40, 20, 20]", "[0, 0, 40, 32]")
             assert overlapping != result_panel
             task.write_text(config.replace(result_panel, overlapping))
             run("preview", cwd=cwd, validate=True, ok=False, error="別々の画面範囲")
-        task.write_text(config)
         (cwd / "screen").write_text("before")
         (cwd / "next-screen").write_text("success")
+        if job == "great-and-refund":
+            impossible = panel("enhance_result", "success", dict(result, qp=26))
+            task.write_text(config.replace(result_panel, impossible))
+            run("preview", cwd=cwd, ok=False, error="結果に必要な値")
+            assert (cwd / "touches").read_text() == ""
+        task.write_text(config)
         approval = run("preview", cwd=cwd)
         assert approval["projected"]["spent"] == 90 and approval["projected"]["level"] == before["after"]
         uninterrupted = job == "refund-only"
