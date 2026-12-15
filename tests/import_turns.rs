@@ -96,7 +96,7 @@ fn malformed_and_unsupported_input_never_emits_partial_yaml() {
     let dir = tempfile::tempdir().unwrap();
     let overflow = ",#,".repeat(255);
     for (input, error) in [
-        ("a4,#,o2", "byte 6: command spells"),
+        ("a4,#,o4", "command spell target"),
         ("a4,#,b(1q)4", "byte 9: invalid skill target"),
         ("b()", "byte 3: empty skill target sequence"),
         ("b(12", "byte 5: unclosed skill target sequence"),

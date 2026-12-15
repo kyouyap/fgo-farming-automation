@@ -1,0 +1,204 @@
+#[path = "common/dialog_frames.rs"]
+mod dialog_frames;
+use dialog_frames::*;
+use fgo::{
+    Decision::*,
+    Intent::{Attack, CommandSpell},
+    catalog::resolve,
+    command_spell::{Evidence, Stage::*},
+    config::parse,
+    journal::{Event, Journal},
+    mirror::guard,
+    runner::Runner,
+    vision::{Observation, Vision},
+};
+use std::{path::Path, time::Duration};
+const YAML: &str = r#"
+version: 1
+quest: q
+party: p
+runs: 1
+mirrored: true
+confirm_departure: true
+support: {}
+turns: [{wave: 1, actions: [{command_spell_np: 2}, {np: 2}]}]
+command_spell:
+  limit: 1
+  slot: 2
+  open: {anchor: [4,20,32,12], proof: [4,50,32,12], button: [4,80,32,12]}
+  charge: {anchor: [4,100,32,12], proof: [4,130,32,12], button: [4,160,32,12]}
+  confirm: {anchor: [4,190,32,12], proof: [4,220,32,12], button: [4,250,32,12]}
+  target: {anchor: [4,280,32,12], proof: [4,310,32,12], button: [4,340,32,12]}
+  spent: {anchor: [4,20,32,12], proof: [4,50,32,12]}
+"#;
+fn frame(id: u64, stage: fgo::command_spell::Stage) -> Observation {
+    let mut o:Observation=serde_json::from_str(r#"{"screen":"battle","wave":1,"turn":1,"master_open":false,"ready":[2],"capture_origins":{"skills":43,"master":117,"cards":86},"geometry":{"window":1,"pixels":[868,440],"points_size":[868,440],"rect":[98,39,697,392]}}"#).unwrap();
+    o.id = id;
+    if !matches!(stage, Open | Spent) {
+        o.screen = "command_spell".into();
+    }
+    o.spell = Some(Evidence {
+        slot: 2,
+        stage,
+        button: (stage != Spent).then_some([20, 80]),
+    });
+    o
+}
+#[test]
+fn spell_is_never_implicit_in_an_import() {
+    let data = std::process::Command::new(env!("CARGO_BIN_EXE_fgo"))
+        .args(["import-turns", "o25"])
+        .output()
+        .unwrap();
+    assert!(data.status.success());
+    assert!(
+        String::from_utf8(data.stdout)
+            .unwrap()
+            .contains("command_spell_np: 2")
+    );
+    assert!(parse(YAML.split("\ncommand_spell:").next().unwrap()).is_err());
+    for (a, b) in [
+        ("runs: 1", "runs: 2"),
+        ("limit: 1", "limit: 0"),
+        ("limit: 1", "limit: 2"),
+        ("slot: 2", "slot: 1"),
+        ("confirm_departure: true", "confirm_departure: false"),
+        ("mirrored: true", "mirrored: false"),
+        ("proof: [4,50", "proof: [4,20"),
+        ("button: [4,340", "button: [700,340"),
+        ("{np: 2}", "{command_spell_np: 2}"),
+    ] {
+        assert!(parse(&YAML.replace(a, b)).is_err(), "{a}");
+    }
+}
+fn setup(root: &Path) -> (Runner, Journal) {
+    let mut j = Journal::open(root).unwrap();
+    let run = j.start(Path::new("q"), "h").unwrap();
+    let mut r = Runner::new(parse(YAML).unwrap(), run, None);
+    r.record(&mut j, Event::Depart).unwrap();
+    r.resume_turn_one(&frame(1, Open)).unwrap();
+    (r, j)
+}
+#[test]
+fn a_single_reservation_survives_delayed_dialogs_until_two_postconditions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut r, mut j) = setup(tmp.path());
+    for (i, (stage, expected)) in [
+        (Open, Act(CommandSpell(Open, 2))),
+        (Open, Wait),
+        (Charge, Act(CommandSpell(Charge, 2))),
+        (Charge, Wait),
+        (Confirm, Act(CommandSpell(Confirm, 2))),
+        (Confirm, Wait),
+        (Target, Act(CommandSpell(Target, 2))),
+        (Target, Wait),
+        (Spent, Wait),
+        (Spent, Act(Attack)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let o = frame(i as u64 + 2, stage);
+        assert_eq!(
+            r.step(&o, Duration::ZERO, &mut j).unwrap(),
+            expected,
+            "{stage:?}"
+        );
+        assert_eq!(r.run.spell_slot, (i >= 4).then_some(2));
+        assert_eq!(r.run.spell_verified, i == 9);
+        if let Act(intent) = expected {
+            let mut newer = o.clone();
+            newer.id += 1;
+            let checked = guard(&o, &newer, intent).unwrap();
+            newer.id += 1;
+            newer.spell.as_mut().unwrap().slot = 3;
+            assert!(checked.verify_latest(&newer).is_err());
+        }
+    }
+    assert!(j.apply(&r.run.id, Event::ReserveSpell(2)).is_err());
+}
+#[test]
+fn unconfirmed_spend_blocks_restart_replay_and_victory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut r, mut j) = setup(tmp.path());
+    for (i, stage) in [Open, Charge, Confirm].into_iter().enumerate() {
+        r.step(&frame(i as u64 + 2, stage), Duration::ZERO, &mut j)
+            .unwrap();
+    }
+    drop(j);
+    let mut j = Journal::open(tmp.path()).unwrap();
+    let run = j.get(&r.run.id).unwrap();
+    assert_eq!(run.spell_slot, Some(2));
+    assert!(j.apply(&run.id, Event::ReserveSpell(2)).is_err());
+    assert!(j.apply(&run.id, Event::Victory).is_err());
+    assert!(
+        Runner::new(parse(YAML).unwrap(), run, None)
+            .resume_turn_one(&frame(9, Open))
+            .is_err()
+    );
+    let mut wrong = frame(6, Target);
+    wrong.spell.as_mut().unwrap().slot = 3;
+    assert!(matches!(
+        r.step(&wrong, Duration::ZERO, &mut j).unwrap(),
+        Stop(_)
+    ));
+}
+#[test]
+fn registered_confirmation_requires_separate_marks_pinned_to_the_same_slot() {
+    let tmp = fixture();
+    let q = parse(YAML).unwrap();
+    let root = tmp.path();
+    let mut confirm = vec![];
+    let mut target = vec![];
+    let mut n = 0;
+    let p = q.command_spell.as_ref().unwrap();
+    assert!(resolve(&q, root).is_err());
+    for (key, panel) in [
+        ("open", &p.open),
+        ("charge", &p.charge),
+        ("confirm", &p.confirm),
+        ("target", &p.target),
+        ("spent", &p.spent),
+    ] {
+        for (suffix, rect) in [
+            ("anchor", Some(panel.anchor)),
+            ("proof", panel.proof),
+            ("button", panel.button),
+        ] {
+            let Some([x, y, _, _]) = rect else { continue };
+            n += 1;
+            let bytes = noise(n);
+            std::fs::write(
+                root.join(format!("templates/spell-2-{key}-{suffix}.png")),
+                png([32, 12], &bytes),
+            )
+            .unwrap();
+            match key {
+                "confirm" => confirm.push(([x, y], bytes)),
+                "target" => target.push(([x, y], bytes)),
+                _ => {}
+            }
+        }
+    }
+    let (cat, _dir) = resolve(&q, root).unwrap().pin(&q, root).unwrap();
+    let mut vision = Vision::open().unwrap();
+    let full = vision
+        .observe(&marked_frame(1, confirm.clone().into_iter()), &cat)
+        .unwrap();
+    assert_eq!(
+        full.spell.unwrap(),
+        Evidence {
+            stage: Confirm,
+            slot: 2,
+            button: Some([20, 256])
+        }
+    );
+    let partial = vision
+        .observe(&marked_frame(2, confirm.clone().into_iter().take(2)), &cat)
+        .unwrap();
+    assert!(partial.spell.is_none());
+    let both = vision
+        .observe(&marked_frame(3, confirm.into_iter().chain(target)), &cat)
+        .unwrap();
+    assert!(both.screen_overlap && both.spell.is_none());
+}

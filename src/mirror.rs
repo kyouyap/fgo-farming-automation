@@ -309,6 +309,7 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
         turn,
         ready,
         spent,
+        spell,
         spam_ready,
         spam_spent,
         master_open,
@@ -435,7 +436,9 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
             | SkillChoiceTarget(..) => layout.cards,
             Card(_) | Np(_) | Bond | Exp | Loot | LootScroll | Repeat | RetryRepeat
             | SkipFriend => layout.cards,
-            DetailOpen(_) | DetailInfo(_) | DetailClose(_) | Flow(_) => layout.cards,
+            DetailOpen(_) | DetailInfo(_) | DetailClose(_) | Flow(_) | CommandSpell(..) => {
+                layout.cards
+            }
             _ => g.rect[0],
         };
     }
@@ -463,6 +466,26 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
                 | Loot
         );
     let pt = match (now.screen.as_str(), intent.clone()) {
+        (screen, CommandSpell(stage, slot @ 1..=3)) if calibrated && !now.screen_overlap => {
+            use crate::command_spell::Stage;
+            ensure!(
+                match stage {
+                    Stage::Open => screen == "battle" && now.master_open == Some(false),
+                    Stage::Charge | Stage::Confirm | Stage::Target => screen == "command_spell",
+                    Stage::Spent => false,
+                },
+                "令呪の画面不一致"
+            );
+            let [x, y] = now
+                .spell
+                .as_ref()
+                .filter(|ev| ev.slot == slot && ev.stage == stage)
+                .and_then(|ev| ev.button)
+                .context("令呪の対象不明")?;
+            let [w, h] = crate::config::FLOW_SIZE;
+            ensure!(x < w && y < h, "令呪の位置が不正です");
+            Point(x as f64 / w as f64, y as f64 / h as f64)
+        }
         ("support", Pick(i)) => Point(0.4, now.rows.get(i).context("support")?.y),
         ("support", PickFirst(i)) => {
             let (first, row) = crate::support::first_row(&now.rows).context("サポートなし")?;

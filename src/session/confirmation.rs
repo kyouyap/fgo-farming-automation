@@ -11,6 +11,9 @@ use tempfile::{Builder, NamedTempFile, TempDir};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
+    CommandSpell1,
+    CommandSpell2,
+    CommandSpell3,
     QuestMenu,
     QuestOpen,
     Support,

@@ -75,6 +75,10 @@ pub struct Run {
     pub party_switch_reserved: bool,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub flow_reserved: BTreeSet<FlowScreen>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spell_slot: Option<u8>,
+    #[serde(default)]
+    pub spell_verified: bool,
     pub active: bool,
     pub finished: bool,
     pub usage: Usage,
@@ -106,6 +110,8 @@ pub fn recorded_victory(db: &Connection, id: &str) -> Result<Option<u64>> {
 }
 #[derive(Debug)]
 pub enum Event {
+    ReserveSpell(u8),
+    SpellVerified,
     ChooseRoute(usize),
     ReservePartySwitch,
     RefreshSupport,
@@ -324,9 +330,33 @@ impl Journal {
             r.loot_progress.is_none() || matches!(event, Event::LootPage(_) | Event::Stop(_)),
             "戦利品一覧が未完了です"
         );
+        ensure!(
+            r.spell_slot.is_none()
+                || r.spell_verified
+                || matches!(event, Event::Stop(_) | Event::SpellVerified),
+            "令呪の消費が未確定です"
+        );
         let won = r.just_won();
         let u = &mut r.usage;
         match event {
+            Event::ReserveSpell(slot) => {
+                ensure!(
+                    r.active
+                        && r.departure == 1
+                        && r.spell_slot.is_none()
+                        && !r.spell_verified
+                        && (1..=3).contains(&slot),
+                    "令呪の上限または対象不一致です"
+                );
+                r.spell_slot = Some(slot);
+            }
+            Event::SpellVerified => {
+                ensure!(
+                    r.active && r.spell_slot.is_some() && !r.spell_verified,
+                    "令呪の予約不一致です"
+                );
+                r.spell_verified = true;
+            }
             Event::ChooseRoute(index) => {
                 ensure!(
                     !r.active && u.pending.is_none() && u.selection.is_none(),

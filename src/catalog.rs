@@ -84,6 +84,8 @@ pub struct Catalog {
     #[serde(skip)]
     pub flow: std::sync::Arc<crate::native_vision::flow::Reader>,
     #[serde(skip)]
+    pub spell: Option<std::sync::Arc<crate::native_vision::command_spell::Reader>>,
+    #[serde(skip)]
     pub party_selection: Option<std::sync::Arc<crate::native_vision::party_selection::Reader>>,
     #[serde(skip)]
     pub skill_choice_dialogs: std::sync::Arc<skill_choices::Reader>,
@@ -376,6 +378,14 @@ fn resolve_in(
         party_selection,
         registration,
         flow,
+        spell: q
+            .command_spell
+            .as_ref()
+            .map(|p| {
+                crate::native_vision::command_spell::Reader::open(&flow_root, p)
+                    .map(std::sync::Arc::new)
+            })
+            .transpose()?,
         skill_choice_dialogs,
         battle_choice_dialogs: None,
         candidates,
@@ -659,6 +669,7 @@ impl Catalog {
                     add("preview-servant");
                 }
                 Action::EnemyTarget { .. } => {}
+                Action::CommandSpell { .. } => {}
                 Action::Np { np } => add(&format!("np-{np}")),
             }
         }

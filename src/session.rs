@@ -791,6 +791,10 @@ pub fn drive(
             guard(&before, &now, action.clone())?
         };
         if let Some(kind) = r.confirmation_for(&action) {
+            ensure!(
+                !matches!(action, Intent::CommandSpell(..)),
+                "令呪の個別承認が未接続です"
+            );
             let answer = d.confirm_input(&r.q, &r.run, kind, &now)?;
             ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
             if answer == confirmation::Outcome::StoppedAfterRun {

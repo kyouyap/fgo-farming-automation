@@ -158,6 +158,7 @@ pub struct Observation {
     pub forms: [Option<u8>; 3],
     pub bond_prompt: bool,
     pub flow_button: Option<[f64; 2]>,
+    pub spell: Option<crate::command_spell::Evidence>,
     #[serde(skip)]
     pub loot_page: Option<crate::loot_pages::Page>,
     pub loot: Option<std::collections::BTreeMap<String, u32>>,
@@ -266,6 +267,7 @@ impl Observation {
             && !self.screen_overlap
             && !self.bond_prompt
             && self.flow_button.is_none()
+            && self.spell.is_none()
     }
 
     pub(crate) fn diagnostic_eligible(&self) -> bool {

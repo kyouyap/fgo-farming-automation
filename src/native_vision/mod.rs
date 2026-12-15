@@ -1,6 +1,7 @@
 mod animation;
 pub(crate) mod classic;
 mod combat;
+pub mod command_spell;
 mod controls;
 pub mod flow;
 mod layout;

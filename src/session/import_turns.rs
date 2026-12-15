@@ -187,7 +187,15 @@ fn parse_turn(wave: u8, turn: usize, text: &str, start: usize) -> Result<Importe
                     },
                 }
             }
-            'o' => bail!(error(pos, "command spells are unsupported")),
+            'o' => Action::CommandSpell {
+                command_spell_np: read_digit(
+                    input.next(),
+                    start,
+                    text.len(),
+                    1..=3,
+                    "command spell target",
+                )?,
+            },
             '(' | ')' => bail!(error(pos, "a target sequence must follow a servant skill")),
             '[' | ']' | 'K' | 'U' | '7' | '8' | 'M' => {
                 bail!(error(

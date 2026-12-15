@@ -275,6 +275,7 @@ impl Runner {
         anyhow::ensure!(
             !r.withdrawing()
                 && !r.finished
+                && r.spell_slot.is_none()
                 && r.usage.pending.is_none()
                 && r.usage.selection.is_none()
                 && self.phase == Phase::Search
@@ -422,6 +423,13 @@ impl Runner {
         action: &Intent,
     ) -> Option<crate::session::confirmation::Kind> {
         use crate::session::confirmation::Kind;
+        if let CommandSpell(crate::command_spell::Stage::Confirm, slot) = action {
+            return Some(match slot {
+                1 => Kind::CommandSpell1,
+                2 => Kind::CommandSpell2,
+                _ => Kind::CommandSpell3,
+            });
+        }
         if action == &Flow(FlowScreen::QuestOpen) {
             return Some(Kind::QuestOpen);
         }
@@ -597,6 +605,27 @@ impl Runner {
 
     pub(crate) fn reserve_action(&mut self, j: &mut Journal, action: &Intent) -> Result<()> {
         let event = match action {
+            CommandSpell(stage, slot) => {
+                use crate::command_spell::Stage;
+                anyhow::ensure!(
+                    self.run.active
+                        && self.phase == Phase::Playing
+                        && self
+                            .q
+                            .command_spell
+                            .as_ref()
+                            .is_some_and(|p| p.slot == *slot && p.limit == 1)
+                        && self.q.confirm_departure
+                        && !self.run.spell_verified,
+                    "令呪の設定または出撃が不一致です"
+                );
+                match stage {
+                    Stage::Confirm => Event::ReserveSpell(*slot),
+                    Stage::Target if self.run.spell_slot == Some(*slot) => return Ok(()),
+                    Stage::Open | Stage::Charge if self.run.spell_slot.is_none() => return Ok(()),
+                    _ => anyhow::bail!("令呪の予約または対象不一致です"),
+                }
+            }
             Start if !self.run.active => Event::Depart,
             Pick(_) | PickFirst(_) if self.q.mirrored && self.repeat => {
                 Event::ReserveRepeatDeparture
@@ -701,6 +730,19 @@ impl Runner {
                 "party" => return Ok(self.confirm_party(o)),
                 _ => return Ok(Stop("切り替え後の編成画面を確認できません")),
             }
+        }
+        if self.battle.spell.is_some() {
+            let d = battle::next(&self.q, &mut self.battle, o);
+            if self.battle.spell.is_none() {
+                self.record(j, Event::SpellVerified)?;
+            }
+            return Ok(d);
+        }
+        if self.run.spell_slot.is_some() && !self.run.spell_verified {
+            return Ok(Stop("令呪の消費を確認してください。自動再送はしません"));
+        }
+        if o.screen == "command_spell" {
+            return Ok(Stop("予定外の令呪画面です"));
         }
         if self.run.withdrawing() {
             return self.withdrawal(o, j);

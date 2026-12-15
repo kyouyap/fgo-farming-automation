@@ -122,6 +122,17 @@ impl LiveReader {
                     out.forms[usize::from(slot - 1)] = forms.read(&game);
                 }
             }
+            if let Some(reader) = &catalog.spell {
+                let left = out
+                    .capture_origins
+                    .as_ref()
+                    .context("令呪の基準位置なし")?
+                    .cards as usize;
+                let game = frame
+                    .patch(Rect(left, 39, 697, 392))
+                    .context("令呪の画像範囲が不正です")?;
+                reader.observe(&game, &mut out);
+            }
             let portraits = if let Some(spec) = &catalog.servant_details {
                 details::Reader::read(&mut self.details, spec, &battle.root, &frame, &mut out)?
             } else {

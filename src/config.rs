@@ -793,6 +793,7 @@ impl OrderChangeRow {
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum Action {
+    CommandSpell { command_spell_np: u8 },
     Skill { skill: Skill },
     Transform { transform: Skill },
     SkillChoice { skill_choice: ChoiceSkill },
@@ -1160,6 +1161,7 @@ pub struct Quest {
     pub record_screen: bool,
     #[serde(default)]
     pub flow: BTreeMap<FlowScreen, FlowPanel>,
+    pub command_spell: Option<crate::command_spell::Profile>,
     #[serde(default)]
     pub withdraw_on_defeat: bool,
     #[serde(default)]
@@ -1202,6 +1204,7 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
     let _: serde_yaml_ng::Value = serde_yaml_ng::from_str(text)?;
     let q: Quest = serde_yaml_ng::from_str(text).context("quest YAML")?;
     q.timing.validate()?;
+    crate::command_spell::validate(&q)?;
     if let Some(slot) = q.party_selection {
         ensure!(
             q.mirrored
@@ -1696,6 +1699,11 @@ fn validate_actions(q: &Quest, t: &Turn, actions: &[Action], path: &str) -> Resu
         }
         ensure!(
             match act {
+                Action::CommandSpell { command_spell_np } =>
+                    nps.is_empty()
+                        && q.command_spell
+                            .as_ref()
+                            .is_some_and(|p| p.slot == *command_spell_np),
                 Action::Skill { skill } => nps.is_empty() && skill.valid(),
                 Action::Transform { transform } =>
                     nps.is_empty()

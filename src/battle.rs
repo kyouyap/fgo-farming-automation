@@ -90,6 +90,7 @@ pub struct Battle {
     menu_request: Option<bool>,
     locked_enemy: Option<u8>,
     choose_at_start: bool,
+    pub(crate) spell: Option<crate::command_spell::Cast>,
     attack: Option<Attack>,
     picks: usize,
     card_plan: Option<CardPlan>,
@@ -200,13 +201,20 @@ impl Battle {
     }
 }
 pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
-    if o.screen == "win" {
+    if o.screen == "win" && s.spell.is_none() {
         return Done;
     }
     if s.last_id.is_some_and(|id| id >= o.id) {
         return Wait;
     }
     s.last_id = Some(o.id);
+    if let Some(spell) = &mut s.spell {
+        if let Some(decision) = spell.advance(o) {
+            return decision;
+        }
+        s.spell = None;
+        s.step += 1;
+    }
     if let Some(cast) = &mut s.skill_choice {
         if let Some(decision) = cast.advance(q, o) {
             return decision;
@@ -984,6 +992,21 @@ fn prepare(
             return Stop("指定した敵からターゲットが変わりました");
         }
         return match action {
+            Some(Action::CommandSpell {
+                command_spell_np: slot,
+            }) => {
+                if o.master_open == Some(true) {
+                    return menu(s, false);
+                }
+                let Some(cast) = crate::command_spell::Cast::open(o, *slot) else {
+                    return Stop("令呪の残数または対象が不明です");
+                };
+                s.spell = Some(cast);
+                Act(Intent::CommandSpell(
+                    crate::command_spell::Stage::Open,
+                    *slot,
+                ))
+            }
             Some(Action::MasterSkill { master_skill: m }) => {
                 if o.master_open == Some(false) {
                     return menu(s, true);

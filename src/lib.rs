@@ -1,6 +1,7 @@
 pub mod actions;
 pub mod battle;
 pub mod catalog;
+pub mod command_spell;
 pub mod config;
 mod mash;
 pub mod native_vision;
@@ -28,6 +29,7 @@ pub enum Intent {
     RefreshConfirm,
     SelectParty(u8),
     Start,
+    CommandSpell(command_spell::Stage, u8),
     Bond,
     Exp,
     Loot,
