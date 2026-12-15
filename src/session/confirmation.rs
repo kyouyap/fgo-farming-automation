@@ -1,4 +1,4 @@
-//! A single monitor process can answer a displayed, live departure request.
+//! A single monitor process can answer a displayed, live confirmation request.
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -11,15 +11,26 @@ use tempfile::{Builder, NamedTempFile, TempDir};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
-    CommandSpell1,
-    CommandSpell2,
-    CommandSpell3,
     QuestMenu,
     QuestOpen,
     Support,
     Start,
     Repeat,
     RepeatSupport,
+    CommandSpell1,
+    CommandSpell2,
+    CommandSpell3,
+}
+
+impl Kind {
+    pub fn command_spell_slot(self) -> Option<u8> {
+        match self {
+            Self::CommandSpell1 => Some(1),
+            Self::CommandSpell2 => Some(2),
+            Self::CommandSpell3 => Some(3),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -35,6 +46,17 @@ pub struct Prompt {
 pub enum Answer {
     Approve,
     Reject,
+    CommandSpell(u8),
+}
+
+impl Answer {
+    fn matches(self, kind: Kind) -> bool {
+        match self {
+            Self::Approve => kind.command_spell_slot().is_none(),
+            Self::Reject => true,
+            Self::CommandSpell(slot) => kind.command_spell_slot() == Some(slot),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +70,7 @@ pub(super) struct Channel(TempDir);
 pub(super) struct Pending {
     directory: TempDir,
     prompt_path: PathBuf,
+    kind: Kind,
 }
 
 impl Channel {
@@ -71,7 +94,7 @@ impl Channel {
             .path()
             .file_name()
             .and_then(|s| s.to_str())
-            .context("出撃確認を作成できません")?;
+            .context("操作確認を作成できません")?;
         let prompt_path = self.0.path().join("pending.json");
         publish(
             &prompt_path,
@@ -84,13 +107,19 @@ impl Channel {
         Ok(Pending {
             directory,
             prompt_path,
+            kind,
         })
     }
 }
 
 impl Pending {
     pub(super) fn answer(&self) -> Result<Option<Answer>> {
-        read(&self.directory.path().join("answer.json"))
+        let reply: Option<Answer> = read(&self.directory.path().join("answer.json"))?;
+        ensure!(
+            reply.is_none_or(|answer| answer.matches(self.kind)),
+            "承認された操作の種類または対象枠が一致しません"
+        );
+        Ok(reply)
     }
 }
 
@@ -113,10 +142,14 @@ pub fn pending(stop: &Path, run_id: &str) -> Result<Option<Prompt>> {
 }
 
 pub fn respond(stop: &Path, run_id: &str, challenge: &str, answer: Answer) -> Result<()> {
-    let prompt = pending(stop, run_id)?.context("承認待ちの出撃がありません")?;
+    let prompt = pending(stop, run_id)?.context("承認待ちの操作がありません")?;
     ensure!(
         prompt.challenge == challenge,
-        "出撃確認が変わりました。画面を再確認してください"
+        "操作確認が変わりました。画面を再確認してください"
+    );
+    ensure!(
+        answer.matches(prompt.kind),
+        "承認する操作の種類または対象枠が一致しません"
     );
     publish(
         &directory_path(stop)
@@ -124,7 +157,7 @@ pub fn respond(stop: &Path, run_id: &str, challenge: &str, answer: Answer) -> Re
             .join("answer.json"),
         &answer,
     )
-    .context("出撃確認を送信できません")
+    .context("操作確認を送信できません")
 }
 
 fn directory_path(stop: &Path) -> PathBuf {
@@ -181,6 +214,49 @@ mod tests {
         drop(second);
         drop(channel);
         assert!(fs::read_dir(workspace.path())?.next().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn each_spell_requires_its_own_prompt_kind_slot_and_challenge() -> Result<()> {
+        let workspace = tempfile::tempdir()?;
+        let stop = workspace.path().join("stop-fixture");
+        let channel = Channel::create(&stop)?;
+        let mut previous = None;
+        for (slot, kind, wire) in [
+            (1, Kind::CommandSpell1, "command_spell1"),
+            (2, Kind::CommandSpell2, "command_spell2"),
+            (3, Kind::CommandSpell3, "command_spell3"),
+        ] {
+            let order = channel.publish("run", kind)?;
+            let prompt = pending(&stop, "run")?.unwrap();
+            assert_eq!(serde_json::to_value(&prompt)?["kind"], wire);
+            if let Some(old) = previous.as_deref() {
+                assert!(respond(&stop, "run", old, Answer::CommandSpell(slot)).is_err());
+            }
+            assert!(respond(&stop, "run", &prompt.challenge, Answer::Approve).is_err());
+            assert!(
+                respond(
+                    &stop,
+                    "run",
+                    &prompt.challenge,
+                    Answer::CommandSpell(slot % 3 + 1)
+                )
+                .is_err()
+            );
+            assert_eq!(order.answer()?, None);
+            respond(&stop, "run", &prompt.challenge, Answer::CommandSpell(slot))?;
+            assert_eq!(order.answer()?, Some(Answer::CommandSpell(slot)));
+            assert!(respond(&stop, "run", &prompt.challenge, Answer::CommandSpell(slot)).is_err());
+            previous = Some(prompt.challenge);
+        }
+
+        let order = channel.publish("run", Kind::CommandSpell2)?;
+        publish(
+            &order.directory.path().join("answer.json"),
+            &Answer::Approve,
+        )?;
+        assert!(order.answer().is_err());
         Ok(())
     }
 }

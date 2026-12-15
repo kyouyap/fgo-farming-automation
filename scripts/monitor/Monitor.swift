@@ -30,6 +30,19 @@ struct DeparturePrompt: Decodable {
         case questMenu = "quest_menu"
         case questOpen = "quest_open"
         case support, start, repeatQuest = "repeat", repeatSupport = "repeat_support"
+        case commandSpell1 = "command_spell1", commandSpell2 = "command_spell2", commandSpell3 = "command_spell3"
+
+        var commandSpellSlot: Int? {
+            switch self {
+            case .commandSpell1: return 1
+            case .commandSpell2: return 2
+            case .commandSpell3: return 3
+            default: return nil
+            }
+        }
+
+        var approveMode: String { commandSpellSlot == nil ? "approve-departure" : "approve-command-spell" }
+        var rejectMode: String { commandSpellSlot == nil ? "reject-departure" : "reject-command-spell" }
 
         var title: String {
             switch self {
@@ -39,6 +52,9 @@ struct DeparturePrompt: Decodable {
             case .start: return "この編成で出撃します"
             case .repeatQuest: return "連続出撃を選択します"
             case .repeatSupport: return "このサポートを選択します。選択後すぐ出撃する場合があります"
+            case .commandSpell1: return "前衛 1 のNPをチャージします"
+            case .commandSpell2: return "前衛 2 のNPをチャージします"
+            case .commandSpell3: return "前衛 3 のNPをチャージします"
             }
         }
     }
@@ -193,11 +209,13 @@ struct Dashboard: View {
                     if let prompt = s.confirmation {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(prompt.kind.title).font(.subheadline)
-                            Text("実機の画面を確認してください。").font(.caption)
+                            Text(prompt.kind.commandSpellSlot == nil
+                                 ? "実機の画面を確認してください。"
+                                 : "実機の対象を確認してください。令呪を1画消費します。").font(.caption)
                             HStack {
-                                Button("承認する") { control("approve-departure") }
+                                Button(prompt.kind.commandSpellSlot == nil ? "承認する" : "令呪を1画使う") { control(prompt.kind.approveMode) }
                                     .disabled(!capture || !input)
-                                Button("中止する") { control("reject-departure") }
+                                Button("中止する") { control(prompt.kind.rejectMode) }
                             }
                         }
                     }
@@ -368,7 +386,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
 
     func control(_ mode: String, _ snapshot: Snapshot) {
         guard !working else { return }
-        guard Self.isStop(mode) || mode == "reject-departure"
+        guard Self.isStop(mode) || mode == "reject-departure" || mode == "reject-command-spell"
             || (CGPreflightScreenCaptureAccess() && AXIsProcessTrusted()) else {
             message = "画面収録とアクセシビリティの許可を確認してください"
             render(snapshot)
@@ -376,11 +394,11 @@ final class Monitor: NSObject, NSApplicationDelegate {
         }
         let target = Selection(profile: URL(fileURLWithPath: snapshot.profile),
                                run: snapshot.runId.isEmpty ? nil : snapshot.runId)
-        if mode == "approve-departure" || mode == "reject-departure" {
+        if Self.isConfirmation(mode) {
             guard let current = selection,
                   current.profile.resolvingSymlinksInPath() == target.profile.resolvingSymlinksInPath(),
                   current.run == nil || current.run == target.run else {
-                message = "出撃確認の対象が変わりました"
+                message = "操作確認の対象が変わりました"
                 poll()
                 return
             }
@@ -492,14 +510,21 @@ final class Monitor: NSObject, NSApplicationDelegate {
         mode == "stop" || mode == "stop-after-run"
     }
 
+    private static func isConfirmation(_ mode: String) -> Bool {
+        ["approve-departure", "reject-departure", "approve-command-spell", "reject-command-spell"].contains(mode)
+    }
+
     static func controlArguments(_ mode: String, _ snapshot: Snapshot, _ target: Selection,
                                  digest: String? = nil) -> [String]? {
-        if mode == "approve-departure" || mode == "reject-departure" {
+        if isConfirmation(mode) {
             guard let prompt = snapshot.confirmation, prompt.runId == snapshot.runId,
-                  target.run == snapshot.runId, let token = snapshot.processToken else { return nil }
-            return target.arguments + ["departure", snapshot.runId, String(snapshot.pid),
-                "--process-token", token, "--challenge", prompt.challenge,
-                mode == "approve-departure" ? "approve" : "reject"]
+                  target.run == snapshot.runId, let token = snapshot.processToken,
+                  mode == prompt.kind.approveMode || mode == prompt.kind.rejectMode else { return nil }
+            let command = prompt.kind.commandSpellSlot == nil ? "departure" : "command-spell"
+            let slot = prompt.kind.commandSpellSlot.map { ["--slot", String($0)] } ?? []
+            return target.arguments + [command, snapshot.runId, String(snapshot.pid),
+                "--process-token", token, "--challenge", prompt.challenge]
+                + slot + [mode == prompt.kind.approveMode ? "approve" : "reject"]
         }
         return target.arguments + ["control", snapshot.runId, String(snapshot.pid), mode]
             + (digest.map { ["--digest", $0] } ?? [])
@@ -508,7 +533,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
 
     func sendControl(_ mode: String, _ snapshot: Snapshot, _ target: Selection, digest: String? = nil) {
         guard let arguments = Self.controlArguments(mode, snapshot, target, digest: digest) else {
-            controlFinished("出撃確認の状態を読み直してください")
+            controlFinished("操作確認の状態を読み直してください")
             return
         }
         let base = root
@@ -590,7 +615,10 @@ final class Monitor: NSObject, NSApplicationDelegate {
 
     func render(_ value: Snapshot?) {
         let title = value.map {
-            $0.confirmation == nil ? "FGO  \($0.wins)勝  \($0.state)" : "FGO  出撃確認"
+            if let prompt = $0.confirmation {
+                return prompt.kind.commandSpellSlot == nil ? "FGO  出撃確認" : "FGO  令呪確認"
+            }
+            return "FGO  \($0.wins)勝  \($0.state)"
         } ?? (selection == nil ? "FGO  待機中" : "FGO  不明")
         item.button?.title = title
         item.button?.toolTip = value?.detail

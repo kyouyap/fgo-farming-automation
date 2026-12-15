@@ -60,6 +60,18 @@ enum Action {
         #[arg(value_parser = ["approve", "reject"])]
         answer: String,
     },
+    CommandSpell {
+        run_id: String,
+        pid: i32,
+        #[arg(long)]
+        process_token: String,
+        #[arg(long)]
+        challenge: String,
+        #[arg(long, value_parser = clap::value_parser!(u8).range(1..=3))]
+        slot: u8,
+        #[arg(value_parser = ["approve", "reject"])]
+        answer: String,
+    },
     Preflight,
     ResumeOptions,
 }
@@ -1036,13 +1048,14 @@ fn control(
     bail!("この環境ではモニターから操作できません")
 }
 
-fn answer_departure(
+fn answer_confirmation(
     selection: &Selection,
     run_id: &str,
     expected_pid: i32,
     process_token: &str,
     challenge: &str,
-    answer: Answer,
+    spell_slot: Option<u8>,
+    approve: bool,
 ) -> Result<()> {
     ensure!(
         selection.explicit && !run_id.is_empty(),
@@ -1056,18 +1069,35 @@ fn answer_departure(
             && snapshot.run_id == run_id,
         "実行プロセスまたは台帳が変わりました。再確認してください"
     );
-    ensure!(
-        snapshot
-            .confirmation
-            .as_ref()
-            .is_some_and(|prompt| prompt.challenge == challenge),
-        "出撃確認が変わりました。画面を再確認してください"
-    );
+    let answer = checked_answer(
+        snapshot.confirmation.as_ref(),
+        challenge,
+        spell_slot,
+        approve,
+    )?;
     let request = snapshot
         .stop_request
         .filter(|request| request.token == process_token)
         .context("対象プロセスを確認できません。画面を再確認してください")?;
     request.answer_confirmation(&selection.pid_file, run_id, challenge, answer)
+}
+
+fn checked_answer(
+    prompt: Option<&Prompt>,
+    challenge: &str,
+    spell_slot: Option<u8>,
+    approve: bool,
+) -> Result<Answer> {
+    ensure!(
+        prompt.is_some_and(|prompt| prompt.challenge == challenge
+            && prompt.kind.command_spell_slot() == spell_slot),
+        "操作確認または対象枠が変わりました。画面を再確認してください"
+    );
+    Ok(match (approve, spell_slot) {
+        (true, Some(slot)) => Answer::CommandSpell(slot),
+        (true, None) => Answer::Approve,
+        (false, _) => Answer::Reject,
+    })
 }
 
 fn main() -> Result<()> {
@@ -1094,17 +1124,30 @@ fn main() -> Result<()> {
             process_token,
             challenge,
             answer,
-        }) => answer_departure(
+        }) => answer_confirmation(
             &selection,
             &run_id,
             pid,
             &process_token,
             &challenge,
-            if answer == "approve" {
-                Answer::Approve
-            } else {
-                Answer::Reject
-            },
+            None,
+            answer == "approve",
+        ),
+        Some(Action::CommandSpell {
+            run_id,
+            pid,
+            process_token,
+            challenge,
+            slot,
+            answer,
+        }) => answer_confirmation(
+            &selection,
+            &run_id,
+            pid,
+            &process_token,
+            &challenge,
+            Some(slot),
+            answer == "approve",
         ),
         Some(Action::Preflight) => {
             println!("{}", serde_json::to_string(&preflight(&selection)?)?);
@@ -1119,5 +1162,67 @@ fn main() -> Result<()> {
             println!("{}", serde_json::to_string(&snapshot)?);
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fgo::session::confirmation::Kind;
+
+    #[test]
+    fn the_command_spell_endpoint_requires_the_displayed_slot() -> Result<()> {
+        let prompt = Prompt {
+            run_id: "fixture".into(),
+            challenge: "ask-current".into(),
+            kind: Kind::CommandSpell2,
+        };
+        let arguments = |slot| {
+            [
+                "farm-status",
+                "--root",
+                ".",
+                "--profile",
+                "fixture.yaml",
+                "--run",
+                "fixture",
+                "command-spell",
+                "fixture",
+                "42",
+                "--process-token",
+                "stop-fixture",
+                "--challenge",
+                "ask-current",
+                "--slot",
+                slot,
+                "approve",
+            ]
+        };
+        assert!(Args::try_parse_from(arguments("0")).is_err());
+        assert!(Args::try_parse_from(arguments("4")).is_err());
+        for requested in ["1", "2", "3"] {
+            let Some(Action::CommandSpell {
+                challenge,
+                slot,
+                answer,
+                ..
+            }) = Args::try_parse_from(arguments(requested))?.action
+            else {
+                panic!("令呪確認引数を読み取れません");
+            };
+            let result = checked_answer(Some(&prompt), &challenge, Some(slot), answer == "approve");
+            if requested == "2" {
+                assert_eq!(result?, Answer::CommandSpell(2));
+            } else {
+                assert!(result.is_err());
+            }
+        }
+        assert!(checked_answer(Some(&prompt), &prompt.challenge, None, true).is_err());
+        assert!(checked_answer(Some(&prompt), "ask-expired", Some(2), true).is_err());
+        assert_eq!(
+            checked_answer(Some(&prompt), &prompt.challenge, Some(2), false)?,
+            Answer::Reject
+        );
+        Ok(())
     }
 }

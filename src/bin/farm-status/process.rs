@@ -190,7 +190,7 @@ impl StopRequest {
         let stop = self.open(pid_file, false)?;
         anyhow::ensure!(
             Request::read(&stop)?.is_none(),
-            "停止要求があるため出撃できません"
+            "停止要求があるため操作を承認できません"
         );
         confirmation::respond(
             &self.path(pid_file).context("確認先が不明です")?,

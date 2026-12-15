@@ -167,15 +167,19 @@ pub trait Device {
             quest.party,
             wins + 1
         );
-        approve_departure(std::io::stdin().lock())
+        approve_confirmation(std::io::stdin().lock(), confirmation::Kind::Start)
     }
     fn confirm_input(
         &mut self,
         quest: &Quest,
         run: &Run,
-        _kind: confirmation::Kind,
+        kind: confirmation::Kind,
         _before: &Observation,
     ) -> Result<confirmation::Outcome> {
+        ensure!(
+            kind.command_spell_slot().is_none(),
+            "令呪には専用の手動承認が必要です"
+        );
         self.accept_departure(quest, run.wins)
             .map(|()| confirmation::Outcome::Approved)
     }
@@ -277,7 +281,40 @@ impl Device for Live {
         kind: confirmation::Kind,
         before: &Observation,
     ) -> Result<confirmation::Outcome> {
+        let spell = kind.command_spell_slot();
+        if spell.is_some() {
+            ensure!(
+                quest.mirrored && quest.confirm_departure,
+                "令呪にはミラーリングと個別承認が必要です"
+            );
+        }
         let Some(channel) = &self.confirmations else {
+            if let Some(slot) = spell {
+                println!(
+                    "令呪の使用確認　{} / {} / 前衛 {}。令呪を1画使いNPをチャージします。「令呪{}」で承認。空欄で中止",
+                    quest.quest, quest.party, slot, slot
+                );
+                let (sender, receiver) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = sender.send(approve_confirmation(std::io::stdin().lock(), kind));
+                });
+                let mut check = Instant::now();
+                loop {
+                    ensure!(!self.cancel.load(Ordering::SeqCst), "手動停止");
+                    match receiver.recv_timeout(Duration::from_millis(50)) {
+                        Ok(reply) => return reply.map(|()| confirmation::Outcome::Approved),
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                            bail!("令呪の承認を受け取れません")
+                        }
+                    }
+                    if check.elapsed() >= Duration::from_millis(500) {
+                        crate::mirror::same_target(before, &self.observe()?)
+                            .context("令呪の承認中に画面が変わりました")?;
+                        check = Instant::now();
+                    }
+                }
+            }
             return self
                 .accept_departure(quest, run.wins)
                 .map(|()| confirmation::Outcome::Approved);
@@ -288,17 +325,28 @@ impl Device for Live {
             ensure!(!self.cancel.load(Ordering::SeqCst), "手動停止");
             match self.stop_request()? {
                 Some(Request::Immediate) => bail!("手動停止"),
+                Some(Request::AfterRun) if spell.is_some() => bail!("令呪の使用前に停止しました"),
                 Some(Request::AfterRun) => return Ok(confirmation::Outcome::StoppedAfterRun),
                 None => {}
             }
             match pending.answer()? {
-                Some(confirmation::Answer::Approve) => return Ok(confirmation::Outcome::Approved),
+                Some(confirmation::Answer::Approve | confirmation::Answer::CommandSpell(_)) => {
+                    return Ok(confirmation::Outcome::Approved);
+                }
+                Some(confirmation::Answer::Reject) if spell.is_some() => {
+                    bail!("令呪の承認を取り消しました")
+                }
                 Some(confirmation::Answer::Reject) => bail!("出撃確認を取り消しました"),
                 None => {}
             }
             if check.elapsed() >= Duration::from_millis(500) {
-                crate::mirror::same_target(before, &self.observe()?)
-                    .context("出撃確認中に画面が変わりました")?;
+                crate::mirror::same_target(before, &self.observe()?).context(
+                    if spell.is_some() {
+                        "令呪の承認中に画面が変わりました"
+                    } else {
+                        "出撃確認中に画面が変わりました"
+                    },
+                )?;
                 check = Instant::now();
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -487,9 +535,21 @@ pub fn safe_resume(j: &mut Journal, id: &str, digest: &str, o: &Observation) -> 
     );
     Ok(run)
 }
-fn approve_departure(input: impl std::io::BufRead) -> Result<()> {
-    let reply = input.lines().next().transpose()?;
-    ensure!(reply.as_deref() == Some("出撃"), "出撃を中止しました");
+fn approve_confirmation(mut input: impl std::io::BufRead, kind: confirmation::Kind) -> Result<()> {
+    if let Some(slot) = kind.command_spell_slot() {
+        let mut reply = String::new();
+        input.read_line(&mut reply)?;
+        let line = reply
+            .strip_suffix('\n')
+            .map(|line| line.strip_suffix('\r').unwrap_or(line));
+        ensure!(
+            line == Some(format!("令呪{slot}").as_str()),
+            "令呪の使用を中止しました"
+        );
+    } else {
+        let reply = input.lines().next().transpose()?;
+        ensure!(reply.as_deref() == Some("出撃"), "出撃を中止しました");
+    }
     Ok(())
 }
 // Sleeps are interruptible. Do not scale observation deadlines, AP timers,
@@ -790,14 +850,13 @@ pub fn drive(
         } else {
             guard(&before, &now, action.clone())?
         };
-        if let Some(kind) = r.confirmation_for(&action) {
-            ensure!(
-                !matches!(action, Intent::CommandSpell(..)),
-                "令呪の個別承認が未接続です"
-            );
+        let confirm = r.confirmation_for(&action);
+        let uses_spell = matches!(action, Intent::CommandSpell(..));
+        if let Some(kind) = confirm {
             let answer = d.confirm_input(&r.q, &r.run, kind, &now)?;
             ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
             if answer == confirmation::Outcome::StoppedAfterRun {
+                ensure!(!uses_spell, "令呪の使用前に停止しました");
                 let reason = stop_reason.unwrap_or(monitor_stop::BEFORE_DEPARTURE);
                 if reason == monitor_stop::AFTER_RESULTS {
                     checked.verify_latest(&d.observe()?)?;
@@ -820,10 +879,14 @@ pub fn drive(
             );
         }
         let pause = gesture_wait(&checked);
-        let sent = d.send_guarded(checked, stop_reason.is_some(), |request| {
+        let sent = d.send_guarded(checked, stop_reason.is_some() || uses_spell, |request| {
             ensure!(
                 !cancel.load(Ordering::SeqCst) && request != Some(Request::Immediate),
                 "手動停止"
+            );
+            ensure!(
+                !uses_spell || request != Some(Request::AfterRun),
+                "令呪の使用前に停止しました"
             );
             if let Some(reason) = stop_reason
                 && request == Some(Request::AfterRun)
@@ -1578,9 +1641,72 @@ turns: [{wave: 1, actions: []}]
     #[test]
     fn departure_is_opt_in_and_fails_closed() {
         for reply in ["", "\n", "yes\n", "出撃する\n"] {
-            assert!(approve_departure(reply.as_bytes()).is_err());
+            assert!(approve_confirmation(reply.as_bytes(), confirmation::Kind::Start).is_err());
         }
-        assert!(approve_departure("出撃\n".as_bytes()).is_ok());
+        assert!(approve_confirmation("出撃\n".as_bytes(), confirmation::Kind::Start).is_ok());
+    }
+
+    #[test]
+    fn a_command_spell_requires_a_complete_reply_for_the_displayed_slot() {
+        use confirmation::Kind;
+        for (expected, kind) in [
+            (1, Kind::CommandSpell1),
+            (2, Kind::CommandSpell2),
+            (3, Kind::CommandSpell3),
+        ] {
+            for reply in ["", "\n", "出撃\n", "approve\n", "令呪0\n", "令呪4\n"] {
+                assert!(approve_confirmation(reply.as_bytes(), kind).is_err());
+            }
+            assert!(approve_confirmation(format!("令呪{expected}").as_bytes(), kind).is_err());
+            for slot in 1..=3 {
+                let reply = format!("令呪{slot}\n");
+                assert_eq!(
+                    approve_confirmation(reply.as_bytes(), kind).is_ok(),
+                    slot == expected
+                );
+            }
+        }
+        assert!(approve_confirmation("令呪2\n".as_bytes(), Kind::Start).is_err());
+    }
+
+    #[test]
+    fn the_default_device_cannot_use_legacy_departure_approval_for_spells() -> Result<()> {
+        struct DefaultConfirmation;
+        impl Device for DefaultConfirmation {
+            fn observe(&mut self) -> Result<Observation> {
+                unreachable!()
+            }
+            fn send(&mut self, _: CheckedIntent) -> Result<()> {
+                unreachable!()
+            }
+            fn accept_departure(&mut self, _: &Quest, _: u64) -> Result<()> {
+                Ok(())
+            }
+        }
+        let quest = config::parse(
+            "version: 1\nquest: q\nparty: p\nruns: 1\nmirrored: true\nconfirm_departure: true\nsupport: {}\nturns: [{wave: 1, actions: []}]",
+        )?;
+        let mut device = DefaultConfirmation;
+        assert_eq!(
+            device.confirm_input(
+                &quest,
+                &Run::default(),
+                confirmation::Kind::Start,
+                &Observation::default()
+            )?,
+            confirmation::Outcome::Approved
+        );
+        assert!(
+            device
+                .confirm_input(
+                    &quest,
+                    &Run::default(),
+                    confirmation::Kind::CommandSpell2,
+                    &Observation::default()
+                )
+                .is_err()
+        );
+        Ok(())
     }
     #[test]
     fn revalidate_after_prompt() {

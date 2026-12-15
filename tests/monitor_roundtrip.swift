@@ -10,6 +10,7 @@ struct Roundtrip {
         case "--mock-mirror": try mirrorFixture(root)
         case "--panel-preview": try await panelPreview(root)
         case "--import-turns": try importTurns(root)
+        case "--confirmation-only": try departureApproval(root)
         case nil:
             try importTurns(root)
             try questRoundtrip(root)
@@ -130,7 +131,23 @@ struct Roundtrip {
         precondition(Monitor.controlArguments("stop", pending, target) == target.arguments + [
             "control", "fixture", "123", "stop", "--process-token", "stop-test",
         ])
+        precondition(Monitor.controlArguments("approve-command-spell", pending, target) == nil)
+        for slot in 1...3 {
+            payload["confirmation"] = ["runId": "fixture", "challenge": "ask-spell-\(slot)", "kind": "command_spell\(slot)"]
+            let spell = try snapshot()
+            precondition(spell.confirmation?.kind.commandSpellSlot == slot)
+            precondition(spell.confirmation?.kind.title.contains("前衛 \(slot)") == true)
+            precondition(Monitor.controlArguments("approve-departure", spell, target) == nil)
+            precondition(Monitor.controlArguments("reject-departure", spell, target) == nil)
+            for (mode, answer) in [("approve-command-spell", "approve"), ("reject-command-spell", "reject")] {
+                precondition(Monitor.controlArguments(mode, spell, target) == target.arguments + [
+                    "command-spell", "fixture", "123", "--process-token", "stop-test",
+                    "--challenge", "ask-spell-\(slot)", "--slot", String(slot), answer
+                ])
+            }
+        }
         print("Departure controls require a displayed challenge and preserve the stop action")
+        print("Command spell controls bind the displayed front slot to their own challenge and command")
     }
 
     private static func panelEditorAndDetection(_ root: URL) async throws {
