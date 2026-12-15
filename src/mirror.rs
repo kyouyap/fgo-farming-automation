@@ -132,6 +132,19 @@ pub struct CheckedIntent {
     list_action: Option<Intent>,
 }
 impl CheckedIntent {
+    fn pick_thumb_flicker(&self, live: &Observation) -> bool {
+        let Some(Intent::Pick(index)) = self.list_action else {
+            return false;
+        };
+        if !matches!((self.snapshot.scroll_position, live.scroll_position),
+            (Some(a), Some(b)) if a.abs_diff(b) == 1)
+        {
+            return false;
+        }
+        let mut probe = live.clone();
+        probe.scroll_position = self.snapshot.scroll_position;
+        matching_pick(&self.snapshot, &probe, index).is_some()
+    }
     fn missing_cutoff_only(&self, live: &Observation) -> bool {
         let old = &self.snapshot;
         if self.list_action != Some(Intent::Refresh)
@@ -733,7 +746,7 @@ impl Mirror {
             // A clipped level at the bottom can disappear for a frame. Read
             // again only on the same stationary list, before sending any input.
             for _ in 0..2 {
-                if !approved.missing_cutoff_only(&live) {
+                if !approved.missing_cutoff_only(&live) && !approved.pick_thumb_flicker(&live) {
                     break;
                 }
                 ensure!(
@@ -848,6 +861,20 @@ mod report_tests {
         frame.picks = 3;
         assert!(last.verify_latest(&frame).is_err());
         assert!(prepare_card(&frame, Intent::Card(1)).is_err());
+    }
+
+    #[test]
+    fn pick_flicker_only_allows_another_read() {
+        let a: Observation = serde_json::from_str(r#"{"id":1,"screen":"support","scroll_position":101,"rows":[{"y":0.4,"fingerprint":"stable"}],"capture_origins":{"skills":43,"master":117,"cards":86},"geometry":{"rect":[98,39,697,392],"window":1,"points_size":[868,440],"pixels":[868,440]}}"#).unwrap();
+        let mut b = a.clone();
+        b.id = 2;
+        let pick = guard(&a, &b, Intent::Pick(0)).unwrap();
+        b.id += 1;
+        b.scroll_position = Some(102);
+        assert!(pick.pick_thumb_flicker(&b));
+        assert!(pick.verify_latest(&b).is_err());
+        b.rows[0].y += 0.01;
+        assert!(!pick.pick_thumb_flicker(&b));
     }
 
     #[test]
