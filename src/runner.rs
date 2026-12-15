@@ -223,21 +223,17 @@ impl Runner {
         }
         Ok(())
     }
-    pub(crate) fn settle_initial_support_on_resume(
-        &mut self,
-        j: &mut Journal,
-        o: &Observation,
-    ) -> Result<()> {
-        if self.run.initial_support_pending {
-            anyhow::ensure!(
-                self.phase == Phase::Search
-                    && self.q.mirrored
-                    && (self.q.confirm_departure || matches!(self.q.runs, Runs::Unlimited))
-                    && self.verified_initial_support_battle(o),
-                "サポート選択後の出撃を確認できません"
-            );
-            self.record(j, Event::Depart)?;
+    pub(crate) fn recover_turn_one(&mut self, j: &mut Journal, o: &Observation) -> Result<()> {
+        if !self.run.initial_support_pending {
+            return self.resume_turn_one(o);
         }
+        anyhow::ensure!(
+            !self.run.active && self.verified_initial_support_battle(o),
+            "サポート選択後の出撃を確認できません"
+        );
+        self.prepare_turn_one(o)?;
+        self.record(j, Event::Depart)?;
+        self.phase = Phase::Playing;
         Ok(())
     }
 
@@ -267,11 +263,17 @@ impl Runner {
     }
 
     pub fn resume_turn_one(&mut self, o: &Observation) -> Result<()> {
+        anyhow::ensure!(self.run.active, "出撃済みの1ターン目を確認できません");
+        self.prepare_turn_one(o)?;
+        self.phase = Phase::Playing;
+        Ok(())
+    }
+
+    fn prepare_turn_one(&mut self, o: &Observation) -> Result<()> {
         use crate::config::Action;
         let r = &self.run;
         anyhow::ensure!(
-            r.active
-                && !r.withdrawing()
+            !r.withdrawing()
                 && !r.finished
                 && r.usage.pending.is_none()
                 && r.usage.selection.is_none()
@@ -320,7 +322,6 @@ impl Runner {
             self.battle = Battle::after_buffs(actions, o)
                 .or_else(|_| Battle::after_partial_skills(actions, o))?;
         }
-        self.phase = Phase::Playing;
         Ok(())
     }
     // A repeated quest may enter battle directly on choosing support.

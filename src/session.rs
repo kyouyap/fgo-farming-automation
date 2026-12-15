@@ -932,6 +932,24 @@ fn unchanged(path: &Path, root: &Path, expected: &str) -> Result<()> {
     );
     Ok(())
 }
+
+fn select_turn_one_battle(
+    catalog: &mut Catalog,
+    quest: &Quest,
+    run: &Run,
+    digest: &str,
+) -> Result<()> {
+    ensure!(
+        run.digest == digest && (run.active || run.initial_support_pending),
+        "出撃と設定が一致しません"
+    );
+    let route = run
+        .battle_route
+        .and_then(|i| quest.support.routes.get(i))
+        .context("出撃時の分岐が不明")?;
+    catalog.select_battle(route.party.as_deref().context("分岐の手本が不明")?)
+}
+
 fn reconcile(j: &mut Journal, run: &Run) -> Result<()> {
     let mut line = String::new();
     if let Some(f) = run.usage.pending {
@@ -1263,16 +1281,7 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
     } = cmd
         && !live.catalog.variants.is_empty()
     {
-        let prev = j.get(id)?;
-        ensure!(
-            prev.digest == digest && prev.active,
-            "出撃と設定が一致しません"
-        );
-        let route = prev
-            .battle_route
-            .and_then(|i| q.support.routes.get(i))
-            .context("出撃時の分岐が不明")?;
-        live.select_battle(route.party.as_deref().context("分岐の手本が不明")?)?;
+        select_turn_one_battle(&mut live.catalog, &q, &j.get(id)?, &digest)?;
     }
     let first = live.observe()?;
     let repeat_support = matches!(
@@ -1354,8 +1363,7 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         runner.record(&mut j, Event::PrepareRepeat)?;
     }
     if in_battle {
-        runner.settle_initial_support_on_resume(&mut j, &first)?;
-        runner.resume_turn_one(&first)?;
+        runner.recover_turn_one(&mut j, &first)?;
     }
     if repeat_support {
         runner.resume_repeat_support(&first)?;
@@ -1388,6 +1396,84 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_routed_support_checks_battle_before_recording_departure() -> Result<()> {
+        let quest = config::parse(
+            "version: 1
+quest: q
+party: p
+mirrored: true
+confirm_departure: true
+runs: 1
+support:
+  routes:
+    - label: route
+      servant: Actor
+      party: routed
+      min_level: 1
+      min_np_level: 1
+      actions: [{skill: {servant: 1, slot: 1}}]
+turns: [{wave: 1, actions: []}]
+",
+        )?;
+        let mut catalog = Catalog::default();
+        let party = PathBuf::from("routed.png");
+        catalog.variants.insert(
+            "routed".into(),
+            Catalog {
+                party: party.clone(),
+                ..Default::default()
+            },
+        );
+        let tmp = tempfile::tempdir()?;
+        let mut j = Journal::open(tmp.path())?;
+        let run = j.start(Path::new("q.yaml"), "digest")?;
+        j.apply(&run.id, Event::ChooseRoute(0))?;
+        assert!(select_turn_one_battle(&mut catalog, &quest, &j.get(&run.id)?, "digest").is_err());
+
+        let pending = j.apply(&run.id, Event::ReserveInitialSupport)?;
+        assert!(select_turn_one_battle(&mut catalog, &quest, &pending, "changed").is_err());
+        select_turn_one_battle(&mut catalog, &quest, &pending, "digest")?;
+        assert_eq!(catalog.battle_party, Some(party));
+
+        let mut battle = Observation {
+            screen: "battle".into(),
+            geometry: crate::mirror::Geometry {
+                window: 1,
+                ..Default::default()
+            },
+            capture_origins: Some(crate::vision::CaptureOrigins {
+                skills: 43,
+                master: 117,
+                cards: 86,
+            }),
+            wave: Some(1),
+            turn: Some(1),
+            master_open: Some(false),
+            ready: vec![2],
+            ..Default::default()
+        };
+        let mut runner = Runner::new(quest, pending, None);
+        let error = runner.recover_turn_one(&mut j, &battle).unwrap_err();
+        assert!(error.to_string().contains("未使用スキル"), "{error:#}");
+        let after_failure = j.get(&run.id)?;
+        assert!(after_failure.initial_support_pending && !after_failure.active);
+        assert_eq!(after_failure.departure, 0);
+
+        battle.ready = vec![1];
+        runner.recover_turn_one(&mut j, &battle)?;
+        let active = j.get(&run.id)?;
+        assert!(!active.initial_support_pending && active.active);
+        assert_eq!(active.departure, 1);
+        assert_eq!(active.battle_route, Some(0));
+
+        let mut runner = Runner::new(runner.q, active, None);
+        runner.recover_turn_one(&mut j, &battle)?;
+        assert_eq!(j.get(&run.id)?.departure, 1);
+        Ok(())
+    }
+
     #[test]
     fn immediate_file_stop_during_reservation_needs_no_watcher() {
         let file = tempfile::tempfile().unwrap();
