@@ -149,6 +149,8 @@ pub struct Follow {
     pub max_turns: u32,
     pub card_priority: Option<Priority>,
     pub chain_priority: Option<Vec<Chain>>,
+    #[serde(default)]
+    pub auto_casts: AutoCasts,
 }
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -164,6 +166,73 @@ pub struct Skill {
     pub slot: u8,
     pub target: Option<u8>,
 }
+impl Skill {
+    pub(crate) fn key(&self) -> u8 {
+        (self.servant - 1) * 3 + self.slot
+    }
+
+    fn valid(&self) -> bool {
+        let front = |n| (1..=3).contains(&n);
+        front(self.servant) && front(self.slot) && self.target.is_none_or(front)
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutoCasts {
+    #[serde(default)]
+    pub skills: Vec<AutoSkill>,
+    #[serde(default)]
+    pub nps: Vec<AutoNp>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutoSkill {
+    pub skill: Skill,
+    pub if_enemy_target: Option<u8>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutoNp {
+    pub np: u8,
+    pub if_enemy_target: Option<u8>,
+}
+
+impl AutoCasts {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.skills.is_empty() && self.nps.is_empty()
+    }
+
+    fn validate(&self, mirrored: bool, path: &str) -> Result<()> {
+        ensure!(
+            mirrored || self.is_empty(),
+            "{path}: mirrored: true が必要です"
+        );
+        let enemy = |n| (1..=3).contains(&n);
+        let mut skills = HashSet::new();
+        for (i, rule) in self.skills.iter().enumerate() {
+            ensure!(
+                rule.skill.valid()
+                    && rule.if_enemy_target.is_none_or(enemy)
+                    && skills.insert(rule.skill.key()),
+                "{path}.skills[{i}]"
+            );
+        }
+        let mut nps = HashSet::new();
+        for (i, rule) in self.nps.iter().enumerate() {
+            ensure!(
+                (1..=3).contains(&rule.np)
+                    && rule.if_enemy_target.is_none_or(enemy)
+                    && nps.insert(rule.np),
+                "{path}.nps[{i}]"
+            );
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct MasterSkill {
@@ -241,6 +310,8 @@ pub struct Turn {
     #[serde(default)]
     pub cards_before_np: u8,
     pub actions: Vec<Action>,
+    #[serde(default)]
+    pub auto_casts: AutoCasts,
     pub if_enemies_remain: Option<Follow>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -598,7 +669,13 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
                     && q.turns.get(i + 1).is_none_or(|n| n.wave != wave),
                 "turns[{i}].if_enemies_remain"
             );
+            f.auto_casts.validate(
+                q.mirrored,
+                &format!("turns[{i}].if_enemies_remain.auto_casts"),
+            )?;
         }
+        t.auto_casts
+            .validate(q.mirrored, &format!("turns[{i}].auto_casts"))?;
         validate_actions(t, &t.actions, &format!("turns[{i}]"))?;
     }
     for (&n, cards) in &q.wave_cards {
@@ -623,11 +700,7 @@ fn validate_actions(t: &Turn, actions: &[Action], path: &str) -> Result<()> {
         let valid = |n: u8| (1..=3).contains(&n);
         ensure!(
             match act {
-                Action::Skill { skill: s } =>
-                    nps.is_empty()
-                        && valid(s.servant)
-                        && valid(s.slot)
-                        && s.target.is_none_or(valid),
+                Action::Skill { skill } => nps.is_empty() && skill.valid(),
                 Action::MasterSkill { master_skill: m } =>
                     nps.is_empty()
                         && valid(m.slot)
@@ -649,6 +722,12 @@ fn validate_actions(t: &Turn, actions: &[Action], path: &str) -> Result<()> {
 }
 
 impl Quest {
+    pub(crate) fn automatic_casts(&self) -> impl Iterator<Item = &AutoCasts> {
+        self.turns.iter().flat_map(|t| {
+            std::iter::once(&t.auto_casts).chain(t.if_enemies_remain.iter().map(|f| &f.auto_casts))
+        })
+    }
+
     pub(crate) fn card_policy<'a>(
         &'a self,
         wave: u8,

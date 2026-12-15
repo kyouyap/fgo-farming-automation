@@ -187,18 +187,21 @@ impl Runner {
                     .ok_or_else(|| anyhow::anyhow!("出撃時の分岐記録がありません"))?,
             )?;
         }
-        let actions = &self
+        let turn = self
             .q
             .turns
             .first()
-            .ok_or_else(|| anyhow::anyhow!("戦闘手順なし"))?
-            .actions;
+            .ok_or_else(|| anyhow::anyhow!("戦闘手順なし"))?;
+        anyhow::ensure!(
+            turn.auto_casts.is_empty(),
+            "自動発動を指定した1ターン目は途中再開できません"
+        );
+        let actions = &turn.actions;
         if o.spent.is_empty() && o.master_spent.is_empty() {
             anyhow::ensure!(
                 !o.ready.is_empty()
                     && actions.iter().all(|a| match a {
-                        Action::Skill { skill } =>
-                            o.ready.contains(&((skill.servant - 1) * 3 + skill.slot)),
+                        Action::Skill { skill } => o.ready.contains(&skill.key()),
                         Action::EnemyTarget { enemy_target } => o.visible_enemy(*enemy_target),
                         _ => true,
                     }),

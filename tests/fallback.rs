@@ -307,3 +307,16 @@ fn bond_prompt_permits_only_one_extra_touch_after_the_tally() {
     }
     assert_eq!(runner.run.wins, 1);
 }
+
+#[test]
+fn resuming_opening_turn_with_automatic_casts_requires_manual_resolution() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut r, _) = active(dir.path());
+    let yaml = include_str!("../examples/lancer-vi.yaml").replace(
+        "    if_enemies_remain:",
+        "    auto_casts: {nps: [{np: 2}]}\n    if_enemies_remain:",
+    );
+    r.q = config::parse(&yaml).unwrap();
+    let error = r.resume_turn_one(&frame("battle")).unwrap_err();
+    assert!(error.to_string().contains("自動発動"));
+}

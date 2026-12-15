@@ -209,11 +209,14 @@ fn resolve_in(
                 .flatten()
                 .chain(q.turns.iter().skip(1).flat_map(|turn| &turn.actions))
                 .filter_map(|a| match a {
-                    crate::config::Action::Skill { skill } => {
-                        Some((skill.servant - 1) * 3 + skill.slot)
-                    }
+                    crate::config::Action::Skill { skill } => Some(skill.key()),
                     _ => None,
                 })
+                .chain(
+                    q.automatic_casts()
+                        .flat_map(|auto| &auto.skills)
+                        .map(|rule| rule.skill.key()),
+                )
                 .collect();
             variants.insert(variant.party, sub);
         }
@@ -389,16 +392,26 @@ impl Catalog {
                 }
             }
         }
+        let add_enemy = |add: &mut dyn FnMut(&str), slot: u8| {
+            for n in 1..=3 {
+                add(&format!("preview-enemy-{n}"));
+            }
+            add("preview-right-label");
+            if slot != 3 {
+                add(&format!("preview-target-{slot}"));
+            }
+        };
+        let add_skill = |add: &mut dyn FnMut(&str), skill: &crate::config::Skill| {
+            let key = skill.key();
+            add(&format!("ready-{key}"));
+            add(&format!("spent-{key}"));
+            if skill.target.is_some() {
+                add("target");
+            }
+        };
         for action in q.turns.iter().flat_map(|t| &t.actions) {
             match action {
-                Action::Skill { skill } => {
-                    let key = (skill.servant - 1) * 3 + skill.slot;
-                    add(&format!("ready-{key}"));
-                    add(&format!("spent-{key}"));
-                    if skill.target.is_some() {
-                        add("target");
-                    }
-                }
+                Action::Skill { skill } => add_skill(&mut add, skill),
                 Action::MasterSkill { master_skill: m } => {
                     add(&format!("master-ready-{}", m.slot));
                     add(&format!("master-spent-{}", m.slot));
@@ -407,16 +420,24 @@ impl Catalog {
                     }
                 }
                 Action::EnemyTarget { enemy_target } if q.mirrored => {
-                    for n in 1..=3 {
-                        add(&format!("preview-enemy-{n}"));
-                    }
-                    add("preview-right-label");
-                    if *enemy_target != 3 {
-                        add(&format!("preview-target-{enemy_target}"));
-                    }
+                    add_enemy(&mut add, *enemy_target);
                 }
                 Action::EnemyTarget { .. } => {}
                 Action::Np { np } => add(&format!("np-{np}")),
+            }
+        }
+        for auto in q.automatic_casts() {
+            for rule in &auto.skills {
+                add_skill(&mut add, &rule.skill);
+                if let Some(slot) = rule.if_enemy_target {
+                    add_enemy(&mut add, slot);
+                }
+            }
+            for rule in &auto.nps {
+                add(&format!("np-{}", rule.np));
+                if let Some(slot) = rule.if_enemy_target {
+                    add_enemy(&mut add, slot);
+                }
             }
         }
         if q.mirrored && q.apples.iter().any(|a| a.limit > 0) {

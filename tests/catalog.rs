@@ -165,3 +165,42 @@ fn damaged_and_flat_templates_are_rejected_together() {
     let error = catalog.preflight(&q).unwrap_err().to_string();
     assert!(error.contains("selected-1.png") && error.contains("selected-2.png"));
 }
+
+#[test]
+fn preflight_checks_templates_for_automatic_casts_in_follow_up() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("preview.json"), "{}").unwrap();
+    let q = parse(
+        r#"version: 1
+quest: q
+party: p
+runs: 1
+mirrored: true
+support: {}
+turns:
+  - wave: 1
+    actions: []
+    if_enemies_remain:
+      max_turns: 1
+      auto_casts:
+        skills: [{skill: {servant: 2, slot: 3, target: 1}}]
+        nps: [{np: 2, if_enemy_target: 1}]
+"#,
+    )
+    .unwrap();
+    let cat = fgo::catalog::Catalog {
+        templates: tmp.path().into(),
+        ..Default::default()
+    };
+    let reason = cat.preflight(&q).unwrap_err().to_string();
+    for file in [
+        "ready-6.png",
+        "spent-6.png",
+        "/target.png",
+        "np-2.png",
+        "preview-enemy-1.png",
+        "preview-target-1.png",
+    ] {
+        assert!(reason.contains(file), "{file}");
+    }
+}

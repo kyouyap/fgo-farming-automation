@@ -26,6 +26,11 @@ enum SwapStage {
     Return,
 }
 
+struct Attack {
+    nps: Vec<u8>,
+    auto_nps: Vec<u8>,
+}
+
 struct NpCheck {
     geometry: crate::mirror::Geometry,
     origins: crate::vision::CaptureOrigins,
@@ -54,7 +59,7 @@ pub struct Battle {
     pending: Option<Pending>,
     menu_request: Option<bool>,
     locked_enemy: Option<u8>,
-    attacking: bool,
+    attack: Option<Attack>,
     picks: usize,
     card_plan: Option<CardPlan>,
     np_check: Option<NpCheck>,
@@ -81,9 +86,7 @@ impl Battle {
         let mut keys = Vec::new();
         for a in &actions[1..] {
             match a {
-                Action::Skill { skill } if skill.target.is_none() => {
-                    keys.push((skill.servant - 1) * 3 + skill.slot)
-                }
+                Action::Skill { skill } if skill.target.is_none() => keys.push(skill.key()),
                 _ => break,
             }
         }
@@ -126,9 +129,7 @@ impl Battle {
                 {
                     locked_enemy = Some(*n)
                 }
-                Action::Skill { skill } if skill.target.is_none() => {
-                    skills.push((skill.servant - 1) * 3 + skill.slot)
-                }
+                Action::Skill { skill } if skill.target.is_none() => skills.push(skill.key()),
                 Action::MasterSkill { master_skill: m }
                     if m.target.is_none() && m.order_change.is_none() =>
                 {
@@ -213,39 +214,47 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
         } else if wave != s.wave || turn == 0 {
             return Stop("Wave不一致");
         }
-    } else if o.screen != "cards" || !s.attacking {
+    } else if o.screen != "cards" || s.attack.is_none() {
         return Stop("予期しない戦闘画面");
     }
     let start = q.turns.partition_point(|t| t.wave < s.wave);
     let turns = &q.turns[start..];
     let turns = &turns[..turns.partition_point(|t| t.wave == s.wave)];
-    let (actions, cards_before_np, priority, chains) = if let Some(t) = turns.get(s.within) {
-        (
-            t.actions.as_slice(),
-            usize::from(t.cards_before_np),
-            t.card_priority,
-            t.chain_priority.as_deref(),
-        )
-    } else {
-        let Some(last) = turns.last() else {
-            return Stop("Waveの戦闘手順なし");
+    let (actions, auto_casts, cards_before_np, priority, chains) =
+        if let Some(t) = turns.get(s.within) {
+            (
+                t.actions.as_slice(),
+                &t.auto_casts,
+                usize::from(t.cards_before_np),
+                t.card_priority,
+                t.chain_priority.as_deref(),
+            )
+        } else {
+            let Some(last) = turns.last() else {
+                return Stop("Waveの戦闘手順なし");
+            };
+            let Some(f) = &last.if_enemies_remain else {
+                return Stop("追撃指定なし");
+            };
+            if s.within - turns.len() >= f.max_turns as usize {
+                return Stop("追撃上限");
+            }
+            if q.mirrored && o.screen == "battle" && o.master_open != Some(false) {
+                return Stop("追撃時の戦闘画面を確認できません");
+            }
+            (
+                &[][..],
+                &f.auto_casts,
+                0,
+                f.card_priority,
+                f.chain_priority.as_deref(),
+            )
         };
-        let Some(f) = &last.if_enemies_remain else {
-            return Stop("追撃指定なし");
-        };
-        if s.within - turns.len() >= f.max_turns as usize {
-            return Stop("追撃上限");
-        }
-        if q.mirrored && o.screen == "battle" && o.master_open != Some(false) {
-            return Stop("追撃時の戦闘画面を確認できません");
-        }
-        (&[][..], 0, f.card_priority, f.chain_priority.as_deref())
-    };
     if o.screen == "battle" {
-        if s.attacking {
+        if s.attack.is_some() {
             return Wait;
         }
-        return prepare(actions, s, o);
+        return prepare(actions, auto_casts, s, o);
     }
     if o.picks as usize > s.picks {
         return Stop("カード選択数不一致");
@@ -254,21 +263,15 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
         return Wait;
     }
     let (priority, chains) = q.card_policy(s.wave, priority, chains);
-    let planned = actions
-        .iter()
-        .filter_map(|a| {
-            if let Action::Np { np } = a {
-                Some(*np)
-            } else {
-                None
-            }
-        })
-        .collect::<Vec<_>>();
+    let attack = s.attack.as_mut().unwrap();
     // Portraits can still be animating after the card controls appear.
     // Never combine partial detections or retry an input.
-    let nps_picked = s.picks.saturating_sub(cards_before_np).min(planned.len());
-    let remaining = &planned[nps_picked..];
-    if remaining.iter().any(|n| !o.nps.contains(n)) {
+    let nps_picked = s
+        .picks
+        .saturating_sub(cards_before_np)
+        .min(attack.nps.len());
+    let required = &attack.nps[nps_picked..];
+    if required.iter().any(|n| !o.nps.contains(n)) {
         if q.mirrored
             && let Some(origins) = &o.capture_origins
         {
@@ -280,7 +283,7 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
             check.attempts += 1;
             eprintln!(
                 "宝具照合 {}/5 必要枠 {:?} 検出枠 {:?} 選択済み {}",
-                check.attempts, remaining, o.nps, o.picks
+                check.attempts, required, o.nps, o.picks
             );
             if check.attempts < 5 {
                 return Wait;
@@ -292,6 +295,16 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
     if let Some(check) = s.np_check.take() {
         eprintln!("宝具照合成功 再確認{}回 検出枠 {:?}", check.attempts, o.nps);
     }
+    let free = 3 - cards_before_np - attack.nps.len();
+    attack.nps.extend(
+        attack
+            .auto_nps
+            .drain(..)
+            .filter(|np| o.nps.contains(np))
+            .take(free),
+    );
+    let planned = &attack.nps;
+    let remaining = &planned[nps_picked..];
     let faces_picked = s.picks - nps_picked;
     if let Some(plan) = &s.card_plan {
         if plan.faces[faces_picked..].iter().any(|card| {
@@ -345,7 +358,7 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
                 priority.iter().position(|c| *c == card.color),
             )
         });
-        let (mut faces, chain) = choose_chain(&known, needed, chains, &planned, &o.np_colors);
+        let (mut faces, chain) = choose_chain(&known, needed, chains, planned, &o.np_colors);
         if !need_owner && chain != Some(Chain::Brave) {
             for face in &mut faces {
                 face.owner = None;
@@ -353,7 +366,7 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
         }
         let mut np_colors = [None; 3];
         if chain.is_some_and(|kind| kind != Chain::Brave) {
-            for &slot in &planned {
+            for &slot in planned {
                 let i = usize::from(slot - 1);
                 np_colors[i] = o.np_colors[i];
             }
@@ -491,7 +504,28 @@ fn acknowledge(s: &mut Battle, o: &Observation) -> Option<Decision> {
     None
 }
 
-fn prepare(actions: &[Action], s: &mut Battle, o: &Observation) -> Decision {
+fn ready_skill(o: &Observation, key: u8) -> bool {
+    o.ready.contains(&key) && !o.spent.contains(&key)
+}
+
+fn cast_skill(s: &mut Battle, skill: &Skill) -> Decision {
+    s.pending = Some(Pending::Servant {
+        key: skill.key(),
+        target: skill.target,
+    });
+    Act(Intent::Skill(skill.servant, skill.slot))
+}
+
+fn enemy_matches(o: &Observation, slot: Option<u8>) -> bool {
+    slot.is_none_or(|n| o.visible_enemy(n) && o.enemy_target == Some(n))
+}
+
+fn prepare(
+    actions: &[Action],
+    auto_casts: &AutoCasts,
+    s: &mut Battle,
+    o: &Observation,
+) -> Decision {
     if let Some(decision) = acknowledge(s, o) {
         return decision;
     }
@@ -551,18 +585,43 @@ fn prepare(actions: &[Action], s: &mut Battle, o: &Observation) -> Decision {
                 Act(Intent::EnemyTarget(*n))
             }
             Some(Action::Skill { skill }) => {
-                let key = (skill.servant - 1) * 3 + skill.slot;
-                if !o.ready.contains(&key) || o.spent.contains(&key) {
+                if !ready_skill(o, skill.key()) {
                     return Stop("スキル使用不可");
                 }
-                s.pending = Some(Pending::Servant {
-                    key,
-                    target: skill.target,
-                });
-                Act(Intent::Skill(skill.servant, skill.slot))
+                cast_skill(s, skill)
             }
             Some(Action::Np { .. }) | None => {
-                s.attacking = true;
+                s.step = s.step.max(actions.len());
+                if o.master_open == Some(false) {
+                    while let Some(rule) = auto_casts.skills.get(s.step - actions.len()) {
+                        let key = rule.skill.key();
+                        if ready_skill(o, key)
+                            && enemy_matches(o, rule.if_enemy_target)
+                            && !actions
+                                .iter()
+                                .any(|a| matches!(a, Action::Skill { skill } if skill.key() == key))
+                        {
+                            return cast_skill(s, &rule.skill);
+                        }
+                        s.step += 1;
+                    }
+                }
+                let nps = actions
+                    .iter()
+                    .filter_map(|a| match a {
+                        Action::Np { np } => Some(*np),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                let auto_nps = auto_casts
+                    .nps
+                    .iter()
+                    .filter(|rule| {
+                        !nps.contains(&rule.np) && enemy_matches(o, rule.if_enemy_target)
+                    })
+                    .map(|rule| rule.np)
+                    .collect();
+                s.attack = Some(Attack { nps, auto_nps });
                 Act(Intent::Attack)
             }
         };
