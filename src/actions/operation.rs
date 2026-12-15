@@ -655,7 +655,7 @@ fn step(
         let close = Sample::read(input.next()?, reader)?;
         ack.recheck(&close)?;
         input.send(&close, reader, || Ok(()))?;
-        if matches!(before, Screen::Ascend { .. }) && reader.has_ascension_return() {
+        if matches!(before, Screen::Ascend { .. }) {
             landing = returned_after_ascension(input, reader, &before, close)?;
             if landing.is_none() {
                 return Ok(json!({

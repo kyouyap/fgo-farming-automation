@@ -4,13 +4,6 @@ use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
 impl Reader<'_> {
-    pub(crate) fn has_ascension_return(&self) -> bool {
-        self.profile
-            .panels
-            .iter()
-            .any(|panel| panel.screen == "ascend_return")
-    }
-
     pub(crate) fn validate_result_advances(&self) -> Result<()> {
         ensure!(
             self.profile

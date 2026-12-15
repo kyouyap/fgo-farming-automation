@@ -84,7 +84,7 @@ def server():
                 frame = Path("screen").read_text()
                 Path("screen").write_text({
                     "before": "success",
-                    "success": "last" if case in ("asc-return-direct", "asc-return-legacy") else "other",
+                    "success": "last" if case.startswith(("asc-return-direct", "asc-return-legacy")) else "other",
                     "other": "other" if case == "asc-return-stuck" else "last",
                     "last": "level-result",
                 }[frame])
@@ -1597,6 +1597,7 @@ def exercise_ascension_return(root, run):
         ("asc-return-ok", 4, 2),
         ("asc-return-direct", 3, 2),
         ("asc-return-legacy", 3, 2),
+        ("asc-return-legacy-wrong-qp", 2, 1),
         ("asc-return-once", 1, 1),
         ("asc-return-wrong-stage", 2, 1),
         ("asc-return-wrong-qp", 3, 1),
@@ -1632,7 +1633,7 @@ def exercise_ascension_return(root, run):
         panels = [
             panel("ascend", "before", ascend),
             panel("ascend_result", "success", receipt, advance=True),
-            *([] if case.endswith("legacy") else [return_panel]),
+            *([] if case.startswith("asc-return-legacy") else [return_panel]),
             level_panel,
             panel("enhance_result", "level-result", result),
         ]
