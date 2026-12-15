@@ -172,6 +172,14 @@ struct Budget {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum StartRoute {
+    Support,
+    QuestMenuOrSupport,
+    InitialRefill,
+}
+
+#[derive(Serialize)]
 struct Preflight {
     #[serde(skip_serializing_if = "Option::is_none")]
     spell_target: Option<u8>,
@@ -179,6 +187,7 @@ struct Preflight {
     quest: String,
     target_wins: Option<u64>,
     budgets: Vec<Budget>,
+    start_route: StartRoute,
 }
 
 struct Selection {
@@ -956,6 +965,13 @@ fn preflight(selection: &Selection) -> Result<Preflight> {
         spell_target: config.command_spell.as_ref().map(|p| p.slot),
         digest,
         budgets: budgets(&config.apples, &Usage::default()),
+        start_route: if config.initial_refill {
+            StartRoute::InitialRefill
+        } else if config.flow.contains_key(&config::FlowScreen::QuestMenu) {
+            StartRoute::QuestMenuOrSupport
+        } else {
+            StartRoute::Support
+        },
         quest: config.quest,
         target_wins: match config.runs {
             Runs::Count(wins) => Some(wins),

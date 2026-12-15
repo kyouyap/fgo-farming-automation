@@ -73,28 +73,6 @@ struct RunChoice: Decodable, Identifiable {
     }
 }
 
-struct Budget: Decodable, Identifiable {
-    let kind: String
-    let left, limit: Int
-    var id: String { kind }
-    var label: String {
-        switch kind {
-        case "bronze": return "赤銅"
-        case "blue": return "青銅"
-        case "silver": return "白銀"
-        case "gold": return "黄金"
-        default: return kind
-        }
-    }
-}
-
-struct Preflight: Decodable {
-    let spellTarget: Int?
-    let quest, digest: String
-    let targetWins: UInt64?
-    let budgets: [Budget]
-}
-
 struct Selection: Equatable {
     let profile: URL
     var run: String?
@@ -431,9 +409,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
         DispatchQueue.global(qos:.userInitiated).async {
             let result = Result {
                 let data = try Self.request(root: base, arguments: target.arguments + ["preflight"])
-                let decoder = JSONDecoder()
-                decoder.keyDecodingStrategy = .convertFromSnakeCase
-                return try decoder.decode(Preflight.self, from: data)
+                return try Preflight.read(data)
             }
             DispatchQueue.main.async {
                 switch result {
@@ -445,7 +421,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
                     let spell = checked.spellTarget.map { "\n令呪  前衛\($0)に上限1画。使用前に個別確認します。" } ?? ""
                     alert.informativeText = target.profile.path + "\n勝利目標  " + goal + "\n回復予算  "
                         + (budgets.isEmpty ? "なし" : budgets) + spell
-                        + "\n同じクエストのサポート選択画面を開いてから開始してください。"
+                        + "\n" + checked.startDirections
                     alert.addButton(withTitle: "キャンセル")
                     alert.addButton(withTitle: "開始")
                     NSApp.activate(ignoringOtherApps: true)

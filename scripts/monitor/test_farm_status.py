@@ -473,6 +473,51 @@ def test_confirmed_first_run_requires_preflight_and_no_history(repo, profiles):
     invoke('preflight', ok=False)
 
 
+QUEST_MENU_SETTINGS = """mirrored: true
+ap_cost: 40
+flow:
+  quest_menu: {anchor: [100,110,16,12], button: [501,275,16,12], proof: [140,110,16,12]}
+"""
+
+
+@pytest.mark.parametrize(('settings', 'route'), [
+    ('', 'support'),
+    (QUEST_MENU_SETTINGS, 'quest_menu_or_support'),
+    (QUEST_MENU_SETTINGS + 'initial_refill: false\n', 'quest_menu_or_support'),
+    (QUEST_MENU_SETTINGS + 'initial_refill: true\n', 'initial_refill'),
+])
+def test_preflight_reports_configured_start_route(repo, profiles, settings, route):
+    invoke, _, profile, _, _, launches, _ = profiles
+    update_run(repo, finished=True)
+    with profile.open('a') as yaml_file:
+        yaml_file.write(settings)
+    ledger = repo / '.local/runs.sqlite3'
+    original = ledger.read_bytes()
+    assert invoke()['canStart']
+    checked = invoke('preflight')
+    assert checked['start_route'] == route
+    assert [(budget['kind'], budget['limit']) for budget in checked['budgets']] == [('gold', 4), ('blue', 6)]
+    assert not launches.exists() and ledger.read_bytes() == original
+
+
+@pytest.mark.parametrize('settings', [
+    'initial_refill: true\n',
+    QUEST_MENU_SETTINGS + 'initial_refill: "true"\n',
+    QUEST_MENU_SETTINGS + 'initial_refill: null\n',
+])
+def test_invalid_initial_refill_never_launches_or_changes_budgets(repo, profiles, settings):
+    invoke, _, profile, _, digest_file, launches, _ = profiles
+    update_run(repo, finished=True)
+    with profile.open('a') as yaml_file:
+        yaml_file.write(settings)
+    ledger = repo / '.local/runs.sqlite3'
+    original = ledger.read_bytes()
+    assert not invoke()['canStart']
+    invoke('preflight', ok=False)
+    invoke('control', '', '0', 'start', '--digest', digest_file.read_text(), ok=False)
+    assert not launches.exists() and ledger.read_bytes() == original
+
+
 def test_uninitialized_or_invalid_profile_does_not_create_ledger(repo, profiles):
     invoke, _, profile, *_ = profiles
     ledger = repo / '.local/runs.sqlite3'
