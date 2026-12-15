@@ -1,57 +1,83 @@
 use fgo::vision::{Frame, Observation, Vision};
 use std::{fs, path::Path};
 
+fn matches_reference(actual: &mut Observation, expected: &mut Observation) -> bool {
+    // Fingerprint encodings differ. Compare their availability and game-pixel positions.
+    if expected
+        .rows
+        .iter()
+        .zip(&actual.rows)
+        .any(|(a, b)| a.fingerprint.is_some() != b.fingerprint.is_some())
+    {
+        return false;
+    }
+    for row in expected.rows.iter_mut().chain(&mut actual.rows) {
+        row.fingerprint = None;
+        row.y = (row.y * 392.).round();
+    }
+    actual == expected
+}
+
 #[test]
 #[ignore = "requires private JP frames and FGO_REFERENCE_FRAMES"]
 fn saved_observations_match_the_live_reader() {
-    let path = std::env::var("FGO_REFERENCE_FRAMES").unwrap();
+    use std::time::Instant;
+
+    let root = std::env::var("FGO_REFERENCE_ROOT").unwrap_or_else(|_| ".".to_owned());
+    let root = Path::new(&root);
+    let manifest = fs::read_to_string(std::env::var("FGO_REFERENCE_FRAMES").unwrap()).unwrap();
+    let warmups = std::env::var("FGO_REFERENCE_WARMUPS")
+        .ok()
+        .map(|value| value.parse::<usize>().unwrap());
+    let warmup_passes = warmups.unwrap_or(0);
     let quest = fgo::config::parse(include_str!("../examples/lancer-vi.yaml")).unwrap();
-    let base = fgo::catalog::resolve(&quest, Path::new(".local")).unwrap();
+    let base = fgo::catalog::resolve(&quest, &root.join(".local")).unwrap();
+    let cases = manifest
+        .lines()
+        .enumerate()
+        .map(|(index, line)| {
+            let case: serde_json::Value = serde_json::from_str(line).unwrap();
+            let variant = case["variant"].as_str().unwrap();
+            assert!(matches!(variant, "karna" | "melu"), "unknown variant");
+            let mut catalog = base.clone();
+            catalog.templates = root.join(".local").join(format!("templates-{variant}"));
+            let frame = Frame {
+                id: index as u64,
+                png: fs::read(root.join(case["frame"].as_str().unwrap())).unwrap(),
+                ..Default::default()
+            };
+            let mut expected: Observation =
+                serde_json::from_value(case["expected"].clone()).unwrap();
+            expected.id = frame.id;
+            (frame, catalog, expected)
+        })
+        .collect::<Vec<_>>();
+    assert!(!cases.is_empty());
     let mut reader = Vision::open().unwrap();
-    let mut failures = vec![];
-    let mut count = 0;
-    for (i, line) in fs::read_to_string(path).unwrap().lines().enumerate() {
-        let case: serde_json::Value = serde_json::from_str(line).unwrap();
-        let path = case["frame"].as_str().unwrap();
-        let mut cat = base.clone();
-        cat.templates =
-            Path::new(".local").join(format!("templates-{}", case["variant"].as_str().unwrap()));
-        let frame = Frame {
-            id: i as u64,
-            png: fs::read(path).unwrap(),
-            ..Default::default()
-        };
-        let mut expected: Observation = serde_json::from_value(case["expected"].clone()).unwrap();
-        expected.id = frame.id;
-        count += 1;
-        match reader.observe(&frame, &cat) {
-            Ok(mut actual) => {
-                // Fingerprint encodings differ. Compare their availability and game-pixel positions.
-                for (a, b) in expected.rows.iter().zip(&actual.rows) {
-                    assert_eq!(a.fingerprint.is_some(), b.fingerprint.is_some());
-                }
-                for row in expected.rows.iter_mut().chain(&mut actual.rows) {
-                    row.fingerprint = None;
-                    row.y = (row.y * 392.).round();
-                }
-                if actual != expected {
-                    eprintln!("{path}\nexpected={expected:?}\nactual={actual:?}");
-                    failures.push(path.to_owned());
-                }
-            }
-            Err(e) => {
-                eprintln!("{path}: {e}");
-                failures.push(path.to_owned());
+    let mut timings = Vec::with_capacity(cases.len());
+    for pass in 0..=warmup_passes {
+        for (frame, catalog, expected) in &cases {
+            let start = Instant::now();
+            let result = reader.observe(frame, catalog);
+            let elapsed = start.elapsed();
+            let mut actual =
+                result.unwrap_or_else(|_| panic!("recognition failed for frame {}", frame.id + 1));
+            assert!(
+                matches_reference(&mut actual, &mut expected.clone()),
+                "observation differs for frame {}",
+                frame.id + 1
+            );
+            if pass == warmup_passes {
+                timings.push(elapsed.as_nanos());
             }
         }
     }
-    assert!(count > 0);
-    assert!(
-        failures.is_empty(),
-        "{}/{} frames differ: {failures:?}",
-        failures.len(),
-        count
-    );
+    if warmups.is_some() {
+        println!(
+            "recognition_timings {}",
+            serde_json::to_string(&timings).unwrap()
+        );
+    }
 }
 
 #[test]
