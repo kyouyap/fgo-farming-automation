@@ -1,5 +1,7 @@
 use crate::{Decision, Decision::*, Intent, config::*, vision::Observation};
 
+mod shuffle;
+
 enum Pending {
     Servant {
         key: u8,
@@ -64,6 +66,7 @@ pub struct Battle {
     picks: usize,
     card_plan: Option<CardPlan>,
     np_check: Option<NpCheck>,
+    shuffle: shuffle::Stage,
 }
 impl Battle {
     // Resume a verified prefix of untargeted servant skills. Require a
@@ -177,6 +180,9 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
     {
         return Stop("宝具再確認中に画面・選択数が変化");
     }
+    if let Some(decision) = shuffle::advance(s, o) {
+        return decision;
+    }
     if (o.screen == "order_change" || matches!(s.pending, Some(Pending::OrderChange { .. })))
         && let Some(decision) = advance_order_change(s, o)
     {
@@ -206,6 +212,7 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
             }
             let within = if s.wave == wave { s.within + 1 } else { 0 };
             *s = Battle {
+                shuffle: s.shuffle,
                 wave,
                 turn,
                 within,
@@ -305,6 +312,9 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
             .take(free),
     );
     let planned = &attack.nps;
+    if let Some(decision) = shuffle::consider(q.shuffle, s.wave, &mut s.shuffle, planned, o) {
+        return decision;
+    }
     let remaining = &planned[nps_picked..];
     let faces_picked = s.picks - nps_picked;
     if let Some(plan) = &s.card_plan {

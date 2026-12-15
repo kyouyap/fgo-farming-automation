@@ -445,9 +445,24 @@ pub struct FlowPanel {
     pub button: Option<[usize; 4]>,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shuffle {
+    pub wave: u8,
+    pub when: ShuffleWhen,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShuffleWhen {
+    NoEffective,
+    NoNpMatching,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Quest {
+    pub shuffle: Option<Shuffle>,
     pub version: u8,
     pub quest: String,
     pub party: String,
@@ -739,6 +754,22 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
             .validate(q.mirrored, &format!("turns[{i}].auto_casts"))?;
         validate_actions(q.mirrored, t, &t.actions, &format!("turns[{i}]"))?;
     }
+    if let Some(rule) = q.shuffle {
+        let actions = q.turns.iter().flat_map(|turn| &turn.actions).chain(
+            q.support
+                .routes
+                .iter()
+                .flat_map(|route| route.actions.iter().flatten()),
+        );
+        ensure!(
+            q.mirrored
+                && (1..=wave).contains(&rule.wave)
+                && !actions
+                    .into_iter()
+                    .any(|a| matches!(a,Action::MasterSkill{master_skill} if master_skill.slot==3)),
+            "shuffle: ミラーの対象Waveと未使用の魔術礼装第3スキルが必要です"
+        );
+    }
     for (&n, cards) in &q.wave_cards {
         ensure!(
             (1..=wave).contains(&n)
@@ -796,7 +827,13 @@ impl Quest {
     }
 
     pub(crate) fn uses_card_affinity(&self) -> bool {
-        std::iter::once(self.card_priority)
+        matches!(
+            self.shuffle,
+            Some(Shuffle {
+                when: ShuffleWhen::NoEffective,
+                ..
+            })
+        ) || std::iter::once(self.card_priority)
             .chain(self.wave_cards.values().filter_map(|w| w.card_priority))
             .chain(self.turns.iter().flat_map(|t| {
                 t.card_priority

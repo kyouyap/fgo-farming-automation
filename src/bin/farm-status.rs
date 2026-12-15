@@ -662,6 +662,7 @@ fn read_snapshot(
                 }
                 "battle" => {
                     mirrored_resume
+                        && config.shuffle.is_none_or(|r| r.wave != 1)
                         && config
                             .turns
                             .first()

@@ -47,6 +47,7 @@ pub enum Intent {
     OrderChangeConfirm(config::OrderChange),
     EnemyTarget(u8),
     Target(u8),
+    CardBack,
     Attack,
     Np(u8),
     Card(u8),

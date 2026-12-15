@@ -94,6 +94,7 @@ pub struct Observation {
     pub nps: Vec<u8>,
     pub np_colors: [Option<crate::config::Color>; 3],
     pub picks: u8,
+    pub card_back: Option<[usize; 2]>,
     pub cards: [Option<crate::config::Color>; 5],
     pub card_affinities: [Option<crate::config::Affinity>; 5],
     pub card_owners: [Option<u8>; 5],

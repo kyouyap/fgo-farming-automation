@@ -112,6 +112,11 @@ pub(super) fn observe(
     if cards {
         if !battle {
             out.screen = "cards".into();
+            out.card_back = reader
+                .templates
+                .get("preview-card-back")
+                .and_then(|button| button.locate(frame, Rect(704, 372, 112, 48), 0.97))
+                .map(|hit| hit.point);
         }
         return Ok(());
     }

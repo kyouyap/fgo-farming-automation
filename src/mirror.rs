@@ -312,6 +312,7 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
         nps,
         np_colors,
         picks,
+        card_back,
         cards,
         card_affinities,
         card_owners,
@@ -534,6 +535,16 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
         }
         ("target", Target(s)) => {
             skill_target_position(Some(&format!("servant_{s}"))).context("target")?
+        }
+        ("cards", CardBack)
+            if calibrated && now.picks == 0 && now.geometry.calibrated_viewport() =>
+        {
+            let [x, y] = now.card_back.context("戻るボタン不明")?;
+            ensure!(
+                (704..816).contains(&x) && (372..420).contains(&y),
+                "戻るボタンの範囲外"
+            );
+            Point((x - 98) as f64 / 697., (y - 39) as f64 / 392.)
         }
         ("battle", Attack) if now.master_open != Some(true) => ATTACK_BUTTON,
         ("cards", Card(n @ 1..=5)) => COMMAND_CARDS[n as usize - 1],

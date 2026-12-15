@@ -271,6 +271,8 @@ fn resolve_in(
         mirrored: q.mirrored,
         natural_ap_wait: q.natural_ap_wait_secs.is_some(),
         track_card_owners: !q.card_owner_priority.is_empty()
+            || q.shuffle
+                .is_some_and(|r| matches!(r.when, crate::config::ShuffleWhen::NoNpMatching))
             || chains.clone().any(|chain| *chain == Chain::Brave),
         track_card_affinities,
         track_np_colors: chains.any(|chain| *chain != Chain::Brave),
@@ -439,6 +441,11 @@ impl Catalog {
                 Action::EnemyTarget { .. } => {}
                 Action::Np { np } => add(&format!("np-{np}")),
             }
+        }
+        if q.shuffle.is_some() {
+            add("master-ready-3");
+            add("master-spent-3");
+            add("preview-card-back");
         }
         for auto in q.automatic_casts() {
             for rule in &auto.skills {
