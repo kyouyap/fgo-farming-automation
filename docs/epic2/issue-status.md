@@ -1,19 +1,19 @@
 # Epic #2 の再開記録
 
-2026年12月16日 04:58 JST 時点。比較元は FGA `972ff4c`。対象は [親と子17件](acceptance.md)。
+2026年12月16日 05:16 JST 時点。比較元は FGA `972ff4c`。対象は [親と子17件](acceptance.md)。
 [機能単位の対応表](features.tsv) は行の全条件が揃った段階を記録する。
 下表の検証欄は各Issueの一部で確認できた範囲。実機検証済み・完了に達した行はない。
 実際の出撃、召喚、強化、受け取り、回復の許可は今回の開発に含まれない。
 
 | Issue | 実装・検査した範囲 | 次に必要な確認 |
 |---|---|---|
-| #1 | [複数Wave再生](../../tests/data/offline_replay.py)、研鑽戦Ⅵの連続出撃、[編成選択](party-selection.md)、[一覧の行と開始確認](flow.md) | 別クエストの実際の連続画像を揃える。3 Waveの一部は合成 |
+| #1 | [複数Wave再生](../../tests/data/offline_replay.py)、研鑽戦Ⅵの連続出撃、[分岐別の編成選択](party-selection.md)、[一覧の行と開始確認](flow.md) | 別クエストの実際の連続画像を揃える。3 Waveの一部は合成 |
 | #3 | [34機能](features.tsv)・[113設定](settings-coverage.tsv)・[速度](performance.md)・[素材利用条件](notices.md) | 原典の設定以外の操作も照合し、最終版の比較を再計測 |
 | #4 | [倍率、移動、切断、Mission Controlの模擬MCP](../../tests/data/offline_mcp.py) | 実機で復帰後の操作回数を確認 |
 | #5 | [類似度の調整](similarity.md)、[新旧の認識比較](recognition.tsv)、[起動画面推定](mode-detect.md) | 日本版の未収集画面、重なりと複数言語を検証 |
-| #6 | [手本編集](template-editor.md)、[詳細画面の顔照合](servant-details.md) | 実際の交代・変身後の詳細画面を検証 |
-| #7 | [候補集合・FGA画像・初回の手動選択からの再開](preferred.md)、[クラス切替](class-tabs.md)、[礼装](ce-options.md)、[絆効果](bond-ce-effect.md)、冠位一覧の保存画像 | 手動選択、候補消失、スクロールを実際の連続画面で確認 |
-| #8 | [毎ターンの敵選択](auto-target.md)、[戦術取込](import-turns.md)、[選択式スキル](skill-choice.md)、[手札](servant-priority.md)、[シャッフル](shuffle.md)、[反復](auto-casts.md)、[令呪NP](command-spell.md) | [変身](transform.md)の手本と別の連続画面、複数対象の実機ダイアログ遷移 |
+| #6 | [AP・在庫の読取範囲と手本編集](template-editor.md)、[詳細画面の顔照合](servant-details.md) | 実際の交代・変身後の詳細画面を検証 |
+| #7 | [候補集合・FGA画像・初回の手動選択と承認見送りからの再開](preferred.md)、[クラス切替](class-tabs.md)、[礼装](ce-options.md)、[絆効果](bond-ce-effect.md)、冠位一覧の保存画像 | 手動選択、候補消失、スクロールを実際の連続画面で確認 |
+| #8 | [毎ターンの敵選択](auto-target.md)、[戦術取込](import-turns.md)、[選択式スキル](skill-choice.md)、[手札](servant-priority.md)、[詳細の宝具色](servant-details.md)、[シャッフル](shuffle.md)、[反復](auto-casts.md)、[令呪NP](command-spell.md) | [変身](transform.md)の手本と別の連続画面、複数対象の実機ダイアログ遷移 |
 | #9 | [戦利品と保存範囲](loot.md)、[結果・中断](flow.md)、[周回後の停止](stop-after.md) | 日本版の複数ページと撤退遷移を収集 |
 | #10 | [予算と再開](../../tests/journal.rs)、[4種類の回復](refill-pages.md)、[上限のテスト](../../tests/recovery.rs) | 青銅・黄金の確認画面と初回回復後の遷移を検証 |
 | #11 | 無料・通常の回数、枚数、ポイント上限。中国版の画面識別と模擬操作 | 日本版の召喚前後の残高・空き枠、演出 |
