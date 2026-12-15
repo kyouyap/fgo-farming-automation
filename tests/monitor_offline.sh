@@ -38,6 +38,7 @@ compile_test SupportImages scripts/monitor/SupportImages.swift
 echo "Monitor native checks passed (5 harnesses)"
 if ! "$native_only"; then
     # These harnesses launch Python stand-ins for services or helpers.
+    .venv/bin/python tests/data/offline_mcp.py "$bin/fgo" crops-ui "$scratch/SupportImages"
     for name in UpdateNotice ModeDetector; do
         compile_test "$name" "scripts/monitor/$name.swift"
         "$scratch/$name"

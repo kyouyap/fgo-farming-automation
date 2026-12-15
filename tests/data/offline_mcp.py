@@ -106,6 +106,19 @@ echo 1
             (prefix / "p.png").symlink_to(fixture)
         stub.write_text('#!/bin/sh\nexec "' + sys.executable + '" "' + str(Path(__file__).resolve()) + '" server ' + case + '\n')
         stub.chmod(0o755)
+        if case == "crops-ui":
+            helper = root / "target/debug/support-crops"
+            helper.parent.mkdir(parents=True)
+            helper.symlink_to(Path(binary).resolve().with_name("support-crops"))
+            (root / "fixture-only").touch()
+            subprocess.run([monitor, "--mock-bridge"], cwd=root, timeout=30,
+                           env={**os.environ, "HOME": directory}, check=True)
+            events = (root / "events").read_text().splitlines()
+            assert events.count("screenshot") == 2
+            assert set(events) <= {"initialize", "notifications/initialized", "status", "screenshot"}
+            saved = list((prefix / "support-library").rglob("*.png"))
+            assert len(saved) == 1 and saved[0].name.startswith("portrait-")
+            return
         if case == "crops":
             cropper = Path(binary).with_name("support-crops")
             initial = set(prefix.rglob("*"))

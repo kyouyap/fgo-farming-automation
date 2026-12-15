@@ -6,6 +6,30 @@ import ImageIO
 @MainActor
 enum SupportImagesTest {
     static func main() async throws {
+        if CommandLine.arguments.dropFirst().first == "--mock-bridge" {
+            let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            guard FileManager.default.fileExists(atPath: root.appendingPathComponent("fixture-only").path) else {
+                throw CocoaError(.fileReadNoSuchFile)
+            }
+            let session = SupportImageSession(root: root, profile: root.appendingPathComponent("q.yaml"))
+            session.readLive()
+            for _ in 0..<2000 {
+                if !session.reading { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            guard case .preview(_, let crops) = session.phase,
+                  !crops.isEmpty, crops.count.isMultiple(of: 6),
+                  crops.allSatisfy({ $0.server == "jp" && $0.normalizedPNG != nil }),
+                  let face = crops.first(where: { $0.kind == "portrait" }) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            precondition(!FileManager.default.fileExists(atPath: ".local/support-library"))
+            let saved = try face.save(root: root, group: "preview")
+            let image = try Data(contentsOf: saved)
+            precondition(image == face.normalizedPNG)
+            print("Swift decoded the matched rows and registered just the selected portrait")
+            return
+        }
         try verifyCustomServers()
         try await verifyLivePreview()
         if CommandLine.arguments.dropFirst().first == "--mock-only" { return }
