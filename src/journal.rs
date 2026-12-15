@@ -4,7 +4,7 @@ use crate::{
     recovery::{RefillAp, Usage},
 };
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{File, OpenOptions},
@@ -131,6 +131,65 @@ impl Journal {
         );
         self.apply(id, if won { Event::Victory } else { Event::Abort })
     }
+    pub fn record_manual_refill(
+        &mut self,
+        id: &str,
+        digest: &str,
+        kind: Fruit,
+        amount: std::num::NonZeroU32,
+        receipt: &str,
+    ) -> Result<Run> {
+        ensure!(
+            (1..=128).contains(&receipt.len())
+                && receipt
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
+            "記録IDは半角英数字と . _ - を1〜128文字で指定してください"
+        );
+        let mut run = self.resume(id, digest)?;
+        ensure!(run.usage.selection.is_none(), "未確定の回復選択があります");
+
+        let fruit = serde_json::to_string(&kind)?;
+        let quantity = amount.get();
+        let tx = self.db.transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS manual_refills(
+                receipt TEXT PRIMARY KEY,
+                run_id TEXT NOT NULL,
+                fruit TEXT NOT NULL,
+                quantity INTEGER NOT NULL
+            );",
+        )?;
+        let existing = tx
+            .query_row(
+                "SELECT run_id, fruit, quantity FROM manual_refills WHERE receipt=?",
+                [receipt],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, u32>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        if let Some((previous_id, previous_fruit, previous_quantity)) = existing {
+            ensure!(
+                previous_id == id && previous_fruit == fruit && previous_quantity == quantity,
+                "記録IDは別の手動消費に使用済みです"
+            );
+            return Ok(run);
+        }
+        let total = run.usage.counts.entry(kind).or_default();
+        *total = total.checked_add(quantity).context("消費数上限")?;
+        tx.execute(
+            "INSERT INTO manual_refills(receipt, run_id, fruit, quantity) VALUES(?,?,?,?)",
+            params![receipt, id, fruit, quantity],
+        )?;
+        persist(&tx, &run, "ManualRefill")?;
+        tx.commit()?;
+        Ok(run)
+    }
     pub fn apply(&mut self, id: &str, event: Event) -> Result<Run> {
         let mut r = self.get(id)?;
         ensure!(!r.finished, "終了済み");
@@ -229,15 +288,20 @@ impl Journal {
             u.pending_quantity = None;
         }
         let tx = self.db.transaction()?;
-        tx.execute(
-            "UPDATE runs SET state=?,finished=? WHERE id=?",
-            params![serde_json::to_string(&r)?, r.finished, id],
-        )?;
-        tx.execute(
-            "INSERT INTO events(id,departure,event) VALUES(?,?,?)",
-            params![id, i64::try_from(r.departure)?, label],
-        )?;
+        persist(&tx, &r, &label)?;
         tx.commit()?;
         Ok(r)
     }
+}
+
+fn persist(tx: &Transaction<'_>, run: &Run, event: &str) -> Result<()> {
+    tx.execute(
+        "UPDATE runs SET state=?,finished=? WHERE id=?",
+        params![serde_json::to_string(run)?, run.finished, run.id],
+    )?;
+    tx.execute(
+        "INSERT INTO events(id,departure,event) VALUES(?,?,?)",
+        params![run.id, i64::try_from(run.departure)?, event],
+    )?;
+    Ok(())
 }

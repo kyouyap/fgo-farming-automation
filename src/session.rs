@@ -59,6 +59,16 @@ pub enum Command {
         #[arg(long, value_parser = ["victory", "abort"])]
         outcome: String,
     },
+    /// Record independently verified manual fruit use without connecting to the device
+    ReconcileAp {
+        id: String,
+        #[arg(long)]
+        fruit: config::Fruit,
+        #[arg(long)]
+        used: std::num::NonZeroU32,
+        #[arg(long)]
+        receipt: String,
+    },
     /// Resume a stopped run with the same settings and remaining limits
     Resume {
         id: String,
@@ -520,6 +530,25 @@ fn reconcile(j: &mut Journal, run: &Run) -> Result<()> {
     }
     Ok(())
 }
+fn print_ap_budget(q: &Quest, run: &Run) {
+    if !q.apples.is_empty() {
+        let remaining: Vec<_> = q
+            .apples
+            .iter()
+            .map(|apple| {
+                let used = run
+                    .usage
+                    .counts
+                    .get(&apple.kind)
+                    .copied()
+                    .unwrap_or_default();
+                (apple.kind, apple.limit.saturating_sub(used))
+            })
+            .collect();
+        println!("りんごの残り予算 {remaining:?}");
+    }
+}
+
 pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
     if let Command::Replay { yaml, manifest } = &cmd {
         replay::execute(yaml, manifest, root)?;
@@ -544,6 +573,28 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
                 "手動照合 {} 出撃 {} 勝利 {} 使用 {:?}",
                 run.id, run.departure, run.wins, run.usage.counts
             );
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::ReconcileAp {
+            id,
+            fruit,
+            used,
+            receipt,
+        } => {
+            ensure!(root.join("runs.sqlite3").is_file(), "台帳が見つかりません");
+            let mut journal = Journal::open(root)?;
+            let previous = journal.get(id)?;
+            let (quest, _, digest) = load(&previous.path, root, false)?;
+            ensure!(
+                quest
+                    .apples
+                    .iter()
+                    .any(|apple| apple.kind == *fruit && apple.limit > 0),
+                "この実行で許可された回復対象を指定してください"
+            );
+            let run = journal.record_manual_refill(id, &digest, *fruit, *used, receipt)?;
+            println!("手動消費記録 {} / 使用 {:?}", run.id, run.usage.counts);
+            print_ap_budget(&quest, &run);
             return Ok(ExitCode::SUCCESS);
         }
         Command::Capture => {
@@ -724,22 +775,7 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         "実行ID {} / 完了 {}周 / 使用 {:?}",
         run.id, run.wins, run.usage.counts
     );
-    if !q.apples.is_empty() {
-        let remaining: Vec<_> = q
-            .apples
-            .iter()
-            .map(|apple| {
-                let used = run
-                    .usage
-                    .counts
-                    .get(&apple.kind)
-                    .copied()
-                    .unwrap_or_default();
-                (apple.kind, apple.limit.saturating_sub(used))
-            })
-            .collect();
-        println!("りんごの残り予算 {remaining:?}");
-    }
+    print_ap_budget(&q, &run);
     let mut runner = Runner::new(q, run, ce);
     if refill {
         runner.enter_refill()?;

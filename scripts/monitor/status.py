@@ -24,7 +24,7 @@ EVENTS = {'EnableSupportRoutes': '編成分岐を設定', 'ChooseRoute': '戦闘
           'Depart': '出撃', 'Victory': '勝利', 'RefreshSupport': 'サポート更新',
           'EnableBatchRefill': 'まとめ回復を設定', 'EnableFollowUp': '追撃設定を反映', 'Confirmed': 'AP回復', 'Stop': '停止', 'Finish': '終了', 'Abort': '中断',
           'Select': '回復を選択', 'Reserve': '回復を予約', 'ReserveBatch': '回復を予約',
-          'Reconcile': '回復を照合'}
+          'Reconcile': '回復を照合', 'ManualRefill': '手動回復を記録'}
 
 
 def process_matches(pid, run):
@@ -164,7 +164,7 @@ def snapshot(root=ROOT, check=process_matches):
         modes = ['support', 'repeat', 'results', 'refill'] if run['wins'] else ['support']
     return dict(runId=run['id'], pid=pid, modes=modes, state=state, detail=detail, wins=run['wins'], departures=run['departure'],
                 refresh=run.get('support_refreshes', 0), victory=win[0][5:16] if win else '未記録',
-                left=[limits[k]-counts.get(k, 0) for k in ('bronze','silver')],
+                left=[max(0, limits[k]-counts.get(k, 0)) for k in ('bronze','silver')],
                 limits=[limits['bronze'], limits['silver']], events=events[:3],
                 updated=time.strftime('%H:%M:%S'), quest=config['quest'])
 

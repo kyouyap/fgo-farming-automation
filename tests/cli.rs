@@ -334,3 +334,84 @@ fn yaml_only_needs_neither_assets_nor_a_device_and_writes_no_state() {
     assert!(!check().status.success());
     assert!(!dir.path().join(".local").exists());
 }
+
+#[test]
+fn reconcile_ap_records_verified_manual_use_once_without_a_device() {
+    use sha2::{Digest, Sha256};
+    use std::{fs, process::Command as ProcessCommand};
+
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path().join(".local");
+    fs::create_dir(&root).unwrap();
+    let profile = workspace.path().join("quest.yaml");
+    let yaml = "version: 1\nquest: q\nparty: p\nsupport: {}\nruns: 2\napples: [{type: bronze, limit: 3}]\nturns: [{wave: 1, actions: []}]\n";
+    fs::write(&profile, yaml).unwrap();
+    fs::write(
+        root.join("catalog.json"),
+        serde_json::json!({"parties":{"p":root.join("party.png")}}).to_string(),
+    )
+    .unwrap();
+    fs::write(root.join("party.png"), b"locally registered fixture").unwrap();
+    let quest = parse(yaml).unwrap();
+    let catalog = fgo::catalog::resolve(&quest, &root).unwrap();
+    let mut hash = Sha256::new();
+    hash.update(yaml);
+    hash.update(&catalog.digest);
+    let digest = format!("{:x}", hash.finalize());
+    let id = {
+        let mut journal = Journal::open(&root).unwrap();
+        journal.start(&profile, &digest).unwrap().id
+    };
+    let record = |id: &str, fruit: &str, used: &str, receipt: &str| {
+        ProcessCommand::new(env!("CARGO_BIN_EXE_fgo"))
+            .current_dir(workspace.path())
+            .args([
+                "reconcile-ap",
+                id,
+                "--fruit",
+                fruit,
+                "--used",
+                used,
+                "--receipt",
+                receipt,
+            ])
+            .output()
+            .unwrap()
+    };
+
+    let first = record(&id, "bronze", "2", "run-1");
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    assert!(String::from_utf8_lossy(&first.stdout).contains("りんごの残り予算 [(Bronze, 1)]"));
+    assert!(record(&id, "bronze", "2", "run-1").status.success());
+    assert!(!record(&id, "bronze", "1", "run-1").status.success());
+    assert!(!record(&id, "silver", "1", "run-2").status.success());
+    assert!(
+        !record("another-run", "bronze", "1", "run-2")
+            .status
+            .success()
+    );
+    assert!(!record(&id, "bronze", "0", "run-2").status.success());
+
+    let over = record(&id, "bronze", "2", "run-2");
+    assert!(over.status.success());
+    assert!(String::from_utf8_lossy(&over.stdout).contains("りんごの残り予算 [(Bronze, 0)]"));
+    fs::write(&profile, yaml.replace("limit: 3", "limit: 30")).unwrap();
+    assert!(!record(&id, "bronze", "9", "run-3").status.success());
+    assert_eq!(
+        Journal::open(&root).unwrap().get(&id).unwrap().usage.counts[&Fruit::Bronze],
+        4
+    );
+    let db = rusqlite::Connection::open(root.join("runs.sqlite3")).unwrap();
+    let events: u32 = db
+        .query_row(
+            "SELECT count(*) FROM events WHERE id=? AND event='ManualRefill'",
+            [&id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(events, 2);
+}

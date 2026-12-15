@@ -164,3 +164,43 @@ fn legacy_pending_single_apple_preserves_the_existing_debit() {
     assert!(j.apply(&id, Event::Reconcile(8)).is_err());
     assert_eq!(j.resume(&id, "digest").unwrap().usage.counts[&Gold], 1);
 }
+
+#[test]
+fn manual_refill_fails_closed_when_battle_or_recovery_is_unresolved() {
+    use std::num::NonZeroU32;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut j = Journal::open(tmp.path()).unwrap();
+    let id = j.start(Path::new("q"), "digest").unwrap().id;
+    let used = NonZeroU32::new(2).unwrap();
+
+    j.apply(&id, Event::Depart).unwrap();
+    assert!(
+        j.record_manual_refill(&id, "digest", Gold, used, "one")
+            .is_err()
+    );
+    j.apply(&id, Event::Victory).unwrap();
+    j.apply(&id, Event::Select(Gold, None, 9)).unwrap();
+    assert!(
+        j.record_manual_refill(&id, "digest", Gold, used, "one")
+            .is_err()
+    );
+    j.apply(&id, Event::Reserve(Gold)).unwrap();
+    assert!(
+        j.record_manual_refill(&id, "digest", Gold, used, "one")
+            .is_err()
+    );
+    assert_eq!(j.get(&id).unwrap().usage.counts[&Gold], 1);
+    j.apply(&id, Event::Confirmed).unwrap();
+    let recorded = j
+        .record_manual_refill(&id, "digest", Gold, used, "one")
+        .unwrap();
+    assert_eq!(recorded.usage.counts[&Gold], 3);
+
+    j.apply(&id, Event::Finish).unwrap();
+    let other = j.start(Path::new("other"), "other").unwrap().id;
+    assert!(
+        j.record_manual_refill(&other, "other", Gold, used, "one")
+            .is_err()
+    );
+    assert!(j.get(&other).unwrap().usage.counts.is_empty());
+}

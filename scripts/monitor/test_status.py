@@ -146,3 +146,14 @@ def test_bond_transition_and_level_up(repo):
     assert '切り替わり' in snapshot(repo, lambda *_: True)['detail']
     log.write_text('絆レベルアップ確認済み\n')
     assert '絆レベルアップ' in snapshot(repo, lambda *_: True)['detail']
+
+
+def test_verified_manual_use_exhausts_budget_without_negative_remainder(repo):
+    with sqlite3.connect(repo / '.local/runs.sqlite3') as db:
+        state = json.loads(db.execute('SELECT state FROM runs').fetchone()[0])
+        state['usage']['counts']['bronze'] = 201
+        db.execute('UPDATE runs SET state=?', (json.dumps(state),))
+        db.execute('INSERT INTO events(id,event) VALUES(?,?)', ('test', 'ManualRefill'))
+    data = snapshot(repo, lambda *_: False)
+    assert data['left'] == [0, 10]
+    assert data['events'][0].endswith('手動回復を記録')

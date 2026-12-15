@@ -19,7 +19,7 @@ pub type Priority = [Color; 3];
 fn priority() -> Priority {
     [Color::Arts, Color::Buster, Color::Quick]
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum Fruit {
     Bronze,
