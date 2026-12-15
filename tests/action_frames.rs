@@ -94,7 +94,7 @@ fn gift_receipt_uses_verified_images_and_survives_an_interrupted_cli() {
         sample_png(&root.join(file), seed);
     }
     let yaml = r#"
-policy: {mode: gifts, item: ember, max_stack: 5, max_total: 5}
+policy: {mode: gifts, item: ember, max_stack: 5, max_total: 10}
 profile:
   size: [320,180]
   panels:
@@ -136,7 +136,7 @@ observations:
     ] {
         assert!(!run(&bad).status.success());
     }
-    let partial = run(&yaml.replace("result: success", "result: before"));
+    let partial = run(&yaml.replace("result: success", "result: change"));
     assert!(
         String::from_utf8_lossy(&partial.stderr).contains("結果未確認"),
         "{partial:?}"
@@ -155,6 +155,15 @@ observations:
         !run(&yaml.replace("receipt: first", "receipt: next"))
             .status
             .success()
+    );
+    let alias = run(&yaml.replace("receipt: first", "receipt: alias"));
+    assert!(
+        String::from_utf8_lossy(&alias.stderr).contains("結果画像"),
+        "{alias:?}"
+    );
+    let again = run(yaml);
+    assert!(
+        again.status.success() && String::from_utf8_lossy(&again.stdout).contains("抽選・受取数 5")
     );
     assert!(!root.join(".local").exists());
 }

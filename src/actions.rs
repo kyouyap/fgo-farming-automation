@@ -55,6 +55,9 @@ pub struct Pair {
     pub before: Screen,
     pub recheck: Screen,
     pub confirmed: bool,
+    /// Computed from decoded result pixels only. Never supplied by YAML.
+    #[serde(skip)]
+    pub(crate) proof: Option<[u8; 32]>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]

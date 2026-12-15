@@ -151,6 +151,10 @@ impl Profile {
 }
 impl Reader<'_> {
     pub fn read(&mut self, png: &[u8]) -> Result<Reading> {
+        Ok(self.read_evidence(png)?.0)
+    }
+    pub(crate) fn read_evidence(&mut self, png: &[u8]) -> Result<(Reading, [u8; 32])> {
+        use sha2::{Digest, Sha256};
         let image = Pixels::read(Cursor::new(png))?;
         let [w, h] = self.profile.size;
         ensure!(
@@ -184,11 +188,20 @@ impl Reader<'_> {
         ensure!(data.get("screen").is_none(), "unexpected screen field");
         data["screen"] = Value::String(panel.screen.clone());
         let [x, y, bw, bh] = panel.button.rect;
-        Ok(Reading {
-            fields: data,
-            button: [(x + bw / 2) * size[0] / w, (y + bh / 2) * size[1] / h],
-            size,
-        })
+        let proof = Sha256::new()
+            .chain_update((w as u32).to_be_bytes())
+            .chain_update((h as u32).to_be_bytes())
+            .chain_update(normalized.bytes())
+            .finalize()
+            .into();
+        Ok((
+            Reading {
+                fields: data,
+                button: [(x + bw / 2) * size[0] / w, (y + bh / 2) * size[1] / h],
+                size,
+            },
+            proof,
+        ))
     }
 }
 
@@ -309,18 +322,17 @@ impl Playback {
             let second = read(step.recheck)?;
             ensure!(first == second, "直前の画面が変化しました");
             let before = first.checked()?;
-            let confirmed = match step.result {
-                None => false,
-                Some(path) => {
-                    let result = read(path)?;
-                    result.size == first.size && result.proves(&before)
-                }
-            };
+            let proof = step.result.and_then(|path| {
+                let png = std::fs::read(root.join(path)).ok()?;
+                let (result, digest) = reader.read_evidence(&png).ok()?;
+                (result.size == first.size && result.proves(&before)).then_some(digest)
+            });
             observations.push(Pair {
                 receipt: step.receipt,
                 recheck: before.clone(),
                 before,
-                confirmed,
+                confirmed: proof.is_some(),
+                proof,
             });
         }
         Ok(Review {

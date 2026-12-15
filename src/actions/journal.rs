@@ -41,6 +41,10 @@ impl Journal {
                 screen TEXT NOT NULL,
                 confirmed INTEGER NOT NULL DEFAULT 0 CHECK (confirmed IN (0, 1))
             );
+            CREATE TABLE IF NOT EXISTS action_proofs (
+                digest BLOB PRIMARY KEY NOT NULL,
+                receipt TEXT UNIQUE NOT NULL REFERENCES action_receipts(receipt)
+            );
             CREATE UNIQUE INDEX IF NOT EXISTS action_pending
                 ON action_receipts(confirmed) WHERE confirmed = 0;",
         )?;
@@ -72,6 +76,16 @@ impl Journal {
         before: &Screen,
         recheck: &Screen,
     ) -> Result<Reservation> {
+        self.reserve_checked(receipt, before, recheck, None)
+    }
+
+    fn reserve_checked(
+        &mut self,
+        receipt: &str,
+        before: &Screen,
+        recheck: &Screen,
+        proof: Option<&[u8; 32]>,
+    ) -> Result<Reservation> {
         ensure!(
             !receipt.trim().is_empty() && before == recheck,
             "記録ID欠落または再確認不一致"
@@ -89,6 +103,8 @@ impl Journal {
                 serde_json::from_str::<Screen>(&previous_screen)? == *before,
                 "記録IDの競合"
             );
+            bind_proof(&tx, receipt, proof)?;
+            tx.commit()?;
             return Ok(if confirmed {
                 Reservation::AlreadyConfirmed
             } else {
@@ -113,6 +129,7 @@ impl Journal {
             "INSERT INTO action_receipts(receipt, screen) VALUES(?, ?)",
             params![receipt, serde_json::to_string(before)?],
         )?;
+        bind_proof(&tx, receipt, proof)?;
         tx.execute(
             "UPDATE action_policy SET usage = ? WHERE id = 1",
             [serde_json::to_string(&usage)?],
@@ -160,7 +177,12 @@ impl Journal {
         );
         ensure!(!review.observations.is_empty(), "観測なし");
         for pair in &review.observations {
-            match self.reserve(&pair.receipt, &pair.before, &pair.recheck)? {
+            match self.reserve_checked(
+                &pair.receipt,
+                &pair.before,
+                &pair.recheck,
+                pair.proof.as_ref(),
+            )? {
                 Reservation::AlreadyConfirmed => ensure!(pair.confirmed, "記録IDの競合"),
                 Reservation::Reserved | Reservation::Pending => {
                     ensure!(pair.confirmed, "結果未確認。再送を保留");
@@ -171,6 +193,30 @@ impl Journal {
         ensure!(self.pending()?.is_none(), "結果未確認。再送を保留");
         self.usage()
     }
+}
+
+// The receipt and digest must map one-to-one. Repeat playback is fine,
+// but changing the receipt cannot debit the same result frame twice.
+fn bind_proof(
+    tx: &rusqlite::Transaction<'_>,
+    receipt: &str,
+    proof: Option<&[u8; 32]>,
+) -> Result<()> {
+    if let Some(digest) = proof {
+        tx.execute(
+            "INSERT INTO action_proofs(digest,receipt) VALUES (?,?) ON CONFLICT DO NOTHING",
+            params![digest.as_slice(), receipt],
+        )?;
+        ensure!(
+            tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM action_proofs WHERE digest=? AND receipt=?)",
+                params![digest.as_slice(), receipt],
+                |row| row.get::<_, bool>(0)
+            )?,
+            "結果画像と記録IDが競合しています"
+        );
+    }
+    Ok(())
 }
 
 fn read_usage(db: &Connection) -> Result<Usage> {
