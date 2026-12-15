@@ -51,6 +51,42 @@ fn one_verified_shuffle_never_replays_the_attack_script() {
     }
 }
 #[test]
+fn rechecks_details_on_the_new_hand_without_repeating_master_skill() {
+    let (mut q, mut s, mut o) = prepared("no_effective");
+    q.servant_details = Some(fgo::config::ServantDetails {
+        open: [[0, 0, 8, 8], [10, 0, 8, 8], [20, 0, 8, 8]],
+        identity: [10, 10, 10, 10],
+        tab: [60, 10, 10, 10],
+        info: [60, 10, 10, 10],
+        close: [90, 20, 10, 10],
+        face: [120, 60],
+    });
+    assert_eq!(step(&q, &mut s, &mut o), Act(CardBack));
+    o.screen = "battle".into();
+    assert_eq!(step(&q, &mut s, &mut o), Act(MasterMenu(true)));
+    o.master_open = Some(true);
+    o.master_ready = vec![3];
+    assert_eq!(step(&q, &mut s, &mut o), Act(MasterSkill(3)));
+    o.master_ready.clear();
+    o.master_spent = vec![3];
+    assert_eq!(step(&q, &mut s, &mut o), Act(MasterMenu(false)));
+    o.master_open = Some(false);
+    for n in 1..=3 {
+        o.detail_slot = Some(n);
+        o.screen = "battle".into();
+        assert_eq!(step(&q, &mut s, &mut o), Act(DetailOpen(n)));
+        o.screen = "detail_info".into();
+        o.detail_pixels = vec![1; 23 * 25];
+        assert_eq!(step(&q, &mut s, &mut o), Act(DetailClose(n)));
+    }
+    o.screen = "battle".into();
+    o.details_ready = true;
+    o.detail_slot = None;
+    assert_eq!(step(&q, &mut s, &mut o), Act(Attack));
+    o.screen = "cards".into();
+    assert_eq!(step(&q, &mut s, &mut o), Act(Np(1)));
+}
+#[test]
 fn shuffle_requires_the_right_wave_and_cannot_share_master_slot_three() {
     let text = yaml("no_effective");
     assert!(parse(&text.replace("wave: 1, when", "wave: 2, when")).is_err());

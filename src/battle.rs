@@ -191,6 +191,13 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
                 return Stop("詳細確認後に前衛が一致しません");
             }
             s.details = None;
+            if o.master_open != Some(false)
+                || s.locked_enemy
+                    .is_some_and(|n| o.enemy_target != Some(n) || !o.visible_enemy(n))
+            {
+                return Stop("詳細確認後に魔術礼装または敵の状態が変わりました");
+            }
+            return open_hand(s, o, true);
         } else if o.detail_slot != Some(scan.slot) {
             return Stop("詳細の前衛が一致しません");
         } else if scan.closing {
@@ -217,6 +224,9 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
         return Stop("宝具再確認中に画面・選択数が変化");
     }
     if let Some(decision) = shuffle::advance(s, o) {
+        if decision == Act(Intent::Attack) {
+            return open_hand(s, o, q.servant_details.is_some());
+        }
         return decision;
     }
     if (o.screen == "order_change" || matches!(s.pending, Some(Pending::OrderChange { .. })))
@@ -750,26 +760,30 @@ fn prepare(
                     })
                     .cloned()
                     .collect();
-                if details && !o.details_ready {
-                    let Some(slot @ 1..=3) = o.detail_slot else {
-                        return Stop("詳細を開く前衛を照合できません");
-                    };
-                    s.details = Some(DetailScan {
-                        slot,
-                        geometry: o.geometry.clone(),
-                        origins: o.capture_origins.clone(),
-                        tab_requested: false,
-                        closing: false,
-                    });
-                    return Act(Intent::DetailOpen(slot));
-                }
                 s.attack = Some(Attack {
                     nps,
                     auto_nps,
                     actors: Default::default(),
                 });
-                Act(Intent::Attack)
+                open_hand(s, o, details)
             }
         };
     }
+}
+
+fn open_hand(s: &mut Battle, o: &Observation, details: bool) -> Decision {
+    if details && !o.details_ready {
+        let Some(slot @ 1..=3) = o.detail_slot else {
+            return Stop("詳細を開く前衛を照合できません");
+        };
+        s.details = Some(DetailScan {
+            slot,
+            geometry: o.geometry.clone(),
+            origins: o.capture_origins.clone(),
+            tab_requested: false,
+            closing: false,
+        });
+        return Act(Intent::DetailOpen(slot));
+    }
+    Act(Intent::Attack)
 }
