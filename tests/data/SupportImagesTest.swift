@@ -95,6 +95,11 @@ enum SupportImagesTest {
         try """
         #!/bin/sh
         printf '%s\\n' "$@" > last-args
+        if [ -e failure ]; then
+            /bin/cat diagnostic-noise failure >&2
+            /bin/cat response.json
+            exit 1
+        fi
         if [ -e delayed ]; then
             finish_old() {
                 : > old-finished
@@ -157,6 +162,29 @@ enum SupportImagesTest {
         }
 
         try reply(response, server: "jp")
+        let fault = root.appendingPathComponent("failure")
+        try Data(repeating: 65, count: 512 * 1024)
+            .write(to: root.appendingPathComponent("diagnostic-noise"))
+        let hidden = "/private/fixture/個人用-profile.yaml"
+        for (diagnostic, expected) in [
+            ("MCP screenshot 失敗。Failed to capture screenshot. Screen Recording is not granted, so the screen cannot be read.",
+             "画面収録を許可"),
+            ("ミラーリングウインドウを特定できません", "横向きで表示"),
+            ("全体が写ったサポート行がありません", "行全体が写る位置"),
+            ("周回設定が変わりました", "周回YAMLが変わりました"),
+            ("読み取り中に画面または設定の候補が変わりました", "読み取り中に画面が変わりました"),
+            ("Unrecognized diagnostic", "画面と周回YAMLを確認"),
+        ] {
+            try "\nError: \(diagnostic)\nprofile: \(hidden)\n".write(to: fault, atomically: true, encoding: .utf8)
+            session.readLive()
+            try await wait { !session.reading }
+            guard case .failed(let message) = session.phase else { fatalError("Accepted output from a failed helper") }
+            precondition(message.contains(expected))
+            precondition(!message.contains(hidden) && !message.contains("Unrecognized diagnostic"))
+            precondition(!fm.fileExists(atPath: library.path))
+        }
+        try fm.removeItem(at: fault)
+
         try reply("old.json", server: "en")
         let delayed = root.appendingPathComponent("delayed")
         try Data().write(to: delayed)
@@ -180,6 +208,13 @@ enum SupportImagesTest {
         session.close()
         session.readLive()
         guard case .idle = session.phase else { fatalError("Closed session accepted another request") }
+
+        try fm.removeItem(at: executable)
+        let missingHelper = SupportImageSession(root: root, profile: profile)
+        missingHelper.readLive()
+        try await wait { !missingHelper.reading }
+        guard case .failed(let launchMessage) = missingHelper.phase else { fatalError("Missing helper was not reported") }
+        precondition(launchMessage.contains("起動できません") && !launchMessage.contains(root.path))
         precondition(!fm.fileExists(atPath: library.path))
         print("Live crop preview requires a profile and PNG, saves only on request, and discards cancelled results")
     }

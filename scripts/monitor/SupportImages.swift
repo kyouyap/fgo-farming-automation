@@ -91,12 +91,53 @@ struct SupportImages: View {
         }
     }
 
+    private enum ReadFailure: String, LocalizedError {
+        case launch = "サポート画像の読取ツールを起動できません。モニターのビルドを確認してください。"
+        case permission = "システム設定で周回モニターに画面収録を許可し、モニターを開き直してください。"
+        case mirror = "iPhoneミラーリングを接続し、MacにFGOのサポート一覧を横向きで表示してください。"
+        case changedScreen = "読み取り中に画面が変わりました。サポート一覧を表示したまま読み取り直してください。"
+        case changedProfile = "読み取り中に周回YAMLが変わりました。設定を確認して読み取り直してください。"
+        case noRows = "サポート一覧を表示し、行全体が写る位置で読み取り直してください。"
+        case settings = "周回YAMLのサーバー、画面の補正、サポート画面の手本を確認してください。"
+        case resources = "認識資材の準備を確認してください。READMEに準備手順があります。"
+        case invalidResponse = "サポート画像の読み取り結果を表示できませんでした。"
+        case unknown = "サポート一覧を読み取れませんでした。画面と周回YAMLを確認してください。"
+
+        var errorDescription: String? { rawValue }
+
+        static func from(_ tail: Data, source: Source) -> Self {
+            let message = String(decoding: tail, as: UTF8.self)
+            func has(_ fragments: String...) -> Bool {
+                fragments.contains { message.contains($0) }
+            }
+            if case .live = source {
+                if has("Screen Recording is not granted, so the screen cannot be read.") { return .permission }
+                if has("ミラーリングウインドウを特定できません", "ミラーリング未接続",
+                       "ミラーリングが一時停止中です", "iPhone本体の使用によりミラーリングが終了しました",
+                       "Failed to capture screenshot.") { return .mirror }
+                if has("読み取り中にミラーリングの位置や倍率が変わりました",
+                       "読み取り中に画面または設定の候補が変わりました", "寸法変更") { return .changedScreen }
+                if has("周回設定が変わりました") { return .changedProfile }
+                if has("固定したコミットと一致しないか、追跡ファイルに変更があります",
+                       "OCRモデルがありません", "実行ファイルを確認してください") { return .resources }
+            }
+            if has("サポート一覧を確認できません", "全体が写ったサポート行がありません",
+                   "サポート画面を確認できません") { return .noRows }
+            if has("登録情報が必要です", "未登録の編成", "確認ボタンの画像が不正",
+                   "サポート確認ボタンの寸法が異なります", "missing calibration",
+                   "mirroring calibration", "未対応の画面サイズ") { return .settings }
+            return .unknown
+        }
+    }
+
     final class Request: @unchecked Sendable {
         private let process = Process()
         private let output = Pipe()
+        private let errors = Pipe()
         private let source: Source
         private let lock = NSLock()
         private var cancelled = false
+        private var failure = ReadFailure.unknown
 
         init(root: URL, source: Source) {
             self.source = source
@@ -105,6 +146,7 @@ struct SupportImages: View {
             process.arguments = source.arguments
             process.standardInput = FileHandle.nullDevice
             process.standardOutput = output
+            process.standardError = errors
         }
 
         func cancel() {
@@ -117,15 +159,43 @@ struct SupportImages: View {
         func read() throws -> [Crop] {
             try lock.withLock {
                 guard !cancelled else { throw CancellationError() }
-                try process.run()
+                do { try process.run() }
+                catch { throw ReadFailure.launch }
             }
-            let json = try output.fileHandleForReading.readToEnd() ?? Data()
+
+            let drained = DispatchGroup()
+            DispatchQueue.global(qos: .utility).async(group: drained) {
+                let diagnostic = Self.readDiagnosticTail(self.errors.fileHandleForReading)
+                let failure = ReadFailure.from(diagnostic, source: self.source)
+                self.lock.withLock { self.failure = failure }
+            }
+
+            let json: Data
+            do {
+                json = try output.fileHandleForReading.readToEnd() ?? Data()
+            } catch {
+                cancel()
+                throw ReadFailure.invalidResponse
+            }
             process.waitUntilExit()
+            drained.wait()
             guard process.terminationStatus == 0 else {
-                throw NSError(domain: "SupportImages", code: Int(process.terminationStatus),
-                              userInfo: [NSLocalizedDescriptionKey: "サポート一覧を読み取れませんでした。画面と周回YAMLを確認してください。"])
+                throw lock.withLock { failure }
             }
-            return try SupportImages.decode(json, source: source)
+            do { return try SupportImages.decode(json, source: source) }
+            catch { throw ReadFailure.invalidResponse }
+        }
+
+        private static func readDiagnosticTail(_ file: FileHandle) -> Data {
+            defer { try? file.close() }
+            // Rust writes its error at exit, after the bridge's diagnostic output.
+            let limit = 8 * 1024
+            var tail = Data()
+            while let chunk = try? file.read(upToCount: 4096), !chunk.isEmpty {
+                tail.append(chunk)
+                if tail.count > limit { tail.removeFirst(tail.count - limit) }
+            }
+            return tail
         }
     }
 
@@ -200,9 +270,12 @@ struct SupportImages: View {
 
     var body: some View {
         VStack(alignment: .leading) {
-            if let region = crops.first?.server, region == "en" || region == "kr" {
-                Text("\(region.uppercased()) のサポート画像を登録します。周回には同じ言語の画面の手本も登録してください。")
-                    .font(.caption)
+            if let region = crops.first?.server {
+                LabeledContent("保存先サーバー", value: region.uppercased())
+                if region == "en" || region == "kr" {
+                    Text("周回には同じ言語の画面の手本も登録してください。")
+                        .font(.caption)
+                }
             }
             TextField("登録名（再臨・霊衣の差分には同じ名前を指定）", text: $group)
             Text(notice).font(.caption).textSelection(.enabled)
