@@ -124,6 +124,32 @@ impl Input for Mirror {
     }
 }
 
+fn is_transfer(screen: &super::Screen) -> bool {
+    matches!(
+        screen,
+        super::Screen::LotteryFull { .. } | super::Screen::PickMaterial { .. }
+    )
+}
+
+// The staged state is already reserved. Recovery must enforce the exact
+// destination checks used by an uninterrupted operation before settling it.
+fn validate_arrival(
+    journal: &Journal,
+    reader: &Reader<'_>,
+    before: &super::Screen,
+    panel: &Reading,
+) -> Result<()> {
+    if is_transfer(before) {
+        let next = panel.checked()?;
+        if panel.opens_dialog() {
+            reader.require_dialog(&next)?;
+        }
+        reader.require_result(&next)?;
+        journal.policy.review(&next, &mut journal.usage()?)?;
+    }
+    Ok(())
+}
+
 fn result(
     input: &mut impl Input,
     reader: &mut Reader<'_>,
@@ -146,6 +172,7 @@ fn result(
         }
         let second = Sample::read(input.next()?, reader)?;
         first.recheck(&second)?;
+        validate_arrival(journal, reader, &screen, &second.panel)?;
         // Distinct live transitions may have pixel-identical acknowledgements.
         // Only this device-generated reservation can be settled by this read.
         let proof = result_proof(&receipt, &second);
@@ -173,6 +200,7 @@ fn reconcile(
     ensure!(first.panel.proves(&screen), "結果未確認。再送を保留");
     let second = Sample::read(input.next()?, reader)?;
     first.recheck(&second)?;
+    validate_arrival(journal, reader, &screen, &second.panel)?;
     let mut data = json!({"job":job,"policy":journal.policy,"usage":journal.usage()?,"sent":false});
     let relocated = saved != second.mapping;
     if relocated {
@@ -358,10 +386,7 @@ fn step(
         // preflight must not leave a debit for an input we never attempted.
         journal.consume_approval(&receipt)?;
         let current = journal.usage()?;
-        let transfer = matches!(
-            before,
-            super::Screen::LotteryFull { .. } | super::Screen::PickMaterial { .. }
-        );
+        let transfer = is_transfer(&before);
         progress(
             if opens || transfer {
                 "opening"
@@ -372,38 +397,6 @@ fn step(
         );
         let dispatch = Sample::read(input.next()?, reader)?;
         final_frame.recheck(&dispatch)?;
-        if transfer {
-            // Navigation and material selection must be non-consuming. Commit
-            // only after observing the same eligible destination twice.
-            input.send(&dispatch, reader, || Ok(()))?;
-            std::thread::sleep(Duration::from_millis(350));
-            let list = Sample::read(input.next()?, reader)?;
-            ensure!(
-                dispatch.mapping == list.mapping
-                    && dispatch.id < list.id
-                    && list.panel.proves(&before),
-                "受取一覧または素材の選択結果を確認できません"
-            );
-            let next = list.panel.checked()?;
-            if list.panel.opens_dialog() {
-                reader.require_dialog(&next)?;
-            }
-            reader.require_result(&next)?;
-            journal.policy.review(&next, &mut projected)?;
-            let stable = Sample::read(input.next()?, reader)?;
-            list.recheck(&stable)?;
-            let proof = result_proof(&receipt, &stable);
-            journal.record_arrival(&receipt, &before, &proof)?;
-            progress("confirmed", &journal.usage()?);
-            if round == limit {
-                return Ok(
-                    json!({"confirmed":true,"usage":journal.usage()?,"sent":true,"completed":round}),
-                );
-            }
-            continue;
-        }
-        // Only *_ready and friend_points_home may declare a non-consuming
-        // navigation. A fresh approval is mandatory if the dialog is interrupted.
         let mut reserve = || -> Result<()> {
             ensure!(
                 journal.reserve_checked(
@@ -417,6 +410,20 @@ fn step(
             );
             Ok(())
         };
+        if transfer {
+            // A lost reply to a navigation or selection can still leave the
+            // device changed. Reserve the zero-cost move before dispatch.
+            input.send(&dispatch, reader, &mut reserve)?;
+            std::thread::sleep(Duration::from_millis(350));
+            let (usage, _) = result(input, reader, journal, 1)?;
+            progress("confirmed", &usage);
+            if round == limit {
+                return Ok(json!({"confirmed":true,"usage":usage,"sent":true,"completed":round}));
+            }
+            continue;
+        }
+        // Only *_ready and friend_points_home may declare a non-consuming
+        // navigation. A fresh approval is mandatory if the dialog is interrupted.
         if opens {
             input.send(&dispatch, reader, || Ok(()))?;
             std::thread::sleep(Duration::from_millis(350));

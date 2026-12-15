@@ -58,7 +58,7 @@ def server():
                 Path("screen").write_text("other" if case == "batch-change" else "before")
             else:
                 Path("screen").write_text("success")
-            if case == "lost":
+            if case in ("lost","lost-pick"):
                 return
             data = {"content": []}
         else:
@@ -241,6 +241,24 @@ def exercise_lottery_and_enhancement(root, run):
             task(test,plan,inventory,confirm_one,outcome,panel("enhance","last",dict(single,selected=[dict(allowed,stock=4)])))
             reject(test,"success","選択記録")
             (test/"screen").write_text("before")
+            if kind=="servant":
+                interrupted=workspace("lost-selection")
+                task(interrupted,plan,inventory,confirm_one,outcome,
+                     panel("enhance","last",dict(single,cost=101)))
+                (interrupted/"screen").write_text("before")
+                token=run("preview",cwd=interrupted)["approve_once"]
+                run("lost-pick",token,cwd=interrupted,ok=False)
+                (interrupted/"screen").write_text("before")
+                run("preview",cwd=interrupted,ok=False,error="結果未確認")
+                run("normal",token,cwd=interrupted,ok=False)
+                (interrupted/"screen").write_text("last")
+                run("normal",cwd=interrupted,check=True,ok=False)
+                (interrupted/"screen").write_text("success")
+                settled=run("normal",cwd=interrupted,check=True)
+                assert not settled["sent"] and settled["confirmed"]
+                assert settled["usage"]["staged"]["material"]==allowed and settled["usage"]["spent"]==0
+                assert touches(interrupted)==[{"x":270,"y":163}]
+                assert run("ledger",cwd=interrupted)["settled_count"]==1
             limit=2 if kind=="servant" else None
             preview=run("preview",cwd=test,limit=limit)
             assert preview["projected"]["staged"]["material"]==allowed
