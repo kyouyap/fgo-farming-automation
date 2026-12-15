@@ -60,7 +60,7 @@ struct ModeSuggestion: Decodable {
             return "周回モニターで対象のクエストと、iPhoneに表示した画面から開始または再開できる条件を確認してください。"
         case .supportImageMaker:
             if source == .live {
-                return "サポート一覧のPNGを用意し、登録する行と画像を確認してください。"
+                return "現在のミラーリング画面を読み取り、登録する行と画像を確認してください。"
             }
             return "判別に使ったPNGを選び直し、登録する行と画像を確認してください。"
         default:

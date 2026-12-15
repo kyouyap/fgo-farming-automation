@@ -143,7 +143,7 @@ enum ModeDetectorTest {
         try await finish(session)
         guard case .suggested(let liveSupport, .some) = session.phase else { fatalError("Missing live support result") }
         precondition(liveSupport.mode == .supportImageMaker)
-        precondition(liveSupport.nextCheck(for: .live).contains("PNGを用意"))
+        precondition(liveSupport.nextCheck(for: .live).contains("ミラーリング画面"))
         precondition(session.supportRegistrationProfile == quest && registrationProfiles.isEmpty)
         session.openSupportRegistration(for: quest)
         precondition(registrationProfiles == [quest])

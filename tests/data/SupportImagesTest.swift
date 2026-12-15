@@ -3,9 +3,11 @@ import Foundation
 import ImageIO
 
 @main
+@MainActor
 enum SupportImagesTest {
-    static func main() throws {
+    static func main() async throws {
         try verifyCustomServers()
+        try await verifyLivePreview()
         if CommandLine.arguments.dropFirst().first == "--mock-only" { return }
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let fm = FileManager.default
@@ -54,6 +56,115 @@ enum SupportImagesTest {
         let reread = try SupportImages.read(root: dir, file: sourceCN, profile: cn)
         precondition(reread[0].registration == "sample")
         print("2 rows, 12 previews, variant and CE matched, duplicate flagged")
+    }
+
+    private static func verifyLivePreview() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            .resolvingSymlinksInPath()
+        let fm = FileManager.default
+        let executable = root.appendingPathComponent("target/debug/support-crops")
+        try fm.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let profile = root.appendingPathComponent("suggested quest.yaml")
+        try Data().write(to: profile)
+        try """
+        #!/bin/sh
+        printf '%s\\n' "$@" > last-args
+        if [ -e delayed ]; then
+            finish_old() {
+                : > old-finished
+                exec /bin/cat old.json
+            }
+            trap finish_old INT
+            : > started
+            while [ ! -e release ]; do /bin/sleep 0.01; done
+            finish_old
+        fi
+        exec /bin/cat response.json
+        """.write(to: executable, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+
+        let ctx = CGContext(data: nil, width: 11, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        ctx.setFillColor(red: 0.3, green: 0.5, blue: 0.7, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: 11, height: 8))
+        let data = NSMutableData()
+        let output = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(output, ctx.makeImage()!, nil)
+        precondition(CGImageDestinationFinalize(output))
+        let png = data as Data
+        func reply(_ name: String, server: String = "jp", crop: Data? = png) throws {
+            var match: [String: Any] = ["kind": "portrait", "status": "unmatched", "rect": [13, 16, 22, 16]]
+            if let crop { match["png"] = crop.base64EncodedString() }
+            let json = try JSONSerialization.data(withJSONObject: ["server": server, "rows": [[match]]])
+            try json.write(to: root.appendingPathComponent(name))
+        }
+        let response = "response.json"
+        let args = root.appendingPathComponent("last-args")
+        let library = root.appendingPathComponent(".local")
+        let unconfigured = SupportImageSession(root: root, profile: nil)
+        unconfigured.readLive()
+        precondition(!unconfigured.reading && !fm.fileExists(atPath: args.path))
+        let session = SupportImageSession(root: root, profile: profile)
+        try reply(response)
+        session.readLive()
+        try await wait { !session.reading }
+        guard case .preview(_, let crops) = session.phase, let crop = crops.first else {
+            fatalError("Missing live crop")
+        }
+        let actual = try String(contentsOf: args, encoding: .utf8).split(separator: "\n").map(String.init)
+        precondition(actual == ["--live", "--profile-library", "--quest", profile.path])
+        precondition(crop.image.width == 11 && crop.image.height == 8)
+        precondition(!fm.fileExists(atPath: library.path))
+        let saved = try crop.save(root: root, group: "選択した行")
+        precondition(saved.path.contains("/.local/support-library/選択した行/"))
+        let savedBytes = try Data(contentsOf: saved)
+        precondition(savedBytes == png)
+        try fm.removeItem(at: library)
+
+        for bad in [nil, Data("not a PNG".utf8)] as [Data?] {
+            try reply(response, crop: bad)
+            session.readLive()
+            try await wait { !session.reading }
+            guard case .failed = session.phase else { fatalError("Accepted missing or invalid live image") }
+            precondition(!fm.fileExists(atPath: library.path))
+        }
+
+        try reply(response, server: "jp")
+        try reply("old.json", server: "en")
+        let delayed = root.appendingPathComponent("delayed")
+        try Data().write(to: delayed)
+        session.readLive()
+        try await wait { fm.fileExists(atPath: root.appendingPathComponent("started").path) }
+        session.cancel()
+        try fm.removeItem(at: delayed)
+        session.readLive()
+        try Data().write(to: root.appendingPathComponent("release"))
+        try await wait {
+            !session.reading && fm.fileExists(atPath: root.appendingPathComponent("old-finished").path)
+        }
+        guard case .preview(let newPreview, let current) = session.phase else {
+            fatalError("Replacement request did not finish")
+        }
+        precondition(current.first?.server == "jp")
+        try await Task.sleep(for: .milliseconds(150))
+        guard case .preview(let finalPreview, _) = session.phase, finalPreview == newPreview else {
+            fatalError("Cancelled request replaced the current preview")
+        }
+        session.close()
+        session.readLive()
+        guard case .idle = session.phase else { fatalError("Closed session accepted another request") }
+        precondition(!fm.fileExists(atPath: library.path))
+        print("Live crop preview requires a profile and PNG, saves only on request, and discards cancelled results")
+    }
+
+    private static func wait(_ ready: () -> Bool) async throws {
+        for _ in 0..<500 {
+            if ready() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        fatalError("Support crop preview did not finish")
     }
 
     private static func verifyCustomServers() throws {

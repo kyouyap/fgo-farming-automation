@@ -75,20 +75,75 @@ struct SupportImages: View {
         }
     }
 
-    static func read(root: URL, file: URL, profile: URL? = nil) throws -> [Crop] {
-        let p = Process(), pipe = Pipe()
-        p.currentDirectoryURL = root
-        p.executableURL = root.appendingPathComponent("target/debug/support-crops")
-        p.arguments = [file.path, "--profile-library"] + (profile.map { ["--quest", $0.path] } ?? [])
-        p.standardOutput = pipe
-        try p.run()
-        let json = pipe.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        guard p.terminationStatus == 0, let source = CGImageSourceCreateWithURL(file as CFURL, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
-            throw CocoaError(.fileReadCorruptFile)
+    enum Source {
+        case saved(URL, profile: URL?)
+        case live(profile: URL)
+
+        var arguments: [String] {
+            switch self {
+            case .saved(let file, let profile):
+                return [file.path, "--profile-library"] + (profile.map { ["--quest", $0.path] } ?? [])
+            case .live(let profile):
+                return ["--live", "--profile-library", "--quest", profile.path]
+            }
         }
+    }
+
+    final class Request: @unchecked Sendable {
+        private let process = Process()
+        private let output = Pipe()
+        private let source: Source
+        private let lock = NSLock()
+        private var cancelled = false
+
+        init(root: URL, source: Source) {
+            self.source = source
+            process.currentDirectoryURL = root
+            process.executableURL = root.appendingPathComponent("target/debug/support-crops")
+            process.arguments = source.arguments
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = output
+        }
+
+        func cancel() {
+            lock.withLock {
+                cancelled = true
+                if process.isRunning { process.interrupt() }
+            }
+        }
+
+        func read() throws -> [Crop] {
+            try lock.withLock {
+                guard !cancelled else { throw CancellationError() }
+                try process.run()
+            }
+            let json = try output.fileHandleForReading.readToEnd() ?? Data()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else {
+                throw NSError(domain: "SupportImages", code: Int(process.terminationStatus),
+                              userInfo: [NSLocalizedDescriptionKey: "サポート一覧を読み取れませんでした。画面と周回YAMLを確認してください。"])
+            }
+            return try SupportImages.decode(json, source: source)
+        }
+    }
+
+    nonisolated static func read(root: URL, file: URL, profile: URL? = nil) throws -> [Crop] {
+        try Request(root: root, source: .saved(file, profile: profile)).read()
+    }
+
+    nonisolated private static func decode(_ json: Data, source: Source) throws -> [Crop] {
         let preview = try JSONDecoder().decode(Preview.self, from: json)
+        let image: CGImage?
+        switch source {
+        case .saved(let file, _):
+            guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+                  let original = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            image = original
+        case .live:
+            image = nil
+        }
         let rows = preview.rows
         let names = ["portrait": ("portrait", "顔"), "player": ("player", "名前"),
                      "normal_ce": ("ce", "通常礼装"), "grand_ce1": ("grand-1", "冠位礼装 1"),
@@ -97,11 +152,25 @@ struct SupportImages: View {
         for (index, row) in rows.enumerated() {
             for match in row {
                 let box = match.rect
-                guard let (kind, label) = names[match.kind], box.count == 4 else {
+                guard let (kind, label) = names[match.kind], box.count == 4,
+                      box[0] >= 0, box[1] >= 0, box[2] > 0, box[3] > 0 else {
                     throw CocoaError(.fileReadCorruptFile)
                 }
-                let rect = CGRect(x: box[0], y: box[1], width: box[2], height: box[3])
-                guard let crop = image.cropping(to: rect) else { throw CocoaError(.fileReadCorruptFile) }
+                let crop: CGImage
+                if let image {
+                    let rect = CGRect(x: box[0], y: box[1], width: box[2], height: box[3])
+                    guard let original = image.cropping(to: rect) else { throw CocoaError(.fileReadCorruptFile) }
+                    crop = original
+                } else {
+                    guard let png = match.png,
+                          let source = CGImageSourceCreateWithData(png as CFData, nil),
+                          CGImageSourceGetType(source) as String? == UTType.png.identifier,
+                          CGImageSourceGetCount(source) == 1,
+                          let normalized = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                    crop = normalized
+                }
                 let registration: String
                 switch match.status {
                 case .matched:
@@ -153,27 +222,136 @@ struct SupportImages: View {
         }.padding().frame(minWidth: 520, minHeight: 400)
     }
 
+    @MainActor private static var registrationWindow: NSWindow?
+
+    @MainActor
     static func open(root: URL, profile: URL? = nil) {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.png]
-        panel.directoryURL = root.appendingPathComponent(".local/calibration")
-        NSApp.activate(ignoringOtherApps: true)
-        guard panel.runModal() == .OK, let file = panel.url else { return }
-        do {
-            let crops = try read(root: root, file: file, profile: profile)
-            guard !crops.isEmpty else {
-                let alert = NSAlert()
-                alert.messageText = "全体が写っているサポート行が見つかりません"
-                alert.runModal()
-                return
+        registrationWindow?.close()
+        let session = SupportImageSession(root: root, profile: profile)
+        let view = SupportImageRegistration(session: session)
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+                if note.object as? NSWindow === registrationWindow {
+                    session.close()
+                    registrationWindow = nil
+                }
             }
-            let view = SupportImages(root: root, crops: crops)
-            let window = NSWindow(contentViewController: NSHostingController(rootView: view))
-            window.title = "サポート画像の登録"
-            window.setContentSize(NSSize(width: 590, height: 620))
-            window.center()
-            window.makeKeyAndOrderFront(nil)
-        } catch { NSAlert(error: error).runModal() }
+        let window = NSWindow(contentViewController: NSHostingController(rootView: view))
+        window.title = "サポート画像の登録"
+        window.isReleasedWhenClosed = false
+        window.setContentSize(NSSize(width: 590, height: 670))
+        window.center()
+        registrationWindow = window
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+}
+
+@MainActor
+final class SupportImageSession: ObservableObject {
+    enum Phase {
+        case idle
+        case reading(SupportImages.Request)
+        case preview(UUID, [SupportImages.Crop])
+        case failed(String)
+    }
+
+    let root: URL
+    let profile: URL?
+    @Published private(set) var phase = Phase.idle
+    private var closed = false
+
+    init(root: URL, profile: URL?) {
+        self.root = root
+        self.profile = profile
+    }
+
+    var reading: Bool {
+        if case .reading = phase { return true }
+        return false
+    }
+
+    func readSaved(_ file: URL) {
+        load(.saved(file, profile: profile))
+    }
+
+    func readLive() {
+        guard let profile else { return }
+        load(.live(profile: profile))
+    }
+
+    private func load(_ source: SupportImages.Source) {
+        guard !closed, !reading else { return }
+        let request = SupportImages.Request(root: root, source: source)
+        phase = .reading(request)
+        Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { try request.read() }
+            }.value
+            guard let self, case .reading(let active) = phase, active === request else { return }
+            switch result {
+            case .success(let crops) where crops.isEmpty:
+                phase = .failed("全体が写っているサポート行が見つかりません")
+            case .success(let crops):
+                phase = .preview(UUID(), crops)
+            case .failure(let error):
+                phase = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    func cancel() {
+        if case .reading(let request) = phase {
+            phase = .idle
+            Task.detached { request.cancel() }
+        }
+    }
+
+    func close() {
+        closed = true
+        cancel()
+        phase = .idle
+    }
+}
+
+private struct SupportImageRegistration: View {
+    @StateObject var session: SupportImageSession
+    @State private var choosingFile = false
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            if let profile = session.profile {
+                LabeledContent("周回YAML", value: profile.lastPathComponent)
+                    .help(profile.path)
+            }
+            HStack {
+                Button("保存PNGを選ぶ…") { choosingFile = true }
+                    .disabled(session.reading)
+                if session.profile != nil {
+                    Button("現在のミラーリング画面を読む", action: session.readLive)
+                        .disabled(session.reading)
+                }
+            }
+            switch session.phase {
+            case .idle:
+                Text("サポート一覧の画像を選んでください。").foregroundStyle(.secondary)
+            case .reading:
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("サポート一覧を読み取っています")
+                    Button("中止", action: session.cancel)
+                }
+            case .preview(let id, let crops):
+                SupportImages(root: session.root, crops: crops).id(id)
+            case .failed(let message):
+                Text(message).foregroundStyle(.red).textSelection(.enabled)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding()
+        .frame(minWidth: 550, minHeight: 470, alignment: .topLeading)
+        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.png]) { result in
+            if case .success(let file) = result { session.readSaved(file) }
+        }
     }
 }
 
