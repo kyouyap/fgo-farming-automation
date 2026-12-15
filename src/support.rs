@@ -1,5 +1,5 @@
 use crate::{
-    config::{Quest, SupportFallback, SupportMode},
+    config::{PreferredCe, Quest, SupportFallback, SupportMode},
     mash::{Filter, requirements_for},
     vision::Row,
 };
@@ -32,6 +32,26 @@ impl Search {
     }
 }
 pub(crate) const FIRST_SCROLL_POSITION: u32 = 96;
+
+fn matches_preferred_ces(row: &Row, candidates: &[PreferredCe], both: bool) -> bool {
+    if candidates.is_empty() {
+        return true;
+    }
+    let matches = |name: Option<&str>, mlb| {
+        candidates.iter().any(|candidate| {
+            name == Some(candidate.ce.as_str()) && (!candidate.mlb || mlb == Some(true))
+        })
+    };
+    let normal = matches(row.preferred_normal_ce.as_deref(), row.mlb);
+    let reward =
+        row.grand == Some(true) && matches(row.preferred_reward_ce.as_deref(), row.reward_mlb);
+    if both {
+        normal && reward
+    } else {
+        normal || reward
+    }
+}
+
 /// An ordered alternative only adds requirements to the common filters.
 pub fn route(row: &Row, q: &Quest, ce: Option<u32>) -> Option<usize> {
     eligible_route(row, q, ce, true)
@@ -54,6 +74,11 @@ pub(crate) fn eligible_route(row: &Row, q: &Quest, ce: Option<u32>, repeat: bool
             && r.player_alias
                 .as_ref()
                 .is_none_or(|a| row.player_alias.as_ref() == Some(a))
+            && matches_preferred_ces(
+                row,
+                &r.preferred_ces,
+                r.require_both_normal_and_reward_match,
+            )
             && r.mlb_ce.as_ref().is_none_or(|wanted| {
                 row.mlb == Some(true)
                     && row.ce.is_some()
@@ -102,6 +127,13 @@ fn reason_for(
     }
     if s.require_bond_np50 && row.bond_np50 != Some(true) {
         return Some("絆礼装のNP50%未確認");
+    }
+    if !matches_preferred_ces(
+        row,
+        &s.preferred_ces,
+        s.require_both_normal_and_reward_match,
+    ) {
+        return Some("優先礼装の種類・最大解放が不一致または不明");
     }
     if s.reward_ce.is_some() && row.reward_ce_matched != Some(true) {
         return Some("報酬礼装不一致または不明");

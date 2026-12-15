@@ -10,7 +10,11 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
-use std::{fs::File, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    path::Path,
+};
 
 pub(super) const SIZE: [usize; 2] = [1920, 1080];
 const CONFIRM: &str = ".local/upstream/mash/src-tauri/resources/servers/jp/templates/screen_support/button_support_form_confirm.png";
@@ -87,19 +91,27 @@ pub(crate) fn observe(
     let friend = mark("friend.png")?;
     let guest = mark("guest.png")?;
     let follow = mark("follow.png")?;
-    let ce = catalog
+    let normal_ids: BTreeSet<_> = catalog
         .ce
-        .map(|id| ce_template(&catalog.templates, id))
-        .transpose()?;
-    let alternatives = catalog
-        .route_ces
-        .iter()
-        .map(|(name, &id)| Ok((name, id, ce_template(&catalog.templates, id)?)))
-        .collect::<Result<Vec<_>>>()?;
-    let reward = catalog
+        .into_iter()
+        .chain(catalog.route_ces.values().copied())
+        .chain(catalog.preferred_ces.values().copied())
+        .collect();
+    let reward_ids: BTreeSet<_> = catalog
         .reward_ce
-        .map(|id| ce_template(&catalog.templates, id))
-        .transpose()?;
+        .into_iter()
+        .chain(catalog.preferred_ces.values().copied())
+        .collect();
+    let ce_templates = normal_ids
+        .union(&reward_ids)
+        .map(|&id| Ok((id, ce_template(&catalog.templates, id)?)))
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    let name_for = |names: &BTreeMap<String, u32>, id| {
+        names
+            .iter()
+            .find(|&(_, &n)| n == id)
+            .map(|(name, _)| name.clone())
+    };
     let mlb = Template::icon(Path::new(MLB), 32, 32)?;
     let bond = template(BOND, [35, 35])?;
     let bond_np = Template::new(
@@ -214,15 +226,16 @@ pub(crate) fn observe(
         } else {
             Rect(50, button_top + 165, 294, 102)
         };
-        (row.ce, row.mlb) = check_ce(&game, main, ce.as_ref(), &mlb, catalog.ce);
-        for (name, id, reference) in &alternatives {
-            let (matched, broken) = check_ce(&game, main, Some(reference), &mlb, Some(*id));
-            if matched.is_some() {
-                ensure!(row.ce.is_none(), "同じ装備欄に複数の分岐礼装が一致しました");
-                row.ce = matched;
-                row.mlb = broken;
-                row.route_ce = Some((*name).clone());
-            }
+        if let Some((id, unlocked)) = check_ce(
+            &game,
+            main,
+            &mlb,
+            normal_ids.iter().map(|&id| (id, &ce_templates[&id])),
+        )? {
+            row.ce = Some(id);
+            row.mlb = unlocked;
+            row.route_ce = name_for(&catalog.route_ces, id);
+            row.preferred_normal_ce = name_for(&catalog.preferred_ces, id);
         }
         if grand {
             let mark = Rect(310, button_top + 65, 105, 81);
@@ -234,15 +247,16 @@ pub(crate) fn observe(
                 (None, Some(_)) => Some(false),
                 _ => None,
             };
-            let (id, unlocked) = check_ce(
+            if let Some((id, unlocked)) = check_ce(
                 &game,
                 grand_slot(button_top, 2),
-                reward.as_ref(),
                 &mlb,
-                catalog.reward_ce,
-            );
-            row.reward_ce_matched = id.map(|_| true);
-            row.reward_mlb = unlocked;
+                reward_ids.iter().map(|&id| (id, &ce_templates[&id])),
+            )? {
+                row.reward_ce_matched = (catalog.reward_ce == Some(id)).then_some(true);
+                row.reward_mlb = unlocked;
+                row.preferred_reward_ce = name_for(&catalog.preferred_ces, id);
+            }
         }
         if catalog.mirrored
             && grand
@@ -331,18 +345,23 @@ fn grand_slot(top: usize, slot: usize) -> Rect {
     Rect(320, top + 15 + 69 * slot, 258, 84)
 }
 
-fn check_ce(
+fn check_ce<'a>(
     game: &Pixels,
     area: Rect,
-    reference: Option<&Template>,
     mlb: &Template,
-    id: Option<u32>,
-) -> (Option<u32>, Option<bool>) {
-    let Some(hit) = reference.and_then(|t| t.locate(game, area, 0.85)) else {
-        return (None, None);
+    candidates: impl Iterator<Item = (u32, &'a Template)>,
+) -> Result<Option<(u32, Option<bool>)>> {
+    let mut hits =
+        candidates.filter_map(|(id, reference)| Some((id, reference.locate(game, area, 0.85)?)));
+    let Some((id, hit)) = hits.next() else {
+        return Ok(None);
     };
+    ensure!(
+        hits.next().is_none(),
+        "同じ装備欄に複数の礼装が一致しました"
+    );
     let mark = Rect(hit.point[0] + 62, hit.point[1] - 8, 69, 52);
-    (id, mlb.locate(game, mark, 0.70).map(|_| true))
+    Ok(Some((id, mlb.locate(game, mark, 0.70).map(|_| true))))
 }
 
 fn scroll(rgb: &[u8], width: usize, x: usize, y: usize) -> Option<(u32, bool)> {
@@ -380,8 +399,14 @@ fn template(path: impl AsRef<Path>, size: [usize; 2]) -> Result<Template> {
     Template::new(&image).context("blank support template")
 }
 
+pub(crate) fn validate_ce_template(root: &Path, id: u32) -> Result<()> {
+    ce_template(root, id).map(drop)
+}
+
 fn ce_template(root: &Path, id: u32) -> Result<Template> {
-    let image = Pixels::read(File::open(root.join(format!("ce-{id}.png")))?)?;
+    let path = root.join(format!("ce-{id}.png"));
+    let image = Pixels::read(File::open(&path).with_context(|| path.display().to_string())?)
+        .with_context(|| path.display().to_string())?;
     let image = image
         .patch(Rect(0, 13, image.width, image.height.saturating_sub(26)))
         .context("short CE template")?;
@@ -451,4 +476,76 @@ fn max_ascension_reads_only_portrait_stars_on_both_jp_layouts() {
         }
         assert!(verified >= 2);
     }
+}
+
+#[test]
+fn pinned_grand_support_keeps_normal_and_reward_ce_evidence_in_their_slots() {
+    let path = ".local/upstream/mash/sidecar/cv-code/tests/test_data/screenshots/support/jp_score_grand_14_16_62_16.png";
+    let source = Pixels::read(File::open(path).unwrap()).unwrap();
+    let game = source.resize_cubic(SIZE[0], SIZE[1]);
+    let top = button_tops(&source, Path::new(CONFIRM))
+        .unwrap()
+        .into_iter()
+        .find_map(|y| complete_row(y, source.height).map(|(_, top, _)| top))
+        .unwrap();
+    assert!(grand_row(&game, &grand_template().unwrap(), top));
+
+    let directory = tempfile::tempdir().unwrap();
+    for (id, slot) in [(1, 0), (2, 2)] {
+        let Rect(x, y, _, _) = grand_slot(top, slot);
+        let sample = game.patch(Rect(x + 12, y - 4, 234, 92)).unwrap();
+        let png = File::create(directory.path().join(format!("ce-{id}.png"))).unwrap();
+        let mut encoder = png::Encoder::new(png, 234, 92);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(sample.bytes())
+            .unwrap();
+    }
+    let normal = ce_template(directory.path(), 1).unwrap();
+    let reward = ce_template(directory.path(), 2).unwrap();
+    let mlb = Template::icon(Path::new(MLB), 32, 32).unwrap();
+    let read = |slot| {
+        check_ce(
+            &game,
+            grand_slot(top, slot),
+            &mlb,
+            [(1, &normal), (2, &reward)].into_iter(),
+        )
+    };
+    assert_eq!(read(0).unwrap().map(|(id, _)| id), Some(1));
+    assert_eq!(read(2).unwrap().map(|(id, _)| id), Some(2));
+    assert_eq!(read(1).unwrap(), None);
+    assert!(
+        check_ce(
+            &game,
+            grand_slot(top, 0),
+            &mlb,
+            [(1, &normal), (2, &normal)].into_iter()
+        )
+        .is_err()
+    );
+
+    let quest = crate::config::parse(
+        "version: 1\nquest: q\nparty: p\nruns: 1\nturns: [{wave: 1, actions: []}]\nsupport: {grand: true, preferred_ces: [{ce: Normal}, {ce: Reward}], require_both_normal_and_reward_match: true}",
+    )
+    .unwrap();
+    let catalog = Catalog {
+        templates: directory.path().into(),
+        preferred_ces: [("Normal".into(), 1), ("Reward".into(), 2)].into(),
+        ..Default::default()
+    };
+    let frame = crate::vision::Frame {
+        png: std::fs::read(path).unwrap(),
+        ..Default::default()
+    };
+    let out = crate::vision::Vision::open()
+        .unwrap()
+        .observe(&frame, &catalog)
+        .unwrap();
+    let row = &out.rows[0];
+    assert_eq!(row.preferred_normal_ce.as_deref(), Some("Normal"));
+    assert_eq!(row.preferred_reward_ce.as_deref(), Some("Reward"));
+    assert_eq!(crate::support::reason(row, &quest, None), None);
 }

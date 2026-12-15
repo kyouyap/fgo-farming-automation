@@ -131,6 +131,29 @@ pub struct Apple {
 }
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct PreferredCe {
+    pub ce: String,
+    #[serde(default)]
+    pub mlb: bool,
+}
+
+fn validate_preferred_ces(candidates: &[PreferredCe], both: bool, grand: bool) -> Result<()> {
+    let mut seen = HashSet::new();
+    ensure!(
+        candidates
+            .iter()
+            .all(|candidate| !candidate.ce.trim().is_empty() && seen.insert(&candidate.ce)),
+        "preferred_ces に空の礼装名または重複があります"
+    );
+    ensure!(
+        !both || (grand && !candidates.is_empty()),
+        "require_both_normal_and_reward_match requires grand: true and preferred_ces"
+    );
+    Ok(())
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SupportRoute {
     pub label: String,
     #[serde(default)]
@@ -146,6 +169,10 @@ pub struct SupportRoute {
     pub min_level: u32,
     pub player_alias: Option<String>,
     pub mlb_ce: Option<String>,
+    #[serde(default)]
+    pub preferred_ces: Vec<PreferredCe>,
+    #[serde(default)]
+    pub require_both_normal_and_reward_match: bool,
 }
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -225,6 +252,10 @@ pub struct Support {
     pub min_grand_score: Option<u32>,
     #[serde(default)]
     pub require_bond_np50: bool,
+    #[serde(default)]
+    pub preferred_ces: Vec<PreferredCe>,
+    #[serde(default)]
+    pub require_both_normal_and_reward_match: bool,
     pub reward_ce: Option<String>,
     pub reward_mlb: Option<bool>,
     pub ce: Option<String>,
@@ -858,6 +889,12 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
         "mlb requires ce"
     );
     let s = &q.support;
+    validate_preferred_ces(
+        &s.preferred_ces,
+        s.require_both_normal_and_reward_match,
+        s.grand,
+    )
+    .context("support")?;
     use crate::native_vision::support::CropKind::*;
     ensure!(
         s.images.values().all(|n| !n.trim().is_empty()),
@@ -944,7 +981,13 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
             s.ce.is_none() && s.mlb.is_none(),
             "routes と共通礼装条件は併用できません"
         );
-        for route in &s.routes {
+        for (i, route) in s.routes.iter().enumerate() {
+            validate_preferred_ces(
+                &route.preferred_ces,
+                route.require_both_normal_and_reward_match,
+                s.grand,
+            )
+            .with_context(|| format!("support.routes[{i}]"))?;
             ensure!(
                 !route.label.trim().is_empty()
                     && (1..=5).contains(&route.min_np_level)
@@ -1168,6 +1211,8 @@ impl Quest {
         q.support.servant = route.servant.clone();
         q.support.routes.clear();
         // AP, interruptions and support recognition use the parent catalog.
+        q.support.preferred_ces.clear();
+        q.support.require_both_normal_and_reward_match = false;
         q.apples.clear();
         q.loot = None;
         q.flow.clear();

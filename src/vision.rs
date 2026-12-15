@@ -31,6 +31,10 @@ pub struct Row {
     pub grand_score: Option<u32>,
     pub bond_np50: Option<bool>,
     pub reward_ce_matched: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preferred_normal_ce: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preferred_reward_ce: Option<String>,
     pub reward_mlb: Option<bool>,
     pub level: Option<u32>,
     pub skills: [Option<u32>; 3],

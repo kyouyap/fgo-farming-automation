@@ -372,6 +372,18 @@ fn report(o: &Observation, q: &Quest, ce: Option<u32>) {
             mark(r.reward_ce_matched),
             mark(r.reward_mlb)
         );
+        if !q.support.preferred_ces.is_empty()
+            || q.support
+                .routes
+                .iter()
+                .any(|route| !route.preferred_ces.is_empty())
+        {
+            println!(
+                "  優先礼装 通常 {} / 報酬 {}",
+                r.preferred_normal_ce.as_deref().unwrap_or("未照合"),
+                r.preferred_reward_ce.as_deref().unwrap_or("未照合"),
+            );
+        }
     }
 }
 pub fn inspect(d: &mut impl Device, q: &Quest, ce: Option<u32>) -> Result<()> {

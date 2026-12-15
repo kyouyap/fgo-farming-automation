@@ -38,6 +38,7 @@ pub struct Catalog {
     pub nps: Vec<String>,
     pub ce: Option<u32>,
     pub route_ces: BTreeMap<String, u32>,
+    pub preferred_ces: BTreeMap<String, u32>,
     pub reward_ce: Option<u32>,
     pub read_details: bool,
     #[serde(skip)]
@@ -137,6 +138,25 @@ fn resolve_in(
         );
     }
     let reward_ce = q.support.reward_ce.as_ref().map(lookup_ce).transpose()?;
+    let preferred_ces = q
+        .support
+        .preferred_ces
+        .iter()
+        .chain(
+            q.support
+                .routes
+                .iter()
+                .flat_map(|route| &route.preferred_ces),
+        )
+        .map(|candidate| Ok((candidate.ce.clone(), lookup_ce(&candidate.ce)?)))
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    let mut preferred_ids = std::collections::HashSet::new();
+    ensure!(
+        preferred_ces
+            .values()
+            .all(|&id| id > 0 && preferred_ids.insert(id)),
+        "preferred_ces の礼装IDは正の整数で、礼装名ごとに異なる必要があります"
+    );
     let templates = if let Some(folder) = idx.party_templates.get(&q.party) {
         ensure!(
             Path::new(folder)
@@ -299,6 +319,7 @@ fn resolve_in(
         nps,
         ce,
         route_ces,
+        preferred_ces,
         reward_ce,
         mirrored: q.mirrored,
         require_max_ascended: q.support.max_ascended,
@@ -577,6 +598,12 @@ impl Catalog {
             keys.push(key);
         }
         let mut invalid = Vec::new();
+        for &id in self.preferred_ces.values() {
+            if let Err(error) = crate::native_vision::validate_ce_template(&self.templates, id) {
+                invalid.push(format!("ce-{id}.png ({error:#})"));
+            }
+        }
+
         for actor in q.cast_actors() {
             if let Err(error) = crate::native_vision::validate_cast_actor(&self.templates, &actor) {
                 invalid.push(format!("{error:#}"));
