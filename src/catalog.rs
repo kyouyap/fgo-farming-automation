@@ -440,12 +440,28 @@ impl Catalog {
         add("selected-1");
         add("selected-2");
         if let Some(loot) = &q.loot {
-            if !loot.templates.is_empty() {
+            if !loot.templates.is_empty() || loot.five_star_ce {
                 add("loot-layout");
             }
+            if loot.complete_grid() {
+                add("loot-footer");
+                add("loot-qp");
+            }
+            if loot.five_star_ce {
+                add("loot-ce-label");
+                add("loot-ce-stars");
+            }
             for (key, quantities) in &loot.templates {
+                if loot.complete_grid() {
+                    add(&format!("loot-{key}-icon"));
+                }
                 for quantity in quantities {
-                    add(&format!("loot-{key}-{quantity}"));
+                    let kind = if loot.complete_grid() {
+                        "quantity-"
+                    } else {
+                        ""
+                    };
+                    add(&format!("loot-{key}-{kind}{quantity}"));
                 }
             }
         }

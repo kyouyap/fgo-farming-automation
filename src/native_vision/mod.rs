@@ -5,6 +5,7 @@ mod controls;
 pub mod flow;
 mod layout;
 mod live;
+mod loot;
 pub mod mode_detect;
 mod order_change;
 pub mod panel;

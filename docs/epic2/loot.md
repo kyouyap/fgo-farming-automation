@@ -1,0 +1,43 @@
+# 星5礼装と素材の停止条件
+
+戦利品画面で星5礼装を種類横断で数えるには `loot.five_star_ce: true` を設定する。結果一覧の各枠で、礼装の種別ラベルと星5の表示を別々に照合する。台帳の `five_star_ce` に加算する。素材の停止条件には `stop_at_materials` を使い、対象の `items` と、その合計の `total` を指定する。
+
+```yaml
+loot:
+  five_star_ce: true
+  templates:
+    dust: [1, 2]
+    proof: [1]
+  stop_at:
+    five_star_ce: 1
+  stop_at_materials:
+    items: [dust, proof]
+    total: 5
+  save_png: true
+```
+
+この例では星5礼装が1枚、または塵と証の合計が5個に達したところで停止する。いずれも同じ実行の累計で判定する。確認済みの勝利に対し、戦利品を出撃ごとに一度だけ台帳へ記録する。星5礼装として数える枠を `templates` でも数える設定は使わない。
+
+## 手本を登録する
+
+ゲーム領域を1920×1080にそろえ、編成の手本フォルダに以下を置く。画像は普段使う取得経路で保存した戦利品画面から切り出す。
+
+| 手本 | 切り出す箇所 |
+| --- | --- |
+| `loot-layout.png` | 通常の戦利品画面の見出し。 |
+| `loot-footer.png` | 一覧下部の獲得QP合計ラベル。数量は含めない。 |
+| `loot-qp.png` | 一覧の左上に表示されるQPアイコン。数量は含めない。 |
+| `loot-ce-label.png` | 礼装枠の下端に表示される礼装の種別ラベル。 |
+| `loot-ce-stars.png` | 同じ枠の右下に並ぶ5つの星。絵柄はなるべく含めない。透過PNGでは透過領域を除いて照合する。 |
+| `loot-<名前>-icon.png` | 数量表示を含まない素材や対象アイテムのアイコン。 |
+| `loot-<名前>-quantity-<個数>.png` | 同じアイテムの右下の数量表示。数量ごとに数字が入る範囲を小さく切り出す。1個のときに数量が省略される場合は、そのときの同じ位置を登録する。 |
+
+礼装の手本2枚は `five_star_ce: true` のときに使う。どちらかの新しい条件を使う場合、`templates` の全項目についてアイコンと数量の手本を別々に登録する。アイコンに一致して数量が読めないときや、礼装のラベルと星の片方しか一致しないときは手動確認のために停止する。
+
+上から2行が照合範囲。3行目にアイテムがある場合、スクロールバーが見える場合、見出し・フッター・QP枠が一致しない場合は、集計と次の出撃を保留する。既存の `loot.templates`、`loot.stop_at`、`loot.save_png` だけの設定では、従来の照合方法を使う。
+
+## 保存画像での検証
+
+`cargo test --locked --lib native_vision::loot::tests` は固定版Mashの通常戦利品PNGと、星5礼装が1枠だけ写っているJPEGを使う。後者はスクロールバーと3行目が写っているため、星5礼装の特徴を1枠で確認しても元画像の集計は確定しない。加工した同じ画像で、全体が見える場合の集計と、片方の特徴を隠した場合の拒否を確認する。 `cargo test --locked --test loot` は累計による停止と台帳を検証する。実機の戦利品一覧は未検証。
+
+FGAの礼装判定は種別ラベルと星を使い、素材判定は登録したアイコンの出現数を数える。FGAの保存処理はスクロールバーが見えると一覧の末尾も撮影する。 [CEDropsTracker](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/CEDropsTracker.kt) [MaterialsTracker](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/MaterialsTracker.kt) [ScreenshotDrops](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/ScreenshotDrops.kt)

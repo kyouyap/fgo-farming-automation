@@ -300,9 +300,17 @@ impl Runner {
     }
     fn target_met(&self) -> bool {
         self.q.loot.as_ref().is_some_and(|loot| {
-            loot.stop_at.iter().any(|(item, limit)| {
-                self.run.loot.get(item).copied().unwrap_or(0) >= u64::from(limit.get())
-            })
+            let count = |item: &str| self.run.loot.get(item).copied().unwrap_or(0);
+            loot.stop_at
+                .iter()
+                .any(|(item, limit)| count(item) >= u64::from(limit.get()))
+                || loot.stop_at_materials.as_ref().is_some_and(|goal| {
+                    goal.items
+                        .iter()
+                        .map(|item| count(item))
+                        .fold(0, u64::saturating_add)
+                        >= u64::from(goal.total.get())
+                })
         })
     }
 

@@ -103,7 +103,7 @@ impl LiveReader {
             }
             if out.screen == "loot" {
                 let x = out.capture_origins.as_ref().unwrap().cards as usize;
-                out.loot = read_loot(
+                out.loot = loot::read(
                     &frame
                         .patch(Rect(x, 39, 697, 392))
                         .context("loot viewport")?,
@@ -131,7 +131,7 @@ impl LiveReader {
             out.geometry.rect = [0, 0, game.width as u32, h as u32];
             layout::observe(&game, &rgb, catalog, &mut out)?;
             if out.screen == "loot" {
-                out.loot = read_loot(&game, catalog)?;
+                out.loot = loot::read(&game, catalog)?;
             }
             out.geometry.rect[0] = x as u32;
         }
@@ -323,48 +323,6 @@ fn party_matches(viewport: &Pixels, primary: &Path, root: &Path) -> Result<bool>
         }
     }
     Ok(false)
-}
-
-fn read_loot(game: &Pixels, catalog: &Catalog) -> Result<Option<BTreeMap<String, u32>>> {
-    let Some(policy) = &catalog.loot else {
-        return Ok(None);
-    };
-    let mut found = BTreeMap::<String, u32>::new();
-    if policy.templates.is_empty() {
-        return Ok(Some(found));
-    }
-    let load = |file: &str| {
-        Template::new(&Pixels::read(File::open(catalog.templates.join(file))?)?)
-            .context("invalid loot template")
-    };
-    let mut templates = vec![];
-    for (key, counts) in &policy.templates {
-        for count in counts {
-            templates.push((key, count.get(), load(&format!("loot-{key}-{count}.png"))?));
-        }
-    }
-    let game = game.resize_area(1920, 1080);
-    if load("loot-layout.png")?
-        .locate(&game, Rect(0, 0, 1000, 131), 0.98)
-        .is_none()
-    {
-        return Ok(None);
-    }
-    for y in [131, 344] {
-        for x in [232, 438, 644, 851, 1057, 1263, 1469] {
-            let mut hits = templates.iter().filter(|(_, _, template)| {
-                template.locate(&game, Rect(x, y, 177, 194), 0.98).is_some()
-            });
-            if let Some((key, count, _)) = hits.next() {
-                if hits.next().is_some() {
-                    return Ok(None);
-                }
-                let slot = found.entry((*key).clone()).or_default();
-                *slot = slot.checked_add(*count).context("loot count overflow")?;
-            }
-        }
-    }
-    Ok(Some(found))
 }
 
 pub(super) const SUPPORT_VIEW: Rect = Rect(98, 39, 697, 392);

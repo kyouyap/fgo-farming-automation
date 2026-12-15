@@ -444,7 +444,25 @@ pub struct LootPolicy {
     #[serde(default)]
     pub stop_at: std::collections::BTreeMap<String, std::num::NonZeroU32>,
     #[serde(default)]
+    pub five_star_ce: bool,
+    pub stop_at_materials: Option<MaterialGoal>,
+    #[serde(default)]
     pub save_png: bool,
+}
+
+pub(crate) const FIVE_STAR_CE: &str = "five_star_ce";
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MaterialGoal {
+    pub items: std::collections::BTreeSet<String>,
+    pub total: std::num::NonZeroU32,
+}
+
+impl LootPolicy {
+    pub(crate) fn complete_grid(&self) -> bool {
+        self.five_star_ce || self.stop_at_materials.is_some()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -706,11 +724,18 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
     );
     if let Some(loot) = &q.loot {
         ensure!(
-            (loot.save_png || !loot.templates.is_empty())
-                && loot
-                    .stop_at
-                    .keys()
-                    .all(|key| loot.templates.contains_key(key))
+            (loot.save_png || loot.five_star_ce || !loot.templates.is_empty())
+                && (!loot.five_star_ce || !loot.templates.contains_key(FIVE_STAR_CE))
+                && loot.stop_at.keys().all(|key| {
+                    loot.templates.contains_key(key) || (loot.five_star_ce && key == FIVE_STAR_CE)
+                })
+                && loot.stop_at_materials.as_ref().is_none_or(|goal| {
+                    !goal.items.is_empty()
+                        && goal
+                            .items
+                            .iter()
+                            .all(|key| loot.templates.contains_key(key))
+                })
                 && loot.templates.iter().all(|(key, quantities)| {
                     !key.is_empty()
                         && key

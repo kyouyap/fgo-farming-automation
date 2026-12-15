@@ -134,6 +134,14 @@ fn final_win_waits_for_loot_and_missing_rewards_block_repeat() {
 fn rejects_unregistered_or_zero_loot_limits() {
     assert!(parse(&quest(3).replace("stop_at: {ce: 2}", "stop_at: {other: 1}")).is_err());
     assert!(parse(&quest(3).replace("stop_at: {ce: 2}", "stop_at: {ce: 0}")).is_err());
+    assert!(parse(&quest(3).replace("stop_at: {ce: 2}", "stop_at: {five_star_ce: 1}")).is_err());
+    assert!(
+        parse(&quest(3).replace(
+            "stop_at: {ce: 2}",
+            "stop_at_materials: {items: [other], total: 1}",
+        ))
+        .is_err()
+    );
     let old: Run = serde_json::from_value({
         let mut data = serde_json::to_value(Run::default()).unwrap();
         data.as_object_mut().unwrap().remove("last_loot");
@@ -176,4 +184,89 @@ fn uncertain_and_defeated_runs_remain_unresolved_after_reopen() {
         assert!(pending.active);
         assert!(journal.resume(&id, "digest").is_err());
     }
+}
+
+#[test]
+fn material_group_stops_at_selected_verified_total_across_departures() {
+    let spec = quest(3)
+        .replace(
+            "stop_at: {ce: 2}",
+            "stop_at_materials: {items: [dust, proof], total: 3}",
+        )
+        .replace("dust: [1, 2]", "dust: [1, 2], proof: [1]");
+    let q = parse(&spec).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut journal = Journal::open(tmp.path()).unwrap();
+    let run = journal.start(Path::new("quest"), "digest").unwrap();
+    let id = run.id.clone();
+    journal.apply(&id, Event::Depart).unwrap();
+    let run = journal.apply(&id, Event::Victory).unwrap();
+    let mut runner = Runner::new(q.clone(), run, None);
+    let mut first = frame(1, "loot");
+    first.loot = Some([("dust".into(), 2), ("ce".into(), 1)].into());
+    runner.resume_results(&first).unwrap();
+    assert_eq!(
+        runner.step(&first, Duration::ZERO, &mut journal).unwrap(),
+        Decision::Act(Intent::Loot)
+    );
+
+    journal.apply(&id, Event::Depart).unwrap();
+    let run = journal.apply(&id, Event::Victory).unwrap();
+    drop(journal);
+    let mut journal = Journal::open(tmp.path()).unwrap();
+    let mut runner = Runner::new(q, run, None);
+    let mut second = frame(1, "loot");
+    second.loot = Some([("proof".into(), 1)].into());
+    runner.resume_results(&second).unwrap();
+    assert_eq!(
+        runner.step(&second, Duration::ZERO, &mut journal).unwrap(),
+        Decision::Done
+    );
+    let run = journal.get(&id).unwrap();
+    assert_eq!((run.wins, run.departure, run.last_loot), (2, 2, Some(2)));
+    assert_eq!(
+        (run.loot["dust"], run.loot["proof"], run.loot["ce"]),
+        (2, 1, 1)
+    );
+}
+
+#[test]
+fn generic_ce_limit_only_finishes_after_a_verified_drop() {
+    let q = parse(&quest(3).replace(
+        "stop_at: {ce: 2}",
+        "five_star_ce: true\n  stop_at: {five_star_ce: 1}",
+    ))
+    .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut journal = Journal::open(tmp.path()).unwrap();
+    let run = journal.start(Path::new("quest"), "digest").unwrap();
+    let id = run.id.clone();
+    journal.apply(&id, Event::Depart).unwrap();
+    let run = journal.apply(&id, Event::Victory).unwrap();
+    let mut runner = Runner::new(q.clone(), run.clone(), None);
+    let mut loot = frame(1, "loot");
+    runner.resume_results(&loot).unwrap();
+    assert!(matches!(
+        runner.step(&loot, Duration::ZERO, &mut journal).unwrap(),
+        Decision::Stop(_)
+    ));
+    let state = journal.get(&id).unwrap();
+    assert!(!state.finished);
+    assert!(state.loot.is_empty());
+    assert_eq!(state.last_loot, None);
+
+    let mut runner = Runner::new(q, state, None);
+    runner.resume_results(&loot).unwrap();
+    loot.loot = Some([("five_star_ce".into(), 1)].into());
+    assert_eq!(
+        runner.step(&loot, Duration::ZERO, &mut journal).unwrap(),
+        Decision::Done
+    );
+    let state = journal.get(&id).unwrap();
+    assert!(state.finished);
+    assert_eq!(
+        (state.wins, state.departure, state.last_loot),
+        (1, 1, Some(1))
+    );
+    assert_eq!(state.loot["five_star_ce"], 1);
 }
