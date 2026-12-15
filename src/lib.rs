@@ -1,3 +1,4 @@
+pub mod actions;
 pub mod battle;
 pub mod catalog;
 pub mod config;

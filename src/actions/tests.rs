@@ -1,0 +1,301 @@
+use super::*;
+
+fn check(policy: &str, screen: &str) -> Result<Usage> {
+    let yaml = format!(
+        "policy: {{{policy}}}\nobservations:\n  - receipt: one\n    before: &s {{{screen}}}\n    recheck: *s\n    confirmed: true"
+    );
+    replay(&serde_yaml_ng::from_str(&yaml).unwrap())
+}
+
+#[test]
+fn replay_rejects_conflicting_receipts_and_unconfirmed_spend() {
+    let yaml = include_str!("../../examples/review-actions.yaml");
+    let parse = |s: &str| serde_yaml_ng::from_str::<Review>(s).unwrap();
+    let duplicate =
+        format!("{yaml}  - {{receipt: fp-1, before: *fp, recheck: *fp, confirmed: true}}");
+    assert_eq!(replay(&parse(&duplicate)).unwrap().spent, 2000);
+    assert!(
+        replay(&parse(
+            &duplicate.replace("receipt: fp-1,", "receipt: fp-2,")
+        ))
+        .is_err()
+    );
+    for change in [
+        yaml.replace("confirmed: true", "confirmed: false"),
+        yaml.replace("points: 3000", "points: 1999"),
+        yaml.replace("free_slots: 10", "free_slots: 9"),
+        yaml.replace("recheck: *fp", "recheck: {screen: unknown}"),
+        yaml.replace("pool: regular\n", "pool: limited\n"),
+    ] {
+        assert!(replay(&parse(&change)).is_err());
+    }
+}
+
+#[test]
+fn lottery_requires_empty_box_and_budget_for_the_next_box() {
+    let policy =
+        "mode: lottery, event: winter, first_box: 1, max_boxes: 2, max_draws: 20, max_currency: 40";
+    let reset = "screen: reset, event: winter, box_number: 1, remaining: 0, reset_available: true";
+    assert_eq!(check(policy, reset).unwrap().resets, 1);
+    assert!(check(policy, &reset.replace("remaining: 0", "remaining: 1")).is_err());
+    assert!(check(&policy.replace("max_boxes: 2", "max_boxes: 1"), reset).is_err());
+    let draw = "screen: lottery, event: winter, box_number: 1, draws: 10, currency: 20, cost: 20, gift_slots: 10";
+    assert_eq!(check(policy, draw).unwrap().count, 10);
+    assert!(check(policy, &draw.replace("currency: 20", "currency: 19")).is_err());
+    assert!(check(policy, &draw.replace("gift_slots: 10", "gift_slots: 0")).is_err());
+}
+
+#[test]
+fn gift_filters_by_item_stack_and_space() {
+    let p = "mode: gifts, item: ember, max_stack: 5, max_total: 10";
+    let s = "screen: gift, row: row1, item: ember, quantity: 5, free_slots: 7";
+    assert_eq!(check(p, s).unwrap().count, 5);
+    for bad in [
+        s.replace("ember", "other"),
+        s.replace("quantity: 5", "quantity: 6"),
+        s.replace("slots: 7", "slots: 4"),
+    ] {
+        assert!(check(p, &bad).is_err());
+    }
+}
+
+#[test]
+fn enhancements_check_identity_and_resources() {
+    for target in [
+        "kind: servant, id: a",
+        "kind: craft_essence, id: a",
+        "kind: skill, id: a, slot: 2",
+    ] {
+        let p = format!(
+            "mode: enhance, target: {{{target}}}, goal: 10, max_qp: 100, materials: {{x: 2}}"
+        );
+        let s = format!(
+            "screen: enhance, target: {{{target}}}, current: 8, after: 9, level_cap: 10, qp: 100, cost: 90, selected: [{{item: x, quantity: 2, stock: 2, protected: false, equipped: false}}]"
+        );
+        assert_eq!(check(&p, &s).unwrap().level, Some(9));
+        for bad in [
+            s.replace("id: a", "id: b"),
+            s.replace("protected: false", "protected: true"),
+            s.replace("equipped: false", "equipped: true"),
+            s.replace("item: x", "item: y"),
+            s.replace("qp: 100", "qp: 20"),
+            s.replace("after: 9", "after: 11"),
+        ] {
+            assert!(check(&p, &bad).is_err());
+        }
+        if target.contains("skill") {
+            assert!(check(&p, &s.replace("slot: 2", "slot: 3")).is_err());
+        }
+    }
+}
+
+fn check_restart(policy: &str, screen: &str, expected: Usage) {
+    let policy = serde_yaml_ng::from_str(policy).unwrap();
+    let screen = serde_yaml_ng::from_str(screen).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("actions.sqlite3");
+
+    let mut journal = Journal::open(&path, &policy).unwrap();
+    assert!(journal.reserve("one", &screen, &Screen::Unknown).is_err());
+    assert!(journal.pending().unwrap().is_none());
+    assert_eq!(journal.usage().unwrap(), Usage::default());
+    assert_eq!(
+        journal.reserve("one", &screen, &screen).unwrap(),
+        Reservation::Reserved
+    );
+    drop(journal);
+
+    let mut journal = Journal::open(&path, &policy).unwrap();
+    assert_eq!(journal.usage().unwrap(), expected);
+    assert_eq!(
+        journal.pending().unwrap(),
+        Some(("one".to_owned(), screen.clone()))
+    );
+    assert_eq!(
+        journal.reserve("one", &screen, &screen).unwrap(),
+        Reservation::Pending
+    );
+    assert!(journal.reserve("two", &screen, &screen).is_err());
+    assert!(journal.confirm("two").is_err());
+    assert_eq!(journal.confirm("one").unwrap(), expected);
+    drop(journal);
+
+    let mut journal = Journal::open(&path, &policy).unwrap();
+    assert!(journal.pending().unwrap().is_none());
+    assert_eq!(
+        journal.reserve("one", &screen, &screen).unwrap(),
+        Reservation::AlreadyConfirmed
+    );
+    assert!(
+        journal
+            .reserve("one", &Screen::Unknown, &Screen::Unknown)
+            .is_err()
+    );
+    assert!(journal.reserve("two", &screen, &screen).is_err());
+    assert_eq!(journal.confirm("one").unwrap(), expected);
+    assert_eq!(journal.usage().unwrap(), expected);
+}
+
+#[test]
+fn persisted_reservations_cover_draws_reset_gifts_and_all_enhancements() {
+    check_restart(
+        "{mode: friend_points, pool: regular, max_draws: 10, max_points: 2000}",
+        "{screen: friend_points, pool: regular, draws: 10, points: 3000, cost: 2000, free_slots: 10}",
+        Usage {
+            count: 10,
+            spent: 2000,
+            ..Usage::default()
+        },
+    );
+    check_restart(
+        "{mode: lottery, event: winter, first_box: 1, max_boxes: 2, max_draws: 10, max_currency: 20}",
+        "{screen: lottery, event: winter, box_number: 1, draws: 10, currency: 20, cost: 20, gift_slots: 10}",
+        Usage {
+            count: 10,
+            spent: 20,
+            ..Usage::default()
+        },
+    );
+    check_restart(
+        "{mode: lottery, event: winter, first_box: 1, max_boxes: 2, max_draws: 10, max_currency: 20}",
+        "{screen: reset, event: winter, box_number: 1, remaining: 0, reset_available: true}",
+        Usage {
+            resets: 1,
+            ..Usage::default()
+        },
+    );
+    check_restart(
+        "{mode: gifts, item: ember, max_stack: 5, max_total: 5}",
+        "{screen: gift, row: row1, item: ember, quantity: 5, free_slots: 7}",
+        Usage {
+            count: 5,
+            ..Usage::default()
+        },
+    );
+    for target in [
+        "kind: servant, id: a",
+        "kind: craft_essence, id: a",
+        "kind: skill, id: a, slot: 2",
+    ] {
+        check_restart(
+            &format!(
+                "{{mode: enhance, target: {{{target}}}, goal: 9, max_qp: 90, materials: {{x: 2}}}}"
+            ),
+            &format!(
+                "{{screen: enhance, target: {{{target}}}, current: 8, after: 9, level_cap: 10, qp: 100, cost: 90, selected: [{{item: x, quantity: 2, stock: 2, protected: false, equipped: false}}]}}"
+            ),
+            Usage {
+                spent: 90,
+                level: Some(9),
+                materials: BTreeMap::from([("x".to_owned(), 2)]),
+                ..Usage::default()
+            },
+        );
+    }
+}
+
+#[test]
+fn rejected_batches_leave_usage_available_and_cannot_change_the_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("actions.sqlite3");
+    let policy =
+        "{mode: enhance, target: {kind: servant, id: a}, goal: 9, max_qp: 90, materials: {x: 2}}";
+    let mut journal = Journal::open(&path, &serde_yaml_ng::from_str(policy).unwrap()).unwrap();
+    let mut screen = Screen::Enhance {
+        target: Target::Servant { id: "a".into() },
+        current: 8,
+        after: 9,
+        level_cap: 10,
+        qp: 100,
+        cost: 90,
+        selected: vec![
+            Material {
+                item: "x".into(),
+                quantity: 2,
+                stock: 2,
+                protected: false,
+                equipped: false,
+            },
+            Material {
+                item: "y".into(),
+                quantity: 1,
+                stock: 1,
+                protected: false,
+                equipped: false,
+            },
+        ],
+    };
+    assert!(journal.reserve("one", &screen, &screen).is_err());
+    assert!(journal.pending().unwrap().is_none());
+    assert_eq!(journal.usage().unwrap(), Usage::default());
+    let Screen::Enhance { selected, .. } = &mut screen else {
+        unreachable!()
+    };
+    selected.pop();
+    assert_eq!(
+        journal.reserve("one", &screen, &screen).unwrap(),
+        Reservation::Reserved
+    );
+    assert_eq!(journal.confirm("one").unwrap().spent, 90);
+    drop(journal);
+    let new_policy = serde_yaml_ng::from_str(&policy.replace("max_qp: 90", "max_qp: 180")).unwrap();
+    assert!(Journal::open(&path, &new_policy).is_err());
+    let journal = Journal::open(&path, &serde_yaml_ng::from_str(policy).unwrap()).unwrap();
+    assert_eq!(journal.usage().unwrap().spent, 90);
+}
+
+#[test]
+fn competing_writers_leave_only_one_pending_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("actions.sqlite3");
+    let policy = Policy::FriendPoints {
+        pool: "regular".into(),
+        max_draws: 20,
+        max_points: 4000,
+    };
+    let mut screen = Screen::FriendPoints {
+        pool: "regular".into(),
+        draws: 10,
+        points: 4000,
+        cost: 2000,
+        free_slots: 20,
+    };
+
+    let left = Journal::open(&path, &policy).unwrap();
+    let right = Journal::open(&path, &policy).unwrap();
+    let start = std::sync::Barrier::new(2);
+    let (left, right) = std::thread::scope(|scope| {
+        let reserve = |mut journal: Journal, receipt| {
+            start.wait();
+            journal.reserve(receipt, &screen, &screen)
+        };
+        let left = scope.spawn(move || reserve(left, "left"));
+        let right = scope.spawn(move || reserve(right, "right"));
+        (left.join().unwrap(), right.join().unwrap())
+    });
+    let (reserved, blocked) = match (left, right) {
+        (Ok(Reservation::Reserved), Err(_)) => ("left", "right"),
+        (Err(_), Ok(Reservation::Reserved)) => ("right", "left"),
+        outcomes => panic!("expected exactly one reservation, got {outcomes:?}"),
+    };
+
+    let mut journal = Journal::open(&path, &policy).unwrap();
+    assert_eq!(
+        journal.pending().unwrap(),
+        Some((reserved.to_owned(), screen.clone()))
+    );
+    assert_eq!(journal.confirm(reserved).unwrap().spent, 2000);
+    let Screen::FriendPoints {
+        points, free_slots, ..
+    } = &mut screen
+    else {
+        unreachable!()
+    };
+    *points = 2000;
+    *free_slots = 10;
+    assert_eq!(
+        journal.reserve(blocked, &screen, &screen).unwrap(),
+        Reservation::Reserved
+    );
+    assert_eq!(journal.confirm(blocked).unwrap().spent, 4000);
+}

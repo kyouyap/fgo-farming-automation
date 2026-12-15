@@ -1,0 +1,179 @@
+use super::{Policy, Review, Screen, Usage};
+use anyhow::{Result, ensure};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior::Immediate, params};
+use std::path::Path;
+
+#[derive(Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Reservation {
+    /// A new debit is durable. The caller may send the confirmation once.
+    Reserved,
+    /// The confirmation may have been sent already. Check its result before continuing.
+    Pending,
+    AlreadyConfirmed,
+}
+
+pub struct Journal {
+    db: Connection,
+    policy: Policy,
+}
+
+impl Journal {
+    pub fn open(path: &Path, policy: &Policy) -> Result<Self> {
+        Self::initialize(Connection::open(path)?, policy)
+    }
+
+    pub(super) fn memory(policy: &Policy) -> Result<Self> {
+        Self::initialize(Connection::open_in_memory()?, policy)
+    }
+
+    fn initialize(mut db: Connection, policy: &Policy) -> Result<Self> {
+        db.pragma_update(None, "synchronous", "FULL")?;
+        let tx = db.transaction_with_behavior(Immediate)?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS action_policy (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                definition TEXT NOT NULL,
+                usage TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS action_receipts (
+                receipt TEXT PRIMARY KEY,
+                screen TEXT NOT NULL,
+                confirmed INTEGER NOT NULL DEFAULT 0 CHECK (confirmed IN (0, 1))
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS action_pending
+                ON action_receipts(confirmed) WHERE confirmed = 0;",
+        )?;
+        tx.execute(
+            "INSERT INTO action_policy(id, definition, usage) VALUES(1, ?, ?)
+             ON CONFLICT(id) DO NOTHING",
+            params![
+                serde_json::to_string(policy)?,
+                serde_json::to_string(&Usage::default())?
+            ],
+        )?;
+        let definition: String =
+            tx.query_row("SELECT definition FROM action_policy", [], |row| row.get(0))?;
+        ensure!(
+            serde_json::from_str::<Policy>(&definition)? == *policy,
+            "操作の設定が記録と一致しません"
+        );
+        tx.commit()?;
+        Ok(Self {
+            db,
+            policy: policy.clone(),
+        })
+    }
+
+    /// Reserve under a stable receipt before dispatching input.
+    pub fn reserve(
+        &mut self,
+        receipt: &str,
+        before: &Screen,
+        recheck: &Screen,
+    ) -> Result<Reservation> {
+        ensure!(
+            !receipt.trim().is_empty() && before == recheck,
+            "記録ID欠落または再確認不一致"
+        );
+        let tx = self.db.transaction_with_behavior(Immediate)?;
+        let previous: Option<(String, bool)> = tx
+            .query_row(
+                "SELECT screen, confirmed FROM action_receipts WHERE receipt = ?",
+                [receipt],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((previous_screen, confirmed)) = previous {
+            ensure!(
+                serde_json::from_str::<Screen>(&previous_screen)? == *before,
+                "記録IDの競合"
+            );
+            return Ok(if confirmed {
+                Reservation::AlreadyConfirmed
+            } else {
+                Reservation::Pending
+            });
+        }
+
+        let pending: Option<String> = tx
+            .query_row(
+                "SELECT receipt FROM action_receipts WHERE confirmed = 0",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(id) = pending {
+            anyhow::bail!("結果未確認の記録があります: {id}");
+        }
+
+        let mut usage = read_usage(&tx)?;
+        self.policy.review(before, &mut usage)?;
+        tx.execute(
+            "INSERT INTO action_receipts(receipt, screen) VALUES(?, ?)",
+            params![receipt, serde_json::to_string(before)?],
+        )?;
+        tx.execute(
+            "UPDATE action_policy SET usage = ? WHERE id = 1",
+            [serde_json::to_string(&usage)?],
+        )?;
+        tx.commit()?;
+        Ok(Reservation::Reserved)
+    }
+
+    /// Record independent evidence that the action succeeded.
+    pub fn confirm(&mut self, receipt: &str) -> Result<Usage> {
+        let tx = self.db.transaction_with_behavior(Immediate)?;
+        let rows = tx.execute(
+            "UPDATE action_receipts SET confirmed = 1 WHERE receipt = ?",
+            [receipt],
+        )?;
+        ensure!(rows == 1, "予約の記録がありません");
+        let usage = read_usage(&tx)?;
+        tx.commit()?;
+        Ok(usage)
+    }
+
+    pub fn pending(&self) -> Result<Option<(String, Screen)>> {
+        let pending: Option<(String, String)> = self
+            .db
+            .query_row(
+                "SELECT receipt, screen FROM action_receipts WHERE confirmed = 0",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        pending
+            .map(|(receipt, screen)| Ok((receipt, serde_json::from_str(&screen)?)))
+            .transpose()
+    }
+
+    /// Usage includes the debit for a pending receipt.
+    pub fn usage(&self) -> Result<Usage> {
+        read_usage(&self.db)
+    }
+
+    pub fn replay(&mut self, review: &Review) -> Result<Usage> {
+        ensure!(
+            self.policy == review.policy,
+            "操作の設定が記録と一致しません"
+        );
+        ensure!(!review.observations.is_empty(), "観測なし");
+        for pair in &review.observations {
+            match self.reserve(&pair.receipt, &pair.before, &pair.recheck)? {
+                Reservation::AlreadyConfirmed => ensure!(pair.confirmed, "記録IDの競合"),
+                Reservation::Reserved | Reservation::Pending => {
+                    ensure!(pair.confirmed, "結果未確認。再送を保留");
+                    self.confirm(&pair.receipt)?;
+                }
+            }
+        }
+        ensure!(self.pending()?.is_none(), "結果未確認。再送を保留");
+        self.usage()
+    }
+}
+
+fn read_usage(db: &Connection) -> Result<Usage> {
+    let usage: String = db.query_row("SELECT usage FROM action_policy", [], |row| row.get(0))?;
+    Ok(serde_json::from_str(&usage)?)
+}

@@ -1,0 +1,310 @@
+use anyhow::{Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+mod journal;
+pub use journal::{Journal, Reservation};
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Review {
+    pub policy: Policy,
+    pub observations: Vec<Pair>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Policy {
+    FriendPoints {
+        pool: String,
+        max_draws: u32,
+        max_points: u32,
+    },
+    Lottery {
+        event: String,
+        first_box: u32,
+        max_boxes: u32,
+        max_draws: u32,
+        max_currency: u32,
+    },
+    Gifts {
+        item: String,
+        max_stack: u32,
+        max_total: u32,
+    },
+    Enhance {
+        target: Target,
+        goal: u32,
+        max_qp: u32,
+        materials: BTreeMap<String, u32>,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Target {
+    Servant { id: String },
+    Skill { id: String, slot: u8 },
+    CraftEssence { id: String },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pair {
+    pub receipt: String,
+    pub before: Screen,
+    pub recheck: Screen,
+    pub confirmed: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Material {
+    pub item: String,
+    pub quantity: u32,
+    pub stock: u32,
+    pub protected: bool,
+    pub equipped: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(tag = "screen", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Screen {
+    FriendPoints {
+        pool: String,
+        draws: u32,
+        points: u32,
+        cost: u32,
+        free_slots: u32,
+    },
+    Lottery {
+        event: String,
+        box_number: u32,
+        draws: u32,
+        currency: u32,
+        cost: u32,
+        gift_slots: u32,
+    },
+    Reset {
+        event: String,
+        box_number: u32,
+        remaining: u32,
+        reset_available: bool,
+    },
+    Gift {
+        row: String,
+        item: String,
+        quantity: u32,
+        free_slots: u32,
+    },
+    Enhance {
+        target: Target,
+        current: u32,
+        after: u32,
+        level_cap: u32,
+        qp: u32,
+        cost: u32,
+        selected: Vec<Material>,
+    },
+    Unknown,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Usage {
+    pub count: u32,
+    pub spent: u32,
+    pub resets: u32,
+    pub level: Option<u32>,
+    pub materials: BTreeMap<String, u32>,
+}
+
+fn debit(total: &mut u32, amount: u32, limit: u32) -> Result<()> {
+    ensure!(
+        amount > 0 && amount <= limit.saturating_sub(*total),
+        "数量または累積上限"
+    );
+    *total += amount;
+    Ok(())
+}
+
+impl Policy {
+    fn review(&self, screen: &Screen, state: &mut Usage) -> Result<()> {
+        match (self, screen) {
+            (
+                Self::FriendPoints {
+                    pool,
+                    max_draws,
+                    max_points,
+                },
+                Screen::FriendPoints {
+                    pool: shown,
+                    draws,
+                    points,
+                    cost,
+                    free_slots,
+                },
+            ) => {
+                ensure!(
+                    !pool.trim().is_empty()
+                        && pool == shown
+                        && cost <= points
+                        && draws <= free_slots,
+                    "召喚先・残高・空き枠"
+                );
+                debit(&mut state.count, *draws, *max_draws)?;
+                debit(&mut state.spent, *cost, *max_points)?;
+            }
+            (
+                Self::Lottery {
+                    event,
+                    first_box,
+                    max_boxes,
+                    max_draws,
+                    max_currency,
+                },
+                Screen::Lottery {
+                    event: shown,
+                    box_number,
+                    draws,
+                    currency,
+                    cost,
+                    gift_slots,
+                },
+            ) => {
+                ensure!(
+                    !event.trim().is_empty()
+                        && shown == event
+                        && *first_box > 0
+                        && state.resets < *max_boxes
+                        && first_box.checked_add(state.resets) == Some(*box_number),
+                    "イベントまたは箱番号"
+                );
+                ensure!(
+                    cost <= currency && draws <= gift_slots,
+                    "通貨またはプレゼント枠"
+                );
+                debit(&mut state.count, *draws, *max_draws)?;
+                debit(&mut state.spent, *cost, *max_currency)?;
+            }
+            (
+                Self::Lottery {
+                    event,
+                    first_box,
+                    max_boxes,
+                    max_draws,
+                    max_currency,
+                },
+                Screen::Reset {
+                    event: shown,
+                    box_number,
+                    remaining: 0,
+                    reset_available: true,
+                },
+            ) => {
+                ensure!(
+                    !event.trim().is_empty()
+                        && shown == event
+                        && *first_box > 0
+                        && first_box.checked_add(state.resets) == Some(*box_number)
+                        && *box_number < u32::MAX
+                        && state.count < *max_draws
+                        && state.spent < *max_currency,
+                    "箱切替条件"
+                );
+                debit(&mut state.resets, 1, max_boxes.saturating_sub(1))?;
+            }
+            (
+                Self::Gifts {
+                    item,
+                    max_stack,
+                    max_total,
+                },
+                Screen::Gift {
+                    row,
+                    item: shown,
+                    quantity,
+                    free_slots,
+                },
+            ) => {
+                ensure!(
+                    !row.trim().is_empty()
+                        && !item.trim().is_empty()
+                        && item == shown
+                        && quantity <= max_stack
+                        && quantity <= free_slots,
+                    "受取対象・個数・空き枠"
+                );
+                debit(&mut state.count, *quantity, *max_total)?;
+            }
+            (
+                Self::Enhance {
+                    target,
+                    goal,
+                    max_qp,
+                    materials,
+                },
+                Screen::Enhance {
+                    target: shown,
+                    current,
+                    after,
+                    level_cap,
+                    qp,
+                    cost,
+                    selected,
+                },
+            ) => {
+                ensure!(
+                    target == shown
+                        && *current > 0
+                        && current < after
+                        && after <= goal
+                        && after <= level_cap
+                        && state.level.is_none_or(|last| last == *current),
+                    "強化対象またはレベル"
+                );
+                let id = match target {
+                    Target::Skill { id, slot } => {
+                        ensure!(
+                            (1..=3).contains(slot) && *goal <= 10 && *after == current + 1,
+                            "スキル枠またはレベル"
+                        );
+                        id
+                    }
+                    Target::Servant { id } | Target::CraftEssence { id } => id,
+                };
+                ensure!(
+                    !id.trim().is_empty() && cost <= qp && !selected.is_empty(),
+                    "対象・QP・素材"
+                );
+                debit(&mut state.spent, *cost, *max_qp)?;
+                let mut seen = std::collections::BTreeSet::new();
+                for m in selected {
+                    ensure!(
+                        !m.item.trim().is_empty()
+                            && m.item != *id
+                            && seen.insert(&m.item)
+                            && !m.protected
+                            && !m.equipped
+                            && m.quantity <= m.stock,
+                        "素材の保護・重複・装備・在庫"
+                    );
+                    debit(
+                        state.materials.entry(m.item.clone()).or_default(),
+                        m.quantity,
+                        materials.get(&m.item).copied().unwrap_or(0),
+                    )?;
+                }
+                state.level = Some(*after);
+            }
+            _ => bail!("画面不明または許可されていない操作"),
+        }
+        Ok(())
+    }
+}
+
+pub fn replay(review: &Review) -> Result<Usage> {
+    Journal::memory(&review.policy)?.replay(review)
+}
+
+#[cfg(test)]
+mod tests;
