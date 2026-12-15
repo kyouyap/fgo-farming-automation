@@ -88,6 +88,20 @@ enum SupportImagesTest {
             let source = CGImageSourceCreateWithURL(saved as CFURL, nil)!
             let image = CGImageSourceCreateImageAtIndex(source, 0, nil)!
             precondition(image.width == 11 && image.height == 8)
+            let library = saved.deletingLastPathComponent().deletingLastPathComponent()
+            let outside = dir.appendingPathComponent("unrelated-" + server)
+            try fm.createDirectory(at: outside, withIntermediateDirectories: false)
+            try fm.createSymbolicLink(at: library.appendingPathComponent("redirect"), withDestinationURL: outside)
+            for group in ["redirect", "sample\u{0}hidden", ".hidden", "../other"] {
+                if (try? crops[0].save(root: dir, group: group)) != nil {
+                    print("Unsafe registration accepted")
+                    exit(1)
+                }
+            }
+            let unexpected = try fm.contentsOfDirectory(atPath: outside.path)
+            precondition(unexpected.isEmpty)
+            let permissions = try fm.attributesOfItem(atPath: saved.path)[.posixPermissions] as? NSNumber
+            precondition(permissions?.intValue == 0o600)
         }
         for unknown in ["de", "../kr"] {
             try setRegion(unknown)

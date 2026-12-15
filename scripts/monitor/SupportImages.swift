@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -36,17 +37,40 @@ struct SupportImages: View {
 
         func save(root: URL, group: String) throws -> URL {
             let name = group.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !name.isEmpty, name.first != ".", !name.contains("/"), !name.contains(":") else {
+            guard !name.isEmpty, name.first != ".", !name.contains("/"), !name.contains(":"), !name.utf8.contains(0) else {
                 throw NSError(domain: "SupportImages", code: 1, userInfo: [NSLocalizedDescriptionKey: "登録名を確認してください"])
             }
             guard let region = RegistrationServer(rawValue: server) else { throw CocoaError(.fileReadCorruptFile) }
             let dir = root.appendingPathComponent(region.folder).appendingPathComponent(name)
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let path = dir.appendingPathComponent(kind + "-" + UUID().uuidString + ".png")
             guard let data = normalizedPNG ?? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
                 throw CocoaError(.fileWriteUnknown)
             }
-            try data.write(to: path, options: .withoutOverwriting)
+            // Keep the destination pinned from the project root through the group.
+            let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+            var parent = Darwin.open(root.path, flags)
+            guard parent >= 0 else { throw CocoaError(.fileWriteNoPermission) }
+            defer { Darwin.close(parent) }
+            for part in region.folder.components(separatedBy: "/") + [name] {
+                guard mkdirat(parent, part, 0o700) == 0 || errno == EEXIST else {
+                    throw CocoaError(.fileWriteNoPermission)
+                }
+                let child = Darwin.openat(parent, part, flags)
+                guard child >= 0 else { throw CocoaError(.fileWriteNoPermission) }
+                Darwin.close(parent)
+                parent = child
+            }
+            let leaf = path.lastPathComponent
+            let fd = Darwin.openat(parent, leaf, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            guard fd >= 0 else { throw CocoaError(.fileWriteNoPermission) }
+            let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            do {
+                try file.write(contentsOf: data)
+                try file.close()
+            } catch {
+                unlinkat(parent, leaf, 0)
+                throw error
+            }
             return path
         }
     }
