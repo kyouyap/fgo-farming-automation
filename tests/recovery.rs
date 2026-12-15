@@ -609,3 +609,26 @@ fn gold_receipt_uses_the_upper_list_once_and_never_reselects_on_return() -> anyh
     }
     Ok(())
 }
+#[test]
+fn rounded_shortage_prefers_a_sufficient_budget_until_exact_ap_is_known() {
+    let mut q = parse(
+        "version: 1\nquest: q\nparty: p\nruns: unlimited\nmirrored: true\nap_cost: 95\nap_cap: 167\n\
+         apples: [{type: silver, limit: 1}, {type: bronze, limit: 9}]\n\
+         support: {}\nturns: [{wave: 1, actions: []}]",
+    ).unwrap();
+    let (_, mut o) = input();
+    o.bronze_required = Some(9);
+    o.stock.insert(Bronze, 9);
+    let choose = |q: &Quest, o: &Observation| next(q, &Usage::default(), o);
+    assert_eq!(choose(&q, &o), Decision::Act(Intent::Apple(Bronze)));
+    o.ap = Some(7);
+    assert_eq!(choose(&q, &o), Decision::Act(Intent::Apple(Bronze)));
+    o.ap = Some(12);
+    assert_eq!(choose(&q, &o), Decision::Act(Intent::Apple(Silver)));
+    o.ap = None;
+    q.ap_cost = Some(83);
+    assert_eq!(choose(&q, &o), Decision::Act(Intent::Apple(Silver)));
+    q.ap_cost = Some(95);
+    q.apples.truncate(1);
+    assert_eq!(choose(&q, &o), Decision::Act(Intent::Apple(Silver)));
+}

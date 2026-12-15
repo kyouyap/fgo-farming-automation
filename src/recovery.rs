@@ -266,12 +266,15 @@ pub(crate) fn choose(q: &Quest, used: &Usage, o: &Observation, gold_empty: bool)
         if cap.is_some_and(|n| !(cost..=999).contains(&n) || q.ap_cap.is_some_and(|c| c != n)) {
             return Stop("AP上限が不一致");
         }
-        Some((bronze, shortage, cap))
+        Some((bronze, shortage, cap, cost))
     } else {
         None
     };
+    // A rounded bronze count can straddle the boundary between one and two
+    // silver apples. Keep the uncertain dialog as a last resort on this page.
+    let mut tentative = None;
     for a in q.apples.iter().filter(|a| remaining(a, used) > 0) {
-        if let Some((bronze, shortage, cap)) = refill_need {
+        if let Some((bronze, shortage, cap, cost)) = refill_need {
             let required = match a.kind {
                 Fruit::Bronze => bronze,
                 Fruit::Silver => match cap.map(|cap| cap / 2) {
@@ -284,15 +287,25 @@ pub(crate) fn choose(q: &Quest, used: &Usage, o: &Observation, gold_empty: bool)
                     if gold_empty {
                         continue;
                     }
-                    return Act(Intent::RefillTop);
+                    return tentative.unwrap_or(Act(Intent::RefillTop));
                 }
             };
             let Some(&stock) = o.stock.get(&a.kind) else {
                 return Stop("りんご在庫不明");
             };
-            if required > stock.min(remaining(a, used))
-                || a.batch_max.is_some_and(|max| required > max.get())
+            let available = stock
+                .min(remaining(a, used))
+                .min(a.batch_max.map_or(u32::MAX, |n| n.get()));
+            if required > available {
+                continue;
+            }
+            if a.kind == Fruit::Silver
+                && o.ap.is_none()
+                && let Some(cap) = cap
+                && bronze.saturating_mul(10).min(cost).div_ceil(cap / 2) > available
+                && o.items.contains_key(&a.kind)
             {
+                tentative = Some(Act(Intent::Apple(a.kind)));
                 continue;
             }
         }
@@ -302,5 +315,5 @@ pub(crate) fn choose(q: &Quest, used: &Usage, o: &Observation, gold_empty: bool)
             _ => return Stop("りんご在庫・対象不明"),
         }
     }
-    Stop("AP不足・りんご上限")
+    tentative.unwrap_or(Stop("AP不足・りんご上限"))
 }
