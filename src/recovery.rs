@@ -126,6 +126,16 @@ pub struct Usage {
     pub before_ap: Option<u32>,
     pub before_stock: Option<u32>,
 }
+impl Usage {
+    pub fn refilled_before_first_departure(&self, departure: u64) -> bool {
+        departure == 0
+            && self.before_ap.is_some()
+            && [Fruit::Bronze, Fruit::Silver]
+                .iter()
+                .any(|kind| self.counts.get(kind).is_some_and(|&n| n > 0))
+    }
+}
+
 pub fn item_key(kind: Fruit) -> &'static str {
     mash::ap_recovery_template(match kind {
         Fruit::Bronze => ApRecoveryItem::Copper,

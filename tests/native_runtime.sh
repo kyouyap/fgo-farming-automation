@@ -23,10 +23,10 @@ cp "$root/examples/review-actions.yaml" "$fixture/preview.yaml"
 cd "$fixture"
 printf '%s' "$(pwd -P)" > workspace
 sqlite3 .local/runs.sqlite3 <<'SQL'
-CREATE TABLE runs(state TEXT);
-CREATE TABLE events(id TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP, event TEXT);
-INSERT INTO runs VALUES(json_object('id','fixture','path',cast(readfile('workspace') AS text)||'/settings/別の編成.yaml','finished',json('false'),'wins',3,'departure',3,'reason','手動停止','usage',json('{"counts":{"bronze":7}}')));
-INSERT INTO events(id,event) VALUES('fixture','Victory'),('fixture','Stop("手動停止")');
+CREATE TABLE runs(id TEXT PRIMARY KEY,state TEXT NOT NULL,finished INTEGER NOT NULL);
+CREATE TABLE events(id TEXT, departure INTEGER, event TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP);
+INSERT INTO runs VALUES('fixture',json_object('id','fixture','path',cast(readfile('workspace') AS text)||'/settings/別の編成.yaml','finished',json('false'),'wins',3,'departure',3,'reason','手動停止','usage',json('{"counts":{"bronze":7}}')),0);
+INSERT INTO events(id,departure,event) VALUES('fixture',3,'Victory'),('fixture',3,'Stop("手動停止")');
 SQL
 cp .local/runs.sqlite3 saved
 cp source.yaml untouched

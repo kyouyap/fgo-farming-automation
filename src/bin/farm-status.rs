@@ -60,9 +60,10 @@ struct Run {
     profile: Option<RunProfile>,
     wins: u64,
     departure: u64,
-    // Only ledgers without this field fall back to the accumulated win count.
-    #[serde(default, deserialize_with = "present_victory")]
-    last_victory: Option<Option<u64>>,
+    #[serde(default)]
+    last_victory: Option<u64>,
+    #[serde(default)]
+    repeat_support_pending: bool,
     #[serde(default)]
     support_refreshes: u32,
     #[serde(default)]
@@ -73,12 +74,6 @@ struct Run {
     usage: Usage,
     #[serde(default)]
     reason: String,
-}
-
-fn present_victory<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> std::result::Result<Option<Option<u64>>, D::Error> {
-    Option::deserialize(deserializer).map(Some)
 }
 
 #[derive(Serialize)]
@@ -456,6 +451,11 @@ fn read_snapshot(
     };
     let no_run = Run::default();
     let run = selected.unwrap_or(&no_run);
+    let last_victory = if run.wins > 0 && run.last_victory.is_none() {
+        fgo::journal::recorded_victory(&transaction, &run.id)?
+    } else {
+        run.last_victory
+    };
     let quest = if let Some(run) = selected {
         run.profile
             .as_ref()
@@ -628,19 +628,24 @@ fn read_snapshot(
             detail = format!("第{}戦の勝敗未確定。{detail}。", run.departure);
         }
         vec!["battle", "results"]
-    } else if run.departure != 0
-        && run.last_victory.unwrap_or(Some(run.wins)) != Some(run.departure)
-    {
+    } else if run.departure != 0 && last_victory != Some(run.departure) {
         if !live {
             detail = "敗北・撤退後は通常のサポート選択から再開してください".into();
         }
         vec!["support"]
+    } else if run.repeat_support_pending || run.usage.refilled_before_first_departure(run.departure)
+    {
+        if run.wins > 0 {
+            vec!["repeat", "results", "refill"]
+        } else {
+            vec!["repeat", "refill"]
+        }
     } else if run.reason == monitor_stop::AFTER_RESULTS {
         vec!["results"]
     } else if run.wins != 0 {
         vec!["support", "repeat", "results", "refill"]
     } else {
-        vec!["support"]
+        vec!["support", "refill"]
     };
 
     let busy = selection.explicit

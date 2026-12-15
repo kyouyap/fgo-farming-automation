@@ -316,3 +316,75 @@ fn verified_repeat_is_required_for_the_deferred_results_resume() -> Result<()> {
     resumed.resume_results(&frame("repeat", false))?;
     Ok(())
 }
+
+#[test]
+fn first_refill_support_resume_reserves_departure_before_any_battle_frame() -> Result<()> {
+    use fgo::{recovery::RefillAp, session::safe_resume};
+
+    for natural in [false, true] {
+        let temp = tempfile::tempdir()?;
+        let (runner, mut journal) = setup(temp.path(), MIRRORED);
+        let id = runner.run.id;
+        if natural {
+            journal.apply(&id, Event::PrepareRepeat)?;
+        } else {
+            journal.apply(&id, Event::Select(Fruit::Bronze, None, 20))?;
+            journal.apply(
+                &id,
+                Event::ReserveBatch(
+                    Fruit::Bronze,
+                    3,
+                    RefillAp {
+                        current: 10,
+                        cap: 143,
+                    },
+                    40,
+                ),
+            )?;
+            journal.apply(&id, Event::Confirmed)?;
+        }
+        drop(journal);
+        let mut journal = Journal::open(temp.path())?;
+        let support = frame("support", true);
+        assert!(safe_resume(&mut journal, &id, "digest", &support).is_err());
+        let mut runner = Runner::new(parse(MIRRORED)?, journal.resume(&id, "digest")?, None);
+        runner.resume_repeat_support(&support)?;
+
+        let mut mock = Sequence::new(true, &[("support", 3)], &[]);
+        drive(
+            &mut mock,
+            &mut runner,
+            &mut journal,
+            &AtomicBool::new(false),
+        )?;
+        assert_eq!(mock.sent, ["support"]);
+        let reserved = journal.get(&id)?;
+        assert_eq!((reserved.departure, reserved.wins), (1, 0));
+        assert!(reserved.active);
+        assert!(safe_resume(&mut journal, &id, "digest", &support).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn stale_first_refill_support_pick_cannot_reserve_a_departure() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut runner, mut journal) = setup(temp.path(), MIRRORED);
+    runner.record(&mut journal, Event::PrepareRepeat)?;
+    runner.resume_repeat_support(&frame("support", true))?;
+
+    let mut mock = Sequence::new(true, &[("support", 2), ("party", 1)], &[]);
+    assert!(
+        drive(
+            &mut mock,
+            &mut runner,
+            &mut journal,
+            &AtomicBool::new(false)
+        )
+        .is_err()
+    );
+    assert!(mock.sent.is_empty());
+    let run = journal.get(&runner.run.id)?;
+    assert!(!run.active && run.departure == 0 && run.repeat_support_pending);
+    Ok(())
+}

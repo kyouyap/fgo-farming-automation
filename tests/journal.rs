@@ -244,3 +244,43 @@ turns: [{wave: 1, actions: [{np: 1}]}]";
     assert_eq!(profile.target_wins, Some(4));
     assert_eq!(profile.apples[0].limit, 6);
 }
+
+#[test]
+fn historical_schema_recovers_the_latest_victory_after_an_abort() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    {
+        let db = rusqlite::Connection::open(temp.path().join("runs.sqlite3"))?;
+        db.execute_batch(
+            "CREATE TABLE runs(id TEXT PRIMARY KEY,state TEXT NOT NULL,finished INTEGER NOT NULL);
+             CREATE TABLE events(id TEXT, departure INTEGER, event TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP);
+             CREATE UNIQUE INDEX active_run ON runs(finished) WHERE finished=0;
+             CREATE UNIQUE INDEX won ON events(id,departure) WHERE event='Victory';
+             INSERT INTO events(id,departure,event) VALUES
+                ('old',1,'Depart'),('old',1,'Abort'),('old',2,'Depart'),('old',2,'Victory');
+             INSERT INTO events(id,departure,event) VALUES ('different-run',3,'Victory');",
+        )?;
+        let state = serde_json::json!({
+            "id": "old",
+            "path": "q.yaml",
+            "digest": "digest",
+            "wins": 1,
+            "departure": 2,
+            "active": false,
+            "finished": false,
+            "usage": {"counts": {"gold": 1}, "selection": null, "pending": null, "before_ap": null, "before_stock": null},
+            "reason": "手動停止"
+        });
+        db.execute("INSERT INTO runs VALUES('old',?,0)", [state.to_string()])?;
+    }
+    let mut journal = Journal::open(temp.path())?;
+    let run = journal.resume("old", "digest")?;
+    assert!(run.just_won());
+    assert_eq!(run.last_victory, Some(2));
+    assert_eq!(run.usage.counts[&Gold], 1);
+    journal.apply("old", Event::Depart)?;
+    let run = journal.apply("old", Event::Abort)?;
+    assert!(!run.just_won());
+    assert_eq!((run.departure, run.wins), (3, 1));
+    assert_eq!(run.usage.counts[&Gold], 1);
+    Ok(())
+}

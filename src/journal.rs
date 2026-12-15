@@ -58,6 +58,8 @@ pub struct Run {
     #[serde(default)]
     pub last_victory: Option<u64>,
     #[serde(default)]
+    pub repeat_support_pending: bool,
+    #[serde(default)]
     pub last_loot: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loot_progress: Option<crate::loot_pages::Progress>,
@@ -82,12 +84,23 @@ impl Run {
     }
 
     pub fn just_won(&self) -> bool {
-        !self.active
-            && self.wins > 0
-            && self
-                .last_victory
-                .map_or(self.wins == self.departure, |n| n == self.departure)
+        !self.active && self.wins > 0 && self.last_victory == Some(self.departure)
     }
+
+    pub fn must_resume_repeat(&self) -> bool {
+        self.repeat_support_pending || self.usage.refilled_before_first_departure(self.departure)
+    }
+}
+
+pub fn recorded_victory(db: &Connection, id: &str) -> Result<Option<u64>> {
+    let departure: Option<i64> = db
+        .query_row(
+            "SELECT departure FROM events WHERE id=? AND event='Victory' ORDER BY departure DESC LIMIT 1",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(departure.map(u64::try_from).transpose()?)
 }
 #[derive(Debug)]
 pub enum Event {
@@ -95,6 +108,7 @@ pub enum Event {
     ReservePartySwitch,
     RefreshSupport,
     ReserveFlow(FlowScreen),
+    PrepareRepeat,
     Depart,
     Victory,
     Loot(BTreeMap<String, u32>),
@@ -139,6 +153,9 @@ impl Journal {
             self.db
                 .query_row("SELECT state FROM runs WHERE id=?", [id], |row| row.get(0))?;
         let mut run: Run = serde_json::from_str(&state)?;
+        if run.wins > 0 && run.last_victory.is_none() {
+            run.last_victory = recorded_victory(&self.db, id)?;
+        }
         if run.usage.pending.is_some() && run.usage.pending_quantity.is_none() {
             run.usage.pending_quantity = Some(1);
         }
@@ -329,8 +346,25 @@ impl Journal {
                     "同じ中断画面を再確認してください"
                 );
             }
+            Event::PrepareRepeat => {
+                ensure!(
+                    !r.active
+                        && u.pending.is_none()
+                        && u.selection.is_none()
+                        && (r.departure == 0 || won),
+                    "連続出撃の前提が未確定です"
+                );
+                if r.repeat_support_pending {
+                    return Ok(r);
+                }
+                r.repeat_support_pending = true;
+            }
             Event::Depart => {
-                ensure!(!r.active && u.pending.is_none(), "出撃重複");
+                ensure!(
+                    !r.active && u.pending.is_none() && u.selection.is_none(),
+                    "出撃重複"
+                );
+                r.repeat_support_pending = false;
                 r.departure += 1;
                 r.support_refreshes = 0;
                 r.flow_reserved.clear();

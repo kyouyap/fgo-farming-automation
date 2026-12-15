@@ -23,10 +23,10 @@ def repo(tmp_path):
     run = dict(id='test', path=str(profile), finished=False, wins=3, departure=3,
                reason='手動停止', usage={'counts': {'bronze': 7}})
     with sqlite3.connect(folder.parent / 'runs.sqlite3') as db:
-        db.execute('CREATE TABLE runs(state TEXT)')
-        db.execute('CREATE TABLE events(id TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP, event TEXT)')
-        db.execute('INSERT INTO runs VALUES(?)', (json.dumps(run),))
-        db.executemany('INSERT INTO events(id,event) VALUES("test",?)',
+        db.execute('CREATE TABLE runs(id TEXT PRIMARY KEY,state TEXT NOT NULL,finished INTEGER NOT NULL)')
+        db.execute('CREATE TABLE events(id TEXT, departure INTEGER, event TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP)')
+        db.execute('INSERT INTO runs VALUES(?,?,0)', ('test', json.dumps(run)))
+        db.executemany('INSERT INTO events(id,departure,event) VALUES("test",3,?)',
                        [('Victory',), ('Stop("手動停止")',)])
     return tmp_path
 

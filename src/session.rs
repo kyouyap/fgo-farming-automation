@@ -424,7 +424,12 @@ pub fn inspect(d: &mut impl Device, q: &Quest, ce: Option<u32>) -> Result<()> {
 }
 pub fn safe_resume(j: &mut Journal, id: &str, digest: &str, o: &Observation) -> Result<Run> {
     ensure!(o.screen == "support", "サポート選択画面で再開してください");
-    j.resume(id, digest)
+    let run = j.resume(id, digest)?;
+    ensure!(
+        !run.must_resume_repeat(),
+        "連続出撃のサポート選択では --repeat-support で再開してください"
+    );
+    Ok(run)
 }
 fn approve_departure(input: impl std::io::BufRead) -> Result<()> {
     let reply = input.lines().next().transpose()?;
@@ -658,7 +663,6 @@ pub fn drive(
             && before.screen == "battle"
             && let (Some(wave), Some(turn)) = (before.wave, before.turn)
         {
-            // Direct repeat records the departure in plan(), before this wait.
             if raid_departure != Some(r.run.departure) {
                 raid_departure = Some(r.run.departure);
                 delayed_raid_turns.clear();
@@ -736,7 +740,13 @@ pub fn drive(
                 return Err(DeferredStop(reason).into());
             }
             match action {
-                Intent::Start => r.record(j, Event::Depart)?,
+                Intent::Start if !r.run.active => r.record(j, Event::Depart)?,
+                Intent::Pick(_) | Intent::PickFirst(_) if r.reserve_repeat_pick() => {
+                    r.record(j, Event::Depart)?
+                }
+                Intent::Repeat | Intent::RetryRepeat if r.q.mirrored => {
+                    r.record(j, Event::PrepareRepeat)?
+                }
                 Intent::SelectParty(_) => r.record(j, Event::ReservePartySwitch)?,
                 Intent::Apple(f) => r.record(
                     j,
@@ -1198,7 +1208,7 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
     let run = if let Command::Resume { id, .. } = cmd {
         let previous = j.get(&id)?;
         ensure!(previous.digest == digest, "設定・手本が変更されています");
-        if refill || in_battle || results {
+        if refill || in_battle || results || repeat_support {
             unchanged(&path, root, &digest)?;
             crate::mirror::same_target(&first, &live.observe()?)?;
             previous
@@ -1218,6 +1228,7 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
     let mut runner = Runner::new(q, run, ce);
     if refill {
         runner.enter_refill()?;
+        runner.record(&mut j, Event::PrepareRepeat)?;
     }
     if in_battle {
         runner.resume_turn_one(&first)?;

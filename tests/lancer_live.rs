@@ -164,6 +164,7 @@ fn results_resume_requires_victory_and_keeps_confirmation() {
     assert!(r.resume_results(&o).is_err());
     r.run.departure = 1;
     r.run.wins = 1;
+    r.run.last_victory = Some(1);
     o.screen = "support".into();
     assert!(r.resume_results(&o).is_err());
     o.screen = "repeat".into();

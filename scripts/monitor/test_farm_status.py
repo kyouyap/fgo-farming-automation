@@ -165,7 +165,7 @@ def test_snapshot_contract(repo, default_profile, binary, fake_process, monkeypa
 def test_refuses_missing_or_ambiguous_ledger(repo, binary):
     ledger = repo / '.local/runs.sqlite3'
     with sqlite3.connect(ledger) as db:
-        db.execute('INSERT INTO runs SELECT state FROM runs')
+        db.execute("INSERT INTO runs SELECT 'duplicate',state,finished FROM runs")
     command = [binary, '--root', repo]
     result = subprocess.run(command, capture_output=True)
     assert result.returncode != 0
@@ -298,8 +298,12 @@ turns: [{wave: 1, actions: [{np: 1}]}]
                      usage={'counts': {'gold': 1, 'blue': 8}})
         state.update(updates)
         with sqlite3.connect(local / 'runs.sqlite3') as db:
-            db.execute('INSERT INTO runs VALUES(?)', (json.dumps(state),))
-            db.execute('INSERT INTO events(id,event) VALUES(?,?)', (id, 'Stop("表示確認が必要")'))
+            db.execute('INSERT INTO runs VALUES(?,?,?)', (id, json.dumps(state), state['finished']))
+            if state['wins']:
+                db.execute('INSERT INTO events(id,departure,event) VALUES(?,?,?)',
+                           (id, state['wins'], 'Victory'))
+            db.execute('INSERT INTO events(id,departure,event) VALUES(?,?,?)',
+                       (id, state['departure'], 'Stop("表示確認が必要")'))
 
     def read_launch():
         for _ in range(100):
@@ -692,3 +696,47 @@ def test_scheduled_stop_resumes_from_verified_results_with_a_fresh_request(repo,
     assert resumed['stopAfterRun'] == 'available'
     invoke('control', 'paused', str(resumed['pid']), 'stop', '--process-token', resumed['processToken'])
     assert_stop_received(repo)
+
+
+@pytest.mark.parametrize('legacy,configured', [(True, True), (False, False), (False, True)])
+def test_first_refill_resume_modes(repo, profiles, legacy, configured):
+    invoke, add_run, profile, _, _, launches, read_launch = profiles
+    update_run(repo, finished=True)
+    text = profile.read_text().replace(
+        'runs: 2', 'runs: unlimited\nmirrored: true\nap_cost: 40\nnatural_ap_wait_secs: 20'
+    )
+    profile.write_text(re.sub(r'apples: .*', 'apples: []', text))
+    usage = {'counts': {'bronze': 3}, 'before_ap': 10} if legacy else {'counts': {}}
+    add_run('first', wins=0, departure=0, usage=usage,
+            repeat_support_pending=configured and not legacy)
+    repeat = legacy or configured
+    assert invoke('resume-options')['modes'] == (
+        ['repeat', 'refill'] if repeat else ['support', 'refill']
+    )
+    if repeat:
+        invoke('control', 'first', '0', 'support', ok=False)
+        assert not launches.exists()
+    mode = 'repeat' if repeat else 'refill'
+    invoke('control', 'first', '0', mode)
+    assert read_launch() == ['resume', 'first', '--repeat-support' if repeat else '--repeat-refill']
+
+
+def test_legacy_latest_victory_after_abort(repo, profiles):
+    invoke, add_run, profile, *_ = profiles
+    update_run(repo, finished=True)
+    profile.write_text(profile.read_text().replace(
+        'runs: 2', 'runs: unlimited\nmirrored: true\nap_cost: 40'
+    ))
+    add_run('legacy-history', wins=1, departure=2, usage={'counts': {'gold': 1}})
+    ledger = repo / '.local/runs.sqlite3'
+    with sqlite3.connect(ledger) as db:
+        db.execute("DELETE FROM events WHERE id='legacy-history'")
+        db.executemany("INSERT INTO events(id,departure,event) VALUES('legacy-history',?,?)",
+                       [(1, 'Depart'), (1, 'Abort'), (2, 'Depart'), (2, 'Victory')])
+    before = ledger.read_bytes()
+    assert invoke('resume-options')['modes'] == ['support', 'repeat', 'results', 'refill']
+    assert ledger.read_bytes() == before
+    with sqlite3.connect(ledger) as db:
+        db.execute("UPDATE events SET event='Abort' WHERE id='legacy-history' AND departure=2 AND event='Victory'")
+        db.execute("UPDATE events SET event='Victory' WHERE id='legacy-history' AND departure=1 AND event='Abort'")
+    assert invoke('resume-options')['modes'] == ['support']

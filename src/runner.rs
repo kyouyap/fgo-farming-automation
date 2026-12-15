@@ -121,10 +121,7 @@ impl Runner {
                 && !r.active
                 && !r.party_switch_reserved
                 && !r.finished
-                && (r.wins > 0
-                    || (!self.q.confirm_departure
-                        && r.usage.before_ap.is_some()
-                        && !r.usage.counts.is_empty()))
+                && (r.wins > 0 || (!self.q.confirm_departure && r.must_resume_repeat()))
                 && (r.departure == 0 || r.just_won())
                 && r.usage.pending.is_none()
                 && r.usage.selection.is_none()
@@ -463,6 +460,9 @@ impl Runner {
     }
 
     pub(crate) fn stop_after_run(&self, o: &Observation) -> Option<&'static str> {
+        if self.phase == Phase::Picked && o.screen == "party" {
+            return Some(monitor_stop::BEFORE_DEPARTURE);
+        }
         if self.run.finished
             || self.run.active
             || (self.phase == Phase::Picked && self.repeat && o.screen != "party")
@@ -479,6 +479,10 @@ impl Runner {
         }
     }
 
+    pub(crate) fn reserve_repeat_pick(&self) -> bool {
+        self.repeat || (self.q.mirrored && !self.q.confirm_departure && self.run.just_won())
+    }
+
     pub fn step(
         &mut self,
         o: &Observation,
@@ -487,7 +491,11 @@ impl Runner {
     ) -> Result<Decision> {
         let decision = self.plan(o, elapsed, j)?;
         match decision {
-            Act(Start) => self.record(j, Event::Depart)?,
+            Act(Start) if !self.run.active => self.record(j, Event::Depart)?,
+            Act(Pick(_) | PickFirst(_)) if self.reserve_repeat_pick() => {
+                self.record(j, Event::Depart)?
+            }
+            Act(Repeat | RetryRepeat) if self.q.mirrored => self.record(j, Event::PrepareRepeat)?,
             Act(SelectParty(_)) => self.record(j, Event::ReservePartySwitch)?,
             _ => {}
         }
@@ -641,6 +649,9 @@ impl Runner {
                 "refill_top" | "refill" | "confirm" | "support"
             )
         {
+            if self.phase == Phase::Picked && o.screen == "support" {
+                return Ok(Wait);
+            }
             return Ok(Stop("勝敗未確定。AP回復・次の出撃を保留しました"));
         }
         if self.phase == Phase::Repeating
@@ -897,8 +908,7 @@ impl Runner {
                 Act(RefreshConfirm)
             }
             "party" if self.phase == Phase::Picked => self.confirm_party(o),
-            "battle" if self.phase == Phase::Picked && self.repeat => {
-                self.record(j, Event::Depart)?;
+            "battle" if self.phase == Phase::Picked && self.repeat && self.run.active => {
                 self.phase = Phase::Playing;
                 battle::next(&self.q, &mut self.battle, o)
             }
