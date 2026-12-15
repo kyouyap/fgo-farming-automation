@@ -300,11 +300,12 @@ pub struct WaveCards {
     #[serde(default)]
     pub chain_priority: Vec<Chain>,
 }
-#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Skill {
     pub servant: u8,
     pub slot: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<u8>,
 }
 impl Skill {
@@ -406,15 +407,17 @@ impl AutoCasts {
     }
 }
 
-#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct MasterSkill {
     pub slot: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub order_change: Option<OrderChange>,
 }
 
-#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
 #[serde(try_from = "OrderChangeSlots")]
 pub struct OrderChange {
     front: u8,
@@ -432,17 +435,18 @@ impl TryFrom<OrderChangeSlots> for OrderChange {
     type Error = &'static str;
 
     fn try_from(slots: OrderChangeSlots) -> std::result::Result<Self, Self::Error> {
-        if !(1..=3).contains(&slots.front) || !(4..=6).contains(&slots.back) {
-            return Err("order_change: 前衛は1〜3、控えは4〜6");
-        }
-        Ok(Self {
-            front: slots.front,
-            back: slots.back,
-        })
+        Self::new(slots.front, slots.back)
     }
 }
 
 impl OrderChange {
+    pub(crate) fn new(front: u8, back: u8) -> std::result::Result<Self, &'static str> {
+        if !(1..=3).contains(&front) || !(4..=6).contains(&back) {
+            return Err("order_change: 前衛は1〜3、控えは4〜6");
+        }
+        Ok(Self { front, back })
+    }
+
     pub fn front(self) -> u8 {
         self.front
     }
@@ -466,7 +470,7 @@ impl OrderChangeRow {
         }
     }
 }
-#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum Action {
     Skill { skill: Skill },

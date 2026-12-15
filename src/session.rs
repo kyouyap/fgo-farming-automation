@@ -1,4 +1,5 @@
 //! All input paths converge here. Read-only inspection never calls send.
+mod import_turns;
 pub mod monitor_stop;
 mod recording;
 mod replay;
@@ -43,6 +44,8 @@ pub enum Command {
         #[arg(long, conflicts_with = "yaml_only")]
         print_digest: bool,
     },
+    /// Convert an FGA skillCommand string to a quest turns YAML fragment offline
+    ImportTurns { skill_command: String },
     /// Print the quest notes exactly as parsed from the YAML
     Notes { yaml: PathBuf },
     /// Read one frame, or classify a saved PNG offline
@@ -979,6 +982,11 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
                 frame.geometry.pixels,
                 frame.geometry.points_size
             );
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::ImportTurns { skill_command } => {
+            let yaml = import_turns::yaml(skill_command)?;
+            std::io::Write::write_all(&mut std::io::stdout().lock(), yaml.as_bytes())?;
             return Ok(ExitCode::SUCCESS);
         }
         Command::Notes { yaml } => {
