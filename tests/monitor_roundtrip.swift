@@ -191,6 +191,25 @@ struct Roundtrip {
         guard case .failed(let reason) = detector.phase, reason.contains("登録済みの画面に一致しません") else {
             fatalError("Expected no matching screen for the unregistered PNG: \(detector.phase)")
         }
+        let regions = PanelRegionsSession(root: root)
+        regions.chooseTask(copy)
+        regions.chooseImage(before)
+        regions.read()
+        try await waitUntilIdle {
+            if case .loading = regions.phase { return true }
+            return false
+        }
+        guard case .ready(_, let overlay) = regions.phase else {
+            fatalError("Expected a report for the saved gift screen")
+        }
+        precondition(overlay.image.width == 320 && overlay.image.height == 180)
+        precondition(overlay.report.size == [320, 180])
+        let panels = overlay.report.panels
+        precondition(panels.count == 2 && panels[0].screen == "gift")
+        precondition(panels[0].regions.count == 6 && panels[0].regions.allSatisfy { $0.status == .matched })
+        precondition(panels[0].regions[1].rect == [200, 120, 60, 25])
+        precondition(panels[1].screen == "gift_result" && panels[1].regions[0].status == .missing)
+        print("Region overlay used the saved PNG and distinguished the gift screen from its result")
         print("Panel editor validated relative assets, and detect-mode accepted only the matching PNG")
     }
 

@@ -25,7 +25,7 @@ compile_test() {
     /usr/bin/swiftc -swift-version 5 -warnings-as-errors -module-cache-path "$scratch/modules" \
         "$@" "tests/data/${name}Test.swift" -o "$scratch/$name"
 }
-for name in MonitorStart TemplateEditor; do
+for name in MonitorStart TemplateEditor PanelRegions; do
     compile_test "$name" "scripts/monitor/$name.swift"
     "$scratch/$name"
 done
@@ -35,7 +35,7 @@ compile_test QuestFile scripts/monitor/QuestEditor.swift
 "$scratch/QuestFile" "$bin/fgo"
 compile_test SupportImages scripts/monitor/SupportImages.swift
 "$scratch/SupportImages" --mock-only
-echo "Monitor native checks passed (5 harnesses)"
+echo "Monitor native checks passed (6 harnesses)"
 if ! "$native_only"; then
     # These harnesses launch Python stand-ins for services or helpers.
     .venv/bin/python tests/data/offline_mcp.py "$bin/fgo" crops-ui "$scratch/SupportImages"
@@ -45,5 +45,5 @@ if ! "$native_only"; then
     done
     compile_test PanelSession scripts/monitor/Panel{Response,Session}.swift
     "$scratch/PanelSession"
-    echo "Monitor offline tests passed (8 harnesses)"
+    echo "Monitor offline tests passed (9 harnesses)"
 fi
