@@ -1,11 +1,12 @@
-# Local dependencies
+# Third-party notices
 
-- [Mash](https://github.com/ZaiZheTingDun/mash-app) — original code under MIT. See `.local/upstream/mash/LICENSE` and `.local/upstream/mash/THIRD_PARTY_NOTICES` for third-party resources. The Rust integration compiles selected source from the pinned checkout. Keep its notices with any compiled distribution.
-- [mirroir-mcp](https://github.com/jfarcand/mirroir-mcp) — Apache-2.0. See `.local/upstream/mirror/LICENSE`. Built separately, invoked as a subprocess.
+The local build compiles selected Mash Rust functions and constants from a pinned checkout. Mash identifies its original code as MIT. Its third-party notice gives separate terms for game-derived material. [Mash license](https://github.com/ZaiZheTingDun/mash-app/blob/8a8ea31626ba65e88f23d1d7493f536c7bf524e8/LICENSE) · [Mash third-party notice](https://github.com/ZaiZheTingDun/mash-app/blob/8a8ea31626ba65e88f23d1d7493f536c7bf524e8/THIRD_PARTY_NOTICES).
 
-- [ort](https://github.com/pykeio/ort) provides Rust bindings for [ONNX Runtime](https://github.com/microsoft/onnxruntime). Preserve the runtime license and third-party notices with any distribution. The PP-OCRv6 model and dictionary are loaded from the pinned Mash checkout.
+The mirroir-mcp executable runs as a separate process. The optional fast build applies [our patch](scripts/mirror-fast.patch) to its pinned source. The upstream license is Apache-2.0, copyright 2026 Async-IO.org. [mirroir-mcp license](https://github.com/jfarcand/mirroir-mcp/blob/065777deb497f4f2b2da018e0cb7ebfc30a34d47/LICENSE).
 
-This project targets personal local use. No redistribution rights to game content, catalog data or models are assumed. User screenshots, templates, models and upstream checkouts stay outside Git.
+The Rust OCR code uses `ort` and `ort-sys` 2.0.0-rc.12, each declared MIT OR Apache-2.0. The default Apple Silicon build links pyke's ONNX Runtime 1.24.2 archive. The pinned Mash model records attribute the PP-OCRv6 recognition weights and dictionary to RapidOCR 3.10.0 and list Apache-2.0. [ort license files](https://docs.rs/crate/ort/2.0.0-rc.12/source/) · [ort-sys archive list](https://docs.rs/crate/ort-sys/2.0.0-rc.12/source/build/download/dist.txt) · [ONNX Runtime license](https://github.com/microsoft/onnxruntime/blob/v1.24.2/LICENSE) · [ONNX Runtime notices](https://github.com/microsoft/onnxruntime/blob/v1.24.2/ThirdPartyNotices.txt) · [Mash model notice](https://github.com/ZaiZheTingDun/mash-app/blob/8a8ea31626ba65e88f23d1d7493f536c7bf524e8/sidecar/cv-runtime/models/MODEL_LICENSES.md).
+
+See the [dependency and asset audit](docs/epic2/notices.md) for the local verification command, the tracked skill-level image, and the evidence still needed for distribution.
 
 ## Mash license
 MIT License
@@ -32,8 +33,7 @@ SOFTWARE.
 
 ## Fate/Grand Automata
 
-Reference implementation at https://github.com/Fate-Grand-Automata/FGA/tree/972ff4c3469a2122da49054bb7210c29f15aa994.
-The following notice covers the upstream code. It does not establish permission to redistribute game images or OCR weights.
+The MIT notice below is for the upstream code used as a behavioral reference. [Pinned FGA license](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/LICENSE).
 
 MIT License
 
@@ -56,9 +56,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
-## Offline recognition tools
-
-- The Rust `png` crate 0.18.1 is available under MIT or Apache-2.0. Retain the applicable license and notices when distributing a build.
-- Tesseract is invoked separately for offline OCR. The installed engine is licensed under Apache-2.0. Language data (`eng`, `jpn`) is supplied by the local installation. Check the origin and terms of the exact traineddata files before distribution.
-- JP button and bond templates remain in the user-provided local Mash checkout. The Rust binaries read them at runtime. This repository grants no rights to redistribute them.
