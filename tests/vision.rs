@@ -56,6 +56,7 @@ support:
   ce: 黒の聖杯
   mlb: true
   grand: true
+  max_ascended: true
   min_np_level: 5
   min_grand_score: 16
   min_skills: [10,10,10]

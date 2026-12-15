@@ -24,6 +24,7 @@ pub struct Row {
     pub np: Option<String>,
     pub np_level: Option<u32>,
     pub grand: Option<bool>,
+    pub max_ascended: Option<bool>,
     pub class_score: Option<u32>,
     pub grand_score: Option<u32>,
     pub bond_np50: Option<bool>,

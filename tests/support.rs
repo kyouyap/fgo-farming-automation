@@ -173,3 +173,15 @@ fn first_fallback_retains_friend_and_skill_requirements() {
     unpreferred.skills = [Some(1); 3];
     assert_eq!(choose(&[unpreferred], &q, &mut search), Choice::Manual);
 }
+
+#[test]
+fn max_ascension_requires_a_positive_match_on_the_eligible_row() {
+    let mut q = quest();
+    q.support.max_ascended = true;
+    let mut candidate = row();
+    assert_eq!(reason(&candidate, &q, Some(48)), Some("最終再臨未確認"));
+    candidate.max_ascended = Some(true);
+    assert_eq!(reason(&candidate, &q, Some(48)), None);
+    candidate.max_ascended = Some(false);
+    assert!(reason(&candidate, &q, Some(48)).is_some());
+}

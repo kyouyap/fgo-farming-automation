@@ -80,6 +80,9 @@ fn reason_for(
     {
         return Some("サーヴァント・宝具不一致または不明");
     }
+    if s.max_ascended && row.max_ascended != Some(true) {
+        return Some("最終再臨未確認");
+    }
     if s.grand && row.grand != Some(true) {
         return Some("冠位未確認");
     }

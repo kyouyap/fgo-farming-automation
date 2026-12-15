@@ -204,6 +204,8 @@ pub struct Support {
     pub min_skills: [Option<u8>; 3],
     #[serde(default)]
     pub friends_only: bool,
+    #[serde(default)]
+    pub max_ascended: bool,
     #[serde(default = "refreshes")]
     pub max_refreshes: u32,
 }

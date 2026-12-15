@@ -164,6 +164,11 @@ pub(crate) fn observe(
         let mut row = Row {
             y,
             grand: Some(grand),
+            max_ascended: if catalog.require_max_ascended {
+                ascension_star(&game, &mlb, button_top, grand)
+            } else {
+                None
+            },
             images_match: registration.as_ref().map(|(groups, frame)| {
                 groups.accepts(
                     frame,
@@ -292,6 +297,13 @@ pub(super) fn grand_row(game: &Pixels, mark: &Template, button_top: usize) -> bo
         .is_some()
 }
 
+// The ordinary CE star sits below the portrait. A grand portrait is taller.
+fn ascension_star(game: &Pixels, mark: &Template, top: usize, grand: bool) -> Option<bool> {
+    let center_y = if grand { 158 } else { 113 };
+    mark.locate(game, Rect(265, top + center_y - 24, 46, 48), 0.70)
+        .map(|_| true)
+}
+
 fn grand_slot(top: usize, slot: usize) -> Rect {
     Rect(320, top + 15 + 69 * slot, 258, 84)
 }
@@ -390,4 +402,30 @@ fn ambiguous_badges_do_not_authorize_friend_selection() {
     assert_eq!(friendship(true, true, false), None);
     assert_eq!(friendship(true, false, true), None);
     assert_eq!(friendship(false, false, false), None);
+}
+
+#[test]
+fn max_ascension_reads_only_portrait_stars_on_both_jp_layouts() {
+    let star = Template::icon(Path::new(MLB), 32, 32).unwrap();
+    for (file, grand) in [("jp_select", false), ("jp_score_grand_14_16_62_16", true)] {
+        let root =
+            Path::new(".local/upstream/mash/sidecar/cv-code/tests/test_data/screenshots/support");
+        let source = Pixels::read(File::open(root.join(format!("{file}.png"))).unwrap()).unwrap();
+        let game = source.resize_cubic(SIZE[0], SIZE[1]);
+        let anchor = Path::new(CONFIRM);
+        let mut verified = 0;
+        for y in button_tops(&source, anchor).unwrap() {
+            let Some((_, top, _)) = complete_row(y, source.height) else {
+                continue;
+            };
+            assert_eq!(
+                ascension_star(&game, &star, top, grand),
+                Some(true),
+                "{file} y={top}"
+            );
+            assert_eq!(ascension_star(&game, &star, top, !grand), None);
+            verified += 1;
+        }
+        assert!(verified >= 2);
+    }
 }
