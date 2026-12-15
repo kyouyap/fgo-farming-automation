@@ -633,3 +633,42 @@ fn master_option_waits_for_registered_choice_and_cooldown_without_replay() {
     picker.geometry.window += 1;
     assert!(matches!(next(&q, &mut s, &picker), Stop(_)));
 }
+
+#[test]
+fn transform_choice_requires_the_dialog_then_two_matching_changed_faces() {
+    let yaml = format!(
+        "{HEAD}turns: [{{wave: 1, actions: [{{skill_choice: {{servant: 1, slot: 2, transform: true, choices: [{{dialog: first, option: 2}}]}}}}]}}]"
+    );
+    assert!(parse(&yaml).is_err());
+    let q = parse(&format!(
+        "{yaml}\ntransformation_forms: {{1: {{area: [90,221,50,42], np_colors: [Arts,Buster]}}}}"
+    ))
+    .unwrap();
+    let mut s = Battle::default();
+    assert!(matches!(next(&q, &mut s, &hud(1)), Stop(_)));
+    for changed in [true, false] {
+        let mut s = Battle::default();
+        let mut before = hud(1);
+        before.forms[0] = Some(0);
+        assert_eq!(next(&q, &mut s, &before), Act(SkillChoiceOpen(1, 2)));
+        assert_eq!(
+            next(&q, &mut s, &dialog(2, "first", &[[126, 211], [426, 211]])),
+            Act(SkillChoicePick("first".into(), 2))
+        );
+        let mut after = hud(3);
+        after.ready.clear();
+        after.spent = vec![2];
+        after.forms[0] = Some(0);
+        assert_eq!(next(&q, &mut s, &after), Wait);
+        after.id += 1;
+        after.forms[0] = Some(1);
+        assert_eq!(next(&q, &mut s, &after), Wait);
+        after.id += 1;
+        if changed {
+            assert_eq!(next(&q, &mut s, &after), Act(Attack));
+        } else {
+            after.forms[0] = Some(0);
+            assert!(matches!(next(&q, &mut s, &after), Stop(_)));
+        }
+    }
+}

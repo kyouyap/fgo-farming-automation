@@ -29,4 +29,6 @@ fgo import-turns 't2a3n14,0,#,x236'
 
 `jU` は魔術礼装1の2択の右、`k[Ch3A]` は魔術礼装2の3択の先頭です。`master_skill.choice` のダイアログを登録します。対象指定やオーダーチェンジとの併用はできません。選択後は魔術礼装の使用済み表示を確認してから次に進みます。
 
-令呪、魔術礼装の複数対象、変身と選択肢の複合指定はエラーになります。攻撃指定の後ろにスキル・敵指定・交代が続く入力、同じターンでの宝具枠や `n` の重複、空白や未知の文字も拒否します。エラーには先頭を1とするバイト位置を表示し、途中までの YAML は出力しません。カード優先順、追撃、自動発動などはクエスト側に設定します。 [固定版FGAのルール](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/models/AutoSkillCommand.kt) [固定版FGAのターン区切り](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/models/WaveTurn.kt)
+`c(1[Ch2A]M)` は対象と選択肢に加え、`skill_choice.transform: true` を設定します。`M` 自体にはダイアログがありません。使用者の `transformation_forms` を登録してください。発動後は使用済み表示と変身後の顔が安定するまで次の操作を保留します。
+
+令呪と魔術礼装の複数対象はエラーになります。攻撃指定の後ろにスキル・敵指定・交代が続く入力、同じターンでの宝具枠や `n` の重複、空白や未知の文字も拒否します。エラーには先頭を1とするバイト位置を表示し、途中までの YAML は出力しません。カード優先順、追撃、自動発動などはクエスト側に設定します。 [固定版FGAのルール](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/models/AutoSkillCommand.kt) [固定版FGAのターン区切り](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/models/WaveTurn.kt)

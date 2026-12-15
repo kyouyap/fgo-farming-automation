@@ -84,13 +84,23 @@ fn parse_turn(wave: u8, turn: usize, text: &str, start: usize) -> Result<Importe
                     continue;
                 }
                 let grouped = input.peek().is_some_and(|&(_, code)| code == '(');
-                let choices = if grouped {
+                let (choices, transform) = if grouped {
                     input.next();
                     read_sequence(&mut input, start, text.len())?
                 } else {
-                    read_skill_target(&mut input, start)?.into_iter().collect()
+                    (
+                        read_skill_target(&mut input, start)?.into_iter().collect(),
+                        false,
+                    )
                 };
                 match choices.as_slice() {
+                    [] if transform => Action::Transform {
+                        transform: Skill {
+                            servant,
+                            slot,
+                            target: None,
+                        },
+                    },
                     [] => Action::Skill {
                         skill: Skill {
                             servant,
@@ -132,6 +142,7 @@ fn parse_turn(wave: u8, turn: usize, text: &str, start: usize) -> Result<Importe
                                 servant,
                                 slot,
                                 choices,
+                                transform,
                             },
                         }
                     }
@@ -213,7 +224,8 @@ fn read_sequence(
     input: &mut Peekable<CharIndices<'_>>,
     start: usize,
     end: usize,
-) -> Result<Vec<ImportedTarget>> {
+) -> Result<(Vec<ImportedTarget>, bool)> {
+    let mut transform = false;
     let mut targets = Vec::new();
     loop {
         let Some(&(offset, code)) = input.peek() else {
@@ -222,10 +234,19 @@ fn read_sequence(
         if code == ')' {
             input.next();
             ensure!(
-                !targets.is_empty(),
+                !targets.is_empty() || transform,
                 error(start + offset, "empty skill target sequence")
             );
-            return Ok(targets);
+            return Ok((targets, transform));
+        }
+        if code == 'M' {
+            ensure!(
+                !transform,
+                error(start + offset, "duplicate transformation marker")
+            );
+            transform = true;
+            input.next();
+            continue;
         }
         let step = read_skill_target(input, start)?
             .ok_or_else(|| error(start + offset, "invalid skill target in sequence"))?;

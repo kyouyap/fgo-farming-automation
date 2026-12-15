@@ -205,7 +205,7 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
             }
             // The master picker has closed. The pending cast still has
             // to prove its cooldown before advancing the action cursor.
-            Some(Pending::Master { target: None, .. }) => {}
+            Some(Pending::Master { target: None, .. } | Pending::Transform { .. }) => {}
             None => s.step += 1,
             _ => return Stop("対象選択後のスキルが不明です"),
         }
@@ -766,6 +766,30 @@ fn acknowledge(s: &mut Battle, o: &Observation) -> Option<Decision> {
     None
 }
 
+fn prepare_transform(
+    s: &mut Battle,
+    o: &Observation,
+    servant: u8,
+    key: u8,
+) -> Result<(), Decision> {
+    let slot = usize::from(servant - 1);
+    let (Some(before @ 0..=1), Some(origins)) = (o.forms[slot], o.capture_origins.clone()) else {
+        return Err(Stop("変身前の形態を確認できません"));
+    };
+    if !ready_skill(o, key) || o.master_open != Some(false) || o.screen_overlap {
+        return Err(Stop("変身スキルを使用できません"));
+    }
+    s.pending = Some(Pending::Transform {
+        key,
+        slot,
+        before,
+        seen: false,
+        geometry: o.geometry.clone(),
+        origins,
+    });
+    Ok(())
+}
+
 fn ready_skill(o: &Observation, key: u8) -> bool {
     o.ready.contains(&key) && !o.spent.contains(&key)
 }
@@ -891,24 +915,9 @@ fn prepare(
                 Act(Intent::EnemyTarget(n))
             }
             Some(Action::Transform { transform: skill }) => {
-                let slot = usize::from(skill.servant - 1);
-                let (Some(before @ 0..=1), Some(origins)) =
-                    (o.forms[slot], o.capture_origins.clone())
-                else {
-                    return Stop("変身前の形態を確認できません");
-                };
-                if !ready_skill(o, skill.key()) || o.master_open != Some(false) || o.screen_overlap
-                {
-                    return Stop("変身スキルを使用できません");
+                if let Err(stop) = prepare_transform(s, o, skill.servant, skill.key()) {
+                    return stop;
                 }
-                s.pending = Some(Pending::Transform {
-                    key: skill.key(),
-                    slot,
-                    before,
-                    seen: false,
-                    geometry: o.geometry.clone(),
-                    origins,
-                });
                 Act(Intent::Skill(skill.servant, skill.slot))
             }
             Some(Action::Skill { skill }) => {
@@ -924,6 +933,12 @@ fn prepare(
                 let Some(cast) = skill_choices::Cast::begin(skill_choice, o, s.wave, s.turn) else {
                     return Stop("選択式スキルを開始する画面が不明です");
                 };
+                if skill_choice.transform
+                    && let Err(stop) =
+                        prepare_transform(s, o, skill_choice.servant, skill_choice.key())
+                {
+                    return stop;
+                }
                 s.skill_choice = Some(cast);
                 Act(Intent::SkillChoiceOpen(
                     skill_choice.servant,

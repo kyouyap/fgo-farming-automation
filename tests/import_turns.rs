@@ -287,3 +287,25 @@ fn master_special_target_imports_exactly_one_dialog() {
         );
     }
 }
+
+#[test]
+fn fga_form_marker_does_not_add_a_dialog_or_shift_choice_indices() {
+    let dir = tempfile::tempdir().unwrap();
+    for sequence in ["c(M1[Ch2A])", "c(1M[Ch2A])", "c(1[Ch2A]M)"] {
+        let out = cli(dir.path())
+            .args(["import-turns", sequence])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let doc: serde_yaml_ng::Value = serde_yaml_ng::from_slice(&out.stdout).unwrap();
+        let cast = &doc["turns"][0]["actions"][0]["skill_choice"];
+        assert_eq!(cast["transform"].as_bool(), Some(true));
+        assert_eq!(cast["choices"].as_sequence().unwrap().len(), 2);
+        assert_eq!(cast["choices"][1]["dialog"], "w1-t1-a1-step2");
+    }
+    let out = cli(dir.path())
+        .args(["import-turns", "c(MM)"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty());
+}

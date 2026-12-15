@@ -418,6 +418,8 @@ pub struct ChoiceSkill {
     pub servant: u8,
     pub slot: u8,
     pub choices: Vec<SkillChoice>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub transform: bool,
 }
 
 impl ChoiceSkill {
@@ -1524,7 +1526,11 @@ fn validate_actions(q: &Quest, t: &Turn, actions: &[Action], path: &str) -> Resu
                         && transform.valid()
                         && transform.target.is_none()
                         && q.transformation_forms.contains_key(&transform.servant),
-                Action::SkillChoice { .. } => q.mirrored && nps.is_empty(),
+                Action::SkillChoice { skill_choice } =>
+                    q.mirrored
+                        && nps.is_empty()
+                        && (!skill_choice.transform
+                            || q.transformation_forms.contains_key(&skill_choice.servant)),
                 Action::MasterSkill { master_skill: m } =>
                     nps.is_empty()
                         && valid(m.slot)
@@ -1728,7 +1734,13 @@ impl Quest {
                         .filter_map(|r| r.actions.as_ref())
                         .flatten(),
                 )
-                .any(|a| matches!(a, Action::Transform { transform } if transform.servant==slot))
+                .any(|a| match a {
+                    Action::Transform { transform } => transform.servant == slot,
+                    Action::SkillChoice { skill_choice } => {
+                        skill_choice.transform && skill_choice.servant == slot
+                    }
+                    _ => false,
+                })
     }
 
     pub fn battle_variant(&self, index: usize) -> Option<Self> {
