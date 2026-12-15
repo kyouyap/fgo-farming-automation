@@ -69,6 +69,22 @@ enum QuestApple: String, CaseIterable, Identifiable {
     }
 }
 
+struct QuestApplePreferences {
+    let defaults: UserDefaults
+
+    func remembered(for server: QuestServer) -> QuestApple? {
+        defaults.string(forKey: key(for: server)).flatMap(QuestApple.init(rawValue:))
+    }
+
+    func remember(_ apple: QuestApple, for server: QuestServer) {
+        defaults.set(apple.rawValue, forKey: key(for: server))
+    }
+
+    private func key(for server: QuestServer) -> String {
+        "monitor.rememberedApple.\(server.rawValue)"
+    }
+}
+
 struct QuestAppleBudget: Equatable, Identifiable {
     let apple: QuestApple
     var limit: UInt32
@@ -447,6 +463,7 @@ private struct SimilarityBlock {
 }
 
 enum QuestFile {
+    private static let serverProbe = "__fgo_monitor_server_probe__"
     private static let serverLine: NSRegularExpression = {
         let codes = QuestServer.allCases.map(\.rawValue).joined(separator: "|")
         return try! NSRegularExpression(
@@ -588,16 +605,39 @@ enum QuestFile {
         guard matches.count == 1, let range = Range(matches[0].range(at: 2), in: text) else {
             throw unsupported
         }
-        let marker = "__fgo_monitor_server_probe__"
-        // Let the CLI distinguish the actual server field from text inside a YAML scalar.
-        do {
-            _ = try validate(text.replacingCharacters(in: range, with: marker), root: root)
-        } catch where error.localizedDescription.contains("server: unknown variant `\(marker)`") {
-            let draft = text.replacingCharacters(in: range, with: server.rawValue)
-            _ = try validate(draft, root: root)
-            return draft
+        guard recognizesServerProbe(in: text.replacingCharacters(in: range, with: serverProbe), root: root) else {
+            throw unsupported
         }
-        throw unsupported
+        let draft = text.replacingCharacters(in: range, with: server.rawValue)
+        _ = try validate(draft, root: root)
+        return draft
+    }
+
+    private static func recognizesServerProbe(in text: String, root: URL) -> Bool {
+        do {
+            _ = try validate(text, root: root)
+            return false
+        } catch {
+            return error.localizedDescription.contains("server: unknown variant `\(serverProbe)`")
+        }
+    }
+
+    private static func resolvedServer(in validatedText: String, root: URL) -> QuestServer? {
+        let matches = serverLine.matches(in: validatedText, range: NSRange(validatedText.startIndex..., in: validatedText))
+        if matches.isEmpty {
+            let separator = validatedText.last?.isNewline == true ? "" : "\n"
+            let probe = validatedText + separator + "server: \(serverProbe)\n"
+            return recognizesServerProbe(in: probe, root: root) ? .jp : nil
+        }
+        guard matches.count == 1, let range = Range(matches[0].range(at: 2), in: validatedText),
+              recognizesServerProbe(in: validatedText.replacingCharacters(in: range, with: serverProbe), root: root) else {
+            return nil
+        }
+        return QuestServer(rawValue: String(validatedText[range]))
+    }
+
+    static func rememberedApple(in validatedText: String, root: URL, preferences: QuestApplePreferences) -> QuestApple? {
+        resolvedServer(in: validatedText, root: root).flatMap { preferences.remembered(for: $0) }
     }
 
     private static func adding(_ field: String, to text: String, root: URL) throws -> String {
@@ -606,14 +646,20 @@ enum QuestFile {
         return draft
     }
 
-    static func saveCopy(_ text: String, to file: URL, root: URL) throws {
+    static func saveCopy(_ text: String, to file: URL, root: URL, applePreferences: QuestApplePreferences? = nil) throws {
         _ = try validate(text, root: root)
         try Data(text.utf8).write(to: file, options: .withoutOverwriting)
+        if let applePreferences,
+           let budgets = try? appleBudgets(text, root: root),
+           let first = budgets.first(where: { $0.limit > 0 }),
+           let server = resolvedServer(in: text, root: root) {
+            applePreferences.remember(first.apple, for: server)
+        }
     }
 }
 
 struct QuestEditor: View {
-    private struct AppleInput: Identifiable {
+    struct AppleInput: Equatable, Identifiable {
         let id: QuestApple
         var limit: String
         var batchMax: String
@@ -622,6 +668,16 @@ struct QuestEditor: View {
             id = budget.apple
             limit = String(budget.limit)
             batchMax = budget.batchMax.map(String.init) ?? ""
+        }
+
+        static func prioritizing(_ apple: QuestApple, in inputs: [Self]) -> [Self]? {
+            guard let index = inputs.firstIndex(where: {
+                $0.id == apple && (UInt32($0.limit.trimmingCharacters(in: .whitespaces)) ?? 0) > 0
+            }), index > 0 else { return nil }
+            var reordered = inputs
+            let preferred = reordered.remove(at: index)
+            reordered.insert(preferred, at: 0)
+            return reordered
         }
     }
 
@@ -638,7 +694,9 @@ struct QuestEditor: View {
     @State private var similarityError = ""
     @State private var showAppleBudgets = false
     @State private var appleInputs: [AppleInput] = []
+    @State private var rememberedApple: QuestApple?
     @State private var appleError = ""
+    private let applePreferences = QuestApplePreferences(defaults: .standard)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -648,6 +706,7 @@ struct QuestEditor: View {
                 Button("回復予算…") {
                     do {
                         appleInputs = try QuestFile.appleBudgets(text, root: root).map(AppleInput.init)
+                        rememberedApple = QuestFile.rememberedApple(in: text, root: root, preferences: applePreferences)
                         appleError = ""
                         showAppleBudgets = true
                     } catch { report(error) }
@@ -708,7 +767,7 @@ struct QuestEditor: View {
                         ?? "new-quest.yaml"
                     guard save.runModal() == .OK, let url = save.url else { return }
                     do {
-                        try QuestFile.saveCopy(text, to: url, root: root)
+                        try QuestFile.saveCopy(text, to: url, root: root, applePreferences: applePreferences)
                         message = "検証して保存しました  " + url.path
                         failed = false
                     } catch { report(error) }
@@ -808,6 +867,13 @@ struct QuestEditor: View {
                 }
             }
             .disabled(appleInputs.count == QuestApple.allCases.count)
+            if let rememberedApple, AppleInput.prioritizing(rememberedApple, in: appleInputs) != nil {
+                Button("前回の\(rememberedApple.title)を先頭に移動") {
+                    if let reordered = AppleInput.prioritizing(rememberedApple, in: appleInputs) {
+                        appleInputs = reordered
+                    }
+                }
+            }
             if !appleError.isEmpty {
                 Text(appleError).foregroundStyle(.red).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)

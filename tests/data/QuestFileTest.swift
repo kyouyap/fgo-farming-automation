@@ -18,6 +18,7 @@ enum QuestFileTest {
         }
         if CommandLine.arguments.dropFirst(2).first == "--apples-only" {
             try apples(root: dir)
+            try rememberedApples(root: dir)
             return
         }
         try QuestFile.saveCopy(text, to: dest, root: dir)
@@ -59,6 +60,79 @@ enum QuestFileTest {
         try servers(root: dir, existing: retained)
         try similarity(root: dir, existing: retained)
         try apples(root: dir)
+        try rememberedApples(root: dir)
+    }
+
+    private static func rememberedApples(root: URL) throws {
+        let suite = "fgo.remembered-apple.test." + UUID().uuidString
+        guard let defaults = UserDefaults(suiteName: suite) else { fatalError("Isolated defaults unavailable") }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = QuestApplePreferences(defaults: defaults)
+        let goldOff = QuestAppleBudget(apple: .gold, limit: 0)
+        let gold = QuestAppleBudget(apple: .gold, limit: 6)
+        let silver = QuestAppleBudget(apple: .silver, limit: 9, batchMax: 2)
+        let bronze = QuestAppleBudget(apple: .bronze, limit: 18, batchMax: 3)
+        func draft(_ server: QuestServer, _ budgets: [QuestAppleBudget]) throws -> String {
+            let base = QuestFile.newDraft(server: server) + "mirrored: true\nap_cost: 40\n"
+            return try QuestFile.settingAppleBudgets(budgets, in: base, root: root)
+        }
+        func save(_ yaml: String, name: String) throws {
+            let file = root.appendingPathComponent(name + ".yaml")
+            try QuestFile.saveCopy(yaml, to: file, root: root, applePreferences: preferences)
+            let saved = try String(contentsOf: file, encoding: .utf8)
+            precondition(saved == yaml)
+        }
+        func remembered(_ yaml: String) -> QuestApple? {
+            QuestFile.rememberedApple(in: yaml, root: root, preferences: preferences)
+        }
+
+        let jp = try draft(.jp, [goldOff, silver, bronze])
+        let cn = try draft(.cn, [bronze, silver]).replacingOccurrences(of: "server: cn", with: "server: 'cn' # 地域")
+        let alternate = try draft(.jp, [bronze, silver])
+        precondition(remembered(jp) == nil && remembered(cn) == nil)
+        try save(jp, name: "remembered-jp")
+        try save(cn, name: "remembered-cn")
+        precondition(remembered(jp) == .silver && remembered(cn) == .bronze)
+        precondition(remembered(alternate) == .silver)
+        precondition(preferences.remembered(for: .tw) == nil)
+        precondition((defaults.persistentDomain(forName: suite) as? [String: String]) == [
+            "monitor.rememberedApple.jp": "silver", "monitor.rememberedApple.cn": "bronze",
+        ])
+
+        for (text, name) in [(alternate, "remembered-jp"),
+                             (alternate.replacingOccurrences(of: "server: jp", with: "server: invalid"), "invalid-server")] {
+            do {
+                try save(text, name: name)
+                fatalError("Saved a duplicate destination or invalid YAML")
+            } catch {}
+            precondition(preferences.remembered(for: .jp) == .silver)
+        }
+
+        try save(draft(.jp, [goldOff]), name: "remembered-disabled")
+        try save(draft(.jp, []), name: "remembered-no-apples")
+        precondition(remembered(jp) == .silver)
+        let quotedKey = try draft(.tw, [silver]).replacingOccurrences(of: "server: tw", with: "\"server\": tw")
+        try save(quotedKey, name: "remembered-quoted-key")
+        precondition(remembered(quotedKey) == nil && remembered(jp) == .silver)
+        let unresolved = quotedKey
+            .replacingOccurrences(of: "quest: クエスト名", with: "quest: \"start\nserver: cn\nend\"")
+        try save(unresolved, name: "remembered-unresolved")
+        precondition(remembered(unresolved) == nil && remembered(cn) == .bronze)
+        let anchored = alternate.replacingOccurrences(of: "apples: [", with: "apples: &budget [")
+        try save(anchored, name: "remembered-anchored-budget")
+        precondition(remembered(jp) == .silver)
+        let implicitJP = try draft(.jp, [gold, silver]).replacingOccurrences(of: "server: jp\n", with: "")
+        try save(implicitJP, name: "remembered-implicit-jp")
+        precondition(remembered(implicitJP) == .gold && remembered(cn) == .bronze)
+
+        let inputs = [goldOff, bronze, silver].map(QuestEditor.AppleInput.init)
+        let reorder = QuestEditor.AppleInput.prioritizing
+        precondition(reorder(.gold, inputs) == nil && reorder(.blue, inputs) == nil)
+        guard let moved = reorder(.silver, inputs) else { fatalError("Did not move the enabled fruit") }
+        precondition(moved == [inputs[2], inputs[0], inputs[1]])
+        precondition(reorder(.silver, moved) == nil)
+        precondition(remembered(jp) == .gold && remembered(cn) == .bronze)
+        print("Apple preference follows a successful save and reorders only enabled rows by request")
     }
 
     private static func apples(root: URL) throws {
