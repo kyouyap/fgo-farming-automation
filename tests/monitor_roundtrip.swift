@@ -72,8 +72,9 @@ struct Roundtrip {
         precondition(preview.regions.map(\.id) == [.canvas, .viewport, .skills, .master, .cards])
         let fitted = PanelRegionReport.fit(image: preview.pixels, in: CGSize(width: 434, height: 260))
         precondition(fitted == CGRect(x: 0, y: 20, width: 434, height: 220))
-        precondition(preview.position(preview.regions[1], in: fitted) == CGRect(x: 49, y: 39.5, width: 348.5, height: 196))
-        precondition(preview.position(preview.regions[2], in: fitted).minX == 35)
+        precondition(preview.position(preview.regions[1].rect, in: fitted) == CGRect(x: 49, y: 39.5, width: 348.5, height: 196))
+        precondition(preview.position(preview.regions[2].rect, in: fitted).minX == 35)
+        precondition(preview.checks.isEmpty)
         let fresh = try display().presented(at: instant + .seconds(2))
         let expired = try display().presented(at: instant + .seconds(4))
         let oldSample = try display(time: now + 5)
@@ -92,6 +93,44 @@ struct Roundtrip {
         let inactivePID = try display()
         precondition(inactivePID == .inactive)
         payload["pid"] = 123
+
+        let support: [String: Any] = ["role": "support", "rect": [12, 10, 40, 20], "matched": true]
+        let cards: [String: Any] = ["role": "cards", "rect": [720, 365, 70, 40], "matched": false]
+        func diagram(with checks: Any) throws -> FarmRecognitionArea {
+            payload["recognition_area"] = area.merging(["checks": checks]) { _, new in new }
+            let snapshot = try read()
+            precondition(snapshot.wins == 2)
+            guard case .visible(let result, _) = FarmRecognitionDisplay.current(snapshot, for: selection, now: now) else {
+                fatalError("Optional checks hid the recognition diagram")
+            }
+            precondition(result.regions == preview.regions && result.pixels == preview.pixels)
+            return result
+        }
+        let withChecks = try diagram(with: [support, cards])
+        precondition(withChecks.checks.map(\.role) == [.support, .cards])
+        precondition(withChecks.check(for: nil) == nil && withChecks.check(for: .attack) == nil)
+        let selectedSupport = withChecks.check(for: .support)!
+        precondition(selectedSupport.matched)
+        precondition(withChecks.check(for: .cards)?.matched == false)
+        precondition(withChecks.position(selectedSupport.rect, in: fitted) == CGRect(x: 6, y: 25, width: 20, height: 10))
+
+        let roles = ["fruit_dialog", "refill_bottom", "refill_top", "refill_list", "support", "party",
+                     "refresh", "repeat", "loot", "defeat", "win", "result", "hud", "cards", "attack", "start", "prompt"]
+        let allChecks = roles.map { support.merging(["role": $0]) { _, new in new } }
+        let withEveryCheck = try diagram(with: allChecks)
+        precondition(withEveryCheck.checks.map(\.role.rawValue) == roles)
+        for invalid: Any in [
+            NSNull(), support, [support, support], allChecks + [cards],
+            [cards, support.merging(["role": "unknown"]) { _, new in new }],
+            [cards, support.merging(["matched": 1]) { _, new in new }],
+            [cards, support.merging(["matched": "true"]) { _, new in new }],
+            [cards, support.merging(["rect": [0, 8, 40, 20]]) { _, new in new }],
+            [cards, support.merging(["rect": [800, 8, 36, 20]]) { _, new in new }],
+            [cards, support.merging(["rect": [Int.max, 10, 0, 20]]) { _, new in new }],
+        ] {
+            let withoutChecks = try diagram(with: invalid)
+            precondition(withoutChecks.checks.isEmpty)
+        }
 
         for changes: [String: Any] in [
             ["pixels": [0, 440]], ["pixels": [868, 440, 22]], ["pixels": [Int.max, 440]],
@@ -115,7 +154,7 @@ struct Roundtrip {
         let closed = FarmRegionsWindow()
         try closed.receive(read(), for: selection, token: UUID())
         precondition(closed.display == .noProfile && closed.pollToken == nil)
-        print("Farm status diagram fits screenshot-local crops and clears stale, missing, and mismatched observations")
+        print("Farm status diagram fits screenshot-local crops, limits optional checks, and clears stale observations")
     }
 
     private static func importTurns(_ root: URL) throws {

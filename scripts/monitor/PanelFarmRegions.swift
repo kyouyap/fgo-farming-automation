@@ -43,12 +43,55 @@ struct FarmRecognitionArea: Decodable, Equatable {
         let rect: CGRect
     }
 
+    struct Check: Equatable, Identifiable {
+        enum Role: String, CaseIterable, Decodable {
+            case fruitDialog = "fruit_dialog"
+            case refillBottom = "refill_bottom"
+            case refillTop = "refill_top"
+            case refillList = "refill_list"
+            case support, party, refresh, `repeat`, loot, defeat, win, result, hud, cards, attack, start, prompt
+
+            var title: String {
+                switch self {
+                case .fruitDialog: return "AP回復の確認"
+                case .refillBottom: return "AP回復一覧の下部"
+                case .refillTop: return "AP回復一覧の上部"
+                case .refillList: return "AP回復一覧"
+                case .support: return "サポート選択"
+                case .party: return "編成確認"
+                case .refresh: return "サポート一覧の更新"
+                case .repeat: return "連続出撃"
+                case .loot: return "戦利品"
+                case .defeat: return "敗北"
+                case .win: return "勝利"
+                case .result: return "リザルト"
+                case .hud: return "戦闘中の表示"
+                case .cards: return "コマンドカード"
+                case .attack: return "攻撃ボタン"
+                case .start: return "出撃ボタン"
+                case .prompt: return "絆レベルアップの案内"
+                }
+            }
+        }
+
+        fileprivate enum CodingKeys: String, CodingKey {
+            case role, rect, matched
+        }
+
+        let role: Role
+        let rect: CGRect
+        let matched: Bool
+
+        var id: Role { role }
+    }
+
     let pixels: CGSize
     let capturedAtMS: Int64
     let regions: [Region]
+    let checks: [Check]
 
     private enum CodingKeys: String, CodingKey {
-        case pixels, canvas, viewport, skills, master, cards
+        case pixels, canvas, viewport, skills, master, cards, checks
         case capturedAtMS = "captured_at_ms"
     }
 
@@ -89,12 +132,40 @@ struct FarmRecognitionArea: Decodable, Equatable {
             }
         }
         self.regions = regions
+
+        func readChecks() throws -> [Check] {
+            var items = try values.nestedUnkeyedContainer(forKey: .checks)
+            let limit = Check.Role.allCases.count
+            var roles = Set<Check.Role>()
+            var checks: [Check] = []
+            while !items.isAtEnd {
+                guard checks.count < limit else {
+                    throw DecodingError.dataCorruptedError(forKey: .checks, in: values,
+                                                           debugDescription: "Too many farm recognition checks")
+                }
+                let item = try items.nestedContainer(keyedBy: Check.CodingKeys.self)
+                let role = try item.decode(Check.Role.self, forKey: .role)
+                guard roles.insert(role).inserted else {
+                    throw DecodingError.dataCorruptedError(forKey: .checks, in: values,
+                                                           debugDescription: "Duplicate farm recognition role")
+                }
+                let rect = try rectangle(item.decode([Int].self, forKey: .rect), for: .checks, within: canvas)
+                let matched = try item.decode(Bool.self, forKey: .matched)
+                checks.append(Check(role: role, rect: rect, matched: matched))
+            }
+            return checks
+        }
+        checks = (try? readChecks()) ?? []
     }
 
-    func position(_ region: Region, in frame: CGRect) -> CGRect {
+    func check(for role: Check.Role?) -> Check? {
+        checks.first { $0.role == role }
+    }
+
+    func position(_ rect: CGRect, in frame: CGRect) -> CGRect {
         let scale = frame.width / pixels.width
-        return CGRect(x: frame.minX + region.rect.minX * scale, y: frame.minY + region.rect.minY * scale,
-                      width: region.rect.width * scale, height: region.rect.height * scale)
+        return CGRect(x: frame.minX + rect.minX * scale, y: frame.minY + rect.minY * scale,
+                      width: rect.width * scale, height: rect.height * scale)
     }
 }
 
@@ -156,7 +227,7 @@ final class FarmRegionsWindow: NSObject, ObservableObject, NSWindowDelegate {
             opened.title = "周回中の認識範囲"
             opened.isReleasedWhenClosed = false
             opened.delegate = self
-            opened.setContentSize(NSSize(width: 510, height: 330))
+            opened.setContentSize(NSSize(width: 510, height: 430))
             opened.center()
             window = opened
         }
@@ -192,24 +263,35 @@ private struct FarmRegionsView: View {
             TimelineView(.periodic(from: .now, by: 0.5)) { _ in
                 let display = source.display.presented()
                 if case .visible(let area, _) = display {
-                    diagram(area)
+                    FarmRegionsDiagram(area: area).id(source.pollToken)
                 } else {
                     Text(display.description).frame(maxWidth: .infinity, minHeight: 220, alignment: .center)
                 }
             }
         }
         .padding(18)
-        .frame(width: 510, height: 330, alignment: .topLeading)
+        .frame(width: 510, height: 430, alignment: .topLeading)
     }
+}
 
-    private func diagram(_ area: FarmRecognitionArea) -> some View {
+private struct FarmRegionsDiagram: View {
+    let area: FarmRecognitionArea
+    @State private var selectedRole: FarmRecognitionArea.Check.Role?
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            Text("画像サイズ \(Int(area.pixels.width))×\(Int(area.pixels.height)) px")
+                .font(.caption).foregroundStyle(.secondary)
             Canvas { context, size in
                 let fitted = PanelRegionReport.fit(image: area.pixels, in: size)
                 context.fill(Path(fitted), with: .color(.secondary.opacity(0.1)))
                 for region in area.regions {
-                    context.stroke(Path(area.position(region, in: fitted)),
+                    context.stroke(Path(area.position(region.rect, in: fitted)),
                                    with: .color(region.id.color), style: region.id.stroke)
+                }
+                if let check = area.check(for: selectedRole) {
+                    context.stroke(Path(area.position(check.rect, in: fitted)),
+                                   with: .color(checkColor(check.matched)), style: checkStroke(check.matched))
                 }
             }
             .frame(height: 220)
@@ -226,6 +308,42 @@ private struct FarmRegionsView: View {
                 }
             }
             .accessibilityLabel("認識範囲の凡例")
+            if !area.checks.isEmpty {
+                Picker("照合項目 \(area.checks.count)件", selection: $selectedRole) {
+                    Text("表示しない").tag(nil as FarmRecognitionArea.Check.Role?)
+                    ForEach(area.checks) { check in
+                        Text("\(check.role.title)（\(checkStatus(check.matched))）").tag(Optional(check.role))
+                    }
+                }
+                .pickerStyle(.menu)
+                HStack(spacing: 14) {
+                    checkLegend(true)
+                    checkLegend(false)
+                }
+                Text("未一致には手本が未登録の場合も含まれます。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .onChange(of: area.checks.map(\.role)) {
+            if area.check(for: selectedRole) == nil { selectedRole = nil }
+        }
+    }
+
+    private func checkStatus(_ matched: Bool) -> String { matched ? "一致" : "未一致" }
+
+    private func checkColor(_ matched: Bool) -> Color { matched ? .mint : .red }
+
+    private func checkStroke(_ matched: Bool) -> StrokeStyle {
+        StrokeStyle(lineWidth: 3, dash: matched ? [] : [6, 4])
+    }
+
+    private func checkLegend(_ matched: Bool) -> some View {
+        HStack(spacing: 6) {
+            LegendStroke()
+                .stroke(checkColor(matched), style: checkStroke(matched))
+                .frame(width: 18, height: 8)
+                .accessibilityHidden(true)
+            Text(checkStatus(matched)).font(.caption)
         }
     }
 }
