@@ -316,6 +316,14 @@ impl SupportClass {
         [139 + 101 * self.index(), 192]
     }
 }
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FgaPreferredSupport {
+    pub servants: Vec<String>,
+    pub friend_names: Vec<String>,
+    pub equipped_ces: Vec<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Support {
@@ -325,6 +333,7 @@ pub struct Support {
     pub swipes_per_update: Option<u32>,
     #[serde(default)]
     pub mode: SupportMode,
+    pub fga_preferred: Option<FgaPreferredSupport>,
     #[serde(default)]
     pub images: BTreeMap<crate::native_vision::support::CropKind, String>,
     pub fallback: Option<SupportFallback>,
@@ -1157,6 +1166,34 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
     )
     .context("support")?;
     use crate::native_vision::support::CropKind::*;
+    if let Some(fga) = &s.fga_preferred {
+        ensure!(
+            s.mode == SupportMode::Preferred,
+            "fga_preferred requires mode: preferred"
+        );
+        let chooses_servant = s.servant.is_some()
+            || !fga.servants.is_empty()
+            || s.images.contains_key(&Portrait)
+            || s.routes.iter().any(|route| route.servant.is_some());
+        let chooses_ce = s.ce.is_some() || !s.preferred_ces.is_empty();
+        ensure!(
+            chooses_servant || chooses_ce,
+            "fga_preferred requires a servant or CE preference"
+        );
+        ensure!(
+            chooses_ce == fga.equipped_ces.is_empty(),
+            "equipped_ces は共通の ce または preferred_ces を指定しない場合に設定してください"
+        );
+        for names in [&fga.servants, &fga.friend_names, &fga.equipped_ces] {
+            let mut seen = std::collections::HashSet::new();
+            ensure!(
+                names
+                    .iter()
+                    .all(|name| !name.trim().is_empty() && seen.insert(name)),
+                "fga_preferred に空の候補名または重複があります"
+            );
+        }
+    }
     ensure!(
         s.images.values().all(|n| !n.trim().is_empty()),
         "サポート画像の登録名が空です"
@@ -1558,6 +1595,12 @@ impl Quest {
         }
     }
 
+    pub(crate) fn fga_friend_badges(&self) -> bool {
+        self.support.fga_preferred.is_some()
+            && self.support.friends_only
+            && (self.support.routes.is_empty() || self.confirm_departure)
+    }
+
     pub fn battle_variant(&self, index: usize) -> Option<Self> {
         let route = self.support.routes.get(index)?;
         let mut q = self.clone();
@@ -1567,6 +1610,7 @@ impl Quest {
         q.support.routes.clear();
         // AP, interruptions and support recognition use the parent catalog.
         q.support.bond_ce_effect = None;
+        q.support.fga_preferred = None;
         q.support.preferred_ces.clear();
         q.support.require_both_normal_and_reward_match = false;
         q.apples.clear();

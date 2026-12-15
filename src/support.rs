@@ -124,6 +124,21 @@ fn reason_for(
     {
         return Some("サーヴァント・宝具不一致または不明");
     }
+    if let Some(fga) = &s.fga_preferred {
+        if !fallback_first && !fga.servants.is_empty() && row.preferred_servant_match != Some(true)
+        {
+            return Some("優先サーヴァントの登録画像が不一致または不明");
+        }
+        if !fga.equipped_ces.is_empty() && row.equipped_ce_match != Some(true) {
+            return Some("装備した通常礼装の登録画像が不一致または不明");
+        }
+        if s.friends_only
+            && !fga.friend_names.is_empty()
+            && row.preferred_friend_match != Some(true)
+        {
+            return Some("フレンド名の登録画像が不一致または不明");
+        }
+    }
     if s.max_ascended && row.max_ascended != Some(true) {
         return Some("最終再臨未確認");
     }
@@ -155,7 +170,12 @@ fn reason_for(
     if !fallback_first && s.mlb.is_some() && row.mlb != s.mlb {
         return Some("最大解放不一致または不明");
     }
-    if s.friends_only && row.friend != Some(true) {
+    let friend = if q.fga_friend_badges() {
+        row.fga_friend
+    } else {
+        row.friend
+    };
+    if s.friends_only && friend != Some(true) {
         return Some("フレンド未確認");
     }
     if !s.routes.is_empty() && eligible_route(row, q, ce, repeat).is_none() {
@@ -199,15 +219,21 @@ pub(crate) fn visible(rows: &[Row], q: &Quest, search: &Search, repeat: bool) ->
         match reason_for(row, q, search.ce, repeat, false) {
             None => {
                 let rank = eligible_route(row, q, search.ce, repeat).unwrap_or(0);
-                if best.is_none_or(|(prev, _)| rank < prev) {
-                    best = Some((rank, i));
+                if best.is_none_or(|(previous_rank, previous_y, _)| {
+                    if q.support.fga_preferred.is_some() {
+                        row.y < previous_y
+                    } else {
+                        rank < previous_rank
+                    }
+                }) {
+                    best = Some((rank, row.y, i));
                 }
             }
             Some("表示待ち") => waiting = true,
             _ => {}
         }
     }
-    if let Some((_, i)) = best {
+    if let Some((_, _, i)) = best {
         return Some(Choice::Pick(i));
     }
     waiting.then_some(Choice::Wait)

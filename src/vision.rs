@@ -22,6 +22,14 @@ pub struct Row {
     pub y: f64,
     pub fingerprint: Option<String>,
     pub images_match: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preferred_servant_match: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preferred_friend_match: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub equipped_ce_match: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fga_friend: Option<bool>,
     pub name: Option<String>,
     pub np: Option<String>,
     pub np_level: Option<u32>,

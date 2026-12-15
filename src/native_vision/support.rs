@@ -5,7 +5,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     path::Path,
 };
@@ -332,11 +332,23 @@ impl Candidate {
 pub struct Registration {
     library: Library,
     required: BTreeMap<CropKind, String>,
+    servants: BTreeSet<String>,
+    friend_names: BTreeSet<String>,
 }
+
+#[derive(Default)]
+pub(super) struct RegisteredMatches {
+    pub images: Option<bool>,
+    pub servant: Option<bool>,
+    pub friend_name: Option<bool>,
+}
+
 impl std::fmt::Debug for Registration {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Registration")
             .field("kinds", &self.required.len())
+            .field("servant_count", &self.servants.len())
+            .field("friend_name_count", &self.friend_names.len())
             .finish()
     }
 }
@@ -344,42 +356,82 @@ impl Registration {
     pub(crate) fn load(
         root: &Path,
         groups: &BTreeMap<CropKind, String>,
+        servants: &[String],
+        friend_names: &[String],
         hash: &mut Sha256,
     ) -> Result<Self> {
         let (library, digest) = read_library(&root.join("support-library"))?;
-        let mut required = BTreeMap::new();
-        for (&kind, group) in groups {
+        let registered = |kind, group: &str| -> Result<String> {
             let name: String = group.nfc().collect();
             ensure!(
                 library.get(&kind).is_some_and(|g| g.contains_key(&name)),
                 "未登録のサポート画像 {kind:?}"
             );
-            required.insert(kind, name);
-        }
+            Ok(name)
+        };
+        let required = groups
+            .iter()
+            .map(|(&kind, group)| Ok((kind, registered(kind, group)?)))
+            .collect::<Result<_>>()?;
+        let read_alternatives = |kind, groups: &[String]| -> Result<BTreeSet<String>> {
+            let names = groups
+                .iter()
+                .map(|group| registered(kind, group))
+                .collect::<Result<BTreeSet<_>>>()?;
+            ensure!(
+                names.len() == groups.len(),
+                "サポートの画像候補が重複しています"
+            );
+            Ok(names)
+        };
+        let servants = read_alternatives(CropKind::Portrait, servants)?;
+        let friend_names = read_alternatives(CropKind::Player, friend_names)?;
         hash.update(digest);
-        Ok(Self { library, required })
+        Ok(Self {
+            library,
+            required,
+            servants,
+            friend_names,
+        })
     }
-    pub(super) fn accepts(&self, frame: &Pixels, top: usize, mirrored: bool, grand: bool) -> bool {
-        if mirrored && !MIRROR_VISIBLE_TOPS.contains(&top) {
-            return false;
-        }
-        let regions = candidate(top, mirrored, grand).regions();
-        self.required.iter().all(|(kind, name)| {
+
+    pub(super) fn read(
+        &self,
+        frame: &Pixels,
+        top: usize,
+        mirrored: bool,
+        grand: bool,
+    ) -> RegisteredMatches {
+        let bounds = (!mirrored || MIRROR_VISIBLE_TOPS.contains(&top))
+            .then(|| candidate(top, mirrored, grand).regions());
+        let matching_group = |kind| -> Option<String> {
             match kind {
-                CropKind::NormalCe if grand => return false,
+                CropKind::NormalCe if grand => return None,
                 CropKind::GrandCe1 | CropKind::GrandCe2 | CropKind::GrandCe3 if !grand => {
-                    return false;
+                    return None;
                 }
                 _ => {}
             }
-            regions.into_iter().any(|(crop, [x, y, w, h])| {
-                crop == *kind
-                    && matches!(
-                        match_crop(frame, Rect(x, y, w, h), self.library.get(kind)),
-                        MatchStatus::Matched { group } if group == *name
-                    )
-            })
-        })
+            let (_, [x, y, w, h]) = bounds?.into_iter().find(|(crop, _)| *crop == kind)?;
+            match match_crop(frame, Rect(x, y, w, h), self.library.get(&kind)) {
+                MatchStatus::Matched { group } => Some(group),
+                MatchStatus::Unmatched | MatchStatus::Ambiguous => None,
+            }
+        };
+        RegisteredMatches {
+            images: (!self.required.is_empty()).then(|| {
+                self.required
+                    .iter()
+                    .all(|(&kind, name)| matching_group(kind).as_ref() == Some(name))
+            }),
+            servant: (!self.servants.is_empty()).then(|| {
+                matching_group(CropKind::Portrait).is_some_and(|name| self.servants.contains(&name))
+            }),
+            friend_name: (!self.friend_names.is_empty()).then(|| {
+                matching_group(CropKind::Player)
+                    .is_some_and(|name| self.friend_names.contains(&name))
+            }),
+        }
     }
 }
 
@@ -523,4 +575,88 @@ pub fn save_tab(source: &Path, yaml: &Path, selected: bool) -> Result<std::path:
     std::io::Write::write_all(&mut file, &bytes)?;
     file.persist_noclobber(&path)?;
     Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn image(w: usize, h: usize, data: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, w as u32, h as u32);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(data)
+            .unwrap();
+        bytes
+    }
+
+    #[test]
+    fn preferred_crops_read_each_row_and_reject_shared_image_groups() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let library = root.join("support-library");
+        let (width, height) = (697, 392);
+        let mut screen = vec![90; width * height];
+        for (group, filename, rect, salt) in [
+            ("portrait_a", "portrait-a.png", [26, 121, 85, 68], 1u32),
+            ("portrait_b", "portrait-a.png", [26, 235, 85, 68], 2),
+            ("player_a", "player-a.png", [208, 106, 180, 21], 3),
+            ("player_b", "player-a.png", [208, 220, 180, 21], 4),
+        ] {
+            let [x, y, w, h] = rect;
+            let data: Vec<_> = (0..w * h)
+                .scan(salt, |state, _| {
+                    *state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                    Some((*state >> 24) as u8)
+                })
+                .collect();
+            for (r, line) in data.chunks_exact(w).enumerate() {
+                let start = (y + r) * width + x;
+                screen[start..start + w].copy_from_slice(line);
+            }
+            let dir = library.join(group);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(filename), image(w, h, &data)).unwrap();
+        }
+        let frame = Pixels::read(Cursor::new(image(width, height, &screen))).unwrap();
+        let load = || {
+            Registration::load(
+                root,
+                &BTreeMap::new(),
+                &["portrait_a".into(), "portrait_b".into()],
+                &["player_a".into()],
+                &mut Sha256::new(),
+            )
+            .unwrap()
+        };
+        let proof = load();
+        let first = proof.read(&frame, 113, true, false);
+        assert_eq!((first.servant, first.friend_name), (Some(true), Some(true)));
+        let second = proof.read(&frame, 227, true, false);
+        assert_eq!(
+            (second.servant, second.friend_name),
+            (Some(true), Some(false))
+        );
+        let clipped = proof.read(&frame, 299, true, false);
+        assert_eq!(
+            (clipped.servant, clipped.friend_name),
+            (Some(false), Some(false))
+        );
+
+        fs::copy(
+            library.join("player_a/player-a.png"),
+            library.join("player_b/player-b.png"),
+        )
+        .unwrap();
+        let conflict = load().read(&frame, 113, true, false);
+        assert_eq!(
+            (conflict.servant, conflict.friend_name),
+            (Some(true), Some(false))
+        );
+        assert_eq!(proof.read(&frame, 113, true, false).friend_name, Some(true));
+    }
 }

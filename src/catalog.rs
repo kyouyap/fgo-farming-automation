@@ -5,7 +5,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::{
     collections::HashMap,
     fs,
@@ -44,6 +44,10 @@ pub struct Catalog {
     pub ce: Option<u32>,
     pub route_ces: BTreeMap<String, u32>,
     pub preferred_ces: BTreeMap<String, u32>,
+    #[serde(skip)]
+    pub equipped_ces: BTreeSet<u32>,
+    #[serde(skip)]
+    pub fga_friends: bool,
     pub reward_ce: Option<u32>,
     pub read_details: bool,
     #[serde(skip)]
@@ -174,6 +178,20 @@ fn resolve_in(
             .all(|&id| id > 0 && preferred_ids.insert(id)),
         "preferred_ces の礼装IDは正の整数で、礼装名ごとに異なる必要があります"
     );
+    let fga = q.support.fga_preferred.as_ref();
+    let fga_servants = fga.map_or(&[][..], |p| p.servants.as_slice());
+    let fga_friend_names = fga
+        .filter(|_| q.support.friends_only)
+        .map_or(&[][..], |p| p.friend_names.as_slice());
+    let equipped_ces = fga
+        .into_iter()
+        .flat_map(|p| &p.equipped_ces)
+        .map(lookup_ce)
+        .collect::<Result<BTreeSet<_>>>()?;
+    ensure!(
+        !equipped_ces.contains(&0),
+        "equipped_ces の礼装IDは正の整数です"
+    );
     let templates = if let Some(folder) = idx.party_templates.get(&q.party) {
         ensure!(
             Path::new(folder)
@@ -299,13 +317,20 @@ fn resolve_in(
             variants.insert(variant.party, sub);
         }
     }
-    let registration = if q.support.images.is_empty() {
-        None
-    } else {
-        Some(std::sync::Arc::new(
-            crate::native_vision::support::Registration::load(root, &q.support.images, &mut hash)?,
-        ))
-    };
+    let registration =
+        if q.support.images.is_empty() && fga_servants.is_empty() && fga_friend_names.is_empty() {
+            None
+        } else {
+            Some(std::sync::Arc::new(
+                crate::native_vision::support::Registration::load(
+                    root,
+                    &q.support.images,
+                    fga_servants,
+                    fga_friend_names,
+                    &mut hash,
+                )?,
+            ))
+        };
     let mut chains = q
         .wave_cards
         .values()
@@ -357,6 +382,8 @@ fn resolve_in(
         ce,
         route_ces,
         preferred_ces,
+        equipped_ces,
+        fga_friends: q.fga_friend_badges(),
         reward_ce,
         mirrored: q.mirrored,
         require_max_ascended: q.support.max_ascended,
@@ -657,7 +684,7 @@ impl Catalog {
         {
             invalid.push(format!("{error:#}"));
         }
-        for &id in self.preferred_ces.values() {
+        for &id in self.preferred_ces.values().chain(&self.equipped_ces) {
             if let Err(error) = crate::native_vision::validate_ce_template(&self.templates, id) {
                 invalid.push(format!("ce-{id}.png ({error:#})"));
             }

@@ -99,6 +99,7 @@ pub(crate) fn observe(
         .into_iter()
         .chain(catalog.route_ces.values().copied())
         .chain(catalog.preferred_ces.values().copied())
+        .chain(catalog.equipped_ces.iter().copied())
         .collect();
     let reward_ids: BTreeSet<_> = catalog
         .reward_ce
@@ -193,6 +194,21 @@ pub(crate) fn observe(
                 Rect(690, 39 + ((y + 0.005) * 392.) as usize, 64, 45),
                 0.96,
             );
+        let relationship = friendship(
+            matches_badge(&friend) || mirrored_friend,
+            matches_badge(&guest),
+            matches_badge(&follow),
+        );
+        let registered = registration
+            .as_ref()
+            .map_or_else(Default::default, |(groups, frame)| {
+                groups.read(
+                    frame,
+                    source_y * frame.height / source.height,
+                    catalog.mirrored,
+                    grand,
+                )
+            });
         let mut row = Row {
             y,
             grand: Some(grand),
@@ -201,23 +217,15 @@ pub(crate) fn observe(
             } else {
                 None
             },
-            images_match: registration.as_ref().map(|(groups, frame)| {
-                groups.accepts(
-                    frame,
-                    source_y * frame.height / source.height,
-                    catalog.mirrored,
-                    grand,
-                )
-            }),
+            images_match: registered.images,
+            preferred_servant_match: registered.servant,
+            preferred_friend_match: registered.friend_name,
             fingerprint: Some(fingerprint(
                 game.patch(Rect(576, button_top + 2, 508, 44))
                     .context("header crop")?,
             )),
-            friend: friendship(
-                matches_badge(&friend) || mirrored_friend,
-                matches_badge(&guest),
-                matches_badge(&follow),
-            ),
+            friend: relationship,
+            fga_friend: (catalog.fga_friends && relationship.is_some()).then_some(true),
             ..Default::default()
         };
         text::details(&game, &rgb, catalog, top, &mut row)?;
@@ -243,6 +251,8 @@ pub(crate) fn observe(
             row.mlb = unlocked;
             row.route_ce = name_for(&catalog.route_ces, id);
             row.preferred_normal_ce = name_for(&catalog.preferred_ces, id);
+            row.equipped_ce_match =
+                (!catalog.equipped_ces.is_empty()).then_some(catalog.equipped_ces.contains(&id));
         }
         if grand {
             let mark = bond_mark_area(button_top);
@@ -587,6 +597,15 @@ fn pinned_grand_support_keeps_normal_and_reward_ce_evidence_in_their_slots() {
     assert_eq!(row.preferred_normal_ce.as_deref(), Some("Normal"));
     assert_eq!(row.preferred_reward_ce.as_deref(), Some("Reward"));
     assert_eq!(crate::support::reason(row, &quest, None), None);
+
+    let mut equipped_only = catalog;
+    equipped_only.preferred_ces.clear();
+    let mut reader = crate::vision::Vision::open().unwrap();
+    for (id, evidence) in [(1, Some(true)), (2, None)] {
+        equipped_only.equipped_ces = [id].into();
+        let observed = reader.observe(&frame, &equipped_only).unwrap();
+        assert_eq!(observed.rows[0].equipped_ce_match, evidence);
+    }
 }
 
 #[test]
