@@ -1194,6 +1194,18 @@ pub struct MirrorCanvas {
 }
 impl MirrorCanvas {
     pub fn resolve(&self, size: [u32; 2]) -> Result<[u32; 4]> {
+        let [_, _, cw, ch] = self.crop.map(u64::from);
+        let rect = self.resolve_window(size)?;
+        let [_, _, width, height] = rect.map(u64::from);
+        ensure!(
+            (cw * 440).abs_diff(ch * 868) <= 868
+                && (330..=1320).contains(&height)
+                && (width * 440).abs_diff(height * 868) <= 868,
+            "mirror_canvas: 画像の範囲または倍率が未対応です"
+        );
+        Ok(rect)
+    }
+    pub(crate) fn resolve_window(&self, size: [u32; 2]) -> Result<[u32; 4]> {
         let [w, h] = self.window.map(u64::from);
         let [x, y, cw, ch] = self.crop.map(u64::from);
         let [a, b] = size.map(u64::from);
@@ -1204,7 +1216,8 @@ impl MirrorCanvas {
                 && y + ch <= h
                 && a > b
                 && b > 0
-                && (cw * 440).abs_diff(ch * 868) <= 868
+                && cw > 0
+                && ch > 0
                 && (a * h).abs_diff(b * w) <= w,
             "mirror_canvas: 登録した画面の縦横比または領域が不正です"
         );
@@ -1213,10 +1226,7 @@ impl MirrorCanvas {
         let rect = [sx(x), sy(y), sx(cw), sy(ch)];
         let [left, top, width, height] = rect;
         ensure!(
-            left + width <= a
-                && top + height <= b
-                && (330..=1320).contains(&height)
-                && (width * 440).abs_diff(height * 868) <= 868,
+            left + width <= a && top + height <= b && width > 0 && height > 0,
             "mirror_canvas: 画像の範囲または倍率が未対応です"
         );
         Ok(rect.map(|v| v as u32))

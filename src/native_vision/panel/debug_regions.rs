@@ -23,7 +23,7 @@ struct Region {
 struct Overlay<'a, 'b> {
     reader: &'a mut Reader<'b>,
     image: &'a Pixels,
-    size: [usize; 2],
+    area: Rect,
     regions: Vec<Region>,
 }
 
@@ -37,12 +37,12 @@ impl Overlay<'_, '_> {
                 && y.checked_add(h).is_some_and(|v| v <= height),
             "診断領域が画像の範囲外です"
         );
-        let [sw, sh] = self.size;
+        let Rect(dx, dy, sw, sh) = self.area;
         let left = x * sw / width;
         let top = y * sh / height;
         let rect = [
-            left,
-            top,
+            dx + left,
+            dy + top,
             ((x + w) * sw).div_ceil(width) - left,
             ((y + h) * sh).div_ceil(height) - top,
         ];
@@ -184,7 +184,7 @@ fn report(png: &[u8], task: &Path, live: Option<[u32; 2]>) -> Result<Value> {
     let Registration { profile } = serde_yaml_ng::from_slice(&bytes)?;
     ensure!(!profile.panels.is_empty(), "画面の登録がありません");
     let mut reader = profile.reader(task.parent().context("設定の保存場所が不明です")?);
-    let (image, size) = reader.normalized_image(png)?;
+    let (image, size, area) = reader.normalized_image(png)?;
     let titles = profile
         .panels
         .iter()
@@ -218,7 +218,7 @@ fn report(png: &[u8], task: &Path, live: Option<[u32; 2]>) -> Result<Value> {
         let mut overlay = Overlay {
             reader: &mut reader,
             image: &image,
-            size,
+            area,
             regions: vec![],
         };
         overlay.panel(

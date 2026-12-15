@@ -532,3 +532,61 @@ fn live_diagram_rejects_mixed_inputs_before_connecting() {
     }
     assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn padded_panel_keeps_click_and_overlay_in_outer_window_pixels() {
+    use fgo::native_vision::panel::Profile;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    setup(root);
+    panel(
+        root,
+        "{mode: gifts, item: ember, max_stack: 5, max_total: 10}",
+        "gift",
+        "item",
+        "ember",
+    );
+    let path = root.join("panel.yaml");
+    let spec = fs::read_to_string(&path).unwrap().replace(
+        "  panels:",
+        "  mirror_canvas: {window: [960,500], crop: [33,21,868,440]}\n  panels:",
+    );
+    fs::write(&path, &spec).unwrap();
+    let file = root.join("frame.png");
+    for scale in [1, 2] {
+        let width = 960 * scale;
+        let height = 500 * scale;
+        let mut pixels = vec![24; width * height];
+        for (x, y, seed) in [TITLE, BUTTON, IDENTITY] {
+            let marker = mark(seed);
+            for dy in 0..SIDE * scale {
+                for dx in 0..SIDE * scale {
+                    pixels[((21 + y) * scale + dy) * width + (33 + x) * scale + dx] =
+                        marker[(dy / scale) * SIDE + dx / scale];
+                }
+            }
+        }
+        write_png(&file, width, height, &pixels);
+        let args = ["--panel", "panel.yaml"];
+        assert_eq!(json_output(detect(root, &args))["mode"], "gifts");
+        let overlay = json_output(detect(root, &["--panel", "panel.yaml", "--debug-regions"]));
+        assert_eq!(overlay["size"], json!([width, height]));
+        assert_eq!(
+            overlay["panels"][0]["regions"][1]["rect"],
+            json!([713 * scale, 340 * scale, 16 * scale, 16 * scale])
+        );
+        let config: serde_yaml_ng::Value = serde_yaml_ng::from_str(&spec).unwrap();
+        let profile: Profile = serde_yaml_ng::from_value(config["profile"].clone()).unwrap();
+        let read = profile
+            .reader(root)
+            .read(&fs::read(&file).unwrap())
+            .unwrap();
+        assert_eq!(read.size, [width, height]);
+        assert_eq!(read.button, [721 * scale, 348 * scale]);
+    }
+    for bad in ["955,21,868,440", "33,21,866,440", "33,21,0,440"] {
+        fs::write(&path, spec.replace("33,21,868,440", bad)).unwrap();
+        let out = detect(root, &["--panel", "panel.yaml", "--debug-regions"]);
+        assert!(!out.status.success() && out.stdout.is_empty());
+    }
+}

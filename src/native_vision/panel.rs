@@ -24,6 +24,7 @@ pub struct Profile {
     #[serde(default)]
     gestures: crate::config::GestureWait,
     size: [usize; 2],
+    mirror_canvas: Option<crate::config::MirrorCanvas>,
     panels: Vec<Panel>,
 }
 #[derive(Deserialize)]
@@ -339,6 +340,32 @@ fn fields(reader: &mut Reader, image: &Pixels, spec: &BTreeMap<String, Field>) -
     Ok(Value::Object(result))
 }
 impl Profile {
+    fn viewport(&self, size: [usize; 2]) -> Result<Rect> {
+        let [w, h] = self.size;
+        ensure!(
+            (320..=4096).contains(&w) && (180..=2304).contains(&h),
+            "panel geometry mismatch"
+        );
+        let [a, b] = size;
+        let Some(canvas) = self.mirror_canvas else {
+            ensure!(w * b == h * a, NoPanel("panel geometry mismatch"));
+            return Ok(Rect(0, 0, a, b));
+        };
+        ensure!(
+            canvas.crop[2..] == [w as u32, h as u32],
+            "profile.size と切り出し範囲の寸法が一致しません"
+        );
+        let [left, top, width, height] = canvas
+            .resolve_window([a.try_into()?, b.try_into()?])
+            .map_err(|_| NoPanel("panel viewport mismatch"))?
+            .map(|n| n as usize);
+        ensure!(
+            width >= 320 && height >= 180 && (width * h).abs_diff(height * w) <= w,
+            NoPanel("panel scale mismatch")
+        );
+        Ok(Rect(left, top, width, height))
+    }
+
     pub fn reader<'a>(&'a self, root: &'a Path) -> Reader<'a> {
         Reader {
             profile: self,
@@ -394,6 +421,9 @@ impl Reader<'_> {
             Ok(())
         }
         let size = self.profile.size;
+        if let Some(canvas) = self.profile.mirror_canvas {
+            self.profile.viewport(canvas.window.map(|n| n as usize))?;
+        }
         self.validate_material_pages()?;
         let mut marks = vec![];
         let multi_pick = matches!(
@@ -753,29 +783,27 @@ impl Reader<'_> {
         self.observe_panel(png, Purpose::PlanAction)
     }
 
-    fn normalized_image(&self, png: &[u8]) -> Result<(Pixels, [usize; 2])> {
-        let image = Pixels::read(Cursor::new(png))?;
+    fn normalized_image(&self, png: &[u8]) -> Result<(Pixels, [usize; 2], Rect)> {
+        let raw = Pixels::read(Cursor::new(png))?;
+        let size = [raw.width, raw.height];
+        let area = self.profile.viewport(size)?;
+        let image = if self.profile.mirror_canvas.is_some() {
+            raw.patch(area).context("invalid panel crop")?
+        } else {
+            raw
+        };
         let [w, h] = self.profile.size;
-        ensure!(
-            (320..=4096).contains(&w) && (180..=2304).contains(&h),
-            "panel geometry mismatch"
-        );
-        ensure!(
-            w * image.height == h * image.width,
-            NoPanel("panel geometry mismatch")
-        );
-        let size = [image.width, image.height];
-        let normalized = if size == self.profile.size {
+        let normalized = if [area.2, area.3] == [w, h] {
             image
         } else {
             image.resize_area(w, h)
         };
-        Ok((normalized, size))
+        Ok((normalized, size, area))
     }
 
     fn observe_panel(&mut self, png: &[u8], purpose: Purpose) -> Result<(Reading, [u8; 32])> {
         use sha2::{Digest, Sha256};
-        let (normalized, size) = self.normalized_image(png)?;
+        let (normalized, size, Rect(left, top, width, height)) = self.normalized_image(png)?;
         let [w, h] = self.profile.size;
         let mut found = None;
         for panel in &self.profile.panels {
@@ -818,11 +846,14 @@ impl Reader<'_> {
             .into();
         Ok((
             Reading {
-                swipe_to_y: gift_page.to_y.map(|y| y * size[1] / h),
+                swipe_to_y: gift_page.to_y.map(|y| top + y * height / h),
                 gift_page,
                 advance: panel.advance && !panel.has_refund_evidence(),
                 fields: data,
-                button: [(x + bw / 2) * size[0] / w, (y + bh / 2) * size[1] / h],
+                button: [
+                    left + (x + bw / 2) * width / w,
+                    top + (y + bh / 2) * height / h,
+                ],
                 size,
             },
             proof,
