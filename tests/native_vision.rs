@@ -137,3 +137,65 @@ fn registered_wave_must_be_unique_and_cannot_exceed_turn() {
     std::fs::remove_file(root.join("preview-wave-2.png")).unwrap();
     assert_eq!(read().screen, "unknown");
 }
+
+#[test]
+fn support_library_matches_variants_and_rejects_conflicting_groups() {
+    use std::fs::{copy, create_dir_all};
+    use std::process::Command;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let anchor = root.join("anchor.png");
+    let source = root.join("source.png");
+    let library = root.join("library");
+    let group = library.join("same-group");
+    create_dir_all(&group).unwrap();
+
+    let button = |width: usize, height: usize| {
+        let cells = marker(31);
+        (0..width * height)
+            .map(|index| cells[(index / width * 5 / height) * 9 + index % width * 9 / width])
+            .collect::<Vec<_>>()
+    };
+    png(&anchor, 179, 88, &button(179, 88));
+    let mut frame = vec![24; 868 * 440];
+    for (row, values) in button(49, 24).chunks(49).enumerate() {
+        let offset = (156 + row) * 868 + 690;
+        frame[offset..offset + 49].copy_from_slice(values);
+    }
+    let portrait: Vec<_> = (0..68)
+        .flat_map(|row| marker(90 + row)[..85].to_vec())
+        .collect();
+    for (row, values) in portrait.chunks(85).enumerate() {
+        let offset = (164 + row) * 868 + 124;
+        frame[offset..offset + 85].copy_from_slice(values);
+    }
+    png(&source, 868, 440, &frame);
+    let variant = group.join("portrait-first.png");
+    png(&variant, 85, 68, &portrait);
+    copy(&variant, group.join("portrait-second.png")).unwrap();
+
+    let inspect = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_support-crops"))
+            .arg(&source)
+            .arg("--anchor")
+            .arg(&anchor)
+            .arg("--library")
+            .arg(&library)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output);
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let matched = inspect();
+    assert_eq!(matched[0][0]["status"], "matched");
+    assert_eq!(matched[0][0]["group"], "same-group");
+    assert_eq!(matched[0][1]["status"], "unmatched");
+
+    let conflict = library.join("other-group");
+    create_dir_all(&conflict).unwrap();
+    copy(&variant, conflict.join("portrait-conflict.png")).unwrap();
+    let ambiguous = inspect();
+    assert_eq!(ambiguous[0][0]["status"], "ambiguous");
+    assert!(ambiguous[0][0].get("group").is_none());
+}
