@@ -9,15 +9,24 @@ final class PanelSession: ObservableObject {
         let offer: PanelOffer
     }
 
+    struct RelocationReview: Identifiable {
+        let id = UUID()
+        let file: URL
+        let summary: PanelSummary
+        let offer: PanelRelocation
+    }
+
     enum Request {
         case preview(PanelRun)
         case result
+        case acceptRelocation(RelocationReview)
         case execute(Preview)
 
         var title: String {
             switch self {
             case .preview: return "確認画面と予算を照合中"
             case .result: return "未確定の結果を照合中"
+            case .acceptRelocation: return "変更後のウィンドウで結果を再照合中"
             case .execute(let preview):
                 if case .batch(let limit) = preview.offer.run { return "連続実行中（最大 \(limit) 回）" }
                 return "\(preview.offer.confirmation.title)の送信と結果を確認中"
@@ -33,6 +42,7 @@ final class PanelSession: ObservableObject {
             switch self {
             case .preview(let run): return run.previewArguments
             case .result: return ["--check-result"]
+            case .acceptRelocation(let review): return ["--check-result", "--accept-relocation", review.offer.token]
             case .execute(let preview): return preview.offer.run.executionArguments(token: preview.offer.token)
             }
         }
@@ -43,6 +53,8 @@ final class PanelSession: ObservableObject {
         case running(Request, stopping: Bool)
         case preview(Preview)
         case authorizing(Preview)
+        case relocation(RelocationReview)
+        case reviewingRelocation(RelocationReview)
         case completed(String, PanelSummary)
         case failed(String, requiresResult: Bool)
     }
@@ -65,10 +77,15 @@ final class PanelSession: ObservableObject {
         return false
     }
 
-    var canPreview: Bool {
-        guard file != nil, !busy, approval == nil else { return false }
-        if case .failed(_, requiresResult: true) = phase { return false }
-        return true
+    var canChoose: Bool { !busy && approval == nil && relocationReview == nil }
+    var canCheckResult: Bool { file != nil && canChoose }
+    var canPreview: Bool { canCheckResult && !requiresResult }
+
+    private var requiresResult: Bool {
+        switch phase {
+        case .relocation, .reviewingRelocation, .failed(_, requiresResult: true): return true
+        default: return false
+        }
     }
 
     var approval: Preview? {
@@ -76,8 +93,13 @@ final class PanelSession: ObservableObject {
         return nil
     }
 
+    var relocationReview: RelocationReview? {
+        if case .reviewingRelocation(let review) = phase { return review }
+        return nil
+    }
+
     func choose(_ url: URL) {
-        guard !busy, approval == nil else { return }
+        guard canChoose else { return }
         let resolved = url.resolvingSymlinksInPath()
         guard file != resolved else {
             discardPreview()
@@ -101,7 +123,7 @@ final class PanelSession: ObservableObject {
     }
 
     func checkResult() {
-        guard !busy, approval == nil, let file else { return }
+        guard canCheckResult, let file else { return }
         begin(.result, file: file)
     }
 
@@ -117,6 +139,8 @@ final class PanelSession: ObservableObject {
     func discardPreview() {
         switch phase {
         case .preview, .authorizing: phase = .idle
+        case .relocation, .reviewingRelocation:
+            phase = .failed("ウィンドウ変更後の照合を保留しました。", requiresResult: true)
         default: break
         }
     }
@@ -126,6 +150,20 @@ final class PanelSession: ObservableObject {
         begin(.execute(preview), file: preview.file)
     }
 
+    func reviewRelocation(_ id: UUID) {
+        guard case .relocation(let review) = phase, review.id == id else { return }
+        phase = .reviewingRelocation(review)
+    }
+
+    func dismissRelocation() {
+        if case .reviewingRelocation = phase { discardPreview() }
+    }
+
+    func acceptRelocation(_ id: UUID, attested: Bool) {
+        guard attested, let review = relocationReview, review.id == id, file == review.file else { return }
+        begin(.acceptRelocation(review), file: review.file)
+    }
+
     func stop() {
         guard case .running(let request, stopping: false) = phase, let active else { return }
         phase = .running(request, stopping: true)
@@ -133,9 +171,7 @@ final class PanelSession: ObservableObject {
     }
 
     private func begin(_ request: Request, file: URL) {
-        let requiresResult: Bool
-        if case .failed(_, let needsResult) = phase { requiresResult = needsResult }
-        else { requiresResult = false }
+        let requiresResult = self.requiresResult
 
         if let issue = permissionIssue(request.sendsInput) {
             phase = .failed(issue, requiresResult: requiresResult)
@@ -205,6 +241,14 @@ final class PanelSession: ObservableObject {
             phase = .failed("操作ツールの実行回数が承認範囲と一致しませんでした。", requiresResult: true)
         case (.preview, .success(.reconciled(let summary))), (.result, .success(.reconciled(let summary))):
             phase = .completed("未確定だった操作の結果を確認しました。", summary)
+        case (.acceptRelocation(let review), .success(.reconciled(let summary)))
+            where review.summary.job == summary.job && review.summary.policy.mode == summary.policy.mode:
+            phase = .completed("ウィンドウ変更後に、未確定だった操作の結果を確認しました。", summary)
+        case (.result, .success(.relocation(let summary, let offer))) where !stopping:
+            phase = .relocation(RelocationReview(file: file, summary: summary, offer: offer))
+        case (_, .success(.relocation)):
+            let message = stopping ? "停止しました。" : "ウィンドウ変更後の照合条件を取り直してください。"
+            phase = .failed(message, requiresResult: true)
         case (.preview(let run), .success(.offer(let offer))) where !stopping && run == offer.run:
             phase = .preview(Preview(file: file, offer: offer))
         case (.result, .success(.settled(let summary, let count))):

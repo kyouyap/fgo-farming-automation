@@ -11,7 +11,9 @@ enum PanelSessionTest {
         try fixture.write(to: executable, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
         let fixtures = ["日本語 gift", "daily", "stop", "stale", "bad", "unexpected", "batch", "batch-stop",
-                        "batch-wrong-limit", "batch-both-tokens", "batch-no-count", "batch-over-count", "batch-mixed-result"]
+                        "batch-wrong-limit", "batch-both-tokens", "batch-no-count", "batch-over-count", "batch-mixed-result",
+                        "relocation", "relocation-mixed", "relocation-bad-token", "relocation-bad-geometry",
+                        "relocation-same-geometry", "relocation-stale", "relocation-wrong-job", "relocation-reissued"]
         for name in fixtures {
             try "fixture: true\n".write(to: root.appendingPathComponent(name + ".yaml"), atomically: true, encoding: .utf8)
         }
@@ -132,6 +134,90 @@ enum PanelSessionTest {
         print("確認表示・明示承認・1回送信・中止・権限・不正応答・照合値不一致・再起動後の結果照合を確認")
         try await verifyBatch(root)
         print("連続実行の明示承認・上限と承認の照合・結果件数・停止後の結果照合を確認")
+        try await verifyRelocation(root)
+        print("ウィンドウ変更時の画面情報と操作の表示・明示確認・読み取り専用の結果照合を確認")
+    }
+
+    private static func verifyRelocation(_ root: URL) async throws {
+        var requestedPermissions: [Bool] = []
+        let session = PanelSession(root: root) { sendsInput in
+            requestedPermissions.append(sendsInput)
+            return sendsInput ? "端末への入力は禁止" : nil
+        }
+        let file = root.appendingPathComponent("relocation.yaml").resolvingSymlinksInPath()
+        session.choose(file)
+        session.setRun(.batch(3))
+        session.preview()
+        try await finish(session)
+        guard case .failed = session.phase else { fatalError("Preview accepted a relocation offer") }
+
+        session.checkResult()
+        try await finish(session)
+        let first = relocationOf(session)
+        precondition(first.offer.previous.window == 20 && first.offer.current.window == 25)
+        precondition(first.offer.previous.origin == [-80, 25] && first.offer.current.origin == [16, 40])
+        precondition(first.offer.current.pointsSize == [868, 440] && first.offer.current.pixels == [1736, 880])
+        precondition(first.offer.current.rect == [0, 0, 1736, 880])
+        precondition(first.offer.action.title == "プレゼント受取")
+        precondition(first.offer.action.fields.contains { $0.label == "受取対象" && $0.value == "種火" })
+        precondition(!session.canPreview && session.approval == nil && session.relocationReview == nil)
+        let initial = try calls(root)
+        precondition(initial.suffix(2) == [[file.path, "--batch-limit", "3"], [file.path, "--check-result"]])
+
+        session.acceptRelocation(first.id, attested: true)
+        session.reviewRelocation(first.id)
+        session.acceptRelocation(first.id, attested: false)
+        session.approve(first.id, reviewed: true)
+        session.choose(root.appendingPathComponent("daily.yaml"))
+        session.checkResult()
+        precondition(session.relocationReview?.id == first.id && session.file == file)
+        session.dismissRelocation()
+        session.acceptRelocation(first.id, attested: true)
+        precondition(!session.canPreview)
+        let afterCancel = try calls(root)
+        precondition(afterCancel == initial)
+
+        session.checkResult()
+        try await finish(session)
+        let second = relocationOf(session)
+        session.reviewRelocation(second.id)
+        session.acceptRelocation(first.id, attested: true)
+        precondition(session.relocationReview?.id == second.id)
+        session.acceptRelocation(second.id, attested: true)
+        session.acceptRelocation(second.id, attested: true)
+        try await finish(session)
+        guard case .completed(let checked, let summary) = session.phase else { fatalError("Missing relocated reconciliation") }
+        precondition(checked.contains("ウィンドウ変更後") && summary.usage.count == 5)
+        precondition(session.canPreview)
+        let afterReconcile = try calls(root)
+        precondition(afterReconcile.suffix(2) == [[file.path, "--check-result"],
+                                                  [file.path, "--check-result", "--accept-relocation", relocationToken]])
+
+        for name in ["relocation-mixed", "relocation-bad-token", "relocation-bad-geometry", "relocation-same-geometry"] {
+            session.choose(root.appendingPathComponent(name + ".yaml"))
+            session.checkResult()
+            try await finish(session)
+            guard case .failed = session.phase else { fatalError("Accepted an invalid relocation offer") }
+            precondition(session.relocationReview == nil)
+        }
+
+        for name in ["relocation-stale", "relocation-wrong-job", "relocation-reissued"] {
+            session.choose(root.appendingPathComponent(name + ".yaml"))
+            session.checkResult()
+            try await finish(session)
+            let review = relocationOf(session)
+            session.reviewRelocation(review.id)
+            session.acceptRelocation(review.id, attested: true)
+            try await finish(session)
+            guard case .failed(_, requiresResult: true) = session.phase else { fatalError("Accepted a stale or conflicting response") }
+            precondition(!session.canPreview && session.relocationReview == nil)
+        }
+        precondition(requestedPermissions.allSatisfy { !$0 })
+    }
+
+    private static func relocationOf(_ session: PanelSession) -> PanelSession.RelocationReview {
+        guard case .relocation(let review) = session.phase else { fatalError("Missing relocation offer") }
+        return review
     }
 
     private static func verifyBatch(_ root: URL) async throws {
@@ -246,6 +332,7 @@ enum PanelSessionTest {
 
     private static let token = String(repeating: "a", count: 64)
     private static let batchToken = String(repeating: "b", count: 64)
+    private static let relocationToken = String(repeating: "c", count: 64)
 
     private static let fixture = #"""
         #!/usr/bin/python3
@@ -264,7 +351,10 @@ enum PanelSessionTest {
         limit = int(args[2]) if batch else 1
         token_args = args[3:] if batch else args[1:]
         token = ("b" if batch else "a") * 64
-        check = token_args == ["--check-result"]
+        check = token_args[:1] == ["--check-result"]
+        accept = check and len(token_args) > 1
+        if accept:
+            assert token_args == ["--check-result", "--accept-relocation", "c" * 64]
         approved = bool(token_args) and not check
         if approved:
             assert token_args == ["--approve-batch" if batch else "--approve-once", token]
@@ -293,6 +383,28 @@ enum PanelSessionTest {
             if ready.exists():
                 print(json.dumps(dict(job="fixture", policy=policy, usage=projected, sent=False, confirmed=True)))
                 sys.exit()
+
+        if path.stem.startswith("relocation"):
+            previous = dict(window=20, origin=[-80, 25], points_size=[868, 440], pixels=[868, 440], rect=[0, 0, 868, 440])
+            current = dict(window=25, origin=[16, 40], points_size=[868, 440], pixels=[1736, 880], rect=[0, 0, 1736, 880])
+            if path.stem == "relocation-bad-geometry":
+                current["rect"] = [50, 0, 1736, 880]
+            if path.stem == "relocation-same-geometry":
+                current = previous
+            response = dict(job="fixture", policy=policy, usage=usage, sent=False)
+            if accept and path.stem != "relocation-reissued":
+                if path.stem == "relocation-stale":
+                    sys.exit("移動後の照合値が変更されました")
+                if path.stem == "relocation-wrong-job":
+                    response["job"] = "other-job"
+                response.update(confirmed=True, usage=projected)
+            else:
+                response["relocation"] = dict(token=("C" if path.stem == "relocation-bad-token" else "c") * 64,
+                                              previous=previous, current=current, action=confirmation)
+                if path.stem == "relocation-mixed":
+                    response.update(approve_once=token, confirmed=True)
+            print(json.dumps(response))
+            sys.exit()
 
         if check and path.stem != "unexpected":
             print(json.dumps(dict(job="fixture", policy=policy, usage=usage, sent=False, settled_count=3)))

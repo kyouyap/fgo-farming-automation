@@ -293,14 +293,51 @@ struct PanelOffer {
     let opensDialog: Bool
 }
 
+struct PanelWindowGeometry: Decodable, Equatable {
+    let window: UInt32
+    let origin: [Int32]
+    let pointsSize, pixels, rect: [UInt32]
+
+    private enum CodingKeys: String, CodingKey { case window, origin, pointsSize, pixels, rect }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        window = try values.decode(UInt32.self, forKey: .window)
+        origin = try values.decode([Int32].self, forKey: .origin)
+        pointsSize = try values.decode([UInt32].self, forKey: .pointsSize)
+        pixels = try values.decode([UInt32].self, forKey: .pixels)
+        rect = try values.decode([UInt32].self, forKey: .rect)
+        guard window > 0, origin.count == 2, pointsSize.count == 2, pixels.count == 2, rect.count == 4,
+              pointsSize[0] > pointsSize[1], pointsSize[1] > 0, pixels[0] > pixels[1], pixels[1] > 0,
+              rect[2] > 0, rect[3] > 0,
+              UInt64(rect[0]) + UInt64(rect[2]) <= UInt64(pixels[0]),
+              UInt64(rect[1]) + UInt64(rect[3]) <= UInt64(pixels[1]) else {
+            throw DecodingError.dataCorruptedError(forKey: .window, in: values, debugDescription: "ウィンドウ情報が不正")
+        }
+    }
+}
+
+struct PanelRelocation: Decodable {
+    let token: String
+    let previous, current: PanelWindowGeometry
+    let action: PanelConfirmation
+}
+
 enum PanelResponse: Decodable {
     case offer(PanelOffer)
     case settled(PanelSummary, UInt64)
     case reconciled(PanelSummary)
+    case relocation(PanelSummary, PanelRelocation)
     case sent(PanelSummary, completed: Int?)
 
     private enum CodingKeys: String, CodingKey {
         case opensDialog, settledCount, job, policy, usage, confirmation, projected, approveOnce, approveBatch, batchLimit, sent, confirmed, completed
+        case relocation
+    }
+
+    private static func validToken(_ token: String) -> Bool {
+        token.utf8.count == 64
+            && token.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
 
     init(from decoder: Decoder) throws {
@@ -310,6 +347,19 @@ enum PanelResponse: Decodable {
         let usage = try values.decode(PanelUsage.self, forKey: .usage)
         let summary = PanelSummary(job: job, policy: policy, usage: usage)
         let sent = try values.decode(Bool.self, forKey: .sent)
+        if values.contains(.relocation) {
+            let incompatible: [CodingKeys] = [.settledCount, .confirmed, .completed, .approveOnce, .approveBatch,
+                                              .batchLimit, .confirmation, .projected, .opensDialog]
+            guard !sent, !incompatible.contains(where: values.contains) else {
+                throw DecodingError.dataCorruptedError(forKey: .relocation, in: values, debugDescription: "変更後の照合に結果や実行情報が混在")
+            }
+            let review = try values.decode(PanelRelocation.self, forKey: .relocation)
+            guard Self.validToken(review.token), review.previous != review.current, review.action.mode == policy.mode else {
+                throw DecodingError.dataCorruptedError(forKey: .relocation, in: values, debugDescription: "変更後の照合条件が不正")
+            }
+            self = .relocation(summary, review)
+            return
+        }
         if values.contains(.settledCount) {
             guard !sent, !values.contains(.confirmed), !values.contains(.completed), !values.contains(.approveOnce),
                   !values.contains(.approveBatch), !values.contains(.batchLimit), !values.contains(.confirmation),
@@ -351,8 +401,7 @@ enum PanelResponse: Decodable {
         }
         let confirmation = try values.decode(PanelConfirmation.self, forKey: .confirmation)
         let token = try values.decode(String.self, forKey: tokenKey)
-        guard !sent, !values.contains(.completed), confirmation.mode == policy.mode, token.utf8.count == 64,
-              token.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+        guard !sent, !values.contains(.completed), confirmation.mode == policy.mode, Self.validToken(token) else {
             throw DecodingError.dataCorruptedError(forKey: tokenKey, in: values, debugDescription: "承認用データが不正")
         }
         self = .offer(try PanelOffer(summary: summary, confirmation: confirmation,

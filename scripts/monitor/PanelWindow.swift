@@ -37,7 +37,7 @@ final class PanelWindow: NSObject, NSWindowDelegate {
     }
 
     private func choose() {
-        guard let window, !session.busy, session.approval == nil else { return }
+        guard let window, session.canChoose else { return }
         let picker = NSOpenPanel()
         picker.allowedContentTypes = [.yaml]
         picker.directoryURL = session.file?.deletingLastPathComponent() ?? root.appendingPathComponent("examples")
@@ -78,10 +78,10 @@ private struct PanelDashboard: View {
                     Text("操作用のYAMLを選んでください。").foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("YAMLを選ぶ…", action: choose).fixedSize().disabled(session.busy)
+                Button("YAMLを選ぶ…", action: choose).fixedSize().disabled(!session.canChoose)
                 Button("編集…") { editing = true }
                     .fixedSize()
-                    .disabled(session.file == nil || session.busy || session.approval != nil)
+                    .disabled(!session.canCheckResult)
                     .sheet(isPresented: $editing) {
                         if let file = session.file {
                             PanelTaskEditor(root: root, original: file)
@@ -104,7 +104,7 @@ private struct PanelDashboard: View {
             .disabled(!session.canPreview)
             HStack {
                 Button("操作の条件を確認", action: session.preview).disabled(!session.canPreview)
-                Button("未確定の結果を確認", action: session.checkResult).disabled(session.busy || session.file == nil)
+                Button("未確定の結果を確認", action: session.checkResult).disabled(!session.canCheckResult)
             }
             Divider()
             ScrollView {
@@ -131,6 +131,9 @@ private struct PanelDashboard: View {
                         Button(preview.offer.run == .once ? "1回の実行を確認…" : "連続実行を確認…") {
                             session.requestApproval(preview.id)
                         }
+                    case .relocation(let review), .reviewingRelocation(let review):
+                        Label("ミラーリングウィンドウが変わりました。", systemImage: "macwindow.on.rectangle")
+                        Button("変更後のウィンドウを確認…") { session.reviewRelocation(review.id) }
                     case .completed(let message, let summary):
                         Label(message, systemImage: "checkmark.circle").foregroundStyle(.teal)
                         PanelBudgetView(summary: summary, projected: nil)
@@ -150,6 +153,65 @@ private struct PanelDashboard: View {
             PanelApprovalSheet(preview: preview, cancel: session.dismissApproval, send: session.approve)
                 .id(preview.id)
         }
+        .sheet(item: Binding(get: { session.relocationReview }, set: { if $0 == nil { session.dismissRelocation() } })) { review in
+            PanelRelocationSheet(review: review, cancel: session.dismissRelocation, accept: session.acceptRelocation)
+                .id(review.id)
+        }
+    }
+}
+
+private struct PanelRelocationSheet: View {
+    let review: PanelSession.RelocationReview
+    let cancel: () -> Void
+    let accept: (UUID, Bool) -> Void
+    @State private var attested = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("変更後のウィンドウで結果を照合").font(.title2.bold())
+            Text("現在の結果画面が、操作を送信したときと同じiPhone・ゲームアカウント・操作のものか確認してください。")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(review.file.path).font(.caption)
+                    LabeledContent("ジョブ", value: review.summary.job)
+                    Divider()
+                    Text("未確定の操作").font(.headline)
+                    PanelConfirmationDetails(confirmation: review.offer.action)
+                    Divider()
+                    PanelGeometryDetails(title: "送信時のウィンドウ", geometry: review.offer.previous)
+                    PanelGeometryDetails(title: "現在のウィンドウ", geometry: review.offer.current)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+            }
+            Divider()
+            Toggle("同じiPhone・ゲームアカウントで、表示中の結果がこの操作のものだと確認しました", isOn: $attested)
+            HStack {
+                Spacer()
+                Button("キャンセル", action: cancel).keyboardShortcut(.cancelAction)
+                Button("結果を再照合して記録") { accept(review.id, attested) }
+                    .buttonStyle(.borderedProminent).disabled(!attested)
+            }
+        }
+        .padding(22)
+        .frame(width: 590, height: 540)
+    }
+}
+
+private struct PanelGeometryDetails: View {
+    let title: String
+    let geometry: PanelWindowGeometry
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.headline)
+            LabeledContent("ウィンドウ番号", value: String(geometry.window))
+            LabeledContent("Mac上の位置", value: geometry.origin.map(String.init).joined(separator: ", "))
+            LabeledContent("ウィンドウの寸法", value: geometry.pointsSize.map(String.init).joined(separator: "×") + " pt")
+            LabeledContent("画像の寸法", value: geometry.pixels.map(String.init).joined(separator: "×") + " px")
+            LabeledContent("左・上・幅・高さ", value: geometry.rect.map(String.init).joined(separator: ", ") + " px")
+        }
+        .monospacedDigit()
     }
 }
 
@@ -210,18 +272,28 @@ private struct PanelOfferDetails: View {
             if offer.opensDialog {
                 Text("確認画面を開き、対象と消費条件を再照合してから決定します。1回の処理につき2回タップします。").foregroundStyle(.orange)
             }
-            Text(offer.confirmation.title).font(.headline)
-            PanelFields(fields: offer.confirmation.fields)
-            ForEach(Array(offer.confirmation.materials.enumerated()), id: \.offset) { _, material in
-                LabeledContent("素材 \(material.item)") {
-                    Text("消費 \(material.quantity) / 在庫 \(material.stock)　保護 \(material.protected ? "あり" : "なし")　装備 \(material.equipped ? "あり" : "なし")")
-                }
-            }
+            PanelConfirmationDetails(confirmation: offer.confirmation)
             Divider()
             PanelBudgetView(summary: offer.summary, projected: offer.projected,
                             projectionLabel: offer.run == .once ? "実行後の見込み" : "初回実行後の見込み")
         }
         .textSelection(.enabled)
+    }
+}
+
+private struct PanelConfirmationDetails: View {
+    let confirmation: PanelConfirmation
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(confirmation.title).font(.headline)
+            PanelFields(fields: confirmation.fields)
+            ForEach(Array(confirmation.materials.enumerated()), id: \.offset) { _, material in
+                LabeledContent("素材 \(material.item)") {
+                    Text("消費 \(material.quantity) / 在庫 \(material.stock)　保護 \(material.protected ? "あり" : "なし")　装備 \(material.equipped ? "あり" : "なし")")
+                }
+            }
+        }
     }
 }
 
