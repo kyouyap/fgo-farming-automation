@@ -309,6 +309,8 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
         turn,
         ready,
         spent,
+        spam_ready,
+        spam_spent,
         master_open,
         master_ready,
         master_spent,
@@ -325,6 +327,7 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
         enemy_target,
         front_actors,
         nps,
+        spam_nps,
         np_colors,
         picks,
         card_back,
@@ -647,7 +650,9 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
         ("cards", Card(n @ 1..=5)) if !now.disabled_cards[usize::from(n - 1)] => {
             COMMAND_CARDS[usize::from(n - 1)]
         }
-        ("cards", Np(n @ 1..=3)) if now.nps.contains(&n) => NOBLE_PHANTASMS[n as usize - 1],
+        ("cards", Np(n @ 1..=3)) if now.nps.contains(&n) || now.spam_nps.contains(&n) => {
+            NOBLE_PHANTASMS[n as usize - 1]
+        }
         ("win" | "bond_up", Bond) => BATTLE_RESULT_BOND_NEXT,
         ("exp" | "master_up" | "exp_up", Exp) => BATTLE_RESULT_EXP_NEXT,
         ("loot", LootScroll)

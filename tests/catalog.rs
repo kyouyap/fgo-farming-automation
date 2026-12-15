@@ -207,6 +207,46 @@ turns:
 }
 
 #[test]
+fn named_spam_preflight_requires_member_icons_and_all_possible_self_targets() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("preview.json"), "{}").unwrap();
+    let yaml = r#"
+version: 1
+quest: q
+party: p
+runs: 1
+mirrored: true
+support: {}
+turns: [{wave: 1, actions: []}]
+spam:
+  reserve: {skills: [{slot: 2, mode: danger, target: self}], np: {}}
+skill_choice_dialogs:
+  single-target: {title: [100,100,32,12], targets: {1: [140,205,32,12], 2: [270,205,32,12], 3: [410,205,32,12]}}
+"#;
+    let cat = fgo::catalog::Catalog {
+        templates: tmp.path().into(),
+        ..Default::default()
+    };
+    let error = cat
+        .preflight(&parse(yaml).unwrap())
+        .unwrap_err()
+        .to_string();
+    for name in [
+        "cast-actor-reserve.png",
+        "spam-reserve-ready-2.png",
+        "spam-reserve-spent-2.png",
+        "spam-reserve-np.png",
+        "preview-danger.png",
+        "preview-servant.png",
+    ] {
+        assert!(error.contains(name), "{error}");
+    }
+    assert!(!error.contains("ready-5.png"));
+    let q = parse(&yaml.replace(", 3: [410,205,32,12]", "")).unwrap();
+    assert!(cat.preflight(&q).unwrap_err().to_string().contains("前衛3"));
+}
+
+#[test]
 fn priority_target_requires_evidence_for_an_initially_selected_non_candidate() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(tmp.path().join("preview.json"), "{}").unwrap();

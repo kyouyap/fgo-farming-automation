@@ -38,7 +38,27 @@ turns:
 `when.actor: reserve` には、編成の手本フォルダに `cast-actor-reserve.png` を置く。識別子には半角小文字、数字、ハイフンを使う。868×440に揃えたミラーリングの戦闘画面で、発動元の名前を82×12で切り出す。左上は y=407、x は `preview.json` の `battle.skills` に前衛枠に応じて77、250、421を加えた位置。分岐に別の手本フォルダがある場合は同じ名前の手本を分岐先にも置く。同じ名前が複数枠に見える場合は発動元を確認できない。
 
 
-FGA は編成上のサーヴァントを追跡し、Wave ごとの条件でスキルと宝具を繰り返す。`Danger` は優先敵の選択状態を使う。Rust の設定はターンごとに現在の前衛枠を指定する。 [FGA のスキル反復](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/SkillSpam.kt) [FGA の宝具反復](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/Card.kt) [FGA の危険判定](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/Caster.kt)
+## サーヴァントを指定して複数Waveで繰り返す
+
+名前で追跡する候補は、ミラーリング用 YAML のトップレベルの `spam` に指定する。
+
+```yaml
+spam:
+  reserve:
+    skills:
+      - {slot: 1, waves: [1, 2], mode: danger, target: self}
+    np: {waves: [2], mode: always}
+```
+
+前衛で名前を一意に読み取れた場合、その時点の枠から登録済みのスキルや宝具を使う。オーダーチェンジ後と次ターンでは名前を読み直す。Waveを省略すると設定済みのすべてのWaveで、追撃を含めて候補になる。`mode` の既定値は `always`。`danger` は、現在選択している敵に `DANGER` または `SERVANT` が確認できたときに有効になる。
+
+スキルは明示手順、各ターンの `auto_casts`、`spam` の順に判定する。`spam` の中は前衛の左から、同じサーヴァントはスキル番号順に確認する。使用済みと照合できるまで次の操作に進まない。宝具は明示宝具と各ターンの自動宝具を優先し、残り枠に `spam` の候補を加える。
+
+`target` は前衛枠1〜3、発動元を選ぶ `self`、または対象選択なしの省略を使う。`self` には `skill_choice_dialogs.single-target` の前衛3枠を登録する。FGAの左右指定と人数に応じた自動変換は手動確認が必要。
+
+各手本フォルダに、照合する名前の `cast-actor-reserve.png`、スキルごとの `spam-reserve-ready-1.png` と `spam-reserve-spent-1.png`、宝具の `spam-reserve-np.png` を置く。スキルアイコンは既存の `ready-*.png` と同じ1920×1080のゲーム領域から、宝具は既存の `np-*.png` と同じ位置・倍率で切り出す。どちらも現在の前衛枠で同じ手本を使う。
+
+FGAの実装は編成上の枠と現時点の前衛枠を追跡し、Waveと優先敵の選択結果に応じてスキル・宝具を繰り返す。 [FGA のスキル反復](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/SkillSpam.kt) [FGA の宝具反復](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/Card.kt) [FGA の危険判定](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/Caster.kt)
 
 `cargo test --locked --test auto_casts --test battle --test catalog --test fallback` で、発動条件、使用済みの確認、追撃上限、必須宝具の不足を検査する。研鑽戦Ⅵの保存PNGでは、条件付きスキル1回と使用済みの認識を確認した。別のカード画面列で攻撃、明示宝具、自動宝具、通常カードの順に予定操作を確認した。実機でのタップと連続周回は未検証。
 

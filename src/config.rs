@@ -665,6 +665,66 @@ impl AutoCasts {
     }
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemberSpam {
+    #[serde(default)]
+    pub skills: Vec<SpamSkill>,
+    pub np: Option<SpamRule>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpamSkill {
+    pub slot: u8,
+    pub target: Option<SpamTarget>,
+    pub waves: Option<Vec<u8>>,
+    #[serde(default)]
+    pub mode: SpamMode,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpamRule {
+    pub waves: Option<Vec<u8>>,
+    #[serde(default)]
+    pub mode: SpamMode,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpamMode {
+    #[default]
+    Always,
+    Danger,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(untagged)]
+pub enum SpamTarget {
+    Front(u8),
+    OwnSlot(SpamOwnSlot),
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub enum SpamOwnSlot {
+    #[serde(rename = "self")]
+    OwnSlot,
+}
+
+impl SpamTarget {
+    pub(crate) fn resolve(self, front: u8) -> u8 {
+        match self {
+            Self::Front(slot) => slot,
+            Self::OwnSlot(_) => front,
+        }
+    }
+}
+
+pub(crate) fn spam_wave(waves: Option<&[u8]>, wave: u8) -> bool {
+    waves.is_none_or(|waves| waves.contains(&wave))
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct MasterSkill {
@@ -1124,6 +1184,8 @@ pub struct Quest {
     pub wave_cards: BTreeMap<u8, WaveCards>,
     #[serde(default)]
     pub skill_choice_dialogs: BTreeMap<String, SkillChoiceDialog>,
+    #[serde(default)]
+    pub spam: BTreeMap<String, MemberSpam>,
     pub turns: Vec<Turn>,
 }
 fn distinct_chains(chains: &[Chain]) -> bool {
@@ -1559,6 +1621,32 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
             .validate(q.mirrored, &format!("turns[{i}].auto_casts"))?;
         validate_actions(&q, t, &t.actions, &format!("turns[{i}]"))?;
     }
+    ensure!(
+        q.mirrored || q.spam.is_empty(),
+        "spam: mirrored: true が必要です"
+    );
+    let valid_waves = |waves: Option<&[u8]>| {
+        waves.is_none_or(|waves| {
+            !waves.is_empty()
+                && waves.iter().all(|value| (1..=wave).contains(value))
+                && waves.iter().collect::<HashSet<_>>().len() == waves.len()
+        })
+    };
+    for (actor, member) in &q.spam {
+        let mut skills = HashSet::new();
+        ensure!(
+            valid_actor_id(actor)
+                && (!member.skills.is_empty() || member.np.is_some())
+                && member.skills.iter().all(|rule| {
+                    (1..=3).contains(&rule.slot)
+                        && skills.insert(rule.slot)
+                        && !matches!(rule.target, Some(SpamTarget::Front(slot)) if !(1..=3).contains(&slot))
+                        && valid_waves(rule.waves.as_deref())
+                })
+                && member.np.as_ref().is_none_or(|rule| valid_waves(rule.waves.as_deref())),
+            "spam.{actor}: 識別子・スキル枠・対象枠・Waveの設定が不正です"
+        );
+    }
     if let Some(rule) = q.shuffle {
         let actions = q.turns.iter().flat_map(|turn| &turn.actions).chain(
             q.support
@@ -1659,6 +1747,19 @@ impl Quest {
         })
     }
 
+    pub fn spam_active(&self, wave: u8) -> bool {
+        self.spam.values().any(|member| {
+            member
+                .skills
+                .iter()
+                .any(|rule| spam_wave(rule.waves.as_deref(), wave))
+                || member
+                    .np
+                    .as_ref()
+                    .is_some_and(|rule| spam_wave(rule.waves.as_deref(), wave))
+        })
+    }
+
     fn servant_targets(&self) -> impl Iterator<Item = &ServantTarget> {
         self.servant_priority
             .iter()
@@ -1685,6 +1786,7 @@ impl Quest {
         self.automatic_casts()
             .flat_map(AutoCasts::conditions)
             .filter_map(|condition| condition.actor.clone())
+            .chain(self.spam.keys().cloned())
             .chain(self.servant_targets().filter_map(|target| match target {
                 ServantTarget::Named { actor } => Some(actor.clone()),
                 ServantTarget::Front(_) => None,

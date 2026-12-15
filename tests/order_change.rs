@@ -342,3 +342,42 @@ fn automatic_skill_after_swap_checks_the_actor_in_the_front_slot() {
         }
     }
 }
+
+#[test]
+fn named_spam_follows_the_reserve_after_the_registered_swap() {
+    let q = parse(&format!(
+        "version: 1\nquest: q\nparty: p\nsupport: {{}}\nruns: 1\nmirrored: true\nspam: {{reserve: {{skills: [{{slot: 1}}]}}}}\nturns: [{{wave: 1, actions: [{ACTION}]}}]\n"
+    )).unwrap();
+    let Action::MasterSkill { master_skill } = &q.turns[0].actions[0] else {
+        unreachable!()
+    };
+    let change = master_skill.order_change.unwrap();
+    for (identities, key, intent) in [
+        (json!([null, "reserve", null]), 4, Skill(2, 1)),
+        (json!(["reserve", null, null]), 1, Skill(1, 1)),
+        (json!(["reserve", "reserve", null]), 4, Attack),
+    ] {
+        let mut battle = Battle::default();
+        for (i, (data, expected)) in [
+            (
+                json!({"master_open":true,"master_ready":[3],"front_actors":[null,"initial",null]}),
+                OrderChangeSkill,
+            ),
+            (picker(None, None), OrderChangeSelect(change, Front)),
+            (picker(Some(2), None), OrderChangeSelect(change, Back)),
+            (picker(Some(2), Some(4)), OrderChangeConfirm(change)),
+            (
+                json!({"spam_ready":[key],"master_spent":[3],"front_actors":identities}),
+                intent,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                next(&q, &mut battle, &frame(i as u64 + 1, data)),
+                Act(expected)
+            );
+        }
+    }
+}

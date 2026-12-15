@@ -74,12 +74,7 @@ pub(super) fn icons(
         .iter()
         .enumerate()
         .filter_map(|(i, x)| {
-            let area = Rect(
-                ((x - 0.058) * game.width as f64) as usize,
-                ((y - 0.085) * game.height as f64) as usize,
-                (0.116 * game.width as f64) as usize,
-                (0.17 * game.height as f64) as usize,
-            );
+            let area = skill_area(game, *x, y);
             ["", "-2x"]
                 .into_iter()
                 .any(|suffix| {
@@ -91,6 +86,15 @@ pub(super) fn icons(
         .collect()
 }
 
+fn skill_area(game: &Pixels, x: f64, y: f64) -> Rect {
+    Rect(
+        ((x - 0.058) * game.width as f64) as usize,
+        ((y - 0.085) * game.height as f64) as usize,
+        (0.116 * game.width as f64) as usize,
+        (0.17 * game.height as f64) as usize,
+    )
+}
+
 pub(super) const SKILLS: [f64; 9] = [
     0.058, 0.127, 0.196, 0.305, 0.374, 0.443, 0.553, 0.622, 0.691,
 ];
@@ -100,6 +104,7 @@ pub(super) fn observe(
     rgb: &[u8],
     reader: &super::Recognizer,
     viewport: &Pixels,
+    catalog: &crate::catalog::Catalog,
     out: &mut Observation,
 ) -> Result<()> {
     let root = &reader.root;
@@ -147,7 +152,7 @@ pub(super) fn observe(
     };
     let origins = out
         .capture_origins
-        .as_ref()
+        .clone()
         .context("missing battle origins")?;
     let view = |x: u32| {
         frame
@@ -167,10 +172,36 @@ pub(super) fn observe(
     let pixels = colors(origins.skills);
     let ready = icons(&skills, &pixels, root, "ready", &SKILLS, 0.807);
     let spent = icons(&skills, &pixels, root, "spent", &SKILLS, 0.807);
-    if ready.is_empty() && spent.is_empty() || ready.iter().any(|n| spent.contains(n)) {
+    if (ready.is_empty() && spent.is_empty() && (catalog.spam.is_empty() || !battle))
+        || ready.iter().any(|n| spent.contains(n))
+    {
         return Ok(());
     }
     out.screen = "battle".into();
+    if !catalog.spam.is_empty() {
+        super::faces::observe_cast_actors(frame, root, &catalog.cast_actors, out)?;
+        for (front, actor) in out.front_actors.iter().enumerate() {
+            let Some(actor) = actor else {
+                continue;
+            };
+            let Some(member) = catalog.spam.get(actor) else {
+                continue;
+            };
+            for rule in &member.skills {
+                let i = front * 3 + usize::from(rule.slot - 1);
+                let area = skill_area(&skills, SKILLS[i], 0.807);
+                let [ready, spent] = ["ready", "spent"].map(|kind| {
+                    let path = root.join(format!("spam-{actor}-{kind}-{}.png", rule.slot));
+                    icon_at(&skills, &pixels, &path, area) == Some(true)
+                });
+                match (ready, spent) {
+                    (true, false) => out.spam_ready.push(i as u8 + 1),
+                    (false, true) => out.spam_spent.push(i as u8 + 1),
+                    _ => {}
+                }
+            }
+        }
+    }
     out.wave = Some(wave);
     out.turn = Some(turn);
     out.ready = ready;
@@ -235,6 +266,164 @@ fn priority_slots(
                     .any(|mark| mark.locate(frame, area, 0.96).is_some())
         })
         .collect()
+}
+
+#[test]
+fn named_spam_uses_the_registered_icons_in_the_recognized_member_slot() {
+    use crate::{
+        Decision, Intent,
+        battle::{Battle, next},
+        catalog::Catalog,
+        mirror::{Geometry, guard},
+        native_vision::LiveReader,
+        vision::Frame,
+    };
+    use std::io::Cursor;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    std::fs::write(
+        root.join("preview.json"),
+        r#"{"size":[868,440],"viewport":[98,39,697,392],"battle":{"skills":98,"master":98,"cards":86}}"#,
+    ).unwrap();
+    let q = crate::config::parse("version: 1\nquest: q\nparty: p\nruns: 1\nmirrored: true\nsupport: {}\nturns: [{wave: 1, actions: []}]\nspam: {member: {skills: [{slot: 2}], np: {}}}").unwrap();
+    let catalog = Catalog {
+        templates: root.into(),
+        mirrored: true,
+        cast_actors: q.cast_actors(),
+        spam: q.spam.clone(),
+        ..Default::default()
+    };
+    let encode = |width, height, pixels: &[u8]| {
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, width as u32, height as u32);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(pixels)
+            .unwrap();
+        png
+    };
+    let noise = |mut seed: u32, len| {
+        (0..len)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed >> 24) as u8
+            })
+            .collect::<Vec<_>>()
+    };
+    let paste = |screen: &mut [u8], x, y, w, pixels: &[u8]| {
+        for (row, data) in pixels.chunks_exact(w).enumerate() {
+            let start = (y + row) * 868 + x;
+            screen[start..start + w].copy_from_slice(data);
+        }
+    };
+    let mut hud = vec![39; 868 * 440];
+    for (i, (name, x, y)) in [
+        ("hud", 556, 44),
+        ("wave-1", 608, 46),
+        ("turn-1", 609, 83),
+        ("attack", 743, 351),
+        ("master", 751, 196),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mark = noise(i as u32 + 23, 24 * 16);
+        std::fs::write(
+            root.join(format!("preview-{name}.png")),
+            encode(24, 16, &mark),
+        )
+        .unwrap();
+        paste(&mut hud, x, y, 24, &mark);
+    }
+    let name = noise(9, 82 * 12);
+    let icon = noise(11, 20 * 20);
+    let spent = noise(12, 20 * 20);
+    std::fs::write(root.join("cast-actor-member.png"), encode(82, 12, &name)).unwrap();
+    let icons = |icon: &[u8], front: usize| {
+        let mut screen = hud.clone();
+        paste(&mut screen, [175, 348, 519][front], 407, 82, &name);
+        let x = [176, 348, 521][front];
+        paste(&mut screen, x, 346, 20, icon);
+        let image = Pixels::read(Cursor::new(encode(868, 440, &screen))).unwrap();
+        let game = image
+            .patch(Rect(98, 39, 697, 392))
+            .unwrap()
+            .resize_cubic(1920, 1080);
+        let crop = game
+            .patch(Rect(
+                (x - 98) * 1920 / 697 + 6,
+                (346 - 39) * 1080 / 392 + 6,
+                40,
+                40,
+            ))
+            .unwrap();
+        (screen, encode(crop.width, crop.height, crop.bytes()))
+    };
+    let (ready, mark) = icons(&icon, 1);
+    let (used, spent_mark) = icons(&spent, 1);
+    std::fs::write(root.join("spam-member-ready-2.png"), mark).unwrap();
+    std::fs::write(root.join("spam-member-spent-2.png"), spent_mark).unwrap();
+    let frame = |id, content: &[u8]| Frame {
+        id,
+        png: encode(868, 440, content),
+        geometry: Geometry {
+            window: 1,
+            pixels: [868, 440],
+            points_size: [868, 440],
+            ..Default::default()
+        },
+    };
+    let mut vision = LiveReader::default();
+    let start = vision.observe(&frame(1, &ready), &catalog).unwrap();
+    assert_eq!(start.spam_ready, [5]);
+    assert!(start.ready.is_empty());
+    let checked = vision.observe(&frame(2, &ready), &catalog).unwrap();
+    let mut battle = Battle::default();
+    let decision = next(&q, &mut battle, &start);
+    assert_eq!(decision, Decision::Act(Intent::Skill(2, 2)));
+    assert!(guard(&start, &checked, Intent::Skill(2, 2)).is_ok());
+    let mut ambiguous = ready.clone();
+    paste(&mut ambiguous, 175, 407, 82, &name);
+    let duplicate = vision.observe(&frame(3, &ambiguous), &catalog).unwrap();
+    assert!(duplicate.spam_ready.is_empty());
+    assert!(guard(&start, &duplicate, Intent::Skill(2, 2)).is_err());
+    let ack = vision.observe(&frame(4, &used), &catalog).unwrap();
+    assert_eq!(ack.spam_spent, [5]);
+    assert_eq!(next(&q, &mut battle, &ack), Decision::Act(Intent::Attack));
+
+    let mut hand = vec![39; 868 * 440];
+    let cards = noise(90, 24 * 16);
+    let np = noise(91, 90 * 66);
+    for (file, w, h, mark) in [
+        ("preview-cards.png", 24, 16, cards.as_slice()),
+        ("spam-member-np.png", 90, 66, np.as_slice()),
+        ("selected-1.png", 24, 16, &noise(92, 24 * 16)),
+        ("selected-2.png", 24, 16, &noise(93, 24 * 16)),
+    ] {
+        std::fs::write(root.join(file), encode(w, h, mark)).unwrap();
+    }
+    let dimmed: Vec<_> = name
+        .iter()
+        .map(|value| ((u16::from(*value) * 70 + 50) / 100) as u8)
+        .collect();
+    paste(&mut hand, 724, 380, 24, &cards);
+    paste(&mut hand, 348, 407, 82, &dimmed);
+    let displayed_np = Pixels::read(Cursor::new(encode(90, 66, &np)))
+        .unwrap()
+        .resize_area(33, 24);
+    paste(&mut hand, 420, 120, 33, displayed_np.bytes());
+    let mut vision = LiveReader::default();
+    let dealt = vision.observe(&frame(5, &hand), &catalog).unwrap();
+    let verified = vision.observe(&frame(6, &hand), &catalog).unwrap();
+    assert_eq!(dealt.spam_nps, [2]);
+    assert!(dealt.nps.is_empty());
+    assert!(guard(&dealt, &verified, Intent::Np(2)).is_ok());
+    paste(&mut hand, 175, 407, 82, &dimmed);
+    let changed = vision.observe(&frame(7, &hand), &catalog).unwrap();
+    assert!(changed.spam_nps.is_empty());
+    assert!(guard(&dealt, &changed, Intent::Np(2)).is_err());
 }
 
 #[test]

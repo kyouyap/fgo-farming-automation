@@ -16,6 +16,7 @@ enum Pending {
     Servant {
         key: u8,
         target: Option<u8>,
+        actor: Option<String>,
     },
     Master {
         slot: u8,
@@ -41,8 +42,15 @@ enum SwapStage {
 struct Attack {
     forms: [Option<u8>; 3],
     nps: Vec<u8>,
-    auto_nps: Vec<AutoNp>,
+    auto_nps: Vec<NpCandidate>,
     actors: [Option<String>; 3],
+    named_nps: [bool; 3],
+}
+
+struct NpCandidate {
+    slot: u8,
+    actor: Option<String>,
+    named: bool,
 }
 
 struct NpCheck {
@@ -65,6 +73,12 @@ struct CardPlan {
     roster: Option<[Option<String>; 3]>,
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum SkillUse {
+    Named(String, u8),
+    Unidentified(u8),
+}
+
 #[derive(Default)]
 pub struct Battle {
     last_id: Option<u64>,
@@ -83,6 +97,7 @@ pub struct Battle {
     shuffle: shuffle::Stage,
     details: Option<DetailScan>,
     skill_choice: Option<skill_choices::Cast>,
+    skill_uses: std::collections::HashSet<SkillUse>,
 }
 impl Battle {
     pub(crate) fn skill_choice_pending(&self) -> bool {
@@ -366,7 +381,7 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
             }
             s.choose_at_start = false;
         }
-        let decision = prepare(actions, auto_casts, s, o, q.servant_details.is_some());
+        let decision = prepare(actions, auto_casts, s, o, q);
         if q.mirrored
             && matches!(decision, Act(Intent::Skill(..) | Intent::MasterSkill(_)))
             && let Some(
@@ -405,7 +420,14 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
     {
         return Stop("カード選択中に自動宝具の発動元が変わりました");
     }
-    if required.iter().any(|n| !o.nps.contains(n)) {
+    if required.iter().any(|n| {
+        let ready = if attack.named_nps[usize::from(*n - 1)] {
+            &o.spam_nps
+        } else {
+            &o.nps
+        };
+        !ready.contains(n)
+    }) {
         if q.mirrored
             && let Some(origins) = &o.capture_origins
         {
@@ -429,17 +451,19 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
     if let Some(check) = s.np_check.take() {
         eprintln!("宝具照合成功 再確認{}回 検出枠 {:?}", check.attempts, o.nps);
     }
-    let free = 3 - cards_before_np - attack.nps.len();
-    for rule in attack
-        .auto_nps
-        .drain(..)
-        .filter(|rule| {
-            o.nps.contains(&rule.np) && actor_matches(o, rule.np, rule.when.actor.as_deref())
-        })
-        .take(free)
-    {
-        attack.nps.push(rule.np);
-        attack.actors[usize::from(rule.np - 1)] = rule.when.actor;
+    for rule in attack.auto_nps.drain(..) {
+        if attack.nps.len() + cards_before_np == 3 {
+            break;
+        }
+        let ready = if rule.named { &o.spam_nps } else { &o.nps };
+        if !attack.nps.contains(&rule.slot)
+            && ready.contains(&rule.slot)
+            && actor_matches(o, rule.slot, rule.actor.as_deref())
+        {
+            attack.nps.push(rule.slot);
+            attack.actors[usize::from(rule.slot - 1)] = rule.actor;
+            attack.named_nps[usize::from(rule.slot - 1)] = rule.named;
+        }
     }
     let planned = &attack.nps;
     for &slot in &planned[nps_picked..] {
@@ -732,8 +756,26 @@ fn acknowledge(s: &mut Battle, o: &Observation) -> Option<Decision> {
                     return Some(Wait);
                 }
             }
-            Pending::Servant { key, target } => {
-                if target.is_some() || !o.spent.contains(key) || o.ready.contains(key) {
+            Pending::Servant { key, target, actor } => {
+                if let Some(actor) = actor {
+                    let slot = (*key - 1) / 3 + 1;
+                    if actor_slot(o, actor).is_some_and(|found| found != slot)
+                        || o.front_actors[usize::from(slot - 1)]
+                            .as_ref()
+                            .is_some_and(|found| found != actor)
+                    {
+                        return Some(Stop("自動スキルの発動元が変わりました"));
+                    }
+                    if actor_slot(o, actor) != Some(slot) {
+                        return Some(Wait);
+                    }
+                }
+                let (ready, spent) = if actor.is_some() {
+                    (&o.spam_ready, &o.spam_spent)
+                } else {
+                    (&o.ready, &o.spent)
+                };
+                if target.is_some() || !spent.contains(key) || ready.contains(key) {
                     return Some(Wait);
                 }
             }
@@ -804,16 +846,53 @@ fn ready_skill(o: &Observation, key: u8) -> bool {
     o.ready.contains(&key) && !o.spent.contains(&key)
 }
 
-fn cast_skill(s: &mut Battle, skill: &Skill) -> Decision {
+fn note_skill(s: &mut Battle, o: &Observation, front: u8, slot: u8) -> SkillUse {
+    let key = (front - 1) * 3 + slot;
+    let actor = o.front_actors[usize::from(front - 1)]
+        .as_ref()
+        .filter(|actor| actor_slot(o, actor) == Some(front));
+    let used = actor.map_or(SkillUse::Unidentified(key), |id| {
+        SkillUse::Named(id.clone(), slot)
+    });
+    // Keep legacy casts indexed by their confirmed actor for later named rules.
+    s.skill_uses.insert(used.clone());
+    used
+}
+
+fn cast_skill(s: &mut Battle, o: &Observation, skill: &Skill, named: bool) -> Decision {
+    let used = note_skill(s, o, skill.servant, skill.slot);
     s.pending = Some(Pending::Servant {
         key: skill.key(),
         target: skill.target,
+        actor: match used {
+            SkillUse::Named(id, _) if named => Some(id),
+            _ => None,
+        },
     });
     Act(Intent::Skill(skill.servant, skill.slot))
 }
 
+fn actor_slot(o: &Observation, actor: &str) -> Option<u8> {
+    let mut found = o
+        .front_actors
+        .iter()
+        .enumerate()
+        .filter(|(_, id)| id.as_deref() == Some(actor));
+    let front = found.next()?.0;
+    found.next().is_none().then_some(front as u8 + 1)
+}
+
 fn actor_matches(o: &Observation, slot: u8, actor: Option<&str>) -> bool {
-    actor.is_none_or(|id| o.front_actors[usize::from(slot - 1)].as_deref() == Some(id))
+    actor.is_none_or(|id| actor_slot(o, id) == Some(slot))
+}
+
+fn priority_selected(o: &Observation) -> bool {
+    o.enemy_target
+        .is_some_and(|n| o.visible_enemy(n) && o.priority_enemies.contains(&n))
+}
+
+fn spam_matches(o: &Observation, wave: u8, waves: Option<&[u8]>, mode: SpamMode) -> bool {
+    spam_wave(waves, wave) && (matches!(mode, SpamMode::Always) || priority_selected(o))
 }
 
 fn auto_matches(
@@ -823,9 +902,7 @@ fn auto_matches(
     condition: &AutoCondition,
 ) -> bool {
     slot.is_none_or(|n| o.visible_enemy(n) && o.enemy_target == Some(n))
-        && (!condition.priority_enemy
-            || o.enemy_target
-                .is_some_and(|n| o.visible_enemy(n) && o.priority_enemies.contains(&n)))
+        && (!condition.priority_enemy || priority_selected(o))
         && actor_matches(o, actor_slot, condition.actor.as_deref())
 }
 
@@ -862,7 +939,7 @@ fn prepare(
     auto_casts: &AutoCasts,
     s: &mut Battle,
     o: &Observation,
-    details: bool,
+    q: &Quest,
 ) -> Decision {
     if let Some(decision) = acknowledge(s, o) {
         return decision;
@@ -949,13 +1026,14 @@ fn prepare(
                 if let Err(stop) = prepare_transform(s, o, skill.servant, skill.key()) {
                     return stop;
                 }
+                note_skill(s, o, skill.servant, skill.slot);
                 Act(Intent::Skill(skill.servant, skill.slot))
             }
             Some(Action::Skill { skill }) => {
                 if !ready_skill(o, skill.key()) {
                     return Stop("スキル使用不可");
                 }
-                cast_skill(s, skill)
+                cast_skill(s, o, skill, false)
             }
             Some(Action::SkillChoice { skill_choice }) => {
                 if !ready_skill(o, skill_choice.key()) {
@@ -971,6 +1049,7 @@ fn prepare(
                     return stop;
                 }
                 s.skill_choice = Some(cast);
+                note_skill(s, o, skill_choice.servant, skill_choice.slot);
                 Act(Intent::SkillChoiceOpen(
                     skill_choice.servant,
                     skill_choice.slot,
@@ -985,9 +1064,39 @@ fn prepare(
                             && auto_matches(o, rule.if_enemy_target, rule.skill.servant, &rule.when)
                             && !actions.iter().any(|a| a.servant_skill_key() == Some(key))
                         {
-                            return cast_skill(s, &rule.skill);
+                            return cast_skill(s, o, &rule.skill, false);
                         }
                         s.step += 1;
+                    }
+                    for (i, actor) in o.front_actors.iter().enumerate() {
+                        let front = i as u8 + 1;
+                        let Some(id) = actor.as_ref().filter(|id| actor_slot(o, id) == Some(front))
+                        else {
+                            continue;
+                        };
+                        let Some(member) = q.spam.get(id) else {
+                            continue;
+                        };
+                        for slot in 1..=3 {
+                            let Some(rule) = member.skills.iter().find(|rule| rule.slot == slot)
+                            else {
+                                continue;
+                            };
+                            let skill = Skill {
+                                servant: front,
+                                slot,
+                                target: rule.target.map(|target| target.resolve(front)),
+                            };
+                            let key = skill.key();
+                            if o.spam_ready.contains(&key)
+                                && !o.spam_spent.contains(&key)
+                                && spam_matches(o, s.wave, rule.waves.as_deref(), rule.mode)
+                                && !s.skill_uses.contains(&SkillUse::Named(id.clone(), slot))
+                                && !s.skill_uses.contains(&SkillUse::Unidentified(key))
+                            {
+                                return cast_skill(s, o, &skill, true);
+                            }
+                        }
                     }
                 }
                 let nps = actions
@@ -1004,15 +1113,32 @@ fn prepare(
                         !nps.contains(&rule.np)
                             && auto_matches(o, rule.if_enemy_target, rule.np, &rule.when)
                     })
-                    .cloned()
+                    .map(|rule| NpCandidate {
+                        slot: rule.np,
+                        actor: rule.when.actor.clone(),
+                        named: false,
+                    })
+                    .chain(o.front_actors.iter().enumerate().filter_map(|(i, id)| {
+                        let actor = id.as_ref()?;
+                        let np = i as u8 + 1;
+                        let rule = q.spam.get(actor)?.np.as_ref()?;
+                        (actor_slot(o, actor) == Some(np)
+                            && spam_matches(o, s.wave, rule.waves.as_deref(), rule.mode))
+                        .then(|| NpCandidate {
+                            slot: np,
+                            actor: Some(actor.clone()),
+                            named: true,
+                        })
+                    }))
                     .collect();
                 s.attack = Some(Attack {
                     forms: o.forms,
                     nps,
                     auto_nps,
                     actors: Default::default(),
+                    named_nps: Default::default(),
                 });
-                open_hand(s, o, details)
+                open_hand(s, o, q.servant_details.is_some())
             }
         };
     }

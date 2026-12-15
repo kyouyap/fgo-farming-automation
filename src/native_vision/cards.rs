@@ -215,6 +215,31 @@ pub(super) fn selection(frame: &Pixels, root: &Path) -> Result<(Vec<u8>, u8)> {
     Ok((nps, picks))
 }
 
+pub(super) fn named_nps(
+    frame: &Pixels,
+    root: &Path,
+    catalog: &crate::catalog::Catalog,
+    actors: &[Option<String>; 3],
+) -> Result<Vec<u8>> {
+    let mut nps = Vec::new();
+    for (i, (actor, center)) in actors.iter().zip(NP_CENTERS).enumerate() {
+        let Some(actor) = actor else {
+            continue;
+        };
+        if catalog
+            .spam
+            .get(actor)
+            .is_some_and(|member| member.np.is_some())
+            && small_template(&root.join(format!("spam-{actor}-np.png")))?
+                .locate(frame, Rect(center - 41, 61, 82, 68), 0.86)
+                .is_some()
+        {
+            nps.push(i as u8 + 1);
+        }
+    }
+    Ok(nps)
+}
+
 pub(super) fn np_colors(
     frame: &Pixels,
     rgb: &[u8],

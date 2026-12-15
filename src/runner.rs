@@ -300,7 +300,9 @@ impl Runner {
             .first()
             .ok_or_else(|| anyhow::anyhow!("戦闘手順なし"))?;
         anyhow::ensure!(
-            turn.auto_casts.is_empty() && self.q.shuffle.is_none_or(|r| r.wave != 1),
+            turn.auto_casts.is_empty()
+                && !self.q.spam_active(1)
+                && self.q.shuffle.is_none_or(|r| r.wave != 1),
             "自動発動やシャッフルを指定した1ターン目は途中再開できません"
         );
         let actions = &turn.actions;

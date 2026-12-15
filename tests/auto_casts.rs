@@ -38,6 +38,211 @@ fn cards(o: &mut Observation, nps: &[u8]) {
 }
 
 #[test]
+fn named_spam_follows_the_member_on_each_turn_and_wave() {
+    let q = quest(
+        r#"  - wave: 1
+    actions: []
+    if_enemies_remain: {max_turns: 1}
+  - wave: 2
+    actions: []
+spam:
+  reserve:
+    skills: [{slot: 2, waves: [1, 2], mode: danger}]
+    np: {waves: [2]}
+"#,
+    );
+    let mut battle = Battle::default();
+    let mut hud = battlefield();
+    for (turn, wave, front) in [(1, 1, 2), (2, 1, 3), (3, 2, 1)] {
+        let key = (front - 1) * 3 + 2;
+        hud.screen = "battle".into();
+        hud.turn = Some(turn);
+        hud.wave = Some(wave);
+        hud.front_actors = Default::default();
+        hud.front_actors[usize::from(front - 1)] = Some("reserve".into());
+        hud.priority_enemies = vec![2];
+        hud.spam_ready = vec![key];
+        hud.spam_spent.clear();
+        check(
+            &q,
+            &mut battle,
+            &mut hud,
+            Decision::Act(Intent::Skill(front, 2)),
+        );
+        hud.spam_ready.clear();
+        hud.spam_spent = vec![key];
+        check(&q, &mut battle, &mut hud, Decision::Act(Intent::Attack));
+        cards(&mut hud, &[]);
+        hud.spam_nps = vec![front];
+        let expected = if wave == 2 {
+            Intent::Np(front)
+        } else {
+            Intent::Card(1)
+        };
+        check(&q, &mut battle, &mut hud, Decision::Act(expected));
+        for pick in 1..=2 {
+            hud.picks = pick;
+            check(
+                &q,
+                &mut battle,
+                &mut hud,
+                Decision::Act(Intent::Card(if wave == 2 { pick } else { pick + 1 })),
+            );
+        }
+    }
+}
+
+#[test]
+fn named_spam_requires_its_own_evidence_for_the_current_member() {
+    let q = quest(
+        r#"  - wave: 1
+    actions: []
+spam:
+  reserve:
+    skills: [{slot: 1, mode: danger}]
+    np: {mode: danger}
+"#,
+    );
+    for (actors, markers, ready) in [
+        ([Some("reserve"), Some("reserve"), None], vec![2], vec![1]),
+        ([None, None, None], vec![2], vec![1]),
+        ([Some("reserve"), None, None], vec![1], vec![1]),
+        ([Some("reserve"), None, None], vec![2], vec![]),
+    ] {
+        let mut hud = battlefield();
+        let mut battle = Battle::default();
+        hud.front_actors = actors.map(|id| id.map(str::to_owned));
+        hud.priority_enemies = markers;
+        hud.ready = vec![1];
+        hud.spam_ready = ready;
+        check(&q, &mut battle, &mut hud, Decision::Act(Intent::Attack));
+        cards(&mut hud, &[1]);
+        check(&q, &mut battle, &mut hud, Decision::Act(Intent::Card(1)));
+    }
+    let mut hud = battlefield();
+    let mut battle = Battle::default();
+    hud.front_actors[1] = Some("reserve".into());
+    hud.priority_enemies = vec![2];
+    hud.spam_ready = vec![4];
+    check(
+        &q,
+        &mut battle,
+        &mut hud,
+        Decision::Act(Intent::Skill(2, 1)),
+    );
+    hud.spam_ready.clear();
+    hud.spam_spent = vec![4];
+    hud.front_actors = [Some("reserve".into()), None, None];
+    check(
+        &q,
+        &mut battle,
+        &mut hud,
+        Decision::Stop("自動スキルの発動元が変わりました"),
+    );
+}
+
+#[test]
+fn explicit_and_turn_automatic_actions_keep_precedence_over_named_spam() {
+    let q = quest(
+        r#"  - wave: 1
+    actions: [{skill: {servant: 2, slot: 1}}, {np: 1}]
+    auto_casts: {nps: [{np: 2}]}
+spam:
+  reserve: {skills: [{slot: 1}], np: {}}
+"#,
+    );
+    let mut battle = Battle::default();
+    let mut hud = battlefield();
+    hud.front_actors[1] = Some("reserve".into());
+    hud.ready = vec![4];
+    check(
+        &q,
+        &mut battle,
+        &mut hud,
+        Decision::Act(Intent::Skill(2, 1)),
+    );
+    hud.ready.clear();
+    hud.spent = vec![4];
+    hud.spam_ready = vec![4];
+    check(&q, &mut battle, &mut hud, Decision::Act(Intent::Attack));
+    cards(&mut hud, &[1, 2]);
+    hud.spam_nps = vec![2];
+    for (picks, expected) in [Intent::Np(1), Intent::Np(2), Intent::Card(1)]
+        .into_iter()
+        .enumerate()
+    {
+        hud.picks = picks as u8;
+        check(&q, &mut battle, &mut hud, Decision::Act(expected));
+    }
+}
+
+#[test]
+fn self_target_uses_the_registered_button_for_the_current_member_slot() {
+    let q = quest(
+        r#"  - wave: 1
+    actions: []
+spam:
+  reserve: {skills: [{slot: 1, target: self}]}
+skill_choice_dialogs:
+  single-target: {title: [100,100,32,12], targets: {1: [140,205,32,12], 2: [270,205,32,12], 3: [410,205,32,12]}}
+"#,
+    );
+    let mut battle = Battle::default();
+    let mut hud = battlefield();
+    hud.geometry.window = 1;
+    hud.capture_origins = Some(CaptureOrigins {
+        skills: 43,
+        master: 117,
+        cards: 86,
+    });
+    hud.front_actors[2] = Some("reserve".into());
+    hud.spam_ready = vec![7];
+    check(
+        &q,
+        &mut battle,
+        &mut hud,
+        Decision::Act(Intent::Skill(3, 1)),
+    );
+    hud.screen = "skill_choice".into();
+    hud.skill_target = Some(fgo::vision::SkillTargetObservation {
+        dialog: "single-target".into(),
+        targets: [(1, [156, 211]), (2, [286, 211]), (3, [426, 211])].into(),
+    });
+    check(
+        &q,
+        &mut battle,
+        &mut hud,
+        Decision::Act(Intent::SkillChoiceTarget("single-target".into(), 3)),
+    );
+    hud.screen = "battle".into();
+    hud.skill_target = None;
+    hud.spam_ready.clear();
+    hud.spam_spent = vec![7];
+    check(&q, &mut battle, &mut hud, Decision::Act(Intent::Attack));
+}
+
+#[test]
+fn named_spam_yaml_validates_waves_slots_and_actor_keys() {
+    let base = "version: 1\nquest: q\nparty: p\nruns: 1\nmirrored: true\nsupport: {}\nturns: [{wave: 1, actions: []}, {wave: 2, actions: []}]\n";
+    for bad in [
+        "{'../reserve': {np: {}}}",
+        "{reserve: {}}",
+        "{reserve: {np: {waves: []}}}",
+        "{reserve: {np: {waves: [1, 1]}}}",
+        "{reserve: {np: {waves: [3]}}}",
+        "{reserve: {skills: [{slot: 4}]}}",
+        "{reserve: {skills: [{slot: 2, target: 0}]}}",
+        "{reserve: {skills: [{slot: 1}, {slot: 1}]}}",
+    ] {
+        assert!(parse(&format!("{base}spam: {bad}")).is_err(), "{bad}");
+    }
+    let yaml = format!("{base}spam: {{reserve: {{np: {{waves: [2]}}}}}}");
+    let q = parse(&yaml).unwrap();
+    assert!(!q.spam_active(1) && q.spam_active(2));
+    assert!(parse(&yaml.replace("mirrored: true", "mirrored: false")).is_err());
+}
+
+#[test]
 fn conditional_skill_uses_the_selected_enemy_and_waits_for_cast_feedback() {
     let q = quest(
         r#"  - wave: 1

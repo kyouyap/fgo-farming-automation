@@ -38,6 +38,8 @@ pub struct Catalog {
     pub planned_skills: std::collections::BTreeSet<u8>,
     #[serde(skip)]
     pub cast_actors: std::collections::BTreeSet<String>,
+    #[serde(skip)]
+    pub spam: BTreeMap<String, crate::config::MemberSpam>,
     pub battle_party: Option<PathBuf>,
     pub battle_templates: Option<PathBuf>,
     pub nps: Vec<String>,
@@ -208,7 +210,10 @@ fn resolve_in(
     let automatic_target = q
         .automatic_casts()
         .flat_map(|casts| &casts.skills)
-        .any(|rule| rule.skill.target.is_some());
+        .any(|rule| rule.skill.target.is_some())
+        || q.spam
+            .values()
+            .any(|member| member.skills.iter().any(|rule| rule.target.is_some()));
     let skill_choice_dialogs = std::sync::Arc::new(skill_choices::Reader::open(
         &templates,
         &q.skill_choice_dialogs,
@@ -377,6 +382,7 @@ fn resolve_in(
         variants,
         planned_skills: Default::default(),
         cast_actors: q.cast_actors(),
+        spam: q.spam.clone(),
         battle_party: None,
         battle_templates: None,
         player_aliases: if q.support.routes.is_empty() {
@@ -680,6 +686,16 @@ impl Catalog {
             || q.automatic_casts()
                 .flat_map(crate::config::AutoCasts::conditions)
                 .any(|when| when.priority_enemy)
+            || q.spam.values().any(|member| {
+                member
+                    .skills
+                    .iter()
+                    .any(|rule| matches!(rule.mode, crate::config::SpamMode::Danger))
+                    || member
+                        .np
+                        .as_ref()
+                        .is_some_and(|rule| matches!(rule.mode, crate::config::SpamMode::Danger))
+            })
         {
             for slot in 1..=3 {
                 add_enemy(&mut add, slot);
@@ -699,6 +715,18 @@ impl Catalog {
                 if let Some(slot) = rule.if_enemy_target {
                     add_enemy(&mut add, slot);
                 }
+            }
+        }
+        for (actor, member) in &q.spam {
+            for rule in &member.skills {
+                add(&format!("spam-{actor}-ready-{}", rule.slot));
+                add(&format!("spam-{actor}-spent-{}", rule.slot));
+                for front in 1..=3 {
+                    check_target(rule.target.map(|target| target.resolve(front)))?;
+                }
+            }
+            if member.np.is_some() {
+                add(&format!("spam-{actor}-np"));
             }
         }
         if q.mirrored && q.apples.iter().any(|a| a.limit > 0) {

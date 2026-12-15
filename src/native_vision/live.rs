@@ -127,7 +127,9 @@ impl LiveReader {
             } else {
                 None
             };
-            faces::observe_cast_actors(&frame, &battle.root, &catalog.cast_actors, &mut out)?;
+            if catalog.spam.is_empty() {
+                faces::observe_cast_actors(&frame, &battle.root, &catalog.cast_actors, &mut out)?;
+            }
             if catalog.track_card_owners {
                 let root = catalog
                     .battle_templates
@@ -319,15 +321,25 @@ impl Recognizer {
                 out.repeat_ap = Self::read_repeat_ap(&viewport);
             }
         } else {
-            combat::observe(frame, rgb, battle, &viewport, out)?;
+            combat::observe(frame, rgb, battle, &viewport, catalog, out)?;
             if out.screen == "unknown" {
                 ordinary_mark =
                     has(&HUD) || has(&CARDS) || classic::classify(&centered, catalog, out, true);
             }
             if out.screen == "cards" {
                 (out.nps, out.picks) = cards::selection(&centered, root)?;
+                if !catalog.spam.is_empty() {
+                    faces::observe_cast_actors(frame, root, &catalog.cast_actors, out)?;
+                    out.spam_nps = cards::named_nps(&centered, root, catalog, &out.front_actors)?;
+                }
                 if catalog.track_np_colors {
-                    out.np_colors = cards::np_colors(&centered, rgb, left, root, &out.nps);
+                    let ready = out
+                        .nps
+                        .iter()
+                        .chain(&out.spam_nps)
+                        .copied()
+                        .collect::<Vec<_>>();
+                    out.np_colors = cards::np_colors(&centered, rgb, left, root, &ready);
                 }
                 out.cards = cards::read_suits(868, 440, 3, rgb, left)?;
                 let disabled = cards::exclude_disabled(&centered, &mut out.cards)?;
