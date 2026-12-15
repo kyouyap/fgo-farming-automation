@@ -260,6 +260,8 @@ pub struct AutoCasts {
 pub struct AutoSkill {
     pub skill: Skill,
     pub if_enemy_target: Option<u8>,
+    #[serde(default)]
+    pub when: AutoCondition,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -267,11 +269,39 @@ pub struct AutoSkill {
 pub struct AutoNp {
     pub np: u8,
     pub if_enemy_target: Option<u8>,
+    #[serde(default)]
+    pub when: AutoCondition,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutoCondition {
+    #[serde(default)]
+    pub priority_enemy: bool,
+    pub actor: Option<String>,
+}
+
+impl AutoCondition {
+    fn valid(&self) -> bool {
+        self.actor.as_ref().is_none_or(|name| {
+            (1..=64).contains(&name.len())
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+    }
 }
 
 impl AutoCasts {
     pub fn is_empty(&self) -> bool {
         self.skills.is_empty() && self.nps.is_empty()
+    }
+
+    pub(crate) fn conditions(&self) -> impl Iterator<Item = &AutoCondition> {
+        self.skills
+            .iter()
+            .map(|rule| &rule.when)
+            .chain(self.nps.iter().map(|rule| &rule.when))
     }
 
     fn validate(&self, mirrored: bool, path: &str) -> Result<()> {
@@ -285,6 +315,7 @@ impl AutoCasts {
             ensure!(
                 rule.skill.valid()
                     && rule.if_enemy_target.is_none_or(enemy)
+                    && rule.when.valid()
                     && skills.insert(rule.skill.key()),
                 "{path}.skills[{i}]"
             );
@@ -294,6 +325,7 @@ impl AutoCasts {
             ensure!(
                 (1..=3).contains(&rule.np)
                     && rule.if_enemy_target.is_none_or(enemy)
+                    && rule.when.valid()
                     && nps.insert(rule.np),
                 "{path}.nps[{i}]"
             );
@@ -954,6 +986,13 @@ impl Quest {
         self.turns.iter().flat_map(|t| {
             std::iter::once(&t.auto_casts).chain(t.if_enemies_remain.iter().map(|f| &f.auto_casts))
         })
+    }
+
+    pub(crate) fn cast_actors(&self) -> std::collections::BTreeSet<String> {
+        self.automatic_casts()
+            .flat_map(AutoCasts::conditions)
+            .filter_map(|condition| condition.actor.clone())
+            .collect()
     }
 
     pub(crate) fn requires_card_owner_templates(&self) -> bool {

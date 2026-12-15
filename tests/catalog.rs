@@ -225,3 +225,37 @@ fn priority_target_requires_evidence_for_an_initially_selected_non_candidate() {
         assert!(message.contains(name), "{message}");
     }
 }
+
+#[test]
+fn automatic_cast_preflight_requires_actor_and_priority_evidence_only_when_used() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cat = fgo::catalog::Catalog {
+        templates: tmp.path().into(),
+        ..Default::default()
+    };
+    std::fs::write(tmp.path().join("preview.json"), "{}").unwrap();
+    let text = "version: 1\nquest: q\nparty: p\nsupport: {}\nruns: 1\nmirrored: true\nturns: [{wave: 1, actions: [], auto_casts: {nps: [{np: 2, when: {actor: reserve, priority_enemy: true}}]}}]";
+    let needed = [
+        "cast-actor-reserve.png",
+        "preview-danger.png",
+        "preview-servant.png",
+        "preview-enemy-1.png",
+        "preview-enemy-2.png",
+        "preview-enemy-3.png",
+        "preview-target-1.png",
+        "preview-target-2.png",
+        "preview-right-label.png",
+    ];
+    let q = parse(text).unwrap();
+    let error = cat.preflight(&q).unwrap_err().to_string();
+    for name in needed {
+        assert!(error.contains(name), "{name}: {error}");
+    }
+    let legacy =
+        parse(&text.replace(", when: {actor: reserve, priority_enemy: true}", "")).unwrap();
+    let error = cat.preflight(&legacy).unwrap_err().to_string();
+    assert!(error.contains("np-2.png"));
+    for name in needed {
+        assert!(!error.contains(name), "{name}: {error}");
+    }
+}

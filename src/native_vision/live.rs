@@ -85,6 +85,7 @@ impl LiveReader {
                 reader
             };
             reader.mirrored(&frame, &rgb, catalog, battle, &mut out)?;
+            faces::observe_cast_actors(&frame, &battle.root, &catalog.cast_actors, &mut out)?;
             if catalog.track_card_owners {
                 let root = catalog
                     .battle_templates

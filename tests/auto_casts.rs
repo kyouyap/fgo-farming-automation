@@ -224,7 +224,83 @@ fn yaml_rejects_out_of_range_and_duplicate_rules() {
         "nps: [{np: 1}, {np: 1, if_enemy_target: 2}]",
         "nps: [{np: 1, if_enemy_target: 4}]",
         "nps: [{np: 1, if_enemy_slot: 2}]",
+        "nps: [{np: 1, when: {actor: ../other}}]",
+        "nps: [{np: 1, when: {actor: ''}}]",
+        "nps: [{np: 1, when: {priority_enemy: danger}}]",
     ] {
         assert!(parse(&yaml(bad)).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn danger_rules_use_only_the_selected_visible_priority_enemy() {
+    let q = quest(
+        r#"  - wave: 1
+    actions: []
+    auto_casts:
+      skills: [{skill: {servant: 1, slot: 1}, when: {priority_enemy: true}}]
+      nps: [{np: 3, if_enemy_target: 2, when: {priority_enemy: true}}]
+"#,
+    );
+    for (priority, enemies, selected, casts) in [
+        (vec![2], vec![1, 2], Some(2), true),
+        (vec![1], vec![1, 2], Some(2), false),
+        (vec![2], vec![1], Some(2), false),
+        (vec![2], vec![1, 2], None, false),
+        (vec![], vec![1, 2], Some(2), false),
+    ] {
+        let mut b = Battle::default();
+        let mut o = battlefield();
+        o.ready = vec![1];
+        o.priority_enemies = priority;
+        o.enemies = enemies;
+        o.enemy_target = selected;
+        if casts {
+            check(&q, &mut b, &mut o, Decision::Act(Intent::Skill(1, 1)));
+            o.ready.clear();
+            o.spent = vec![1];
+        }
+        check(&q, &mut b, &mut o, Decision::Act(Intent::Attack));
+        cards(&mut o, &[3]);
+        let outcome = if casts {
+            Intent::Np(3)
+        } else {
+            Intent::Card(1)
+        };
+        check(&q, &mut b, &mut o, Decision::Act(outcome));
+    }
+}
+
+#[test]
+fn actor_bound_np_checks_the_actor_on_the_hud_and_before_picking() {
+    let q = quest(
+        r#"  - wave: 1
+    cards_before_np: 1
+    actions: [{np: 3}]
+    auto_casts:
+      nps: [{np: 2, when: {actor: reserve}}]
+"#,
+    );
+    for (hud, hand, locked) in [
+        (Some("reserve"), Some("reserve"), true),
+        (Some("wrong"), Some("reserve"), false),
+        (Some("reserve"), None, false),
+    ] {
+        let mut b = Battle::default();
+        let mut o = battlefield();
+        o.front_actors[1] = hud.map(str::to_owned);
+        check(&q, &mut b, &mut o, Decision::Act(Intent::Attack));
+        cards(&mut o, &[2, 3]);
+        o.front_actors[1] = hand.map(str::to_owned);
+        check(&q, &mut b, &mut o, Decision::Act(Intent::Card(1)));
+        o.picks = 1;
+        o.front_actors[1] = Some("wrong".into());
+        if locked {
+            assert!(matches!(next(&q, &mut b, &o), Decision::Stop(_)));
+        } else {
+            check(&q, &mut b, &mut o, Decision::Act(Intent::Np(3)));
+            o.picks = 2;
+            check(&q, &mut b, &mut o, Decision::Act(Intent::Card(2)));
+        }
     }
 }

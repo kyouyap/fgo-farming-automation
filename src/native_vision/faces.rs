@@ -12,6 +12,61 @@ use std::{
 const FIELD_CENTERS: [usize; 3] = [94, 267, 438];
 const NP_CENTERS: [usize; 3] = [222, 346, 474];
 
+fn name_areas(origin: usize) -> [Rect; 3] {
+    FIELD_CENTERS.map(|x| Rect(origin + x - 20, 405, 88, 16))
+}
+
+fn cast_actor_template(root: &Path, actor: &str, dimmed: bool) -> Result<Template> {
+    let path = root.join(format!("cast-actor-{actor}.png"));
+    let read = || -> Result<Template> {
+        let pixels = Pixels::read(File::open(&path)?)?;
+        ensure!(
+            [pixels.width, pixels.height] == [82, 12],
+            "発動元の手本は82×12が必要です"
+        );
+        let pixels = if dimmed { pixels.dimmed(70) } else { pixels };
+        Template::new(&pixels).context("発動元の名前が不鮮明です")
+    };
+    read().with_context(|| path.display().to_string())
+}
+
+pub(crate) fn validate_cast_actor(root: &Path, actor: &str) -> Result<()> {
+    cast_actor_template(root, actor, false)?;
+    cast_actor_template(root, actor, true)?;
+    Ok(())
+}
+
+pub(super) fn observe_cast_actors(
+    frame: &Pixels,
+    root: &Path,
+    actors: &std::collections::BTreeSet<String>,
+    out: &mut Observation,
+) -> Result<()> {
+    let Some(origins) = &out.capture_origins else {
+        return Ok(());
+    };
+    if actors.is_empty() || !matches!(out.screen.as_str(), "battle" | "cards") {
+        return Ok(());
+    }
+    let areas = name_areas(origins.skills as usize);
+    let mut votes: [Vec<(&str, bool)>; 3] = Default::default();
+    for actor in actors {
+        let name = cast_actor_template(root, actor, out.screen == "cards")?;
+        let scores = areas.map(|area| name.locate_best(frame, area, 0.77).map(|m| m.score));
+        let unique = scores.iter().flatten().count() == 1;
+        for (slot, score) in scores.into_iter().enumerate() {
+            if let Some(score) = score {
+                votes[slot].push((actor, unique && score >= 0.94));
+            }
+        }
+    }
+    out.front_actors = votes.map(|v| match v.as_slice() {
+        [(id, true)] => Some((*id).to_owned()),
+        _ => None,
+    });
+    Ok(())
+}
+
 struct OwnerTemplate {
     name: Template,
     portrait: Template,
@@ -82,7 +137,7 @@ impl Faces {
         let origins = out.capture_origins.as_ref()?;
         let skills = origins.skills as usize;
         let cards = origins.cards as usize;
-        let name_search = FIELD_CENTERS.map(|x| Rect(skills + x - 20, 405, 88, 16));
+        let name_search = name_areas(skills);
         if out.screen == "battle" && out.wave.is_some() && out.turn.is_some() {
             // The cards screen dims the persistent HUD, including these name strips.
             let [a, b, c] = FIELD_CENTERS.map(|x| {
@@ -284,6 +339,7 @@ turns: [{wave: 1, actions: [{np: 1}]}]",
                 Rect(x, 265, 23, 25),
             );
         }
+        save("cast-actor-first.png", &hud, Rect(120, 407, 82, 12));
         let catalog = catalog::resolve(&q, local.path()).unwrap();
         catalog.preflight(&q).unwrap();
         let (catalog, _frozen) = catalog.pin(&q, local.path()).unwrap();
@@ -343,19 +399,25 @@ turns: [{wave: 1, actions: [{np: 1}]}]",
         let latest = reader.observe(&frame(4, &no_match), &catalog).unwrap();
         assert!(guard(&hand, &latest, Intent::CardBack).is_ok());
 
+        let catalog = Catalog {
+            cast_actors: ["first".to_owned()].into(),
+            ..catalog
+        };
+        let active = reader.observe(&frame(5, &hud), &catalog).unwrap();
+        assert_eq!(active.front_actors, [Some("first".into()), None, None]);
+        let active_cards = reader.observe(&frame(6, &cards), &catalog).unwrap();
+        assert_eq!(active_cards.front_actors, active.front_actors);
+
         let mut wrong_hud = hud;
         for y in 407..419 {
             let start = (y * 868 + 120) * 3;
             wrong_hud.copy_within(start..start + 82 * 3, (y * 868 + 293) * 3);
         }
-        assert_eq!(
-            reader
-                .observe(&frame(5, &wrong_hud), &catalog)
-                .unwrap()
-                .screen,
-            "battle"
-        );
-        let unverified = reader.observe(&frame(6, &no_match), &catalog).unwrap();
+        let duplicate = reader.observe(&frame(7, &wrong_hud), &catalog).unwrap();
+        assert_eq!(duplicate.screen, "battle");
+        assert_eq!(duplicate.front_actors, [None, None, None]);
+        assert!(guard(&active, &duplicate, Intent::Skill(1, 1)).is_err());
+        let unverified = reader.observe(&frame(8, &no_match), &catalog).unwrap();
         assert_eq!(unverified.card_owners, [None; 5]);
         assert!(guard(&hand, &unverified, Intent::CardBack).is_err());
     }

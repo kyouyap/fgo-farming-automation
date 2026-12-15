@@ -95,6 +95,7 @@ pub struct Observation {
     pub enemies: Vec<u8>,
     pub priority_enemies: Vec<u8>,
     pub enemy_target: Option<u8>,
+    pub front_actors: [Option<String>; 3],
     pub nps: Vec<u8>,
     pub np_colors: [Option<crate::config::Color>; 3],
     pub picks: u8,

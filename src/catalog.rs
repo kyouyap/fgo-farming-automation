@@ -30,6 +30,8 @@ pub struct Catalog {
     pub variants: std::collections::BTreeMap<String, Catalog>,
     #[serde(skip)]
     pub planned_skills: std::collections::BTreeSet<u8>,
+    #[serde(skip)]
+    pub cast_actors: std::collections::BTreeSet<String>,
     pub battle_party: Option<PathBuf>,
     pub battle_templates: Option<PathBuf>,
     pub nps: Vec<String>,
@@ -260,6 +262,7 @@ fn resolve_in(
         candidates,
         variants,
         planned_skills: Default::default(),
+        cast_actors: q.cast_actors(),
         battle_party: None,
         battle_templates: None,
         player_aliases: if q.support.routes.is_empty() {
@@ -457,6 +460,16 @@ impl Catalog {
             add("master-spent-3");
             add("preview-card-back");
         }
+        if q.automatic_casts()
+            .flat_map(crate::config::AutoCasts::conditions)
+            .any(|when| when.priority_enemy)
+        {
+            for slot in 1..=3 {
+                add_enemy(&mut add, slot);
+            }
+            add("preview-danger");
+            add("preview-servant");
+        }
         for auto in q.automatic_casts() {
             for rule in &auto.skills {
                 add_skill(&mut add, &rule.skill);
@@ -510,6 +523,11 @@ impl Catalog {
             keys.push(key);
         }
         let mut invalid = Vec::new();
+        for actor in q.cast_actors() {
+            if let Err(error) = crate::native_vision::validate_cast_actor(&self.templates, &actor) {
+                invalid.push(format!("{error:#}"));
+            }
+        }
         for file in files {
             if let Err(error) = crate::native_vision::validate_template(&file) {
                 invalid.push(format!("{} ({error})", file.display()));

@@ -30,7 +30,8 @@ enum SwapStage {
 
 struct Attack {
     nps: Vec<u8>,
-    auto_nps: Vec<u8>,
+    auto_nps: Vec<AutoNp>,
+    actors: [Option<String>; 3],
 }
 
 struct NpCheck {
@@ -279,6 +280,12 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
         .saturating_sub(cards_before_np)
         .min(attack.nps.len());
     let required = &attack.nps[nps_picked..];
+    if required
+        .iter()
+        .any(|&slot| !actor_matches(o, slot, attack.actors[usize::from(slot - 1)].as_deref()))
+    {
+        return Stop("カード選択中に自動宝具の発動元が変わりました");
+    }
     if required.iter().any(|n| !o.nps.contains(n)) {
         if q.mirrored
             && let Some(origins) = &o.capture_origins
@@ -304,13 +311,17 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
         eprintln!("宝具照合成功 再確認{}回 検出枠 {:?}", check.attempts, o.nps);
     }
     let free = 3 - cards_before_np - attack.nps.len();
-    attack.nps.extend(
-        attack
-            .auto_nps
-            .drain(..)
-            .filter(|np| o.nps.contains(np))
-            .take(free),
-    );
+    for rule in attack
+        .auto_nps
+        .drain(..)
+        .filter(|rule| {
+            o.nps.contains(&rule.np) && actor_matches(o, rule.np, rule.when.actor.as_deref())
+        })
+        .take(free)
+    {
+        attack.nps.push(rule.np);
+        attack.actors[usize::from(rule.np - 1)] = rule.when.actor;
+    }
     let planned = &attack.nps;
     if let Some(decision) = shuffle::consider(q.shuffle, s.wave, &mut s.shuffle, planned, o) {
         return decision;
@@ -535,8 +546,21 @@ fn cast_skill(s: &mut Battle, skill: &Skill) -> Decision {
     Act(Intent::Skill(skill.servant, skill.slot))
 }
 
-fn enemy_matches(o: &Observation, slot: Option<u8>) -> bool {
+fn actor_matches(o: &Observation, slot: u8, actor: Option<&str>) -> bool {
+    actor.is_none_or(|id| o.front_actors[usize::from(slot - 1)].as_deref() == Some(id))
+}
+
+fn auto_matches(
+    o: &Observation,
+    slot: Option<u8>,
+    actor_slot: u8,
+    condition: &AutoCondition,
+) -> bool {
     slot.is_none_or(|n| o.visible_enemy(n) && o.enemy_target == Some(n))
+        && (!condition.priority_enemy
+            || o.enemy_target
+                .is_some_and(|n| o.visible_enemy(n) && o.priority_enemies.contains(&n)))
+        && actor_matches(o, actor_slot, condition.actor.as_deref())
 }
 
 fn prepare(
@@ -631,7 +655,7 @@ fn prepare(
                     while let Some(rule) = auto_casts.skills.get(s.step - actions.len()) {
                         let key = rule.skill.key();
                         if ready_skill(o, key)
-                            && enemy_matches(o, rule.if_enemy_target)
+                            && auto_matches(o, rule.if_enemy_target, rule.skill.servant, &rule.when)
                             && !actions
                                 .iter()
                                 .any(|a| matches!(a, Action::Skill { skill } if skill.key() == key))
@@ -652,11 +676,16 @@ fn prepare(
                     .nps
                     .iter()
                     .filter(|rule| {
-                        !nps.contains(&rule.np) && enemy_matches(o, rule.if_enemy_target)
+                        !nps.contains(&rule.np)
+                            && auto_matches(o, rule.if_enemy_target, rule.np, &rule.when)
                     })
-                    .map(|rule| rule.np)
+                    .cloned()
                     .collect();
-                s.attack = Some(Attack { nps, auto_nps });
+                s.attack = Some(Attack {
+                    nps,
+                    auto_nps,
+                    actors: Default::default(),
+                });
                 Act(Intent::Attack)
             }
         };

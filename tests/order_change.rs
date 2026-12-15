@@ -304,3 +304,41 @@ fn both_saved_jp_dialogs_recognize_their_own_selection() {
         assert_ne!(r.screen, "order_change", "{path}");
     }
 }
+
+#[test]
+fn automatic_skill_after_swap_checks_the_actor_in_the_front_slot() {
+    let q = parse(&format!(
+        "version: 1\nquest: q\nparty: p\nsupport: {{}}\nruns: 1\nmirrored: true\nturns:\n- wave: 1\n  actions: [{ACTION}]\n  auto_casts:\n    skills: [{{skill: {{servant: 2, slot: 1}}, when: {{actor: reserve}}}}]\n"
+    )).unwrap();
+    let Action::MasterSkill { master_skill } = &q.turns[0].actions[0] else {
+        unreachable!()
+    };
+    let change = master_skill.order_change.unwrap();
+    for actor in [Some("reserve"), Some("initial"), None] {
+        let mut s = Battle::default();
+        let result = if actor == Some("reserve") {
+            Act(Skill(2, 1))
+        } else {
+            Act(Attack)
+        };
+        for (i, (data, decision)) in [
+            (
+                json!({"master_open":true,"master_ready":[3],"front_actors":[null,"initial",null]}),
+                Act(OrderChangeSkill),
+            ),
+            (picker(None, None), Act(OrderChangeSelect(change, Front))),
+            (picker(Some(2), None), Act(OrderChangeSelect(change, Back))),
+            (picker(Some(2), Some(4)), Act(OrderChangeConfirm(change))),
+            (
+                json!({"ready":[4],"master_spent":[3],"front_actors":[null,actor,null]}),
+                result,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let o = frame(i as u64 + 1, data);
+            assert_eq!(next(&q, &mut s, &o), decision);
+        }
+    }
+}
