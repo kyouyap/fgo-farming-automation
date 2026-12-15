@@ -58,7 +58,7 @@ pub struct Runner {
     checking_all: bool,
     swipes: u32,
     adjusting_from: Option<u32>,
-    debit_window: Option<u32>,
+    debit_view: Option<CaptureView>,
     gold_page: Option<Geometry>,
     gold_empty: bool,
     natural_wait: recovery::NaturalWait,
@@ -107,7 +107,7 @@ impl Runner {
             checking_all: false,
             swipes: 0,
             adjusting_from: None,
-            debit_window: None,
+            debit_view: None,
             gold_page: None,
             gold_empty: false,
             natural_wait: Default::default(),
@@ -775,7 +775,7 @@ impl Runner {
                 self.last = Some(o.screen.clone());
             }
             Act(Confirm(_)) => {
-                self.debit_window = Some(o.geometry.window);
+                self.debit_view = CaptureView::capture(o);
                 self.last = Some(o.screen.clone());
             }
             Act(IncreaseFruit(_)) => self.adjusting_from = o.quantity,
@@ -1102,8 +1102,15 @@ impl Runner {
             });
         }
         if let Some(f) = u.pending {
-            if self.q.mirrored && self.debit_window != Some(o.geometry.window) {
-                return Ok(Stop("回復の確定後にウィンドウが変わりました"));
+            if self.q.mirrored
+                && !self
+                    .debit_view
+                    .as_ref()
+                    .is_some_and(|view| view.continues(o))
+            {
+                return Ok(Stop(
+                    "回復の確定後に表示領域を照合できません。消費を確認してください",
+                ));
             }
             let page = if self.q.mirrored && f == config::Fruit::Gold {
                 "refill_top"
@@ -1137,7 +1144,7 @@ impl Runner {
             }
             self.record(j, Event::Confirmed)?;
             self.entry_view = None;
-            self.debit_window = None;
+            self.debit_view = None;
             if debited && self.q.mirrored {
                 return Ok(Stop(
                     "回復の消費を確認しました。一覧に戻ったため、次の出撃前にAPを確認してください",
@@ -1408,6 +1415,12 @@ impl Runner {
                     return Ok(Wait);
                 }
                 let action = recovery::choose(&self.q, &self.run.usage, o, self.gold_empty);
+                if self.q.mirrored
+                    && matches!(action, Act(Confirm(_)))
+                    && CaptureView::capture(o).is_none()
+                {
+                    return Ok(Stop("回復の確定前に表示領域を照合できません"));
+                }
                 if action == Act(RefillTop) {
                     self.gold_page = Some(o.geometry.clone());
                 }
@@ -1623,5 +1636,103 @@ mod recovery_pages {
                 _ => assert!(matches!(step(&top), Stop(_))),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod refill_view {
+    use super::*;
+    use crate::{config::Fruit::Bronze, recovery::RefillAp, vision::CaptureOrigins};
+
+    #[test]
+    fn repeated_refill_keeps_reservation_if_capture_changes() -> Result<()> {
+        let q = crate::config::parse(
+            "version: 1\nquest: q\nmirrored: true\nparty: p\nruns: 3\nsupport: {}\nturns: [{wave: 1, actions: []}]\nap_cost: 40\napples: [{type: bronze, limit: 1}]\n",
+        )?;
+        for change in [
+            "stable",
+            "origin",
+            "canvas",
+            "pixels",
+            "calibration",
+            "missing",
+            "window",
+        ] {
+            let tmp = tempfile::tempdir()?;
+            let mut j = Journal::open(tmp.path())?;
+            let id = j.start(std::path::Path::new("quest"), "hash")?.id;
+            j.apply(&id, Event::Depart)?;
+            let mut r = Runner::new(q.clone(), j.apply(&id, Event::Victory)?, None);
+            r.enter_refill()?;
+            r.record(&mut j, Event::Select(Bronze, None, 20))?;
+            let mut o = Observation {
+                id: 1,
+                screen: "confirm".into(),
+                capture_origins: Some(CaptureOrigins {
+                    skills: 43,
+                    master: 117,
+                    cards: 86,
+                }),
+                geometry: crate::mirror::Geometry {
+                    window: 1,
+                    pixels: [868, 440],
+                    points_size: [868, 440],
+                    rect: [98, 39, 697, 392],
+                    ..Default::default()
+                },
+                selected: Some(Bronze),
+                confirm_at: Some([0.64, 0.81]),
+                ap: Some(30),
+                after_ap: Some(40),
+                ap_cap: Some(142),
+                quantity: Some(1),
+                quantity_max: Some(12),
+                ..Default::default()
+            };
+            o.stock.insert(Bronze, 20);
+            assert_eq!(r.step(&o, Duration::ZERO, &mut j)?, Act(Confirm(Bronze)));
+            r.record(
+                &mut j,
+                Event::ReserveBatch(
+                    Bronze,
+                    1,
+                    RefillAp {
+                        current: 30,
+                        cap: 142,
+                    },
+                    40,
+                ),
+            )?;
+            let mut next = Observation {
+                id: 2,
+                screen: "support".into(),
+                geometry: o.geometry,
+                capture_origins: o.capture_origins,
+                scroll_position: Some(96),
+                ..Default::default()
+            };
+            match change {
+                "origin" => next.geometry.origin[0] += 1,
+                "canvas" => next.mirror_canvas = Some([0, 0, 868, 440]),
+                "pixels" => next.geometry.pixels = [1736, 880],
+                "calibration" => next.capture_origins.as_mut().unwrap().cards += 1,
+                "missing" => next.capture_origins = None,
+                "window" => next.geometry.window += 1,
+                _ => {}
+            }
+            let result = r.step(&next, Duration::ZERO, &mut j)?;
+            let saved = j.get(&id)?;
+            assert_eq!(saved.usage.counts[&Bronze], 1);
+            assert_eq!(saved.departure, 1);
+            assert_eq!(
+                saved.usage.pending,
+                (change != "stable").then_some(Bronze),
+                "{change}: {result:?}"
+            );
+            if change != "stable" {
+                assert!(matches!(result, Stop(_)));
+            }
+        }
+        Ok(())
     }
 }

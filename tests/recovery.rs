@@ -395,6 +395,7 @@ fn natural_ap_never_confirms_a_pending_apple() -> anyhow::Result<()> {
         }),
         ..Default::default()
     };
+    o.geometry.window = 12;
     r.resume_repeat_support(&o)?;
     r.record(&mut j, Event::Select(Bronze, None, 20))?;
     o.screen = "confirm".into();
@@ -571,6 +572,7 @@ fn gold_receipt_uses_the_upper_list_once_and_never_reselects_on_return() -> anyh
         let mut top = Observation {
             screen: "refill_top".into(),
             geometry: o.geometry.clone(),
+            capture_origins: o.capture_origins.clone(),
             ..Default::default()
         };
         for (id, n) in [(2, 8), (3, 6)] {
