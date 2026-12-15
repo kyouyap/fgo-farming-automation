@@ -430,11 +430,7 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
         ("support", PickFirst(i)) => {
             let (first, row) = crate::support::first_row(&now.rows).context("サポートなし")?;
             ensure!(
-                i == first
-                    && (!calibrated
-                        || now
-                            .scroll_position
-                            .is_some_and(|y| y <= crate::support::FIRST_SCROLL_POSITION)),
+                i == first && crate::support::at_top(now.scroll_position, calibrated),
                 "一覧の先頭を確認できません"
             );
             Point(0.4, row.y)

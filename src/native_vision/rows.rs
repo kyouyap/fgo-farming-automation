@@ -88,11 +88,22 @@ pub(crate) fn observe(
         return Ok(());
     }
     let position = if catalog.mirrored {
-        let Some(pos) = scroll(native, frame.width, rect[0], rect[1]) else {
+        let Some(pos) = scroll(native, frame.width, rect[0] + 687, rect[1]) else {
             out.screen = "unknown".into();
             return Ok(());
         };
         Some(pos)
+    } else if catalog.keep_unmatched_supports {
+        // The normal viewport has a different scrollbar track. Never
+        // synthesize the list origin from the first fully visible row.
+        let strip = Pixels::resize_rgb(
+            native,
+            frame.width,
+            Rect(rect[0], rect[1], rect[2], rect[3]),
+            [697, 392],
+        );
+        out.scroll_position = scroll(&strip, 697, 683, 0).map(|(y, _)| y);
+        None
     } else {
         None
     };
@@ -254,7 +265,7 @@ fn scroll(rgb: &[u8], width: usize, x: usize, y: usize) -> Option<(u32, bool)> {
     let mut thumb = None;
     for line in 93..=387 {
         let light = line < 387
-            && (687..691)
+            && (0..4)
                 .filter(|col| {
                     let i = ((line + y) * width + x + col) * 3;
                     rgb[i..i + 3].iter().all(|v| *v > 190)

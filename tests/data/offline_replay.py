@@ -130,6 +130,13 @@ def exercise(binary):
         assert first[0]["intent"] == "PickFirst(0)"
         assert first[0]["arguments"] == one[0]["arguments"]
 
+        for offset in (0, 70):
+            altered = cv2.imread(str(support))
+            stripe = altered[:, int(altered.shape[1] * .973):]
+            stripe[:] = np.roll(stripe, offset, axis=0) if offset else 0
+            changed = save(f"thumb-{offset}.png", altered)
+            result, blocked = replay([frame(changed)] * 3)
+            assert result.returncode != 0 and not blocked, (result.stderr, blocked)
         configure("{mode: manual}")
         result, manual = replay([frame(support)] * 3)
         assert result.returncode != 0 and "手動で選択" in result.stderr, result.stderr

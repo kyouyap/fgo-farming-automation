@@ -110,11 +110,15 @@ fn reason_for(
         Filter::Pass => None,
     }
 }
+pub(crate) fn at_top(position: Option<u32>, mirrored: bool) -> bool {
+    let top = if mirrored { FIRST_SCROLL_POSITION } else { 97 };
+    position.is_some_and(|y| (top.saturating_sub(1)..=top).contains(&y))
+}
 pub(crate) fn first_row(rows: &[Row]) -> Option<(usize, &Row)> {
     rows.iter()
         .enumerate()
         .min_by(|(_, a), (_, b)| a.y.total_cmp(&b.y))
-        .filter(|(_, row)| (0.25..=0.55).contains(&row.y))
+        .filter(|(_, row)| (0.38..=0.45).contains(&row.y))
 }
 
 pub(crate) fn visible(rows: &[Row], q: &Quest, search: &Search, repeat: bool) -> Option<Choice> {

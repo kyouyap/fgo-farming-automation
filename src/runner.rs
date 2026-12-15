@@ -216,10 +216,19 @@ impl Runner {
             return None;
         }
         if self.search.mode(&self.q) == SupportMode::First {
-            match o.scroll_position {
-                Some(y) if y > support::FIRST_SCROLL_POSITION => return Some(Choice::ScrollTop),
-                None if self.q.mirrored => return Some(Choice::Wait),
-                _ => {}
+            if !self.q.mirrored && !support::at_top(o.scroll_position, false) {
+                return Some(Choice::Manual);
+            }
+            if !support::at_top(o.scroll_position, self.q.mirrored) {
+                return Some(
+                    if o.scroll_position
+                        .is_some_and(|y| y > support::FIRST_SCROLL_POSITION)
+                    {
+                        Choice::ScrollTop
+                    } else {
+                        Choice::Wait
+                    },
+                );
             }
         }
         support::visible(&o.rows, &self.q, &self.search, self.repeat)
