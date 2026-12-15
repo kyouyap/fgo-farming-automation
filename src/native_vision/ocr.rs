@@ -1,6 +1,99 @@
 use super::pixels::{Pixels, Rect};
 
+use std::{
+    cell::RefCell,
+    time::{Duration, Instant},
+};
+
+// Only grayscale counter OCR may reuse an inference. Geometry, screen,
+// confidence agreement, parsers, balance and debit checks still run per frame.
+#[derive(Default)]
+pub(super) struct Readings(Vec<Reading>);
+struct Reading {
+    width: usize,
+    scale: usize,
+    strip: Vec<u8>,
+    text: String,
+    measured: Instant,
+}
+
+#[derive(Default)]
+struct Pass {
+    previous: Readings,
+    current: Readings,
+}
+
+impl Pass {
+    fn recognize(
+        &mut self,
+        width: usize,
+        strip: &[u8],
+        scale: usize,
+        now: Instant,
+        infer: impl FnOnce() -> Option<String>,
+    ) -> Option<String> {
+        if strip.len() > 8192 || self.current.0.len() >= 32 {
+            return infer();
+        }
+        let position = self.previous.0.iter().position(|r| {
+            r.width == width
+                && r.scale == scale
+                && r.strip == strip
+                && now.saturating_duration_since(r.measured) < Duration::from_secs(2)
+        });
+        let entry = if let Some(idx) = position {
+            self.previous.0.swap_remove(idx)
+        } else {
+            let text = infer()?;
+            if text.len() > 256 {
+                return Some(text);
+            }
+            Reading {
+                width,
+                scale,
+                strip: strip.to_vec(),
+                text,
+                measured: now,
+            }
+        };
+        let text = entry.text.clone();
+        self.current.0.push(entry);
+        Some(text)
+    }
+}
+
+// The model is thread-local. Scope the pass to one synchronous recognition,
+// and retain the last generation only on the owning LiveReader.
+thread_local! {static PASS:RefCell<Option<Pass>>=const{RefCell::new(None)};}
+
+impl Readings {
+    pub(super) fn observe<T>(&mut self, f: impl FnOnce() -> T) -> T {
+        struct Restore(Option<Pass>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                PASS.set(self.0.take());
+            }
+        }
+        let _guard = Restore(PASS.replace(Some(Pass {
+            previous: std::mem::take(self),
+            current: Self::default(),
+        })));
+        let result = f();
+        *self = PASS.take().unwrap().current;
+        result
+    }
+}
+
 fn read(image: &Pixels, scale: usize) -> Option<String> {
+    PASS.with_borrow_mut(|pass| match pass {
+        Some(pass) => pass.recognize(image.width, image.bytes(), scale, Instant::now(), || {
+            infer(image, scale)
+        }),
+        None => infer(image, scale),
+    })
+}
+
+fn infer(image: &Pixels, scale: usize) -> Option<String> {
     if image.width.checked_mul(image.height)? > 100_000 {
         return None;
     }
@@ -167,4 +260,36 @@ fn ap_crop_requires_one_colon_and_preserves_the_digits() {
     }
     assert!(after_colon(&field(&[])).is_none());
     assert!(after_colon(&field(&[10, 16])).is_none());
+}
+
+#[test]
+fn exact_counter_pixels_only_reuse_successful_inference_on_next_frame() {
+    let mut pass = Pass::default();
+    let now = Instant::now();
+    let data = [0, 1, 2, 3];
+    let measure = || Some("12".to_owned());
+    assert_eq!(
+        pass.recognize(2, &data, 3, now, measure).as_deref(),
+        Some("12")
+    );
+    assert!(pass.recognize(2, &data, 4, now, || None).is_none());
+    pass.previous = std::mem::take(&mut pass.current);
+    for (width, strip, scale) in [(2, [0, 1, 2, 4], 3), (1, data, 3), (2, data, 4)] {
+        assert!(pass.recognize(width, &strip, scale, now, || None).is_none());
+    }
+    assert_eq!(
+        pass.recognize(2, &data, 3, now, || panic!("duplicate inference"))
+            .as_deref(),
+        Some("12")
+    );
+    assert!(pass.recognize(2, &data, 3, now, || None).is_none());
+    pass.previous = std::mem::take(&mut pass.current);
+    assert!(
+        pass.recognize(2, &data, 3, now + Duration::from_secs(2), || None)
+            .is_none()
+    );
+    let mut reader = pass.previous;
+    reader.observe(|| assert!(PASS.with_borrow(|p| p.is_some())));
+    assert!(reader.0.is_empty());
+    assert!(PASS.with_borrow(|p| p.is_none()));
 }

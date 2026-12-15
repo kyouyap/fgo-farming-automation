@@ -23,6 +23,7 @@ impl CalibratedLoot {
 #[derive(Default)]
 pub(crate) struct LiveReader {
     snapshot: bool,
+    readings: ocr::Readings,
     calibrated: Option<Recognizer>,
     variant: Option<Recognizer>,
     faces: Option<faces::Faces>,
@@ -51,6 +52,7 @@ impl LiveReader {
         if result.is_err() {
             self.details = None;
             self.faces = None;
+            self.readings = ocr::Readings::default();
         }
         result
     }
@@ -125,7 +127,8 @@ impl LiveReader {
             } else {
                 reader
             };
-            reader.mirrored(&frame, rgb, catalog, battle, &mut out)?;
+            self.readings
+                .observe(|| reader.mirrored(&frame, rgb, catalog, battle, &mut out))?;
             let choices = catalog
                 .battle_choice_dialogs
                 .as_deref()
@@ -233,6 +236,7 @@ impl LiveReader {
             }
         } else {
             self.faces = None;
+            self.readings = ocr::Readings::default();
             let area = normal_view(&raw)?;
             let x = area.0;
             let game = if x == 0 {

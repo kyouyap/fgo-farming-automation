@@ -51,6 +51,7 @@ if [[ $# -eq 1 ]]; then
         native_vision::faces::tests::registered_faces_allow_shuffling_when_the_only_ready_np_has_no_face_card \
         native_vision::faces::tests::saved_faces_follow_the_active_roster_and_the_selected_np
     archived --test=live_vision \
+        consecutive_refill_captures_preserve_exact_balances_and_quantities \
         mirrored_reader_uses_registered_later_wave_and_rejects_conflicting_turns \
         padded_window_preserves_decisions_and_offsets_all_origins \
         saved_group_is_pinned_and_reusable_without_matching_the_next_row \

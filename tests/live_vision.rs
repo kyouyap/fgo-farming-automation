@@ -31,6 +31,16 @@ fn matches_reference(
 #[test]
 #[ignore = "requires private JP frames and FGO_REFERENCE_FRAMES"]
 fn saved_observations_match_the_live_reader() {
+    replay_observations(false);
+}
+
+#[test]
+#[ignore = "requires private JP frames and FGO_REFERENCE_FRAMES"]
+fn consecutive_refill_captures_preserve_exact_balances_and_quantities() {
+    replay_observations(true);
+}
+
+fn replay_observations(paired_counts: bool) {
     use std::time::Instant;
 
     let root = std::env::var("FGO_REFERENCE_ROOT").unwrap_or_else(|_| ".".to_owned());
@@ -44,9 +54,17 @@ fn saved_observations_match_the_live_reader() {
     let base = fgo::catalog::resolve(&quest, &root.join(".local")).unwrap();
     let cases = manifest
         .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|case| {
+            !paired_counts
+                || matches!(
+                    case["expected"]["screen"].as_str(),
+                    Some("refill" | "confirm" | "refill_top")
+                )
+        })
+        .flat_map(|case| std::iter::repeat_n(case, if paired_counts { 2 } else { 1 }))
         .enumerate()
-        .map(|(index, line)| {
-            let case: serde_json::Value = serde_json::from_str(line).unwrap();
+        .map(|(index, case)| {
             let variant = case["variant"].as_str().unwrap();
             assert!(matches!(variant, "karna" | "melu"), "unknown variant");
             let mut catalog = base.clone();
@@ -68,6 +86,11 @@ fn saved_observations_match_the_live_reader() {
         })
         .collect::<Vec<_>>();
     assert!(!cases.is_empty());
+    if paired_counts {
+        for required in ["refill", "confirm"] {
+            assert!(cases.iter().any(|(_, _, obs, _)| obs.screen == required));
+        }
+    }
     let mut reader = Vision::open().unwrap();
     let mut timings = Vec::with_capacity(cases.len());
     for pass in 0..=warmup_passes {
