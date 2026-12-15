@@ -468,6 +468,16 @@ def exercise(binary, root):
     assert run("normal", lower)["usage"]["count"] == 5
     assert json.loads(Path("touches").read_text()) == {"x": 230, "y": 132}
 
+    # Five already received. A stack of six is legal by itself but not within the remaining five.
+    Path("task.yaml").write_text(listing.replace("job: sorted", "job: limited")
+                                .replace("max_stack: 5", "max_stack: 6")
+                                .replace("image: before", "image: other")
+                                + profile[profile.index("    - screen: gift\n"):profile.index("    - screen: gift_result")])
+    Path("screen").write_text("before")
+    assert run("normal", run("preview")["approve_once"])["usage"]["count"] == 5
+    Path("screen").write_text("other")
+    assert run("preview")["confirmation"]["quantity"] == 5
+
     exercise_lottery_and_enhancement(root, run)
     assert not list(root.rglob("runs.sqlite3"))
 

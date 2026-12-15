@@ -554,7 +554,13 @@ impl Playback {
         reader.select_policy(&self.policy);
         reader.pin(&[])?;
         let mut observations = Vec::new();
+        let mut received = 0u32;
+        let mut gifts = BTreeMap::new();
         for step in self.observations {
+            reader.remaining_gifts(
+                &self.policy,
+                gifts.get(&step.receipt).copied().unwrap_or(received),
+            );
             let mut read = |path: PathBuf| reader.read(&std::fs::read(root.join(path))?);
             let first = read(step.before)?;
             let second = read(step.recheck)?;
@@ -577,6 +583,15 @@ impl Playback {
                 let (result, digest) = reader.read_evidence(&png).ok()?;
                 (result.size == first.size && result.proves(&before)).then_some(digest)
             });
+            if let crate::actions::Screen::Gift { quantity, .. } = &before
+                && let std::collections::btree_map::Entry::Vacant(entry) =
+                    gifts.entry(step.receipt.clone())
+            {
+                entry.insert(received);
+                received = received
+                    .checked_add(*quantity)
+                    .context("受取数が上限を超えています")?;
+            }
             observations.push(Pair {
                 receipt: step.receipt,
                 recheck: before.clone(),

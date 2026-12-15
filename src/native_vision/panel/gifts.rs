@@ -73,10 +73,19 @@ impl Panel {
 }
 impl Reader<'_> {
     pub(crate) fn select_policy(&mut self, policy: &Policy) {
+        self.remaining_gifts(policy, 0);
+    }
+
+    pub(crate) fn remaining_gifts(&mut self, policy: &Policy, received: u32) {
         self.gifts = match policy {
             Policy::Gifts {
-                item, max_stack, ..
-            } => Some((item.clone(), *max_stack)),
+                item,
+                max_stack,
+                max_total,
+            } => Some((
+                item.clone(),
+                (*max_stack).min(max_total.saturating_sub(received)),
+            )),
             _ => None,
         };
     }

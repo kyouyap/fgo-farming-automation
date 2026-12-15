@@ -202,6 +202,8 @@ fn step(
         if round > 1 {
             std::thread::sleep(Duration::from_millis(350));
         }
+        let mut projected = journal.usage()?;
+        reader.remaining_gifts(&journal.policy, projected.count);
         let first = Sample::read(input.next()?, reader)?;
         let before = first.panel.checked()?;
         let opens = first.panel.opens_dialog();
@@ -209,7 +211,6 @@ fn step(
             reader.require_dialog(&before)?;
         }
         reader.require_result(&before)?;
-        let mut projected = journal.usage()?;
         journal.policy.review(&before, &mut projected)?;
         let second = Sample::read(input.next()?, reader)?;
         first.recheck(&second)?;
