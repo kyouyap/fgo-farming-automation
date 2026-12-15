@@ -740,3 +740,13 @@ def test_legacy_latest_victory_after_abort(repo, profiles):
         db.execute("UPDATE events SET event='Abort' WHERE id='legacy-history' AND departure=2 AND event='Victory'")
         db.execute("UPDATE events SET event='Victory' WHERE id='legacy-history' AND departure=1 AND event='Abort'")
     assert invoke('resume-options')['modes'] == ['support']
+
+
+def test_repeat_reservation_abort_retains_repeat_resume_modes(repo, profiles):
+    invoke, add_run, profile, *_ = profiles
+    update_run(repo, finished=True)
+    profile.write_text(profile.read_text().replace(
+        'runs: 2', 'runs: unlimited\nmirrored: true\nap_cost: 40'
+    ))
+    add_run('aborted-first-pick', wins=0, departure=1, repeat_support_pending=True)
+    assert invoke('resume-options')['modes'] == ['repeat', 'refill']

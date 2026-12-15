@@ -628,18 +628,18 @@ fn read_snapshot(
             detail = format!("第{}戦の勝敗未確定。{detail}。", run.departure);
         }
         vec!["battle", "results"]
+    } else if run.repeat_support_pending || run.usage.refilled_before_first_departure(run.departure)
+    {
+        if last_victory == Some(run.departure) {
+            vec!["repeat", "results", "refill"]
+        } else {
+            vec!["repeat", "refill"]
+        }
     } else if run.departure != 0 && last_victory != Some(run.departure) {
         if !live {
             detail = "敗北・撤退後は通常のサポート選択から再開してください".into();
         }
         vec!["support"]
-    } else if run.repeat_support_pending || run.usage.refilled_before_first_departure(run.departure)
-    {
-        if run.wins > 0 {
-            vec!["repeat", "results", "refill"]
-        } else {
-            vec!["repeat", "refill"]
-        }
     } else if run.reason == monitor_stop::AFTER_RESULTS {
         vec!["results"]
     } else if run.wins != 0 {

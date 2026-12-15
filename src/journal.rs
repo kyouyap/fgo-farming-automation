@@ -109,6 +109,8 @@ pub enum Event {
     RefreshSupport,
     ReserveFlow(FlowScreen),
     PrepareRepeat,
+    ReserveRepeatDeparture,
+    EnterBattle,
     Depart,
     Victory,
     Loot(BTreeMap<String, u32>),
@@ -351,7 +353,7 @@ impl Journal {
                     !r.active
                         && u.pending.is_none()
                         && u.selection.is_none()
-                        && (r.departure == 0 || won),
+                        && (r.departure == 0 || won || r.repeat_support_pending),
                     "連続出撃の前提が未確定です"
                 );
                 if r.repeat_support_pending {
@@ -359,12 +361,12 @@ impl Journal {
                 }
                 r.repeat_support_pending = true;
             }
-            Event::Depart => {
+            Event::Depart | Event::ReserveRepeatDeparture => {
                 ensure!(
                     !r.active && u.pending.is_none() && u.selection.is_none(),
                     "出撃重複"
                 );
-                r.repeat_support_pending = false;
+                r.repeat_support_pending = matches!(event, Event::ReserveRepeatDeparture);
                 r.departure += 1;
                 r.support_refreshes = 0;
                 r.flow_reserved.clear();
@@ -372,12 +374,17 @@ impl Journal {
                 r.reason.clear();
                 r.active = true;
             }
+            Event::EnterBattle => {
+                ensure!(r.active && r.repeat_support_pending, "連続出撃の予約なし");
+                r.repeat_support_pending = false;
+            }
             Event::Victory => {
                 if !r.active {
                     return Ok(r);
                 }
                 r.wins += 1;
                 r.last_victory = Some(r.departure);
+                r.repeat_support_pending = false;
                 r.reason.clear();
                 r.active = false;
             }

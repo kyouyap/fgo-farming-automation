@@ -739,15 +739,8 @@ pub fn drive(
             {
                 return Err(DeferredStop(reason).into());
             }
+            r.reserve_action(j, &action)?;
             match action {
-                Intent::Start if !r.run.active => r.record(j, Event::Depart)?,
-                Intent::Pick(_) | Intent::PickFirst(_) if r.reserve_repeat_pick() => {
-                    r.record(j, Event::Depart)?
-                }
-                Intent::Repeat | Intent::RetryRepeat if r.q.mirrored => {
-                    r.record(j, Event::PrepareRepeat)?
-                }
-                Intent::SelectParty(_) => r.record(j, Event::ReservePartySwitch)?,
                 Intent::Apple(f) => r.record(
                     j,
                     Event::Select(f, now.ap, *now.stock.get(&f).context("在庫不明")?),

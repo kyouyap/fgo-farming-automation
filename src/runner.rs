@@ -105,7 +105,9 @@ impl Runner {
                 && !self.run.finished
                 && self.run.usage.pending.is_none()
                 && self.run.usage.selection.is_none()
-                && (self.run.departure == 0 || self.run.just_won()),
+                && (self.run.departure == 0
+                    || self.run.just_won()
+                    || self.run.repeat_support_pending),
             "回復前の履歴が未確定です"
         );
         self.phase = Phase::Repeating;
@@ -122,7 +124,7 @@ impl Runner {
                 && !r.party_switch_reserved
                 && !r.finished
                 && (r.wins > 0 || (!self.q.confirm_departure && r.must_resume_repeat()))
-                && (r.departure == 0 || r.just_won())
+                && (r.departure == 0 || r.just_won() || r.repeat_support_pending)
                 && r.usage.pending.is_none()
                 && r.usage.selection.is_none()
                 && o.capture_origins.is_some()
@@ -479,8 +481,21 @@ impl Runner {
         }
     }
 
-    pub(crate) fn reserve_repeat_pick(&self) -> bool {
-        self.repeat || (self.q.mirrored && !self.q.confirm_departure && self.run.just_won())
+    pub(crate) fn reserve_action(&mut self, j: &mut Journal, action: &Intent) -> Result<()> {
+        let event = match action {
+            Start if !self.run.active => Event::Depart,
+            Pick(_) | PickFirst(_)
+                if self.q.mirrored
+                    && (self.repeat || (!self.q.confirm_departure && self.run.just_won())) =>
+            {
+                Event::ReserveRepeatDeparture
+            }
+            Pick(_) | PickFirst(_) if self.repeat => Event::Depart,
+            Repeat | RetryRepeat if self.q.mirrored => Event::PrepareRepeat,
+            SelectParty(_) => Event::ReservePartySwitch,
+            _ => return Ok(()),
+        };
+        self.record(j, event)
     }
 
     pub fn step(
@@ -490,14 +505,8 @@ impl Runner {
         j: &mut Journal,
     ) -> Result<Decision> {
         let decision = self.plan(o, elapsed, j)?;
-        match decision {
-            Act(Start) if !self.run.active => self.record(j, Event::Depart)?,
-            Act(Pick(_) | PickFirst(_)) if self.reserve_repeat_pick() => {
-                self.record(j, Event::Depart)?
-            }
-            Act(Repeat | RetryRepeat) if self.q.mirrored => self.record(j, Event::PrepareRepeat)?,
-            Act(SelectParty(_)) => self.record(j, Event::ReservePartySwitch)?,
-            _ => {}
+        if let Act(action) = &decision {
+            self.reserve_action(j, action)?;
         }
         Ok(decision)
     }
@@ -553,6 +562,15 @@ impl Runner {
         Ok(d)
     }
     fn decide(&mut self, o: &Observation, j: &mut Journal, elapsed: Duration) -> Result<Decision> {
+        if self.run.active
+            && self.run.repeat_support_pending
+            && o.screen == "battle"
+            && o.capture_origins.is_some()
+            && o.wave.is_some()
+            && o.turn.is_some()
+        {
+            self.record(j, Event::EnterBattle)?;
+        }
         if let Some(sent) = &self.party_switch {
             if o.screen_overlap || !sent.same_view(o) {
                 return Ok(Stop("編成切り替え中に画面が変わりました"));

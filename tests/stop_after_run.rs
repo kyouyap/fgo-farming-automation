@@ -81,6 +81,7 @@ struct Sequence {
     requests: VecDeque<(u64, Request)>,
     request: Option<Request>,
     sent: Vec<String>,
+    fail_after_admit: bool,
 }
 
 impl Sequence {
@@ -94,6 +95,7 @@ impl Sequence {
             request: None,
             requests: requests.iter().copied().collect(),
             sent: Vec::new(),
+            fail_after_admit: false,
         }
     }
 }
@@ -127,6 +129,9 @@ impl Device for Sequence {
         let latest = self.observe()?;
         input.verify_latest(&latest)?;
         admit(self.stop_request()?)?;
+        if self.fail_after_admit {
+            return Err(anyhow!("transport stopped after reservation"));
+        }
         self.sent.push(latest.screen);
         Ok(())
     }
@@ -386,5 +391,40 @@ fn stale_first_refill_support_pick_cannot_reserve_a_departure() -> Result<()> {
     assert!(mock.sent.is_empty());
     let run = journal.get(&runner.run.id)?;
     assert!(!run.active && run.departure == 0 && run.repeat_support_pending);
+    Ok(())
+}
+
+#[test]
+fn repeat_pick_transport_failure_keeps_the_resume_mode_after_manual_abort() -> Result<()> {
+    use fgo::session::safe_resume;
+
+    let temp = tempfile::tempdir()?;
+    let (mut runner, mut journal) = setup(temp.path(), MIRRORED);
+    runner.record(&mut journal, Event::PrepareRepeat)?;
+    let support = frame("support", true);
+    runner.resume_repeat_support(&support)?;
+
+    let mut mock = Sequence::new(true, &[("support", 3)], &[]);
+    mock.fail_after_admit = true;
+    assert!(
+        drive(
+            &mut mock,
+            &mut runner,
+            &mut journal,
+            &AtomicBool::new(false)
+        )
+        .is_err()
+    );
+    assert!(mock.sent.is_empty());
+    let id = runner.run.id;
+    drop(journal);
+
+    let mut journal = Journal::open(temp.path())?;
+    let unsettled = journal.get(&id)?;
+    assert!(unsettled.active && unsettled.departure == 1);
+    let aborted = journal.resolve_battle(&id, 1, false)?;
+    assert!(safe_resume(&mut journal, &id, "digest", &support).is_err());
+    let mut runner = Runner::new(parse(MIRRORED)?, aborted, None);
+    runner.resume_repeat_support(&support)?;
     Ok(())
 }
