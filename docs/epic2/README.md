@@ -43,11 +43,14 @@ python3 scripts/fga_audit.py --log .local/verify2/vi.log --run 49 | diff - docs/
 
 チェイン指定時は最初に3枚を確定し、未選択カードの色が変われば停止する。宝具を含むターンでは宝具の色をまだ判定できないため、チェイン指定を拒否する。
 
+`wave_cards` を使うとWave内の既定値をまとめて指定できる。ターン・追撃に書いた値、Waveの値、全体の値の順に使う。宝具を含むターンの `cards_before_np: 1` は通常カードを1枚選んでから宝具を指定順に押す。通常カードと宝具は合計3枚まで。宝具のあるターンでは `chain_priority: []` で継承を解除する。
+
 ## 周回外の消費条件を検査する
 
 ```sh
 cargo run --locked --bin review-actions -- examples/review-actions.yaml
-cargo test --locked --bin review-actions
+cargo test --locked --lib actions::tests
+cargo test --locked --test action_frames
 ```
 
 `review-actions` は記録された観測値を入力にして、消費条件と累計を再計算する。実機入力と画像認識は行わない。例の正常時は10回分、2000ポイントを報告する。実際のゲーム内残高とは独立したテストデータである。
@@ -57,3 +60,11 @@ cargo test --locked --bin review-actions
 - `receipt` は一連の記録で操作を識別する。同じ確定記録は一度だけ数える。結果が不明な操作は `confirmed: false` とし、そこで検査を停止する。途中からの差分だけを渡すと過去の使用量を復元できない。検証には全履歴が必要。
 
 日本版の実画面で未確認の項目は、フレンドポイント召喚と石召喚の区別、箱の切替条件、プレゼントの行と数量、各強化の対象・素材・保護表示・QP。これらの画面を認識して実行する機能と、再起動後の自動復帰は未実装。
+
+### 保存PNGからの照合
+
+`review-actions YAML --frames --journal FILE` は YAML のあるディレクトリを基準に画像を読む。テスト用の新規ファイルを指定する。ゲーム用の台帳と共有しない。未確定の消費は予約したまま止まり、同じ記録IDで結果を再照合できる。
+
+- `profile.size` は登録時の幅と高さ。`panels` の各画面に識別用の `title`、実行ボタンの `button`、除外する表示の `reject`、認識する `fields` を登録する。各画像の `rect` は左上の位置、幅、高さの順。
+- 数値は `!digits`、登録画像からの候補選択は `!choices`、対象と素材は `!group` と `!rows` で定義する。所持枠や保護状態が読めないときに既定値を補わない。
+- 各操作の `before`、`recheck`、`result` に確認前・送信直前・結果のファイル名を指定する。結果の証拠はモードごとに異なる。[保存画像と再起動のテスト](../../tests/action_frames.rs) に受け取りの例がある。

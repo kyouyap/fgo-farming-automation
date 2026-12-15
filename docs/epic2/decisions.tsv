@@ -13,3 +13,7 @@ ts	phase	decision	why	evidence	result
 2026-12-15T13:57:48Z	#17 #18	既存予算だけをモニターから再開	重複起動と古いPIDを拒否	scripts/monitor/test_farm_status.py	18 passed, mock runner only
 2026-12-15T14:34:16Z	#5 #7	周回の画像認識とOCRをRustプロセスに統合	Pythonワーカーと外部OCRコマンドへの依存を解消	tests/live_vision.rs	41 saved frames matched, 9 AP negatives rejected, no device input
 2026-12-15T14:57:44Z	#3	受入条件と段階別の証跡を分離	部分実装の過大集計を防ぐ	scripts/test_fga_audit.py	17 issues, 34 features, 112 settings, no device runs
+2026-12-15T15:06:00Z	#11–16	消費前に予約を永続化	再起動後の二重実行を防ぐ	src/actions/tests.rs	offline journal tests passed
+2026-12-15T15:11:00Z	#17	開始時に設定と履歴を再照合	確認後の変更と予算の重複を拒否	tests/data/offline_mcp.py	CLI checks passed
+2026-12-15T15:16:00Z	#6 #7	画像グループを同じ行で照合	他の行からの誤選択を防ぐ	tests/live_vision.rs	saved JP rows passed
+2026-12-15T15:19:00Z	#1 #8	合成した3 Waveを実行用CLIで再生	複数Waveと次の周回の順序を検査	tests/data/offline_replay.py	19 actions, 1 win, no device

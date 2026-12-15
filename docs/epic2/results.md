@@ -77,3 +77,13 @@ swiftc -swift-version 5 scripts/monitor/SupportImages.swift tests/data/SupportIm
 | `FARM_STATUS_BIN="$CARGO_TARGET_DIR/debug/farm-status" .venv/bin/python -m pytest -q vision/tests scripts/monitor` | 96件合格 |
 | `cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` | 成功 |
 | `python3 scripts/fga_audit.py --upstream .local/epic` | 34組、設定112項目、未割当0。Rust実装4組、保存画像3組、実機操作0組 |
+
+## 2026年12月16日の追加検証
+
+- #1、#8 の [3 Wave 再生](../../tests/data/offline_replay.py) はMashの日本版戦闘とカード画面に合成カウンターと選択済みマークを加えた。サポート選択から各Waveの攻撃、通常カード9枚、報酬、次の選択まで19操作、勝利1回。実戦の連続キャプチャは未取得。
+- #5〜#7 の [非公開画像テスト](../../tests/live_vision.rs) で従来の41枚の観測値、差し替えたWave・ターンの手本、登録した顔の別クエストでの再利用を確認。別名で二重登録した候補は選べず、実行前に登録画像を変更すると照合に失敗する。実行中の認識は固定した画像を使う。
+- #10 は最大AP160の確認画像に相当する観測値で、上限を省略したときの数量と、明示した上限との不一致による停止を確認した。
+- #11〜#16 の [消費台帳](../../src/actions/tests.rs) では6モードと箱切替の再起動、同時予約、結果未確認の再送拒否をテストした。中国版の通常・限定召喚を識別して通常の残高と費用を読み、礼装強化画面のQPと費用も確認した。所持枠・強化対象の不足で操作は拒否。受取は合成画像で結果不一致と再照合を確認した。日本版全画面の連続操作は未検証。
+- #17 は模擬台帳で選択したYAML、履歴、開始・停止・再開と予算表示を検査した。CLIでは確認後のYAML変更と終了済み履歴を拒否した。実機の初回開始は未検証。
+- #18 は `tests/setup.sh` のローカルGitと固定資材の `scripts/prepare.sh --offline` が成功。既存のMac上で検証した。新規環境でのダウンロードと実機運用は未確認。
+- 実機の読取専用確認は白いウィンドウで `unknown`。入力は行っていない。実機検証済みの件数には含めない。
