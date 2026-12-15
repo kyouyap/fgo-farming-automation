@@ -5,13 +5,14 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 from tempfile import TemporaryDirectory
 
 import cv2
 
 
 def server(case):
-    testing_recovery = case in {"recovered", "moved", "changed-dialog"}
+    testing_recovery = case.startswith("gui-") or case in {"recovered", "moved", "changed-dialog"}
     party = cv2.imread(".local/p.png")
     image = cv2.imread(".local/support.png") if testing_recovery else party
     captures = statuses = taps = 0
@@ -28,7 +29,11 @@ def server(case):
             statuses += 1
             if case == "changed-dialog" and statuses >= 7:
                 image = cv2.imread(".local/support.png")
-            x = 100 if case == "moved" and statuses >= 7 else 20
+            if case == "gui-display" and Path("changed").exists():
+                image = cv2.imread(".local/support.png")
+            moved = ((case == "moved" and statuses >= 7)
+                     or (case == "gui-geometry" and Path("changed").exists()))
+            x = 100 if moved else 20
             status = f"Connected — mirroring active (window: 1280x720 pt, pos=({x},40), landscape)"
             if testing_recovery and taps == 2:
                 status = "Disconnected"
@@ -53,7 +58,7 @@ def server(case):
         print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}), flush=True)
 
 
-def exercise(binary, case):
+def exercise(binary, case, monitor=None):
     base = Path.cwd()
     with TemporaryDirectory() as directory:
         root = Path(directory)
@@ -80,12 +85,15 @@ echo 1
         (prefix / "window-id").write_text(window_probe)
         (prefix / "window-id").chmod(0o755)
         (prefix / "catalog.json").write_text(json.dumps({"parties": {"p": "p.png"}}))
-        (root / "q.yaml").write_text("version: 1\nquest: q\nparty: p\nsupport: {}\nruns: 1\nturns: [{wave: 1, actions: []}]")
+        yaml = "version: 1\nquest: q\nparty: p\nsupport: {}\nruns: 1\nturns: [{wave: 1, actions: []}]\n"
+        if case.startswith("gui-"):
+            yaml += "confirm_departure: true\n"
+        (root / "q.yaml").write_text(yaml)
         fixture = base / ".local/upstream/mash/sidecar/cv-code/tests/test_data/screenshots/support/jp_select.png"
         (prefix / "templates").mkdir()
         for file in ["templates/selected-1.png", "templates/selected-2.png"]:
             (prefix / file).symlink_to(fixture)
-        if case in {"recovered", "moved", "changed-dialog"}:
+        if case.startswith("gui-") or case in {"recovered", "moved", "changed-dialog"}:
             for file, png in [
                 ("support.png", fixture),
                 ("p.png", fixture.parent.parent / "team/confirm.png"),
@@ -122,6 +130,9 @@ echo 1
             result = check()
             assert result.returncode != 0 and "mirror" in result.stderr
             return
+        if case.startswith("gui-"):
+            exercise_monitor(root, binary, monitor, case)
+            return
         run = subprocess.run([binary, "inspect" if case == "readonly" else "run", "q.yaml"],
                              cwd=root, timeout=90, env={**os.environ, "HOME": directory},
                              capture_output=True, text=True)
@@ -150,8 +161,74 @@ echo 1
             assert events.count("screenshot") == 3 and "直前の画面" in run.stderr, (events, run.stderr)
 
 
+def exercise_monitor(root, binary, monitor, case):
+    target = root / "target/debug"
+    target.mkdir(parents=True)
+    (target / "fgo").symlink_to(Path(binary).resolve())
+
+    def request(*args, ok=True):
+        command = [monitor, "--root", str(root), "--profile", "q.yaml", *args]
+        result = subprocess.run(command, cwd=root, timeout=10, capture_output=True, text=True,
+                                env={**os.environ, "HOME": str(root)})
+        assert (result.returncode == 0) == ok, (command, result.stdout, result.stderr)
+        return json.loads(result.stdout) if ok and result.stdout else None
+
+    def wait(expected):
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            snapshot = request()
+            if expected(snapshot):
+                return snapshot
+            time.sleep(.05)
+        raise AssertionError(snapshot)
+
+    digest = request("preflight")["digest"]
+    request("control", "", "0", "start", "--digest", digest)
+    current = wait(lambda state: state.get("confirmation"))
+    run, pid, token = current["runId"], str(current["pid"]), current["processToken"]
+    prompt = current["confirmation"]
+    assert prompt["runId"] == run and prompt["kind"] == "start", prompt
+
+    def taps():
+        return (root / "events").read_text().splitlines().count("tap")
+
+    def respond(*, id=run, process=pid, process_token=token, challenge=prompt["challenge"],
+                answer="approve", ok=True):
+        request("departure", id, process, "--process-token", process_token,
+                "--challenge", challenge, answer, ok=ok)
+
+    assert taps() == 1 and current["departures"] == 0
+    if case == "gui-approve":
+        respond(id="old-run", ok=False)
+        respond(process=str(int(pid) + 1), ok=False)
+        respond(process_token="old-process", ok=False)
+        respond(challenge="old-prompt", ok=False)
+        assert taps() == 1 and request()["confirmation"] == prompt
+        respond()
+        settled = wait(lambda state: state["departures"] == 1
+                       and not state.get("confirmation") and taps() == 2)
+        respond(ok=False)
+        assert settled["wins"] == 0 and taps() == 2
+    elif case == "gui-reject":
+        respond(answer="reject")
+        settled = wait(lambda state: state["state"] == "停止" and "取り消しました" in state["detail"])
+        assert settled["departures"] == 0 and taps() == 1
+    elif case == "gui-stop":
+        request("control", run, pid, "stop", "--process-token", token)
+        settled = wait(lambda state: state["state"] == "停止")
+        respond(ok=False)
+        assert settled["departures"] == 0 and taps() == 1
+    else:
+        (root / "changed").touch()
+        settled = wait(lambda state: state["state"] == "停止"
+                       and "確認中に画面が変わりました" in state["detail"])
+        respond(ok=False)
+        assert settled["departures"] == 0 and taps() == 1
+    wait(lambda state: not state.get("processToken"))
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "server":
         server(sys.argv[2])
     else:
-        exercise(sys.argv[1], sys.argv[2])
+        exercise(sys.argv[1], sys.argv[2], *sys.argv[3:])

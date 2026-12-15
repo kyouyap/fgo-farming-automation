@@ -96,11 +96,29 @@ fn missing_yaml_fails_offline() {
 
 fn offline_bridge(case: &str) {
     let status = std::process::Command::new(".venv/bin/python")
-        .args(["tests/data/offline_mcp.py", env!("CARGO_BIN_EXE_fgo"), case])
+        .args([
+            "tests/data/offline_mcp.py",
+            env!("CARGO_BIN_EXE_fgo"),
+            case,
+            env!("CARGO_BIN_EXE_farm-status"),
+        ])
         .status()
         .unwrap();
     assert!(status.success(), "{case}");
 }
+#[test]
+fn monitor_confirms_each_departure_and_rejects_stale_or_cancelled_prompts() {
+    for case in [
+        "gui-approve",
+        "gui-reject",
+        "gui-stop",
+        "gui-display",
+        "gui-geometry",
+    ] {
+        offline_bridge(case);
+    }
+}
+
 #[test]
 fn changing_scale_never_sends() {
     offline_bridge("scale")

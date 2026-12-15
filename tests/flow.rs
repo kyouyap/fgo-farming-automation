@@ -250,6 +250,7 @@ struct Mock {
     next_id: u64,
     taps: Vec<Value>,
     confirmations: usize,
+    approval_kinds: Vec<fgo::session::confirmation::Kind>,
     bond_saves: RefCell<Vec<(u64, String, u64)>>,
     time: Instant,
 }
@@ -261,6 +262,7 @@ impl Mock {
             next_id: 0,
             taps: vec![],
             confirmations: 0,
+            approval_kinds: vec![],
             bond_saves: RefCell::default(),
             time: Instant::now(),
         }
@@ -276,6 +278,17 @@ impl Device for Mock {
         self.confirmations += 1;
         Ok(())
     }
+    fn confirm_input(
+        &mut self,
+        quest: &Quest,
+        run: &fgo::journal::Run,
+        kind: fgo::session::confirmation::Kind,
+        _: &Observation,
+    ) -> Result<()> {
+        self.approval_kinds.push(kind);
+        self.accept_departure(quest, run.wins)
+    }
+
     fn observe(&mut self) -> Result<Observation> {
         let mut frame = self.frames.pop_front().expect("unexpected frame read");
         self.next_id += 1;
@@ -1002,13 +1015,15 @@ fn menu_requires_two_unique_quest_marks_before_open_and_never_spends_pods() {
                 .is_err()
         );
     }
-    for (armed, confirm, story) in [
-        (false, false, false),
-        (true, false, false),
-        (true, true, false),
-        (true, true, true),
+    for (armed, confirm, story, explicit_departure) in [
+        (false, false, false, false),
+        (true, false, false, false),
+        (true, true, false, false),
+        (true, true, true, false),
+        (true, true, false, true),
     ] {
         let mut q = q.clone();
+        q.confirm_departure = explicit_departure;
         if story {
             for screen in [StorySkip, StoryConfirm] {
                 q.flow.insert(screen, q.flow[&QuestMenu].clone());
@@ -1020,7 +1035,7 @@ fn menu_requires_two_unique_quest_marks_before_open_and_never_spends_pods() {
         if armed {
             r.enter_quest_menu().unwrap();
         }
-        m.push(&menu, 3);
+        m.push(&menu, if explicit_departure { 4 } else { 3 });
         if confirm {
             m.push(&open, 4);
             if story {
@@ -1032,11 +1047,21 @@ fn menu_requires_two_unique_quest_marks_before_open_and_never_spends_pods() {
             }
         }
         m.push(&ordinary("support"), 3);
-        m.push(&ordinary("party"), 3);
+        m.push(&ordinary("party"), if explicit_departure { 4 } else { 3 });
         m.push(&ordinary("win"), 1);
         let result = drive(&mut m, &mut r, &mut j, &cancel);
         assert_eq!(result.is_ok(), confirm, "{result:?}");
-        assert_eq!(m.confirmations, usize::from(confirm));
+        use fgo::session::confirmation::Kind;
+        assert_eq!(
+            m.approval_kinds,
+            if explicit_departure {
+                vec![Kind::QuestMenu, Kind::QuestOpen, Kind::Start]
+            } else if confirm {
+                vec![Kind::QuestOpen]
+            } else {
+                vec![]
+            }
+        );
         assert_eq!(
             m.taps.len(),
             if story {

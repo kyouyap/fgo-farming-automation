@@ -5,7 +5,10 @@ use fgo::{
     config::{self, Apple, Fruit, Runs},
     journal::RunProfile,
     recovery::Usage,
-    session::monitor_stop::{self, Request},
+    session::{
+        confirmation::{Answer, Prompt},
+        monitor_stop::{self, Request},
+    },
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -46,6 +49,16 @@ enum Action {
         digest: Option<String>,
         #[arg(long)]
         process_token: Option<String>,
+    },
+    Departure {
+        run_id: String,
+        pid: i32,
+        #[arg(long)]
+        process_token: String,
+        #[arg(long)]
+        challenge: String,
+        #[arg(value_parser = ["approve", "reject"])]
+        answer: String,
     },
     Preflight,
     ResumeOptions,
@@ -91,6 +104,8 @@ struct Snapshot {
     process_token: Option<String>,
     #[serde(skip)]
     stop_request: Option<StopRequest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    confirmation: Option<Prompt>,
     #[serde(skip_serializing_if = "Option::is_none")]
     stop_after_run: Option<&'static str>,
     modes: Vec<&'static str>,
@@ -519,6 +534,10 @@ fn read_snapshot(
         .filter(|_| live)
         .and_then(|running| running.recorded(&selection.pid_file));
     let process_token = stop_request.as_ref().map(|request| request.token.clone());
+    let confirmation = stop_request
+        .as_ref()
+        .filter(|_| selection.explicit && selected.is_some() && !run.finished)
+        .and_then(|request| request.pending_confirmation(&selection.pid_file, &run.id));
     let stop_after_run = stop_request
         .as_ref()
         .and_then(|request| request.after_run_status(&selection.pid_file));
@@ -681,8 +700,8 @@ fn read_snapshot(
             let mirrored_resume =
                 config.mirrored && (config.confirm_departure || config.runs == Runs::Unlimited);
             modes.retain(|mode| match *mode {
-                "support" => !config.confirm_departure,
-                "repeat" => automatic_repeat,
+                "support" => true,
+                "repeat" => mirrored_resume,
                 "refill" => {
                     automatic_repeat
                         && (config.natural_ap_wait_secs.is_some()
@@ -741,8 +760,6 @@ fn read_snapshot(
                     detail = format!("{detail}。回復履歴を照合してください");
                 } else if run.active {
                     detail.push_str("この設定ではモニターから戦闘・リザルトを再開できません");
-                } else if config.confirm_departure {
-                    detail = format!("{detail}。出撃確認はCLIで操作してください");
                 }
             }
         }
@@ -774,22 +791,7 @@ fn read_snapshot(
     };
     let limits = legacy(|entry| entry.limit);
     let left = legacy(|entry| entry.left);
-    let can_start = selection.explicit
-        && runs.is_empty()
-        && !busy
-        && !live
-        && config
-            .as_ref()
-            .is_ok_and(|config| !config.confirm_departure);
-    if selection.explicit
-        && selected.is_none()
-        && !busy
-        && !live
-        && config.as_ref().is_ok_and(|config| config.confirm_departure)
-    {
-        state = "CLIで開始";
-        detail = "出撃確認が必要な設定ではCLIから開始してください".into();
-    }
+    let can_start = selection.explicit && runs.is_empty() && !busy && !live && config.is_ok();
 
     let updated = db.query_row("SELECT time('now','localtime')", [], |row| row.get(0))?;
     Ok(Snapshot {
@@ -799,6 +801,7 @@ fn read_snapshot(
         pid,
         process_token,
         stop_request,
+        confirmation,
         stop_after_run,
         modes,
         state,
@@ -860,10 +863,6 @@ fn preflight(selection: &Selection) -> Result<Preflight> {
     );
     let yaml = fs::read_to_string(&selection.profile)?;
     let config = config::parse(&yaml)?;
-    ensure!(
-        !config.confirm_departure,
-        "出撃確認が必要な設定ではCLIから開始してください"
-    );
     let digest = check_yaml(selection, &yaml)?;
     Ok(Preflight {
         digest,
@@ -1031,6 +1030,40 @@ fn control(
     bail!("この環境ではモニターから操作できません")
 }
 
+fn answer_departure(
+    selection: &Selection,
+    run_id: &str,
+    expected_pid: i32,
+    process_token: &str,
+    challenge: &str,
+    answer: Answer,
+) -> Result<()> {
+    ensure!(
+        selection.explicit && !run_id.is_empty(),
+        "周回設定と実行IDを指定してください"
+    );
+    let snapshot = read_snapshot(selection, false, false)?;
+    ensure!(
+        snapshot.live
+            && !snapshot.finished
+            && snapshot.pid == expected_pid
+            && snapshot.run_id == run_id,
+        "実行プロセスまたは台帳が変わりました。再確認してください"
+    );
+    ensure!(
+        snapshot
+            .confirmation
+            .as_ref()
+            .is_some_and(|prompt| prompt.challenge == challenge),
+        "出撃確認が変わりました。画面を再確認してください"
+    );
+    let request = snapshot
+        .stop_request
+        .filter(|request| request.token == process_token)
+        .context("対象プロセスを確認できません。画面を再確認してください")?;
+    request.answer_confirmation(&selection.pid_file, run_id, challenge, answer)
+}
+
 fn main() -> Result<()> {
     let args = Args::parse();
     let selection = Selection::new(&args.root, args.profile.as_deref(), args.run)?;
@@ -1048,6 +1081,24 @@ fn main() -> Result<()> {
             &mode,
             digest.as_deref(),
             process_token.as_deref(),
+        ),
+        Some(Action::Departure {
+            run_id,
+            pid,
+            process_token,
+            challenge,
+            answer,
+        }) => answer_departure(
+            &selection,
+            &run_id,
+            pid,
+            &process_token,
+            &challenge,
+            if answer == "approve" {
+                Answer::Approve
+            } else {
+                Answer::Reject
+            },
         ),
         Some(Action::Preflight) => {
             println!("{}", serde_json::to_string(&preflight(&selection)?)?);

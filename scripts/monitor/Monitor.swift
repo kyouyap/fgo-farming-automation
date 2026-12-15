@@ -6,6 +6,7 @@ struct Snapshot: Decodable {
     let state, detail, victory, updated, quest: String
     let runId: String
     let processToken: String?
+    let confirmation: DeparturePrompt?
     let stopAfterRun: String?
     let modes: [String]
     let wins, departures, refresh, pid: Int
@@ -22,6 +23,27 @@ struct Snapshot: Decodable {
         default: return .orange
         }
     }
+}
+
+struct DeparturePrompt: Decodable {
+    enum Kind: String, Decodable {
+        case questMenu = "quest_menu"
+        case questOpen = "quest_open"
+        case start, repeatQuest = "repeat", repeatSupport = "repeat_support"
+
+        var title: String {
+            switch self {
+            case .questMenu: return "一覧のクエストを選択します"
+            case .questOpen: return "選択したクエストを開始します"
+            case .start: return "この編成で出撃します"
+            case .repeatQuest: return "連続出撃を選択します"
+            case .repeatSupport: return "このサポートを選択します。選択後すぐ出撃する場合があります"
+            }
+        }
+    }
+
+    let runId, challenge: String
+    let kind: Kind
 }
 
 struct RunChoice: Decodable, Identifiable {
@@ -164,6 +186,17 @@ struct Dashboard: View {
                 if working {
                     ProgressView().controlSize(.small)
                 } else if s.state == "実行中" || s.state == "応答確認" {
+                    if let prompt = s.confirmation {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(prompt.kind.title).font(.subheadline)
+                            Text("実機の画面を確認してください。").font(.caption)
+                            HStack {
+                                Button("承認する") { control("approve-departure") }
+                                    .disabled(!capture || !input)
+                                Button("中止する") { control("reject-departure") }
+                            }
+                        }
+                    }
                     Button { control("stop") } label: {
                         Label("周回を停止", systemImage: "stop.fill").frame(maxWidth:.infinity)
                     }.controlSize(.large).accessibilityLabel("周回を停止").disabled(s.processToken == nil)
@@ -315,16 +348,26 @@ final class Monitor: NSObject, NSApplicationDelegate {
 
     func control(_ mode: String, _ snapshot: Snapshot) {
         guard !working else { return }
-        guard Self.isStop(mode) || (CGPreflightScreenCaptureAccess() && AXIsProcessTrusted()) else {
+        guard Self.isStop(mode) || mode == "reject-departure"
+            || (CGPreflightScreenCaptureAccess() && AXIsProcessTrusted()) else {
             message = "画面収録とアクセシビリティの許可を確認してください"
             render(snapshot)
             return
         }
+        let target = Selection(profile: URL(fileURLWithPath: snapshot.profile),
+                               run: snapshot.runId.isEmpty ? nil : snapshot.runId)
+        if mode == "approve-departure" || mode == "reject-departure" {
+            guard let current = selection,
+                  current.profile.resolvingSymlinksInPath() == target.profile.resolvingSymlinksInPath(),
+                  current.run == nil || current.run == target.run else {
+                message = "出撃確認の対象が変わりました"
+                poll()
+                return
+            }
+        }
         working = true
         message = ""
         render(snapshot)
-        let target = Selection(profile: URL(fileURLWithPath: snapshot.profile),
-                               run: snapshot.runId.isEmpty ? nil : snapshot.runId)
         if mode == "resume-options" {
             checkResume(snapshot, target)
             return
@@ -411,11 +454,26 @@ final class Monitor: NSObject, NSApplicationDelegate {
         mode == "stop" || mode == "stop-after-run"
     }
 
-    func sendControl(_ mode: String, _ snapshot: Snapshot, _ target: Selection, digest: String? = nil) {
-        let base = root
-        let arguments = target.arguments + ["control", snapshot.runId, String(snapshot.pid), mode]
+    static func controlArguments(_ mode: String, _ snapshot: Snapshot, _ target: Selection,
+                                 digest: String? = nil) -> [String]? {
+        if mode == "approve-departure" || mode == "reject-departure" {
+            guard let prompt = snapshot.confirmation, prompt.runId == snapshot.runId,
+                  target.run == snapshot.runId, let token = snapshot.processToken else { return nil }
+            return target.arguments + ["departure", snapshot.runId, String(snapshot.pid),
+                "--process-token", token, "--challenge", prompt.challenge,
+                mode == "approve-departure" ? "approve" : "reject"]
+        }
+        return target.arguments + ["control", snapshot.runId, String(snapshot.pid), mode]
             + (digest.map { ["--digest", $0] } ?? [])
             + (Self.isStop(mode) ? snapshot.processToken.map { ["--process-token", $0] } ?? [] : [])
+    }
+
+    func sendControl(_ mode: String, _ snapshot: Snapshot, _ target: Selection, digest: String? = nil) {
+        guard let arguments = Self.controlArguments(mode, snapshot, target, digest: digest) else {
+            controlFinished("出撃確認の状態を読み直してください")
+            return
+        }
+        let base = root
         DispatchQueue.global(qos:.userInitiated).async {
             var notice = ""
             do { _ = try Self.request(root: base, arguments: arguments) }
@@ -493,7 +551,9 @@ final class Monitor: NSObject, NSApplicationDelegate {
     }
 
     func render(_ value: Snapshot?) {
-        let title = value.map { "FGO  \($0.wins)勝  \($0.state)" } ?? (selection == nil ? "FGO  待機中" : "FGO  不明")
+        let title = value.map {
+            $0.confirmation == nil ? "FGO  \($0.wins)勝  \($0.state)" : "FGO  出撃確認"
+        } ?? (selection == nil ? "FGO  待機中" : "FGO  不明")
         item.button?.title = title
         item.button?.toolTip = value?.detail
         let view = Dashboard(updates: updates, s:value, control:{ [weak self] mode in

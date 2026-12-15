@@ -388,7 +388,7 @@ def test_legacy_budgets_stay_unknown(repo, profiles):
     ('', True, []),
     ('mirrored: true\nap_cost: 40', True, []),
     ('mirrored: true\nap_cost: 40\nconfirm_departure: true', True, ['battle', 'results']),
-    ('mirrored: true\nap_cost: 40\nconfirm_departure: true', False, ['results']),
+    ('mirrored: true\nap_cost: 40\nconfirm_departure: true', False, ['support', 'repeat', 'results']),
     ('mirrored: true\nap_cost: 40\nruns: unlimited\nnatural_ap_wait_secs: 20', False, ['support', 'repeat', 'results', 'refill']),
     ('mirrored: true\nap_cost: 40\nruns: unlimited', True, ['battle', 'results']),
     ('mirrored: true\nap_cost: 40\nruns: unlimited', False, ['support', 'repeat', 'results', 'refill']),

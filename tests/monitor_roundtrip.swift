@@ -13,6 +13,7 @@ struct Roundtrip {
         case nil:
             try importTurns(root)
             try questRoundtrip(root)
+            try departureApproval(root)
             try await panelEditorAndDetection(root)
         default: fatalError("Unknown smoke test command")
         }
@@ -99,6 +100,37 @@ struct Roundtrip {
         precondition(snapshot.budgets == nil && snapshot.pid == 0 && snapshot.processToken == nil)
         precondition(!snapshot.canStart && snapshot.modes.isEmpty)
         print("Quest editor round-trip and legacy monitor state OK")
+    }
+
+    private static func departureApproval(_ root: URL) throws {
+        let profile = root.appendingPathComponent("source.yaml")
+        let target = Selection(profile: profile, run: "fixture")
+        var payload: [String: Any] = [
+            "state": "実行中", "detail": "", "victory": "", "updated": "", "quest": "周回",
+            "runId": "fixture", "processToken": "stop-test", "pid": 123,
+            "modes": [], "wins": 0, "departures": 0, "refresh": 0, "profile": profile.path,
+            "runs": [], "canStart": false, "canCheckResume": false, "events": [],
+        ]
+        func snapshot() throws -> Snapshot {
+            try JSONDecoder().decode(Snapshot.self, from: JSONSerialization.data(withJSONObject: payload))
+        }
+        let before = try snapshot()
+        precondition(Monitor.controlArguments("approve-departure", before, target) == nil)
+        payload["confirmation"] = ["runId": "fixture", "challenge": "ask-current", "kind": "quest_open"]
+        let pending = try snapshot()
+        precondition(pending.confirmation?.kind == .questOpen)
+        for (mode, answer) in [("approve-departure", "approve"), ("reject-departure", "reject")] {
+            precondition(Monitor.controlArguments(mode, pending, target) == target.arguments + [
+                "departure", "fixture", "123", "--process-token", "stop-test",
+                "--challenge", "ask-current", answer,
+            ])
+        }
+        precondition(Monitor.controlArguments("approve-departure", pending,
+                     Selection(profile: profile, run: "old-run")) == nil)
+        precondition(Monitor.controlArguments("stop", pending, target) == target.arguments + [
+            "control", "fixture", "123", "stop", "--process-token", "stop-test",
+        ])
+        print("Departure controls require a displayed challenge and preserve the stop action")
     }
 
     private static func panelEditorAndDetection(_ root: URL) async throws {

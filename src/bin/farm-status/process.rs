@@ -1,5 +1,8 @@
 use anyhow::{Context, Result, bail};
-use fgo::session::monitor_stop::Request;
+use fgo::session::{
+    confirmation::{self, Answer, Prompt},
+    monitor_stop::Request,
+};
 use serde::{Deserialize, Serialize};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
@@ -165,6 +168,36 @@ impl StopRequest {
             "停止要求の保存先が変わりました"
         );
         Ok(file)
+    }
+
+    pub(super) fn pending_confirmation(&self, pid_file: &Path, run_id: &str) -> Option<Prompt> {
+        if Request::read(&self.open(pid_file, false).ok()?)
+            .ok()?
+            .is_some()
+        {
+            return None;
+        }
+        confirmation::pending(&self.path(pid_file)?, run_id).ok()?
+    }
+
+    pub(super) fn answer_confirmation(
+        &self,
+        pid_file: &Path,
+        run_id: &str,
+        challenge: &str,
+        answer: Answer,
+    ) -> Result<()> {
+        let stop = self.open(pid_file, false)?;
+        anyhow::ensure!(
+            Request::read(&stop)?.is_none(),
+            "停止要求があるため出撃できません"
+        );
+        confirmation::respond(
+            &self.path(pid_file).context("確認先が不明です")?,
+            run_id,
+            challenge,
+            answer,
+        )
     }
 
     pub(super) fn after_run_status(&self, pid_file: &Path) -> Option<&'static str> {

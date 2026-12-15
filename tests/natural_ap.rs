@@ -173,7 +173,7 @@ fn natural_ap_wait_retries_only_after_fresh_ap_and_departure_confirmation() {
     let mut device = SavedSequence::start();
     device.push(repeat(39), 1, 121);
     device.push(frame("repeat"), 1, 0);
-    device.push(repeat(40), 3, 0);
+    device.push(repeat(40), 4, 0);
     let (result, run) = run(&mut device, &profile(300, true), &AtomicBool::new(false));
     result.unwrap();
     assert_eq!(device.approvals, 2);
@@ -211,7 +211,7 @@ fn timed_out_natural_ap_wait_respects_fruit_budget_and_positive_evidence() {
     assert!(run_state.usage.counts.is_empty());
 
     let mut device = SavedSequence::start();
-    device.push(repeat(20), 3, 3);
+    device.push(repeat(20), 4, 3);
     device.push(shortage(), 3, 0);
     let (result, run_state) = run(&mut device, &profile(2, true), &AtomicBool::new(false));
     result.unwrap();
@@ -235,7 +235,7 @@ fn cancellation_or_changed_evidence_blocks_a_natural_ap_retry() {
     let mut device = SavedSequence::start();
     device.stop_during_poll = Some(&cancel);
     device.push(repeat(39), 1, 0);
-    device.push(repeat(40), 3, 0);
+    device.push(repeat(40), 4, 0);
     let (result, run_state) = run(&mut device, &profile(300, true), &cancel);
     assert_eq!(result.unwrap_err().to_string(), "手動停止");
     assert_eq!(device.taps.len(), 2);

@@ -1,4 +1,5 @@
 //! All input paths converge here. Read-only inspection never calls send.
+pub mod confirmation;
 mod import_turns;
 mod migrate;
 pub mod monitor_stop;
@@ -166,6 +167,15 @@ pub trait Device {
         );
         approve_departure(std::io::stdin().lock())
     }
+    fn confirm_input(
+        &mut self,
+        quest: &Quest,
+        run: &Run,
+        _kind: confirmation::Kind,
+        _before: &Observation,
+    ) -> Result<()> {
+        self.accept_departure(quest, run.wins)
+    }
     fn now(&self) -> Instant {
         Instant::now()
     }
@@ -185,6 +195,7 @@ struct Live {
     catalog: Catalog,
     cancel: Arc<AtomicBool>,
     monitor_stop: Option<fs::File>,
+    confirmations: Option<confirmation::Channel>,
     diagnostics: Option<recording::Recorder>,
 }
 fn persist_loot(path: &Path, png: &[u8]) -> Result<()> {
@@ -259,6 +270,39 @@ impl Device for Live {
 
     fn stop_request(&self) -> Result<Option<Request>> {
         read_stop(self.monitor_stop.as_ref())
+    }
+
+    fn confirm_input(
+        &mut self,
+        quest: &Quest,
+        run: &Run,
+        kind: confirmation::Kind,
+        before: &Observation,
+    ) -> Result<()> {
+        let Some(channel) = &self.confirmations else {
+            return self.accept_departure(quest, run.wins);
+        };
+        let pending = channel.publish(&run.id, kind)?;
+        let mut check = Instant::now();
+        loop {
+            ensure!(!self.cancel.load(Ordering::SeqCst), "手動停止");
+            match self.stop_request()? {
+                Some(Request::Immediate) => bail!("手動停止"),
+                Some(Request::AfterRun) => bail!(monitor_stop::BEFORE_DEPARTURE),
+                None => {}
+            }
+            match pending.answer()? {
+                Some(confirmation::Answer::Approve) => return Ok(()),
+                Some(confirmation::Answer::Reject) => bail!("出撃確認を取り消しました"),
+                None => {}
+            }
+            if check.elapsed() >= Duration::from_millis(500) {
+                crate::mirror::same_target(before, &self.observe()?)
+                    .context("出撃確認中に画面が変わりました")?;
+                check = Instant::now();
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     fn send_guarded(
@@ -629,22 +673,6 @@ pub fn drive(
             r.record(j, Event::Stop(reason.into()))?;
             return Ok(());
         }
-        if r.needs_confirmation(&before) {
-            d.accept_departure(&r.q, r.run.wins)?;
-            ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
-            let fresh = d.observe()?;
-            guard(
-                &before,
-                &fresh,
-                match before.screen.as_str() {
-                    "quest_open" => Intent::Flow(config::FlowScreen::QuestOpen),
-                    "quest_menu" => Intent::Flow(config::FlowScreen::QuestMenu),
-                    "party" => Intent::Start,
-                    _ => Intent::Repeat,
-                },
-            )?;
-            last = d.now();
-        }
         let action = match r.plan(&before, d.now().duration_since(last), j)? {
             Decision::Stop(why) => bail!("{why}"),
             Decision::Done => {
@@ -695,10 +723,6 @@ pub fn drive(
                 );
             }
         }
-        if action == Intent::RetryRepeat && r.q.confirm_departure {
-            d.accept_departure(&r.q, r.run.wins)?;
-            ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
-        }
         if let Intent::Pick(index) = action
             && let Some(rank) = support::eligible_route(&before.rows[index], &r.q, r.ce(), r.repeat)
         {
@@ -734,6 +758,12 @@ pub fn drive(
         } else {
             guard(&before, &now, action.clone())?
         };
+        if let Some(kind) = r.confirmation_for(&action) {
+            d.confirm_input(&r.q, &r.run, kind, &now)?;
+            ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
+            checked.verify_latest(&d.observe()?)?;
+            last = d.now();
+        }
         ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
         if !matches!(action, Intent::Flow(_)) {
             entering = matches!(
@@ -963,14 +993,14 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     let launching = matches!(cmd, Command::Resume { .. } | Command::Run { .. });
-    let stop_file = if launching && let Some(path) = std::env::var_os("FGO_MONITOR_STOP_FILE") {
-        Some(await_monitor_start(
-            Path::new(&path),
-            std::io::stdin().lock(),
-        )?)
-    } else {
-        None
-    };
+    let (stop_file, confirmations) =
+        if launching && let Some(path) = std::env::var_os("FGO_MONITOR_STOP_FILE") {
+            let path = Path::new(&path);
+            let stop = await_monitor_start(path, std::io::stdin().lock())?;
+            (Some(stop), Some(confirmation::Channel::create(path)?))
+        } else {
+            (None, None)
+        };
     let mut journal = if launching {
         Some(Journal::open(root)?)
     } else {
@@ -1153,6 +1183,7 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         catalog: cat,
         cancel: cancel.clone(),
         monitor_stop: stop_file,
+        confirmations,
         diagnostics: None,
     };
     live.mirror.cancel = cancel.clone();
@@ -1262,12 +1293,6 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
     }
     if repeat_support {
         runner.resume_repeat_support(&first)?;
-        if runner.q.confirm_departure {
-            println!(
-                "連続出撃のサポート選択を再開します。選択すると直接出撃します。「出撃」と入力。"
-            );
-            approve_departure(std::io::stdin().lock())?;
-        }
     }
     if results {
         runner.recover_results(&mut j, &first)?;

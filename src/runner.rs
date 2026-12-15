@@ -360,6 +360,26 @@ impl Runner {
             && ((self.phase == Phase::Picked && o.screen == "party" && self.party_ready(o))
                 || (self.phase == Phase::Results && o.screen == "repeat"))
     }
+    pub(crate) fn confirmation_for(
+        &self,
+        action: &Intent,
+    ) -> Option<crate::session::confirmation::Kind> {
+        use crate::session::confirmation::Kind;
+        if action == &Flow(FlowScreen::QuestOpen) {
+            return Some(Kind::QuestOpen);
+        }
+        if !self.q.confirm_departure {
+            return None;
+        }
+        match action {
+            Flow(FlowScreen::QuestMenu) => Some(Kind::QuestMenu),
+            Start => Some(Kind::Start),
+            Repeat | RetryRepeat => Some(Kind::Repeat),
+            Pick(_) | PickFirst(_) if self.repeat => Some(Kind::RepeatSupport),
+            _ => None,
+        }
+    }
+
     fn party_ready(&self, o: &Observation) -> bool {
         o.party_ok
             && self.q.party_selection.is_none_or(|target| {
