@@ -1,5 +1,15 @@
 # 保存PNGでモードを判別する
 
+## 周回モニターで確認する
+
+1. **設定** から **保存PNGからモードを判別…** を開きます。
+2. 保存PNGと、照合したい周回YAMLまたは周回外YAMLを選びます。種類ごとに複数選べます。サポート画像の登録が目的なら、周回YAMLを選び **サポート一覧では画像登録を提案する** をオンにします。
+3. **選んだファイルで判別** を押し、候補のモード、一致した画面とYAML、次に確認する内容を読みます。
+
+判別は画像の読み取りと候補表示までの機能です。
+
+## コマンドラインで確認する
+
 リポジトリ直下から、保存済みの横向きPNGと照合したいYAMLを指定する。
 
 ```sh
@@ -23,3 +33,13 @@ cargo run --locked --bin detect-mode -- FRAME.png --quest QUEST.yaml --panel PAN
 CLIが行うのは画像の読み取りと候補の表示まで。起動や再開に必要な対象・予算の確認は、従来どおり各コマンドで行う。端末や台帳には接続しない。
 
 `cargo test --locked --test detect_mode` は合成PNGで各モードの提案と、未登録画面・重複・不鮮明な登録項目の拒否を確認する。サポート一覧の提案は固定版Mashの保存画像を使って検証する。実機でのモード判別は未検証。
+
+## 模擬ツールで確認する
+
+GUIから渡す引数と候補表示は、模擬ツールを起動するSwiftテストで確認できます。リポジトリのルートで実行します。
+
+```sh
+test_dir=$(mktemp -d)
+swiftc -swift-version 5 -warnings-as-errors scripts/monitor/ModeDetector.swift tests/data/ModeDetectorTest.swift -o "$test_dir/ModeDetectorTest"
+"$test_dir/ModeDetectorTest"
+```

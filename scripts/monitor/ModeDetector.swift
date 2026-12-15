@@ -1,0 +1,274 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+enum DetectionProfiles: String, CaseIterable, Identifiable {
+    case quest, panel
+
+    var id: Self { self }
+    var title: String { self == .quest ? "周回YAML" : "周回外YAML" }
+}
+
+struct ModeSuggestion: Decodable {
+    enum Mode: String, Decodable {
+        case battle
+        case supportImageMaker = "support_image_maker"
+        case friendPoints = "friend_points"
+        case lottery, gifts
+        case servantEnhance = "servant_enhance"
+        case skillEnhance = "skill_enhance"
+        case craftEssenceEnhance = "craft_essence_enhance"
+
+        var title: String {
+            switch self {
+            case .battle: return "周回"
+            case .supportImageMaker: return "サポート画像の登録"
+            case .friendPoints: return "フレンドポイント召喚"
+            case .lottery: return "ボックス抽選"
+            case .gifts: return "プレゼント受取"
+            case .servantEnhance: return "サーヴァント強化"
+            case .skillEnhance: return "スキル強化"
+            case .craftEssenceEnhance: return "概念礼装強化"
+            }
+        }
+
+        var profiles: DetectionProfiles {
+            self == .battle || self == .supportImageMaker ? .quest : .panel
+        }
+    }
+
+    let mode: Mode
+    let screen: String
+    let profile: String
+
+    var nextCheck: String {
+        switch mode {
+        case .battle:
+            return "周回モニターで対象のクエストと、iPhoneに表示した画面から開始または再開できる条件を確認してください。"
+        case .supportImageMaker:
+            return "「設定」の「サポート画像を登録…」で、このPNGから登録する行と画像を確認してください。"
+        default:
+            return "「周回外の操作…」で一致したYAMLを選び、iPhoneの現在の画面と対象、予算を確認してください。"
+        }
+    }
+}
+
+@MainActor
+final class ModeDetectionSession: ObservableObject {
+    enum Phase {
+        case idle
+        case running(Process, stopping: Bool)
+        case suggested(ModeSuggestion)
+        case failed(String)
+    }
+
+    @Published private(set) var image: URL?
+    @Published private(set) var profiles: [DetectionProfiles: [URL]] = [:]
+    @Published private(set) var supportImages = false
+    @Published private(set) var phase = Phase.idle
+
+    private let root: URL
+
+    init(root: URL) { self.root = root }
+
+    var busy: Bool {
+        if case .running = phase { return true }
+        return false
+    }
+
+    var canDetect: Bool {
+        !busy && image != nil && profiles.values.contains { !$0.isEmpty }
+    }
+
+    func chooseImage(_ url: URL) {
+        guard !busy else { return }
+        image = url.resolvingSymlinksInPath()
+        phase = .idle
+    }
+
+    func chooseProfiles(_ files: [URL], kind: DetectionProfiles) {
+        guard !busy else { return }
+        var seen = Set<URL>()
+        profiles[kind] = files.map { $0.resolvingSymlinksInPath() }.filter { seen.insert($0).inserted }
+        if profiles[.quest]?.isEmpty != false { supportImages = false }
+        phase = .idle
+    }
+
+    func setSupportImages(_ enabled: Bool) {
+        guard !busy, profiles[.quest]?.isEmpty == false else { return }
+        supportImages = enabled
+        phase = .idle
+    }
+
+    func detect() {
+        guard canDetect, let image else { return }
+        let candidates = profiles
+        if !Set(candidates[.quest, default: []]).isDisjoint(with: candidates[.panel, default: []]) {
+            phase = .failed("同じYAMLが周回と周回外の両方に指定されています。種類を確認してください。")
+            return
+        }
+        let support = supportImages
+        let process = Process()
+        let stdout = Pipe()
+        let stderr = Pipe()
+        process.executableURL = root.appendingPathComponent("target/debug/detect-mode")
+        process.currentDirectoryURL = root
+        process.arguments = [image.path] + DetectionProfiles.allCases.flatMap { kind in
+            candidates[kind, default: []].flatMap { ["--\(kind.rawValue)", $0.path] }
+        } + (support ? ["--support-images"] : [])
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = stdout
+        process.standardError = stderr
+        do { try process.run() }
+        catch {
+            phase = .failed("モード判別ツールを起動できません。\(error.localizedDescription)")
+            return
+        }
+        phase = .running(process, stopping: false)
+
+        Task {
+            async let output = Self.read(stdout)
+            async let diagnostic = Self.read(stderr)
+            let exit = Task.detached {
+                process.waitUntilExit()
+                return process.terminationStatus
+            }
+            let (data, errors, status) = await (output, diagnostic, exit.value)
+            guard case .running(let active, let stopping) = phase, active === process else { return }
+            if stopping {
+                phase = .failed("判別を停止しました。")
+                return
+            }
+            guard status == 0 else {
+                let message = String(decoding: errors, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                phase = .failed(message.isEmpty ? "モードを判別できませんでした。" : message)
+                return
+            }
+            guard let suggestion = try? JSONDecoder().decode(ModeSuggestion.self, from: data),
+                  !suggestion.screen.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  (suggestion.mode != .supportImageMaker || (support && suggestion.screen == "support")),
+                  candidates[suggestion.mode.profiles, default: []].contains(where: { $0.path == suggestion.profile }) else {
+                phase = .failed("判別ツールの応答が、選んだ照合条件と一致しませんでした。")
+                return
+            }
+            phase = .suggested(suggestion)
+        }
+    }
+
+    func stop() {
+        guard case .running(let active, false) = phase else { return }
+        phase = .running(active, stopping: true)
+        if active.isRunning { active.interrupt() }
+    }
+
+    nonisolated private static func read(_ pipe: Pipe) async -> Data {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: (try? pipe.fileHandleForReading.readToEnd()) ?? Data())
+            }
+        }
+    }
+}
+
+struct ModeDetector: View {
+    @MainActor private static var window: NSWindow?
+    @StateObject private var session: ModeDetectionSession
+
+    @MainActor
+    static func open(root: URL) {
+        if window == nil {
+            let window = NSWindow(contentViewController: NSHostingController(rootView: ModeDetector(root: root)))
+            window.title = "保存PNGのモード判別"
+            window.isReleasedWhenClosed = false
+            window.setContentSize(NSSize(width: 640, height: 475))
+            window.center()
+            self.window = window
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
+    }
+
+    @MainActor
+    private init(root: URL) {
+        _session = StateObject(wrappedValue: ModeDetectionSession(root: root))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            LabeledContent("保存PNG") {
+                HStack {
+                    if let image = session.image {
+                        Text(image.lastPathComponent).lineLimit(1).truncationMode(.middle).help(image.path)
+                    }
+                    Button("選ぶ…") { chooseImage() }
+                        .accessibilityLabel("保存PNGを選ぶ")
+                }
+            }.disabled(session.busy)
+            ForEach(DetectionProfiles.allCases) { kind in
+                LabeledContent(kind.title) {
+                    let selected = session.profiles[kind, default: []]
+                    HStack {
+                        if !selected.isEmpty {
+                            Text(selected.map(\.lastPathComponent).joined(separator: "、"))
+                                .lineLimit(1).truncationMode(.middle).help(selected.map(\.path).joined(separator: "\n"))
+                            Button("解除") { session.chooseProfiles([], kind: kind) }
+                                .accessibilityLabel("\(kind.title)の選択を解除")
+                        }
+                        Button("選ぶ…") { chooseProfiles(kind) }.accessibilityLabel("\(kind.title)を選ぶ")
+                    }
+                }.disabled(session.busy)
+            }
+            Toggle("サポート一覧では画像登録を提案する", isOn: Binding(
+                get: { session.supportImages }, set: session.setSupportImages
+            ))
+            .disabled(session.busy || session.profiles[.quest]?.isEmpty != false)
+            Button("選んだファイルで判別", action: session.detect)
+                .buttonStyle(.borderedProminent)
+                .disabled(!session.canDetect)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    switch session.phase {
+                    case .idle:
+                        Text("保存PNGと照合したいYAMLを選んでください。").foregroundStyle(.secondary)
+                    case .running(_, let stopping):
+                        HStack {
+                            ProgressView().controlSize(.small)
+                            Text(stopping ? "停止を待っています" : "保存PNGを照合しています")
+                            Button("判別を停止", action: session.stop).disabled(stopping)
+                        }
+                    case .suggested(let suggestion):
+                        LabeledContent("候補", value: suggestion.mode.title)
+                        LabeledContent("一致した画面", value: suggestion.screen)
+                        LabeledContent("一致したYAML") {
+                            Text(suggestion.profile).textSelection(.enabled)
+                        }
+                        Text(suggestion.nextCheck).foregroundStyle(.secondary)
+                    case .failed(let message):
+                        Text(message).foregroundStyle(.red).textSelection(.enabled)
+                        Text("照合する画面と選んだYAMLを確認してください。").foregroundStyle(.secondary)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 550, minHeight: 420)
+    }
+
+    @MainActor
+    private func chooseImage() {
+        let picker = NSOpenPanel()
+        picker.allowedContentTypes = [.png]
+        picker.directoryURL = session.image?.deletingLastPathComponent()
+        if picker.runModal() == .OK, let url = picker.url { session.chooseImage(url) }
+    }
+
+    @MainActor
+    private func chooseProfiles(_ kind: DetectionProfiles) {
+        let picker = NSOpenPanel()
+        picker.allowedContentTypes = [.yaml]
+        picker.allowsMultipleSelection = true
+        picker.directoryURL = session.profiles[kind]?.first?.deletingLastPathComponent()
+        if picker.runModal() == .OK { session.chooseProfiles(picker.urls, kind: kind) }
+    }
+}
