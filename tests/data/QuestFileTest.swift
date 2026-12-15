@@ -12,6 +12,10 @@ enum QuestFileTest {
                                   withDestinationURL: URL(fileURLWithPath: CommandLine.arguments[1]))
         let dest = dir.appendingPathComponent("copy.yaml")
         let text = try String(contentsOfFile: "examples/lancer-vi.yaml", encoding: .utf8)
+        if CommandLine.arguments.dropFirst(2).first == "--recording-only" {
+            try recording(root: dir, existing: text)
+            return
+        }
         if CommandLine.arguments.dropFirst(2).first == "--similarity-only" {
             try similarity(root: dir, existing: text)
             return
@@ -59,6 +63,7 @@ enum QuestFileTest {
         precondition(retained == text)
         try servers(root: dir, existing: retained)
         try similarity(root: dir, existing: retained)
+        try recording(root: dir, existing: retained)
         try apples(root: dir)
         try rememberedApples(root: dir)
     }
@@ -284,6 +289,76 @@ enum QuestFileTest {
             } catch {}
         }
         print("Similarity fields preserve comments and CRLF, omit empty overrides, and reject unsupported YAML")
+    }
+
+    private static func recording(root: URL, existing: String) throws {
+        func read(_ text: String, expecting mode: QuestRecordingMode) throws {
+            let actual = try QuestFile.recordingMode(text, root: root)
+            precondition(actual == mode, "Expected \(mode), got \(actual)")
+        }
+
+        try read(existing, expecting: .off)
+        let legacy = try QuestFile.settingRecordingMode(.off, in: existing, root: root)
+        precondition(legacy.utf8.elementsEqual(existing.utf8))
+
+        let first = try QuestFile.settingRecordingMode(.first, in: existing, root: root)
+        precondition(first == existing + "record_screen: true\n")
+        try read(first, expecting: .first)
+        let latest = try QuestFile.settingRecordingMode(.latest, in: first, root: root)
+        precondition(latest == first + "record_window: latest\n")
+        try read(latest, expecting: .latest)
+        let explicitFirst = try QuestFile.settingRecordingMode(.first, in: latest, root: root)
+        precondition(explicitFirst == first + "record_window: first\n")
+        try read(explicitFirst, expecting: .first)
+        let off = try QuestFile.settingRecordingMode(.off, in: latest, root: root)
+        precondition(off == existing + "record_screen: false\n")
+        try read(off, expecting: .off)
+
+        let prefix = "# 記録の設定\r\nrecord_window : latest    # 保存範囲  \r\nrecord_screen:  true # 戦闘録画\r\n"
+        let original = prefix + existing.replacingOccurrences(of: "\n", with: "\r\n")
+        let same = try QuestFile.settingRecordingMode(.latest, in: original, root: root)
+        precondition(same.utf8.elementsEqual(original.utf8))
+        let reset = try QuestFile.settingRecordingMode(.off, in: original, root: root)
+        let expected = original.replacingOccurrences(of: "record_window : latest    # 保存範囲",
+                                                      with: "# 保存範囲")
+            .replacingOccurrences(of: "record_screen:  true", with: "record_screen:  false")
+        precondition(reset.utf8.elementsEqual(expected.utf8))
+        try read(reset, expecting: .off)
+        let output = root.appendingPathComponent("recording-copy.yaml")
+        try QuestFile.saveCopy(reset, to: output, root: root)
+        let saved = try String(contentsOf: output, encoding: .utf8)
+        precondition(saved.utf8.elementsEqual(expected.utf8))
+
+        for unsupported in [
+            "\"record_screen\": true\n" + existing,
+            "record_screen: &enabled true\n" + existing,
+            "record_screen: true\nrecord_window: \"latest\"\n" + existing,
+            QuestFile.newDraft(server: .jp).replacingOccurrences(
+                of: "quest: クエスト名", with: "quest: \"start\nrecord_screen: true\nend\""
+            ),
+        ] {
+            _ = try QuestFile.validate(unsupported, root: root)
+            do {
+                _ = try QuestFile.recordingMode(unsupported, root: root)
+                fatalError("Displayed an unsupported recording setting")
+            } catch {}
+            do {
+                _ = try QuestFile.settingRecordingMode(.off, in: unsupported, root: root)
+                fatalError("Edited an unsupported recording setting")
+            } catch {}
+        }
+        for invalid in [
+            "record_window: latest\n" + existing,
+            "record_screen: false\nrecord_window: first\n" + existing,
+            "record_screen: true\nrecord_window: others\n" + existing,
+            "record_screen: true\nrecord_screen: false\n" + existing,
+        ] {
+            do {
+                _ = try QuestFile.settingRecordingMode(.latest, in: invalid, root: root)
+                fatalError("Edited an invalid recording setting")
+            } catch {}
+        }
+        print("Recording modes round-trip through Rust without rewriting comments or unsupported YAML")
     }
 
     private static func servers(root: URL, existing: String) throws {

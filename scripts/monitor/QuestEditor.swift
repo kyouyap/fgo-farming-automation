@@ -55,6 +55,19 @@ enum QuestSimilarityField: String, CaseIterable, Identifiable {
     }
 }
 
+enum QuestRecordingMode: String, CaseIterable, Identifiable {
+    case off, first, latest
+
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .off: return "録画しない"
+        case .first: return "最初の60秒"
+        case .latest: return "最後の60秒"
+        }
+    }
+}
+
 enum QuestApple: String, CaseIterable, Identifiable {
     case bronze, blue, silver, gold
 
@@ -462,6 +475,113 @@ private struct SimilarityBlock {
     }
 }
 
+private struct RecordingFields {
+    private enum Key: String, CaseIterable {
+        case screen = "record_screen"
+        case window = "record_window"
+    }
+
+    private struct Entry {
+        let key: Range<String.Index>
+        let value: Range<String.Index>
+        let removal: Range<String.Index>
+    }
+
+    private static let pattern = try! NSRegularExpression(
+        pattern: #"^(record_screen|record_window)[ \t]*:[ \t]+(true|false|first|latest)(?:[ \t]+#[^\r\n]*)?[ \t]*$"#
+    )
+    static let unsupported = CocoaError(.fileReadCorruptFile, userInfo: [
+        NSLocalizedDescriptionKey: "録画欄を自動で編集できません。YAMLの record_screen と record_window を直接編集し、設定を検証してください。"
+    ])
+
+    private let text: String
+    private let entries: [Key: Entry]
+    let mode: QuestRecordingMode
+
+    init(_ text: String) throws {
+        self.text = text
+        var entries: [Key: Entry] = [:]
+        for line in text.split(whereSeparator: \.isNewline) {
+            let range = line.startIndex..<line.endIndex
+            guard let match = Self.pattern.firstMatch(in: text, range: NSRange(range, in: text)),
+                  let keyRange = Range(match.range(at: 1), in: text),
+                  let valueRange = Range(match.range(at: 2), in: text),
+                  let key = Key(rawValue: String(text[keyRange])) else { continue }
+            guard entries[key] == nil else { throw Self.unsupported }
+            let lineEnd = line.endIndex == text.endIndex ? line.endIndex : text.index(after: line.endIndex)
+            let removal = line.startIndex..<(line.firstIndex(of: "#") ?? lineEnd)
+            entries[key] = Entry(key: keyRange, value: valueRange, removal: removal)
+        }
+        self.entries = entries
+
+        let enabled = entries[.screen].map { text[$0.value] } ?? "false"
+        let window = entries[.window].map { text[$0.value] }
+        switch (enabled, window) {
+        case ("false", nil): mode = .off
+        case ("true", nil), ("true", "first"?): mode = .first
+        case ("true", "latest"?): mode = .latest
+        default: throw Self.unsupported
+        }
+    }
+
+    func verifyTopLevel(root: URL) throws {
+        let marker = "__fgo_monitor_recording_probe__"
+        for entry in entries.values {
+            do {
+                _ = try QuestFile.validate(text.replacingCharacters(in: entry.key, with: marker), root: root)
+            } catch where error.localizedDescription.contains("unknown field `\(marker)`") {
+                continue
+            } catch {
+                throw Self.unsupported
+            }
+            throw Self.unsupported
+        }
+        // Exercise both keys so Rust can detect a duplicate or a document that cannot accept a new field.
+        do {
+            _ = try QuestFile.validate(editing(.latest), root: root)
+        } catch {
+            throw Self.unsupported
+        }
+    }
+
+    func editing(_ mode: QuestRecordingMode) -> String {
+        if mode == self.mode { return text }
+        let desired: [Key: String] = switch mode {
+        case .off: [.screen: "false"]
+        case .first: entries[.window] == nil ? [.screen: "true"] : [.screen: "true", .window: "first"]
+        case .latest: [.screen: "true", .window: "latest"]
+        }
+        var edits: [(range: Range<String.Index>, replacement: String)] = []
+        var added: [String] = []
+        for key in Key.allCases {
+            let value = desired[key]
+            if let entry = entries[key] {
+                if let value {
+                    edits.append((entry.value, value))
+                } else {
+                    edits.append((entry.removal, ""))
+                }
+            } else if let value {
+                added.append("\(key.rawValue): \(value)")
+            }
+        }
+        var result = ""
+        var position = text.startIndex
+        for edit in edits.sorted(by: { $0.range.lowerBound < $1.range.lowerBound }) {
+            result += text[position..<edit.range.lowerBound]
+            result += edit.replacement
+            position = edit.range.upperBound
+        }
+        result += text[position...]
+        if !added.isEmpty {
+            let newline = text.first(where: \.isNewline).map(String.init) ?? "\n"
+            if result.last?.isNewline == false { result += newline }
+            result += added.joined(separator: newline) + newline
+        }
+        return result
+    }
+}
+
 enum QuestFile {
     private static let serverProbe = "__fgo_monitor_server_probe__"
     private static let serverLine: NSRegularExpression = {
@@ -527,6 +647,23 @@ enum QuestFile {
             ])
         }
         return message
+    }
+
+    static func recordingMode(_ text: String, root: URL) throws -> QuestRecordingMode {
+        try recordingFields(text, root: root).mode
+    }
+
+    static func settingRecordingMode(_ mode: QuestRecordingMode, in text: String, root: URL) throws -> String {
+        let draft = try recordingFields(text, root: root).editing(mode)
+        if draft != text { _ = try validate(draft, root: root) }
+        return draft
+    }
+
+    private static func recordingFields(_ text: String, root: URL) throws -> RecordingFields {
+        _ = try validate(text, root: root)
+        let fields = try RecordingFields(text)
+        try fields.verifyTopLevel(root: root)
+        return fields
     }
 
     static func addingDiagnostics(to text: String, root: URL) throws -> String {
@@ -689,6 +826,9 @@ struct QuestEditor: View {
     @State private var failed = false
     @State private var showNotes = false
     @State private var notePreview = ""
+    @State private var showRecording = false
+    @State private var recordingMode = QuestRecordingMode.off
+    @State private var recordingError = ""
     @State private var showSimilarity = false
     @State private var similarityInputs: [QuestSimilarityField: String] = [:]
     @State private var similarityError = ""
@@ -709,6 +849,13 @@ struct QuestEditor: View {
                         rememberedApple = QuestFile.rememberedApple(in: text, root: root, preferences: applePreferences)
                         appleError = ""
                         showAppleBudgets = true
+                    } catch { report(error) }
+                }
+                Button("戦闘録画…") {
+                    do {
+                        recordingMode = try QuestFile.recordingMode(text, root: root)
+                        recordingError = ""
+                        showRecording = true
                     } catch { report(error) }
                 }
                 Button("認識しきい値…") {
@@ -777,6 +924,36 @@ struct QuestEditor: View {
         .padding()
         .frame(minWidth: 680, minHeight: 420)
         .sheet(isPresented: $showAppleBudgets) { appleBudgetSheet }
+        .sheet(isPresented: $showRecording) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("戦闘録画").font(.title2.bold())
+                Picker("録画範囲", selection: $recordingMode) {
+                    ForEach(QuestRecordingMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.radioGroup)
+                Text("確認できた戦闘画面だけをローカルにAPNGで保存します。画面を確認できない時間は黒で記録します。")
+                    .fixedSize(horizontal: false, vertical: true)
+                if !recordingError.isEmpty {
+                    Text(recordingError).foregroundStyle(.red).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack {
+                    Spacer()
+                    Button("キャンセル") { showRecording = false }.keyboardShortcut(.cancelAction)
+                    Button("YAMLに反映") {
+                        do {
+                            text = try QuestFile.settingRecordingMode(recordingMode, in: text, root: root)
+                            showRecording = false
+                        } catch { recordingError = error.localizedDescription }
+                    }
+                    .keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding(20)
+            .frame(width: 460)
+        }
         .sheet(isPresented: $showSimilarity) {
             VStack(alignment: .leading, spacing: 12) {
                 Text("認識しきい値").font(.title2.bold())
