@@ -602,6 +602,8 @@ def test_recognition_area_is_fresh_and_bound_to_live_process(repo, profiles, hol
 
     area = dict(pixels=[650, 330], canvas=[0, 0, 650, 330],
                 viewport=[73, 29, 522, 294], cards=[64, 29, 522, 294],
+                checks=[dict(role='cards', rect=[527, 279, 84, 36], matched=True),
+                        dict(role='support', rect=[438, 29, 157, 36], matched=False)],
                 captured_at_ms=time.time_ns() // 1_000_000)
     append_area(area)
     snapshot = invoke()

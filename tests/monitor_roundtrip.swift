@@ -24,6 +24,8 @@ struct Roundtrip {
             guard case .visible(let diagram, _) = FarmRecognitionDisplay.current(live, for: selection, now: time)
             else { fatalError("Rust status is not visible") }
             precondition(diagram.regions.first { $0.id == .cards }?.rect == CGRect(x: 64, y: 29, width: 522, height: 294))
+            precondition(diagram.check(for: .cards)?.matched == true)
+            precondition(diagram.check(for: .support)?.matched == false)
             precondition(FarmRecognitionDisplay.current(snapshots[1], for: selection, now: time) == .missing)
             print("Swift showed and cleared the live Rust farm-status regions")
         case "--farm-regions-only": try farmRegions(root)
