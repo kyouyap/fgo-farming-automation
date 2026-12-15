@@ -283,7 +283,7 @@ pub(super) fn reached(policy: &Policy, usage: &Usage) -> bool {
             max_currency,
             ..
         } => usage.count >= *max_draws || usage.spent >= *max_currency,
-        Policy::Gifts { max_total, .. } => usage.count >= *max_total,
+        Policy::Gifts(plan) => usage.count >= plan.max_total,
         Policy::SkillUpgrade { max_qp, .. } => {
             usage.spent >= *max_qp || policy.next_skill(usage).is_none()
         }
@@ -341,14 +341,7 @@ fn step(
         };
         let mut projected = journal.usage()?;
         progress("checking", &projected);
-        reader.remaining_gifts(
-            &journal.policy,
-            if matches!(journal.policy, Policy::Lottery { .. }) {
-                projected.received.unwrap_or_default()
-            } else {
-                projected.count
-            },
-        );
+        reader.remaining_gifts(&journal.policy, &projected);
         reader.material_budget(&journal.policy, &projected);
         let first = Sample::read(input.next()?, reader)?;
         if let Some(last) = landing.take() {
@@ -592,7 +585,7 @@ pub fn run(
         );
     }
     let usage = journal.usage()?;
-    reader.remaining_gifts(&journal.policy, usage.received.unwrap_or(usage.count));
+    reader.remaining_gifts(&journal.policy, &usage);
     reader.material_budget(&journal.policy, &usage);
     let mut mirror = Mirror::open(token.is_some() && journal.pending()?.is_none())?;
     let stop = mirror.cancel.clone();

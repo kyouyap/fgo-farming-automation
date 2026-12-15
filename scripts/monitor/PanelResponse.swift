@@ -11,7 +11,7 @@ private enum PanelKey: String, CodingKey {
     case resetWhen, prizeClaimed, remaining, resetAvailable, row, item, quantity, target, current, after, levelCap, qp, selected, selectedTotal
     case maxDraws, maxPoints, firstBox, maxBoxes, maxCurrency, maxStack, maxTotal, goal, maxQp, materials
     case allowDailyFree, maxSummons, free, exp, gain
-    case onFull, full
+    case onFull, full, items
     case stage, nextCap, redirect, destination, ascendTo
     case ceBomb, rarity, maxBases, baseRarity, duplicateRarity, duplicateLevel, duplicateId
     case base, baseSlot, selectBase, level, projection, servant, skillGoals
@@ -616,6 +616,8 @@ struct PanelUsage: Decodable, Equatable {
     private(set) var materials: [String: UInt32]
     let dailyFree: Bool?
     private(set) var received: UInt32?
+    private var receivedItems: [String: UInt32]?
+    var giftItemCounts: [String: UInt32] { receivedItems ?? [:] }
     let staged: PanelMaterialSelection?
     let materialInventory: PanelMaterialInventory?
     let ceBase: PanelCEBaseStage?
@@ -631,13 +633,15 @@ struct PanelUsage: Decodable, Equatable {
         UInt64(summonCount) == UInt64(before.summonCount) + UInt64(rounds)
     }
 
-    func matchesGift(_ rows: [PanelGiftRow], from prior: PanelUsage, selecting: Bool) -> Bool {
+    func matchesGift(_ rows: [PanelGiftRow], from prior: PanelUsage, selecting: Bool, mixed: Bool, steps: Int = 1) -> Bool {
+        let added = steps - (selecting ? 0 : 1)
+        guard (0...rows.count).contains(added), prior.giftRows == Array(rows.dropLast(added)) else { return false }
         var expected = prior
         if selecting {
-            return prior.giftRows == Array(rows.dropLast()) && giftRows == rows && sameCounters(as: prior)
+            return giftRows == rows && sameCounters(as: prior)
                 && staged == prior.staged && scrollCount == prior.scrollCount
         }
-        guard prior.giftRows == rows, giftRows.isEmpty,
+        guard giftRows.isEmpty,
               let amount = UInt32(exactly: rows.reduce(UInt64(0), { $0 + UInt64($1.quantity) })) else { return false }
         if let received = prior.received {
             let (updated, overflow) = received.addingReportingOverflow(amount)
@@ -647,6 +651,15 @@ struct PanelUsage: Decodable, Equatable {
             let (updated, overflow) = prior.count.addingReportingOverflow(amount)
             guard !overflow else { return false }
             expected.count = updated
+        }
+        if mixed {
+            var items = prior.giftItemCounts
+            for row in rows {
+                let (updated, overflow) = items[row.item, default: 0].addingReportingOverflow(row.quantity)
+                guard !overflow else { return false }
+                items[row.item] = updated
+            }
+            expected.receivedItems = items
         }
         return sameCounters(as: expected) && staged == prior.staged && scrollCount == prior.scrollCount
     }
@@ -701,7 +714,7 @@ struct PanelUsage: Decodable, Equatable {
         count == before.count && spent == before.spent && resets == before.resets
             && level == before.level && remainingExp == before.remainingExp && stage == before.stage && cap == before.cap
             && redirected == before.redirected && materials == before.materials && dailyFree == before.dailyFree
-            && received == before.received && skillProgress == before.skillProgress && shortages == before.shortages
+            && received == before.received && giftItemCounts == before.giftItemCounts && skillProgress == before.skillProgress && shortages == before.shortages
     }
 }
 
@@ -810,30 +823,97 @@ struct PanelPolicy: Decodable {
     private let ceBaseRarity: UInt8?
     var selectsCEBase: Bool { ceBaseItem != nil }
 
-    struct GiftPlan: Decodable {
-        let item: String
-        let maxStack, maxTotal: UInt32
+    struct GiftPlan: Decodable, Equatable {
+        struct ItemLimit: Decodable, Equatable {
+            let item: String
+            let minStack: UInt32?
+            let maxStack: UInt32
+            let maxTotal: UInt32?
+
+            var minimum: UInt32 { minStack ?? 1 }
+        }
+
+        let items: [ItemLimit]
+        let maxTotal: UInt32
         let maxScrolls: UInt32?
         let selectGifts: Bool
         let maxGiftRows: UInt32
+        var mixed: Bool { items.count > 1 }
 
         init(from decoder: Decoder) throws {
             try self.init(values: decoder.container(keyedBy: PanelKey.self))
         }
 
         fileprivate init(values: PanelValues) throws {
-            item = try values.decode(String.self, forKey: .item)
-            maxStack = try values.decode(UInt32.self, forKey: .maxStack)
             maxTotal = try values.decode(UInt32.self, forKey: .maxTotal)
             maxScrolls = try values.scrollLimit()
-            maxGiftRows = try values.decodeIfPresent(UInt32.self, forKey: .maxGiftRows) ?? 1
+            let rows = try values.decodeIfPresent(UInt32.self, forKey: .maxGiftRows) ?? 1
+            maxGiftRows = max(1, rows)
             selectGifts = try values.decodeIfPresent(Bool.self, forKey: .selectGifts) ?? false
+            if let mixed = try values.decodeIfPresent([ItemLimit].self, forKey: .items) {
+                guard selectGifts, !values.contains(.item), !values.contains(.maxStack), mixed.count >= 2,
+                      Set(mixed.map(\.item)).count == mixed.count,
+                      (1...99).contains(maxGiftRows) else {
+                    throw DecodingError.dataCorruptedError(forKey: .items, in: values, debugDescription: "複数品目の受取条件が不正")
+                }
+                items = mixed
+            } else {
+                items = [ItemLimit(item: try values.decode(String.self, forKey: .item), minStack: nil,
+                                   maxStack: try values.decode(UInt32.self, forKey: .maxStack), maxTotal: nil)]
+            }
+            guard maxTotal > 0,
+                  items.allSatisfy({ !$0.item.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                      && $0.minimum > 0 && $0.minimum <= min($0.maxStack, maxTotal, $0.maxTotal ?? maxTotal) }) else {
+                throw DecodingError.dataCorruptedError(forKey: .maxTotal, in: values, debugDescription: "受取対象や上限が不正")
+            }
+        }
+
+        func rule(for item: String) -> ItemLimit? { items.first { $0.item == item } }
+
+        func permits(_ rule: ItemLimit, quantity: UInt32, available: UInt32, consumed: [String: UInt32]) -> Bool {
+            let maximum = rule.maxTotal ?? maxTotal
+            let used = consumed[rule.item, default: 0]
+            return used <= maximum && quantity >= rule.minimum && quantity <= min(rule.maxStack, available, maximum - used)
+        }
+
+        var itemTotals: [PanelLimit] {
+            items.compactMap { rule in
+                rule.maxTotal.map { maximum in
+                    PanelLimit(label: "受取個数 \(rule.item)", maximum: maximum, used: { $0.giftItemCounts[rule.item, default: 0] })
+                }
+            }
+        }
+
+        func fields(showLegacyItem: Bool) -> [PanelField] {
+            let bounds = items.flatMap { rule -> [PanelField] in
+                if mixed {
+                    return [PanelField(label: "\(rule.item) の1行の個数", value: "\(rule.minimum)〜\(rule.maxStack)")]
+                }
+                let item = showLegacyItem ? [PanelField(label: "満杯時の受取対象", value: rule.item)] : []
+                return item + [PanelField(label: "1行の受取上限", value: rule.maxStack.formatted())]
+            }
+            return bounds + [PanelField(label: "一度に受け取る行数の上限", value: maxGiftRows.formatted())]
         }
     }
     let onFull: GiftPlan?
     private let gifts: GiftPlan?
     var maxScrolls: UInt32? { (gifts ?? onFull)?.maxScrolls }
     var selectsGifts: Bool { (gifts ?? onFull)?.selectGifts == true }
+
+    var usesMixedGifts: Bool { (gifts ?? onFull)?.mixed == true }
+
+    func matchesGiftPolicy(_ other: PanelPolicy) -> Bool { (gifts ?? onFull) == (other.gifts ?? other.onFull) }
+
+    private func acceptsGiftCounts(_ usage: PanelUsage) -> Bool {
+        guard let plan = gifts ?? onFull, plan.mixed else { return usage.giftItemCounts.isEmpty }
+        let used = mode == .gifts ? usage.count : usage.received ?? 0
+        return used <= plan.maxTotal
+            && usage.giftItemCounts.values.reduce(UInt64(0), { $0 + UInt64($1) }) == UInt64(used)
+            && usage.giftItemCounts.allSatisfy { item, quantity in
+                guard let rule = plan.rule(for: item) else { return false }
+                return quantity > 0 && quantity <= (rule.maxTotal ?? plan.maxTotal)
+            }
+    }
 
     func acceptsUsage(_ usage: PanelUsage) -> Bool {
         (skillPlan?.accepts(usage) ?? (usage.skillProgress.isEmpty && usage.shortages.isEmpty))
@@ -844,7 +924,7 @@ struct PanelPolicy: Decodable {
                     && inventory.selected.count <= Int(maxPickMaterials ?? 0)
                     && inventory.baseSlot == usage.ceBase?.base.slot && (!selectsCEBase || usage.ceBase?.materialsOpen == true)
             } ?? true)
-            && usage.scrollCount <= (maxScrolls ?? 0)
+            && usage.scrollCount <= (maxScrolls ?? 0) && acceptsGiftCounts(usage)
             && (usage.giftRows.isEmpty || (usage.selectedGift != nil && acceptsCheckbox(usage.giftRows, usage: usage)))
             && usage.summonCount <= (maxSummons ?? 0)
             && (maxSummons == nil || (usage.summonCount <= usage.count && (usage.summonCount > 0 || usage.count == 0)))
@@ -927,19 +1007,33 @@ struct PanelPolicy: Decodable {
     private func acceptsCheckbox(_ rows: [PanelGiftRow], usage: PanelUsage, received: Bool = false) -> Bool {
         guard let plan = gifts ?? onFull, plan.selectGifts, (1...99).contains(plan.maxGiftRows),
               rows.count <= plan.maxGiftRows, Set(rows.map(\.row)).count == rows.count,
-              rows.allSatisfy({ $0.valid && $0.item == plan.item && $0.quantity <= plan.maxStack }),
-              let used = mode == .gifts ? usage.count : usage.received, used <= plan.maxTotal else { return false }
-        return rows.reduce(UInt64(0), { $0 + UInt64($1.quantity) }) <= UInt64(received ? used : plan.maxTotal - used)
+              rows.allSatisfy({ row in
+                  guard let rule = plan.rule(for: row.item) else { return false }
+                  return row.valid && row.quantity >= rule.minimum && row.quantity <= rule.maxStack
+              }),
+              let used = mode == .gifts ? usage.count : usage.received, used <= plan.maxTotal,
+              rows.reduce(UInt64(0), { $0 + UInt64($1.quantity) }) <= UInt64(received ? used : plan.maxTotal - used) else { return false }
+        guard plan.mixed else { return true }
+        return Dictionary(grouping: rows, by: \.item).allSatisfy { item, entries in
+            guard let rule = plan.rule(for: item) else { return false }
+            let maximum = rule.maxTotal ?? plan.maxTotal
+            let spent = usage.giftItemCounts[item, default: 0]
+            guard spent <= maximum else { return false }
+            let quantity = entries.reduce(UInt64(0)) { $0 + UInt64($1.quantity) }
+            return quantity <= UInt64(received ? spent : maximum - spent)
+        }
     }
 
     private func acceptsScroll(_ scroll: PanelGiftScroll, usage: PanelUsage) -> Bool {
         guard let plan = gifts ?? onFull,
               let received = mode == .gifts ? usage.count : usage.received,
-              received < plan.maxTotal, !plan.item.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return false
-        }
-        let limit = min(plan.maxStack, plan.maxTotal - received, scroll.freeSlots)
-        return limit > 0 && scroll.rows.allSatisfy { $0.item != plan.item || $0.quantity > limit }
+              received < plan.maxTotal else { return false }
+        let available = min(plan.maxTotal - received, scroll.freeSlots)
+        return plan.items.contains { plan.permits($0, quantity: $0.minimum, available: available, consumed: usage.giftItemCounts) }
+            && scroll.rows.allSatisfy { row in
+                guard let rule = plan.rule(for: row.item) else { return true }
+                return !plan.permits(rule, quantity: row.quantity, available: available, consumed: usage.giftItemCounts)
+            }
     }
 
     private func acceptsMode(of action: PanelConfirmation, usage: PanelUsage) -> Bool {
@@ -1043,13 +1137,9 @@ struct PanelPolicy: Decodable {
             }
             let boxes = try values.decode(UInt32.self, forKey: .maxBoxes)
             let giftLimits = onFull.map { plan in
-                [PanelLimit(label: "満杯後の受取個数", maximum: plan.maxTotal, used: { $0.received ?? 0 })]
+                [PanelLimit(label: "満杯後の受取個数", maximum: plan.maxTotal, used: { $0.received ?? 0 })] + plan.itemTotals
             } ?? []
-            let giftFields = onFull.map { plan in
-                [PanelField(label: "満杯時の受取対象", value: plan.item),
-                 PanelField(label: "1行の受取上限", value: plan.maxStack.formatted()),
-                 PanelField(label: "一度に受け取る行数の上限", value: plan.maxGiftRows.formatted())]
-            } ?? []
+            let giftFields = onFull?.fields(showLegacyItem: true) ?? []
             limits = try [limit(.maxDraws, "抽選回数", \.count),
                           limit(.maxCurrency, "イベント通貨", \.spent),
                           PanelLimit(label: "箱切替の回数", maximum: rule != "never" && boxes > 0 ? boxes - 1 : 0, used: { $0.resets })] + giftLimits + scrolling
@@ -1057,9 +1147,8 @@ struct PanelPolicy: Decodable {
                           values.field(.maxBoxes, "対象にする箱の上限", UInt32.self),
                           PanelField(label: "箱切替条件", value: condition)] + giftFields
         case .gifts:
-            limits = try [limit(.maxTotal, "受取個数", \.count)] + scrolling
-            fields = try [values.field(.maxStack, "1行の受取上限", UInt32.self),
-                          PanelField(label: "一度に受け取る行数の上限", value: (gifts?.maxGiftRows ?? 1).formatted())]
+            limits = try [limit(.maxTotal, "受取個数", \.count)] + (gifts?.itemTotals ?? []) + scrolling
+            fields = gifts?.fields(showLegacyItem: false) ?? []
         case .enhance, .skillUpgrade:
             let materialLimits = try values.decode([String: UInt32].self, forKey: .materials)
             var bases: [PanelLimit] = []
@@ -1318,10 +1407,10 @@ enum PanelResponse: Decodable {
             throw DecodingError.dataCorruptedError(forKey: .projected, in: values, debugDescription: "召喚操作の見込み回数が不一致")
         }
         if confirmation.checkboxGift != nil {
-            guard !opensDialog, projected.matchesGift(confirmation.giftRows, from: usage, selecting: confirmation.selectsGift) else {
+            guard !opensDialog, projected.matchesGift(confirmation.giftRows, from: usage, selecting: confirmation.selectsGift, mixed: policy.usesMixedGifts) else {
                 throw DecodingError.dataCorruptedError(forKey: .projected, in: values, debugDescription: "プレゼントの操作後の見込みが不一致")
             }
-        } else if projected.giftRows != usage.giftRows {
+        } else if projected.giftRows != usage.giftRows || projected.giftItemCounts != usage.giftItemCounts {
             throw DecodingError.dataCorruptedError(forKey: .projected, in: values, debugDescription: "選択済みの受取行が不一致")
         }
         if confirmation.isGiftScroll {

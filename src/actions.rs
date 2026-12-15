@@ -3,8 +3,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub(crate) mod enhancement;
+mod gifts;
 mod journal;
 pub mod operation;
+pub use gifts::{GiftItemLimit, GiftPlan};
 pub use journal::{Journal, Reservation};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -21,20 +23,6 @@ pub enum ResetWhen {
     Empty,
     PrizeClaimed,
     Never,
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct GiftPlan {
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub select_gifts: bool,
-    #[serde(default, skip_serializing_if = "zero")]
-    pub max_gift_rows: u32,
-    #[serde(default, skip_serializing_if = "zero")]
-    pub max_scrolls: u32,
-    pub item: String,
-    pub max_stack: u32,
-    pub max_total: u32,
 }
 
 fn zero(n: &u32) -> bool {
@@ -79,17 +67,7 @@ pub enum Policy {
         #[serde(skip_serializing_if = "Option::is_none")]
         on_full: Option<GiftPlan>,
     },
-    Gifts {
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        select_gifts: bool,
-        #[serde(default, skip_serializing_if = "zero")]
-        max_gift_rows: u32,
-        #[serde(default, skip_serializing_if = "zero")]
-        max_scrolls: u32,
-        item: String,
-        max_stack: u32,
-        max_total: u32,
-    },
+    Gifts(GiftPlan),
     SkillUpgrade {
         servant: String,
         #[serde(deserialize_with = "deserialize_skill_goals")]
@@ -535,6 +513,8 @@ pub struct Usage {
     pub resets: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub received: Option<u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub received_items: BTreeMap<String, u32>,
     pub level: Option<u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub skill_levels: BTreeMap<u8, u32>,
@@ -678,6 +658,9 @@ impl Policy {
     }
 
     pub(crate) fn validate_plan(&self) -> Result<()> {
+        if let Some(plan) = self.gift_plan() {
+            plan.validate()?;
+        }
         if let Self::SkillUpgrade {
             servant,
             skill_goals,
@@ -979,107 +962,6 @@ impl Policy {
                 .is_none_or(|total| total > *max_qp)
     }
 
-    pub(crate) fn selects_gifts(&self) -> bool {
-        match self {
-            Self::Gifts { select_gifts, .. } => *select_gifts,
-            Self::Lottery {
-                on_full: Some(plan),
-                ..
-            } => plan.select_gifts,
-            _ => false,
-        }
-    }
-
-    pub(crate) fn gift_rows(&self) -> u32 {
-        match self {
-            Self::Gifts { max_gift_rows, .. } => *max_gift_rows,
-            Self::Lottery {
-                on_full: Some(plan),
-                ..
-            } => plan.max_gift_rows,
-            _ => 0,
-        }
-        .max(1)
-    }
-
-    fn review_gift_checkbox(&self, screen: &Screen, state: &mut Usage) -> Result<()> {
-        let (gift, previous, slots, selected) = match screen {
-            Screen::SelectGift {
-                gift,
-                previous_gifts,
-                free_slots,
-                selected_total,
-            }
-            | Screen::ReceiveGift {
-                gift,
-                previous_gifts,
-                free_slots,
-                selected_total,
-            } => (gift, previous_gifts, *free_slots, *selected_total),
-            _ => bail!("受取のチェック状態が不明です"),
-        };
-        ensure!(self.selects_gifts(), "チェック式の受取が無効です");
-        let (item, stack, total, used) = match self {
-            Self::Gifts {
-                item,
-                max_stack,
-                max_total,
-                ..
-            } => (item, *max_stack, *max_total, &mut state.count),
-            Self::Lottery {
-                on_full: Some(plan),
-                ..
-            } => (
-                &plan.item,
-                plan.max_stack,
-                plan.max_total,
-                state
-                    .received
-                    .as_mut()
-                    .context("満杯画面からの移動が未確認です")?,
-            ),
-            _ => bail!("チェック式の受取が無効です"),
-        };
-        let selecting = matches!(screen, Screen::SelectGift { .. });
-        let rows = previous.iter().chain(std::iter::once(gift));
-        let expected = rows.clone().take(previous.len() + usize::from(!selecting));
-        ensure!(
-            self.gift_rows() <= 99
-                && previous.len() < self.gift_rows() as usize
-                && !item.trim().is_empty()
-                && selected as usize == expected.clone().count()
-                && expected.eq(state.previous_gifts.iter().chain(&state.selected_gift))
-                && (state.previous_gifts.is_empty() || state.selected_gift.is_some()),
-            "受取行と予約の順序・件数が一致しません"
-        );
-        let mut seen = std::collections::BTreeSet::new();
-        let mut sum = 0;
-        for row in rows {
-            ensure!(
-                !row.row.trim().is_empty()
-                    && seen.insert(&row.row)
-                    && row.item == *item
-                    && row.quantity <= stack,
-                "受取対象・個数・重複"
-            );
-            debit(
-                &mut sum,
-                row.quantity,
-                slots.min(total.saturating_sub(*used)),
-            )?;
-        }
-        if selecting {
-            if let Some(prior) = state.selected_gift.replace(gift.clone()) {
-                state.previous_gifts.push(prior);
-            }
-        } else {
-            debit(used, sum, total)?;
-            state.selected_gift = None;
-            state.previous_gifts.clear();
-        }
-        Ok(())
-    }
-
     pub(crate) fn review(&self, screen: &Screen, state: &mut Usage) -> Result<()> {
         self.validate_plan()?;
         ensure!(
@@ -1162,42 +1044,24 @@ impl Policy {
             "チェック欄と選択済みの受取ボタンが必要です"
         );
         if let Screen::ScrollGifts { rows, free_slots } = screen {
-            let (item, stack, total, max, received) = match self {
-                Self::Gifts {
-                    item,
-                    max_stack,
-                    max_total,
-                    max_scrolls,
-                    ..
-                } => (item, *max_stack, *max_total, *max_scrolls, state.count),
-                Self::Lottery {
-                    on_full: Some(g), ..
-                } => (
-                    &g.item,
-                    g.max_stack,
-                    g.max_total,
-                    g.max_scrolls,
-                    state
-                        .received
-                        .ok_or_else(|| anyhow::anyhow!("満杯画面からの移動が未確認です"))?,
-                ),
-                _ => anyhow::bail!("受取一覧の移動が許可されていません"),
-            };
-            let limit = stack.min(total.saturating_sub(received)).min(*free_slots);
-            let mut seen = std::collections::BTreeSet::new();
-            ensure!(
-                !item.trim().is_empty()
-                    && limit > 0
-                    && (1..=100).contains(&max)
-                    && rows.len() >= 2
-                    && rows.iter().all(|r| !r.row.trim().is_empty()
-                        && seen.insert(&r.row)
-                        && !r.item.trim().is_empty()
-                        && r.quantity > 0
-                        && (&r.item != item || r.quantity > limit)),
-                "受取対象・空き枠・移動条件が不正です"
+            return self.review_gift_scroll(rows, *free_slots, state);
+        }
+        if let Screen::Gift {
+            row,
+            item,
+            quantity,
+            free_slots,
+        } = screen
+        {
+            return self.review_direct_gift(
+                &GiftRow {
+                    row: row.clone(),
+                    item: item.clone(),
+                    quantity: *quantity,
+                },
+                *free_slots,
+                state,
             );
-            return debit(&mut state.scrolls, 1, max);
         }
         match (self, screen) {
             (
@@ -1265,7 +1129,7 @@ impl Policy {
                     max_boxes,
                     max_draws,
                     max_currency,
-                    on_full: Some(plan),
+                    on_full: Some(_),
                     ..
                 },
                 Screen::LotteryFull {
@@ -1282,39 +1146,10 @@ impl Policy {
                         && state.resets < *max_boxes
                         && first_box.checked_add(state.resets) == Some(*box_number)
                         && state.count < *max_draws
-                        && state.spent < *max_currency
-                        && !plan.item.trim().is_empty()
-                        && plan.max_stack > 0
-                        && plan.max_total > 0,
+                        && state.spent < *max_currency,
                     "プレゼント満杯時の条件または対象箱が不一致です"
                 );
                 state.received = Some(0);
-            }
-            (
-                Self::Lottery {
-                    on_full: Some(plan),
-                    ..
-                },
-                Screen::Gift {
-                    row,
-                    item,
-                    quantity,
-                    free_slots,
-                },
-            ) => {
-                let total = state
-                    .received
-                    .as_mut()
-                    .ok_or_else(|| anyhow::anyhow!("満杯画面からの移動が未確認です"))?;
-                ensure!(
-                    !row.trim().is_empty()
-                        && !item.trim().is_empty()
-                        && item == &plan.item
-                        && *quantity <= plan.max_stack
-                        && quantity <= free_slots,
-                    "受取対象・個数・空き枠"
-                );
-                debit(total, *quantity, plan.max_total)?;
             }
             (
                 Self::FriendPoints {
@@ -1442,30 +1277,6 @@ impl Policy {
                     "箱切替条件"
                 );
                 debit(&mut state.resets, 1, max_boxes.saturating_sub(1))?;
-            }
-            (
-                Self::Gifts {
-                    item,
-                    max_stack,
-                    max_total,
-                    ..
-                },
-                Screen::Gift {
-                    row,
-                    item: shown,
-                    quantity,
-                    free_slots,
-                },
-            ) => {
-                ensure!(
-                    !row.trim().is_empty()
-                        && !item.trim().is_empty()
-                        && item == shown
-                        && quantity <= max_stack
-                        && quantity <= free_slots,
-                    "受取対象・個数・空き枠"
-                );
-                debit(&mut state.count, *quantity, *max_total)?;
             }
             (
                 Self::Enhance {

@@ -25,6 +25,8 @@ enum PanelSessionTest {
                         "changed-scroll", "summon-cap", "summon-missing-count", "summon-over-cap", "summon-wrong-result",
                         "checkbox-list", "checkbox-missing", "checkbox-two", "checkbox-duplicate", "checkbox-pick", "checkbox-receive", "checkbox-wrong-row", "checkbox-wrong-total",
                         "checkbox-disabled", "checkbox-wrong-projection",
+                        "mixed-gifts", "mixed-gifts-receive", "mixed-gifts-wrong-projection",
+                        "mixed-gifts-wrong-result", "mixed-gifts-over-cap",
                         "inventory-add", "inventory-review", "inventory-enhance", "inventory-wrong", "inventory-duplicate",
                         "inventory-blocked", "page-move", "page-bad-destination", "page-extra-action", "page-relocation",
                         "ce-base-pick", "ce-base-open", "ce-base-duplicate", "ce-base-wrong-slot", "ce-base-bad-result",
@@ -166,6 +168,7 @@ enum PanelSessionTest {
         try await verifySummonLimit(root)
         print("フレンドポイント召喚の操作数・枚数・消費ポイント・予約済み回数を確認")
         try await verifyCheckboxGift(root)
+        try await verifyMixedGifts(root)
         print("プレゼントの単一選択と受取、選択行と予算の一致を確認")
         try await verifyMultipleMaterials(root)
         try await verifyMaterialPages(root)
@@ -446,6 +449,41 @@ enum PanelSessionTest {
             session.preview()
             try await finish(session)
             guard case .failed(_, requiresResult: false) = session.phase else { fatalError("Accepted an invalid checked gift") }
+            precondition(session.approval == nil)
+        }
+    }
+
+    private static func verifyMixedGifts(_ root: URL) async throws {
+        let session = PanelSession(root: root) { _ in nil }
+        for (name, run) in [("mixed-gifts", PanelRun.batch(3)), ("mixed-gifts-receive", .once),
+                            ("mixed-gifts-wrong-result", .batch(3))] {
+            session.choose(root.appendingPathComponent(name + ".yaml"))
+            session.setRun(run)
+            session.preview()
+            try await finish(session)
+            let preview = previewOf(session)
+            precondition(preview.offer.summary.policy.usesMixedGifts)
+            precondition(preview.offer.summary.usage.giftItemCounts == ["gold_xp": 2, "silver_xp": 1])
+            if run != .once {
+                precondition(preview.offer.confirmation.giftPlan.map(\.item) == ["silver_xp", "gold_xp"])
+            }
+            session.requestApproval(preview.id)
+            session.approve(preview.id, reviewed: true)
+            try await finish(session)
+            if name == "mixed-gifts-wrong-result" {
+                guard case .failed(_, requiresResult: true) = session.phase else { fatalError("Wrong mixed result was accepted") }
+            } else {
+                guard case .completed(_, let result) = session.phase else { fatalError("Missing mixed gift result") }
+                precondition(result.usage.giftItemCounts == ["gold_xp": 7, "silver_xp": 3])
+            }
+        }
+
+        for name in ["mixed-gifts-wrong-projection", "mixed-gifts-over-cap"] {
+            session.choose(root.appendingPathComponent(name + ".yaml"))
+            session.setRun(.once)
+            session.preview()
+            try await finish(session)
+            guard case .failed(_, requiresResult: false) = session.phase else { fatalError("Invalid mixed gift approval") }
             precondition(session.approval == nil)
         }
     }
@@ -1135,6 +1173,37 @@ enum PanelSessionTest {
                 response.update(usage=projected, sent=True, confirmed=True, completed=1)
             else:
                 response.update(confirmation=confirmation, projected=projected, approve_once=token)
+            print(json.dumps(response))
+            sys.exit()
+
+        if path.stem.startswith("mixed-gifts"):
+            name = path.stem
+            policy = dict(mode="gifts", max_total=12, max_gift_rows=2, select_gifts=True,
+                          items=[dict(item="gold_xp", min_stack=3, max_stack=5, max_total=6 if name == "mixed-gifts-over-cap" else 8),
+                                 dict(item="silver_xp", max_stack=4, max_total=4)])
+            silver = dict(row="r1", item="silver_xp", quantity=2)
+            gold = dict(row="r2", item="gold_xp", quantity=5)
+            usage = dict(usage, count=3, received_items={"gold_xp": 2, "silver_xp": 1})
+            result = dict(usage, count=10, received_items={"gold_xp": 7, "silver_xp": 3})
+            wrong = dict(result, received_items={"gold_xp": 6, "silver_xp": 4})
+            if batch:
+                confirmation = dict(screen="select_gift", gift=silver, free_slots=7, selected_total=0,
+                                    gift_plan=[silver, gold])
+                projected = dict(usage, selected_gift=silver)
+            else:
+                usage.update(previous_gifts=[silver], selected_gift=gold)
+                confirmation = dict(screen="receive_gift", gift=gold, previous_gifts=[silver], free_slots=7, selected_total=2)
+                projected = wrong if name == "mixed-gifts-wrong-projection" else result
+            response = dict(job="fixture", policy=policy, usage=usage, sent=False)
+            if approved:
+                response.update(usage=wrong if name == "mixed-gifts-wrong-result" else result,
+                                sent=True, confirmed=True, completed=3 if batch else 1)
+            else:
+                response.update(confirmation=confirmation, projected=projected)
+                if batch:
+                    response.update(approve_batch=token, batch_limit=limit)
+                else:
+                    response["approve_once"] = token
             print(json.dumps(response))
             sys.exit()
 

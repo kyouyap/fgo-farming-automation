@@ -699,6 +699,11 @@ def exercise_checkboxes(root, run):
     two = (total, noise.randbytes(total[2] * total[3]))
     pictures = {
         "checkbox-receipt": receipt_image,
+        "checkbox-wrong-items": with_patches(
+            preceding_title,
+            ([66, 40, 20, 20], noise.randbytes(20 * 20)),
+            source=receipt_image,
+        ),
         "checkbox-extra-receipt": with_patches(
             (receipt_count, noise.randbytes(receipt_count[2] * receipt_count[3])),
             (extra_row, noise.randbytes(extra_row[2] * extra_row[3])),
@@ -852,6 +857,44 @@ def exercise_checkboxes(root, run):
     assert offer["confirmation"]["gift_plan"] == [previous, expected]
     result = run("checkbox-two", offer["approve_batch"], limit=3, cwd=cwd)
     assert result["completed"] == 3 and result["usage"]["count"] == 7
+    assert touches(cwd) == [{"x":230, "y":62}, click, receive_click]
+
+    mixed = dict(mode="gifts", max_total=10, max_gift_rows=2, select_gifts=True,
+                 items=[dict(item="gold_xp", min_stack=3, max_stack=5, max_total=5),
+                        dict(item="silver_xp", max_stack=4, max_total=4)])
+    silver = dict(previous, item="silver_xp")
+    gold = dict(expected, item="gold_xp")
+    top, middle, bottom = many.partition("        - band: [100,160]")
+    mixed_list = top.replace("value: ember", "value: silver_xp") + middle + bottom.replace("value: ember", "value: gold_xp")
+    mixed_receipts = (
+        panel("gift_result", "checkbox-receipt", dict(row_count=2, rows=[silver, gold]))
+        + panel("gift_result", "checkbox-wrong-items", dict(row_count=2, rows=[dict(silver, item="gold_xp"), gold]))
+        + panel("gift_result", "success", silver)
+    )
+    cwd = file("checkbox-mixed", mixed, listing=mixed_list, result_panel=mixed_receipts)
+    (cwd / "screen").write_text("checkbox-base")
+    offer = run("preview", limit=3, cwd=cwd)
+    assert offer["confirmation"]["gift_plan"] == [silver, gold]
+    assert not touches(cwd)
+    for gift in [silver, gold]:
+        offer = run("preview", cwd=cwd)
+        assert offer["confirmation"]["gift"] == gift
+        checked = run("checkbox-two", offer["approve_once"], cwd=cwd)
+        assert checked["usage"]["count"] == 0 and "received_items" not in checked["usage"]
+    offer = run("preview", cwd=cwd)
+    totals = {"gold_xp": 5, "silver_xp": 2}
+    assert offer["confirmation"]["previous_gifts"] == [silver]
+    assert offer["projected"]["count"] == 7 and offer["projected"]["received_items"] == totals
+    (cwd / "next-screen").write_text("checkbox-wrong-items")
+    run("checkbox-two", offer["approve_once"], cwd=cwd, ok=False, error="結果未確認")
+    run("normal", check=True, cwd=cwd, ok=False, error="結果未確認")
+    (cwd / "screen").write_text("checkbox-receipt")
+    result = run("normal", check=True, cwd=cwd)
+    assert result["confirmed"] and not result["sent"]
+    assert result["usage"]["received_items"] == totals
+    (cwd / "screen").write_text("checkbox-base")
+    offer = run("preview", limit=3, cwd=cwd)
+    assert offer["confirmation"]["gift_plan"] == [silver]
     assert touches(cwd) == [{"x":230, "y":62}, click, receive_click]
 
     lottery = dict(mode="lottery", event="winter", first_box=1, max_boxes=1, max_draws=10, max_currency=20,

@@ -317,14 +317,15 @@ fn competing_writers_leave_only_one_pending_receipt() {
 fn live_receipts_cannot_be_settled_by_offline_input_or_a_new_profile() {
     let tmp = tempfile::tempdir().unwrap();
     let db = tmp.path().join("test.sqlite3");
-    let policy = super::Policy::Gifts {
+    let policy = super::Policy::Gifts(super::GiftPlan {
         select_gifts: false,
         max_gift_rows: 0,
         max_scrolls: 0,
-        item: "ember".into(),
-        max_stack: 5,
+        item: Some("ember".into()),
+        max_stack: Some(5),
         max_total: 10,
-    };
+        items: None,
+    });
     let screen = super::Screen::Gift {
         item: "ember".into(),
         row: "r1".into(),
@@ -1002,4 +1003,144 @@ fn skill_shortage_is_opt_in_exact_and_durable_without_spend() {
     let mut continued = usage;
     policy.review(&next_menu, &mut continued).unwrap();
     assert_eq!(continued.skill_levels[&2], 7);
+}
+
+#[test]
+fn mixed_gift_limits_are_independent_and_preserve_legacy_plans() {
+    use serde_json::json;
+    let configuration = json!({
+        "mode":"gifts", "select_gifts":true, "max_gift_rows":2, "max_total":10,
+        "items":[
+            {"item":"gold_xp", "min_stack":3, "max_stack":5, "max_total":5},
+            {"item":"silver_xp", "max_stack":4}
+        ]
+    });
+    let policy: Policy = serde_json::from_value(configuration.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&policy).unwrap(), configuration);
+    let legacy = json!({"mode":"gifts","item":"ember","max_stack":5,"max_total":10});
+    let old: Policy = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&old).unwrap(), legacy);
+    for invalid in [
+        json!({"items":[]}),
+        json!({"items":[{"item":"gold_xp","max_stack":5},{"item":"gold_xp","max_stack":4}]}),
+        json!({"items":[{"item":"gold_xp","min_stack":5,"max_stack":4},{"item":"silver_xp","max_stack":4}]}),
+        json!({"select_gifts":false}),
+        json!({"item":"ember","max_stack":5}),
+    ] {
+        let mut mixed = configuration.clone();
+        mixed
+            .as_object_mut()
+            .unwrap()
+            .extend(invalid.as_object().unwrap().clone());
+        assert!(
+            serde_json::from_value::<Policy>(mixed)
+                .unwrap()
+                .validate_plan()
+                .is_err()
+        );
+    }
+
+    let row = |at: &str, item: &str, quantity| GiftRow {
+        row: at.into(),
+        item: item.into(),
+        quantity,
+    };
+    let gold = row("a", "gold_xp", 5);
+    let silver = row("b", "silver_xp", 3);
+    let choose = |gift, previous_gifts: Vec<GiftRow>| Screen::SelectGift {
+        gift,
+        free_slots: 8,
+        selected_total: previous_gifts.len() as u32,
+        previous_gifts,
+    };
+    let receive = |free_slots| Screen::ReceiveGift {
+        gift: silver.clone(),
+        previous_gifts: vec![gold.clone()],
+        free_slots,
+        selected_total: 2,
+    };
+    let mut usage = Usage::default();
+    for invalid in [
+        row("a", "gold_xp", 2),
+        row("a", "gold_xp", 6),
+        row("b", "silver_xp", 5),
+        row("a", "other", 1),
+    ] {
+        assert!(policy.review(&choose(invalid, vec![]), &mut usage).is_err());
+    }
+    policy
+        .review(&choose(gold.clone(), vec![]), &mut usage)
+        .unwrap();
+    assert!(
+        policy
+            .review(
+                &choose(row("c", "gold_xp", 3), vec![gold.clone()]),
+                &mut usage
+            )
+            .is_err()
+    );
+    policy
+        .review(&choose(silver.clone(), vec![gold.clone()]), &mut usage)
+        .unwrap();
+    assert_eq!(usage.count, 0);
+    assert!(usage.received_items.is_empty());
+    assert!(policy.review(&receive(7), &mut usage).is_err());
+    policy.review(&receive(8), &mut usage).unwrap();
+    assert_eq!(usage.count, 8);
+    assert_eq!(
+        usage.received_items,
+        BTreeMap::from([("gold_xp".into(), 5), ("silver_xp".into(), 3)])
+    );
+    let mut transfer = configuration.clone();
+    transfer.as_object_mut().unwrap().remove("mode");
+    let lottery: Policy = serde_json::from_value(json!({
+        "mode":"lottery", "event":"winter", "first_box":1, "max_boxes":1,
+        "max_draws":10, "max_currency":20, "on_full": transfer
+    }))
+    .unwrap();
+    let mut boxed = Usage::default();
+    assert!(
+        lottery
+            .review(&choose(gold.clone(), vec![]), &mut boxed)
+            .is_err()
+    );
+    lottery
+        .review(
+            &Screen::LotteryFull {
+                event: "winter".into(),
+                box_number: 1,
+                gift_slots: 0,
+                full: true,
+            },
+            &mut boxed,
+        )
+        .unwrap();
+    lottery
+        .review(&choose(gold.clone(), vec![]), &mut boxed)
+        .unwrap();
+    lottery
+        .review(&choose(silver.clone(), vec![gold.clone()]), &mut boxed)
+        .unwrap();
+    lottery.review(&receive(8), &mut boxed).unwrap();
+    assert_eq!(boxed.count, 0);
+    assert_eq!(boxed.received, Some(8));
+    assert_eq!(boxed.received_items, usage.received_items);
+
+    let mut restored: Usage =
+        serde_json::from_value(serde_json::to_value(&usage).unwrap()).unwrap();
+    assert!(policy.review(&choose(gold, vec![]), &mut restored).is_err());
+    assert!(
+        policy
+            .review(&choose(silver, vec![]), &mut restored)
+            .is_err()
+    );
+    policy
+        .review(&choose(row("c", "silver_xp", 2), vec![]), &mut restored)
+        .unwrap();
+    usage.received_items.clear();
+    assert!(
+        policy
+            .review(&choose(row("c", "silver_xp", 2), vec![]), &mut usage)
+            .is_err()
+    );
 }

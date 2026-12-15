@@ -406,7 +406,9 @@ impl Reader<'_> {
             panel.validate_rows(
                 &mut marks,
                 size,
-                self.gifts.as_ref().is_some_and(|plan| plan.checkbox),
+                self.gifts
+                    .as_ref()
+                    .is_some_and(|limits| limits.plan.select_gifts),
             )?;
             let select_ce_base = self
                 .material_plan
@@ -653,7 +655,10 @@ impl Reader<'_> {
         // A multi-row pick is a zero-cost prefix. choose_gift has checked
         // the result template for the whole planned selection.
         if matches!(screen, crate::actions::Screen::SelectGift { .. })
-            && self.gifts.as_ref().is_some_and(|g| g.max_rows > 1)
+            && self
+                .gifts
+                .as_ref()
+                .is_some_and(|limits| limits.plan.row_limit() > 1)
         {
             return Ok(());
         }
@@ -1170,7 +1175,7 @@ impl Playback {
         };
         for step in self.observations {
             let prior = snapshots.get(&step.receipt).unwrap_or(&usage).clone();
-            reader.remaining_gifts(&self.policy, prior.received.unwrap_or(prior.count));
+            reader.remaining_gifts(&self.policy, &prior);
             reader.material_budget(&self.policy, &prior);
             let mut read = |path: PathBuf| reader.read(&std::fs::read(root.join(path))?);
             let first = read(step.before)?;

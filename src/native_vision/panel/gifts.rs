@@ -1,6 +1,6 @@
 //! Regions in a single gift row cannot borrow an item or a count from another.
 use super::*;
-use crate::actions::{GiftRow, Policy};
+use crate::actions::{GiftPlan, GiftRow, Policy, Usage};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ScrollSpec {
@@ -272,42 +272,23 @@ fn combine_receipt_regions(a: Rect, b: Rect) -> Rect {
 
 #[derive(Clone)]
 pub(super) struct Limits {
-    item: String,
-    stack: u32,
-    remaining: u32,
-    pub(super) checkbox: bool,
-    pub(super) max_rows: u32,
+    pub(super) plan: GiftPlan,
+    received: u32,
+    received_items: BTreeMap<String, u32>,
 }
 
 impl Reader<'_> {
     pub(crate) fn select_policy(&mut self, policy: &Policy) {
-        self.remaining_gifts(policy, 0);
-        self.material_budget(policy, &Default::default());
+        let empty = Usage::default();
+        self.remaining_gifts(policy, &empty);
+        self.material_budget(policy, &empty);
     }
 
-    pub(crate) fn remaining_gifts(&mut self, policy: &Policy, received: u32) {
-        let (item, stack, total) = match policy {
-            Policy::Lottery {
-                on_full: Some(plan),
-                ..
-            } => (&plan.item, plan.max_stack, plan.max_total),
-            Policy::Gifts {
-                item,
-                max_stack,
-                max_total,
-                ..
-            } => (item, *max_stack, *max_total),
-            _ => {
-                self.gifts = None;
-                return;
-            }
-        };
-        self.gifts = Some(Limits {
-            item: item.clone(),
-            stack,
-            remaining: total.saturating_sub(received),
-            checkbox: policy.selects_gifts(),
-            max_rows: policy.gift_rows(),
+    pub(crate) fn remaining_gifts(&mut self, policy: &Policy, usage: &Usage) {
+        self.gifts = policy.gift_plan().map(|plan| Limits {
+            plan: plan.clone(),
+            received: policy.gift_count(usage).unwrap_or_default(),
+            received_items: usage.received_items.clone(),
         });
     }
 
@@ -318,14 +299,11 @@ impl Reader<'_> {
         common: Value,
         page: &mut Page,
     ) -> Result<(Value, [usize; 4])> {
-        let Limits {
-            item: wanted,
-            stack,
-            remaining,
-            checkbox: select_gifts,
-            max_rows,
-        } = self.gifts.clone().context("受取条件がありません")?;
-        let capacity = common["free_slots"].as_u64().context("受取枠が不明です")?;
+        let limits = self.gifts.clone().context("受取条件がありません")?;
+        let plan = &limits.plan;
+        let select_gifts = plan.select_gifts;
+        let max_rows = plan.row_limit();
+        let capacity = u32::try_from(common["free_slots"].as_u64().context("受取枠が不明です")?)?;
         let mut seen = BTreeSet::new();
         let mut choice = None;
         ensure!(
@@ -334,7 +312,7 @@ impl Reader<'_> {
         );
         let mut checked = Vec::new();
         let mut planned = Vec::new();
-        let mut available = capacity.min(u64::from(remaining));
+        let mut budget = plan.budget(capacity, limits.received, &limits.received_items)?;
         for row in &panel.gift_rows {
             let unchecked = row.button.matches(self, image)?;
             let selected = if select_gifts {
@@ -352,28 +330,24 @@ impl Reader<'_> {
                 ensure!(unchecked, "受取行の位置が変わりました");
                 false
             };
-            let data = fields(self, image, &row.fields)?;
-            let key = data["row"].as_str().context("受取行が不明です")?;
+            let gift: GiftRow = serde_json::from_value(fields(self, image, &row.fields)?)?;
             ensure!(
-                !key.trim().is_empty() && seen.insert(key.to_owned()),
+                !gift.row.trim().is_empty() && seen.insert(gift.row.clone()),
                 "受取行が重複しています"
             );
-            let item = data["item"].as_str().context("受取品が不明です")?;
-            let quantity = data["quantity"].as_u64().context("受取数が不明です")?;
-            ensure!(quantity > 0, "受取数が0です");
-            page.rows.push(serde_json::from_value(data.clone())?);
+            ensure!(
+                !gift.item.trim().is_empty() && gift.quantity > 0,
+                "受取品・個数が不明です"
+            );
+            page.rows.push(gift.clone());
             if selected {
                 ensure!(choice.is_none(), "受取の選択順序が一致しません");
-                checked.push(data.clone());
+                checked.push(gift.clone());
             }
-            if item == wanted
-                && quantity <= available.min(u64::from(stack))
-                && planned.len() < max_rows as usize
-            {
-                available -= quantity;
-                planned.push(data.clone());
+            if planned.len() < max_rows as usize && budget.take(&gift) {
+                planned.push(gift.clone());
                 if !selected && choice.is_none() {
-                    choice = Some((data, row.button.rect));
+                    choice = Some((gift, row.button.rect));
                 }
             } else {
                 ensure!(!selected, "条件外の受取行が選択されています");
@@ -389,21 +363,21 @@ impl Reader<'_> {
                 "一覧全体の選択数と表示行が一致しません"
             );
             if max_rows > 1 {
-                page.plan = serde_json::from_value(Value::Array(planned.clone()))?;
+                page.plan.clone_from(&planned);
             }
             if let Some(last) = planned.pop() {
                 let receive = Screen::ReceiveGift {
-                    previous_gifts: serde_json::from_value(Value::Array(planned))?,
-                    gift: serde_json::from_value(last)?,
-                    free_slots: u32::try_from(capacity)?,
+                    previous_gifts: planned,
+                    gift: last,
+                    free_slots: capacity,
                     selected_total: u32::try_from(count)?,
                 };
                 self.require_result(&receive)?;
                 if let Some((gift, rect)) = choice {
                     let pick = Screen::SelectGift {
-                        previous_gifts: serde_json::from_value(Value::Array(checked))?,
-                        gift: serde_json::from_value(gift)?,
-                        free_slots: u32::try_from(capacity)?,
+                        previous_gifts: checked,
+                        gift,
+                        free_slots: capacity,
                         selected_total: u32::try_from(count)?,
                     };
                     return Ok((serde_json::to_value(pick)?, rect));
@@ -418,7 +392,8 @@ impl Reader<'_> {
                 );
                 return Ok((serde_json::to_value(receive)?, button.rect));
             }
-        } else if let Some((mut selected, rect)) = choice {
+        } else if let Some((gift, rect)) = choice {
+            let mut selected = serde_json::to_value(gift)?;
             selected["screen"] = "gift".into();
             selected["free_slots"] = capacity.into();
             return Ok((selected, rect));

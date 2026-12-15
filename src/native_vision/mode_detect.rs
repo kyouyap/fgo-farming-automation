@@ -60,6 +60,26 @@ fn panel_mode(reading: &Reading, policy: &Policy) -> Result<Mode> {
         return Ok(Mode::SkillEnhance);
     }
     ensure!(!unreadable(data), "登録した画面の項目を読み取れません");
+    if let Some(plan) = policy.gift_plan() {
+        let registered = |item: &Value| item.as_str().is_some_and(|item| plan.contains(item));
+        let is_gift = match data["screen"].as_str() {
+            Some("gift") => registered(&data["item"]),
+            Some("gift_result") => {
+                registered(&data["item"])
+                    || data["rows"].as_array().is_some_and(|rows| {
+                        !rows.is_empty() && rows.iter().all(|row| registered(&row["item"]))
+                    })
+            }
+            Some("select_gift" | "receive_gift") => {
+                plan.select_gifts && registered(&data["gift"]["item"])
+            }
+            Some("scroll_gifts") => (1..=100).contains(&plan.max_scrolls),
+            _ => false,
+        };
+        if is_gift {
+            return Ok(Mode::Gifts);
+        }
+    }
     Ok(match (data["screen"].as_str(), policy) {
         (
             Some("skip_skill_shortage"),
@@ -103,47 +123,6 @@ fn panel_mode(reading: &Reading, policy: &Policy) -> Result<Mode> {
             ),
             Policy::Lottery { event, .. },
         ) if data["event"].as_str() == Some(event) => Mode::Lottery,
-        (
-            Some("gift" | "gift_result"),
-            Policy::Lottery {
-                on_full: Some(plan),
-                ..
-            },
-        ) if data["item"].as_str() == Some(&plan.item) => Mode::Gifts,
-        (
-            Some("select_gift" | "receive_gift"),
-            Policy::Lottery {
-                on_full: Some(plan),
-                ..
-            },
-        ) if plan.select_gifts && data["gift"]["item"].as_str() == Some(&plan.item) => Mode::Gifts,
-        (
-            Some("select_gift" | "receive_gift"),
-            Policy::Gifts {
-                select_gifts: true,
-                item,
-                ..
-            },
-        ) if data["gift"]["item"].as_str() == Some(item) => Mode::Gifts,
-        (
-            Some("scroll_gifts"),
-            Policy::Gifts {
-                max_scrolls: 1..=100,
-                ..
-            },
-        ) => Mode::Gifts,
-        (
-            Some("scroll_gifts"),
-            Policy::Lottery {
-                on_full: Some(plan),
-                ..
-            },
-        ) if (1..=100).contains(&plan.max_scrolls) => Mode::Gifts,
-        (Some("gift" | "gift_result"), Policy::Gifts { item, .. })
-            if data["item"].as_str() == Some(item) =>
-        {
-            Mode::Gifts
-        }
         (
             Some("redirect" | "redirect_result" | "ascend_ready" | "ascend" | "ascend_result"),
             Policy::Enhance {
