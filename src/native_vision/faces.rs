@@ -673,6 +673,7 @@ turns: [{wave: 1, actions: [{np: 1}]}]",
             tab: [112, 50, 25, 20],
             info: [112, 50, 25, 20],
             face: [142, 150],
+            np_change_turns: vec![],
             np_color: Some([250, 180, 23, 25]),
         };
         let dir = tempfile::tempdir().unwrap();
@@ -871,6 +872,40 @@ turns: [{wave: 1, actions: [{np: 1}]}]",
             Decision::Act(Intent::Np(1))
         );
 
+        // A counter covers the splash. A current hand, never the banner
+        // itself or the previous turn, must identify the changed type.
+        let mut covered = dynamic.clone();
+        covered.track_np_colors = true;
+        covered.servant_details.as_mut().unwrap().np_change_turns = vec![2];
+        let mut temporary = dialogs.clone();
+        patch(
+            &mut temporary[0].1,
+            spec.np_color.unwrap(),
+            &cards,
+            Rect(550, 300, 23, 25),
+            "np-change-2",
+        );
+        let replay = || {
+            let mut fresh = LiveReader::default();
+            let mut id = 100;
+            for (i, (menu, info)) in temporary.iter().enumerate() {
+                for image in [&hud, menu, info] {
+                    let o = fresh.observe(&frame(id, image), &covered).unwrap();
+                    if o.screen == "detail_info" {
+                        assert_eq!(o.detail_np_turns, (i == 0).then_some(2));
+                    }
+                    id += 1;
+                }
+            }
+            let ready = fresh.observe(&frame(id, &hud), &covered).unwrap();
+            assert!(ready.details_ready);
+            assert_eq!(ready.np_colors[0], None);
+            fresh.observe(&frame(id + 1, &cards), &covered)
+        };
+        assert!(replay().unwrap_err().to_string().contains("手札で確認"));
+        let marker = Pixels::resize_rgb(&cards, 868, Rect(336, 161, 24, 40), [66, 110]);
+        fs::write(dir.path().join("np-1-buster.png"), png(&marker, 66, 110)).unwrap();
+        assert_eq!(replay().unwrap().np_colors[0], Some(Buster));
         let mut blank = dialogs[0].1.clone();
         for y in 189..214 {
             blank[(y * 868 + 228) * 3..(y * 868 + 251) * 3].fill(0);

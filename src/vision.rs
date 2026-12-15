@@ -162,6 +162,8 @@ pub struct Observation {
     #[serde(skip)]
     pub detail_pixels: Vec<u8>,
     #[serde(skip)]
+    pub detail_np_turns: Option<u8>,
+    #[serde(skip)]
     pub details_ready: bool,
     #[serde(skip)]
     pub forms: [Option<u8>; 3],

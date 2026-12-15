@@ -44,18 +44,42 @@ const SUITS: [(Color, &str); 3] = [
     (Color::Buster, "buster"),
     (Color::Quick, "quick"),
 ];
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum NpReading {
+    Visible(Color),
+    Covered(u8),
+}
+impl NpReading {
+    fn color(self) -> Option<Color> {
+        match self {
+            Self::Visible(c) => Some(c),
+            Self::Covered(_) => None,
+        }
+    }
+}
 struct Splash {
-    marks: Vec<(Color, Mark)>,
-    observed: [Option<Color>; 3],
+    marks: Vec<(NpReading, Mark)>,
+    observed: [Option<NpReading>; 3],
     hand: Option<TurnView>,
     direct: [bool; 3],
 }
 impl Splash {
-    fn open(root: &Path, rect: [usize; 4]) -> Result<Self> {
-        let marks = SUITS
+    fn open(root: &Path, rect: [usize; 4], turns: &[u8]) -> Result<Self> {
+        let mut marks: Vec<_> = SUITS
             .into_iter()
-            .map(|(color, key)| Ok((color, Mark::load(root, &format!("np-{key}"), rect)?)))
+            .map(|(color, key)| {
+                Ok((
+                    NpReading::Visible(color),
+                    Mark::load(root, &format!("np-{key}"), rect)?,
+                ))
+            })
             .collect::<Result<_>>()?;
+        for &n in turns {
+            marks.push((
+                NpReading::Covered(n),
+                Mark::load(root, &format!("np-change-{n}"), rect)?,
+            ));
+        }
         let direct = std::array::from_fn(|i| {
             SUITS
                 .iter()
@@ -68,7 +92,7 @@ impl Splash {
             direct,
         })
     }
-    fn identify(&self, frame: &Pixels, similarity: Similarity) -> Result<Color> {
+    fn identify(&self, frame: &Pixels, similarity: Similarity) -> Result<NpReading> {
         let mut hits = self.marks.iter().filter_map(|(color, mark)| {
             mark.1
                 .locate(frame, mark.0, 0.97)
@@ -89,7 +113,16 @@ impl Splash {
             if !out.nps.contains(&slot) && !out.spam_nps.contains(&slot) {
                 continue;
             }
-            let color = self.observed[i].context("詳細の宝具色が不足しています")?;
+            let reading = self.observed[i].context("詳細の宝具色が不足しています")?;
+            let NpReading::Visible(color) = reading else {
+                // A positive counter only proves the splash is covered. Require
+                // fresh, unique color evidence for this ready slot on every hand.
+                ensure!(
+                    self.direct[i] && out.np_colors[i].is_some(),
+                    "変更中の宝具色を手札で確認できません"
+                );
+                continue;
+            };
             if self.direct[i] || out.np_colors[i].is_some() {
                 ensure!(
                     out.np_colors[i] == Some(color),
@@ -130,7 +163,7 @@ impl Reader {
         Ok(Self {
             splash: spec
                 .np_color
-                .map(|rect| Splash::open(root, rect))
+                .map(|rect| Splash::open(root, rect, &spec.np_change_turns))
                 .transpose()?,
             root: root.into(),
             open,
@@ -216,7 +249,10 @@ impl Reader {
                             "詳細確認中に宝具色が変化しました"
                         );
                         splash.observed[*i] = Some(color);
-                        out.np_colors[*i] = Some(color);
+                        out.np_colors[*i] = color.color();
+                        if let NpReading::Covered(n) = color {
+                            out.detail_np_turns = Some(n);
+                        }
                     }
                     self.captured[*i] = Some(face);
                 }
@@ -259,7 +295,9 @@ impl Reader {
                 if let Some(splash) = &mut self.splash {
                     splash.hand =
                         Some(TurnView::capture(out).context("宝具色を取得した戦闘が不明です")?);
-                    out.np_colors = splash.observed;
+                    out.np_colors = splash
+                        .observed
+                        .map(|reading| reading.and_then(NpReading::color));
                 }
                 out.details_ready = true;
                 return Ok(portraits.try_into().ok());
@@ -454,15 +492,22 @@ mod splash_tests {
                 .write_image_data(&data)
                 .unwrap();
         }
-        let read = || Splash::open(tmp.path(), [0, 0, 18, 18]).unwrap();
+        let read = || Splash::open(tmp.path(), [0, 0, 18, 18], &[]).unwrap();
         let splash = read();
         let mark = |name: &str| Pixels::read(File::open(path(name)).unwrap()).unwrap();
         for (color, name) in SUITS {
             assert_eq!(
                 splash.identify(&mark(name), Similarity::default()).unwrap(),
-                color
+                NpReading::Visible(color)
             );
         }
+        std::fs::copy(path("arts"), path("change-2")).unwrap();
+        let changed = Splash::open(tmp.path(), [0, 0, 18, 18], &[2]).unwrap();
+        assert!(
+            changed
+                .identify(&mark("arts"), Similarity::default())
+                .is_err()
+        );
         std::fs::copy(path("arts"), path("quick")).unwrap();
         assert!(
             read()
@@ -489,7 +534,8 @@ mod splash_tests {
         let mut splash = Splash {
             marks: vec![],
             hand: TurnView::capture(&o),
-            observed: [Some(Color::Arts), Some(Color::Buster), Some(Color::Quick)],
+            observed: [Color::Arts, Color::Buster, Color::Quick]
+                .map(|c| Some(NpReading::Visible(c))),
             direct: [true, false, false],
         };
         assert!(splash.apply(&mut o).is_err());
@@ -498,6 +544,15 @@ mod splash_tests {
         o.np_colors[0] = Some(Color::Arts);
         splash.apply(&mut o).unwrap();
         assert_eq!(o.np_colors, [Some(Color::Arts), None, Some(Color::Quick)]);
+        splash.observed[0] = Some(NpReading::Covered(2));
+        o.np_colors[0] = None;
+        assert!(splash.apply(&mut o).is_err());
+        o.np_colors[0] = Some(Color::Buster);
+        splash.apply(&mut o).unwrap();
+        assert_eq!(o.np_colors[0], Some(Color::Buster));
+        splash.direct[0] = false;
+        assert!(splash.apply(&mut o).is_err());
+        splash.direct[0] = true;
         o.geometry.window = 2;
         assert!(splash.apply(&mut o).is_err());
         o.geometry.window = 1;

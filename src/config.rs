@@ -2344,10 +2344,22 @@ pub struct ServantDetails {
     pub close: [usize; 4],
     pub face: [usize; 2],
     pub np_color: Option<[usize; 4]>,
+    #[serde(default)]
+    pub np_change_turns: Vec<u8>,
 }
 
 impl ServantDetails {
     pub(crate) fn validate(&self) -> Result<()> {
+        ensure!(
+            self.np_change_turns.is_empty()
+                || (self.np_color.is_some()
+                    && self
+                        .np_change_turns
+                        .iter()
+                        .enumerate()
+                        .all(|(i, n)| *n > 0 && !self.np_change_turns[..i].contains(n))),
+            "宝具色の変更表示には np_color と重複しない正の残りターン数が必要です"
+        );
         let [x, y] = self.face;
         let face = [x, y, 23, 25];
         for [x, y, w, h] in self

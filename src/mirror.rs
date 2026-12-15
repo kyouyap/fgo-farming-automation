@@ -354,6 +354,7 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
         detail_slot,
         detail_button,
         detail_pixels,
+        detail_np_turns,
         details_ready,
         forms,
         enemies,
