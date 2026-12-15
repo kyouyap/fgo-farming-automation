@@ -94,7 +94,7 @@ pub(super) fn observe(
         && let (Ok(n), Ok(total)) = (a.parse::<u8>(), b.parse::<u8>())
         && n > 0
         && n <= total
-        && confidence >= 0.95
+        && confidence >= cat.similarity.stage_counter(0.95) as f32
     {
         out.wave = Some(n);
     }
@@ -111,13 +111,14 @@ pub(super) fn observe(
             && let Ok(n) = digits.parse::<u32>()
             && (1..=999).contains(&n)
         {
-            if let Some(first) = detected {
-                if first == n {
+            if let Some((first, first_confidence)) = detected {
+                let minimum = cat.similarity.stage_counter(0.90) as f32;
+                if first == n && first_confidence >= minimum && confidence >= minimum {
                     out.turn = Some(n);
                 }
                 break;
             }
-            detected = Some(n);
+            detected = Some((n, confidence));
         }
     }
     let normal = reference("scene/wave_1_of_3.png", Rect(445, 72, 23, 32))?;

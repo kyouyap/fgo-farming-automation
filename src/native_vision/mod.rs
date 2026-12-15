@@ -228,8 +228,14 @@ impl Recognizer {
         locate(anchor.label).or_else(|| locate(format!("{}-2x", anchor.label).as_str()))
     }
 
-    fn number(&self, frame: &Pixels, anchor: &Anchor) -> Result<Option<u8>> {
+    fn number(
+        &self,
+        frame: &Pixels,
+        anchor: &Anchor,
+        similarity: crate::config::Similarity,
+    ) -> Result<Option<u8>> {
         let mut found = None;
+        let mut strongest = 0.0f64;
         for (name, template) in &self.templates {
             let Some(key) = name.strip_prefix(anchor.label) else {
                 continue;
@@ -238,20 +244,23 @@ impl Recognizer {
             let Ok(value) = digits.parse::<u8>() else {
                 continue;
             };
-            if value == 0
-                || value.to_string() != digits
-                || template
-                    .locate(frame, anchor.area, anchor.threshold)
-                    .is_none()
-            {
+            if value == 0 || value.to_string() != digits {
                 continue;
             }
+            let Some(hit) = template.locate(frame, anchor.area, anchor.threshold) else {
+                continue;
+            };
             ensure!(
                 found.is_none_or(|previous| previous == value),
                 "conflicting HUD digits"
             );
             found = Some(value);
+            strongest = strongest.max(hit.score);
         }
+        ensure!(
+            found.is_none() || strongest >= similarity.stage_counter(anchor.threshold),
+            "HUD digits below the configured similarity"
+        );
         Ok(found)
     }
 
@@ -285,7 +294,7 @@ impl Recognizer {
             let Some(crop) = frame.patch(Rect(left, 39, 697, 392)) else {
                 return Ok(unknown());
             };
-            let (nps, picks) = cards::selection(&crop, &self.root)?;
+            let (nps, picks) = cards::selection(&crop, &self.root, Default::default())?;
             result.cards = Some(cards::suits(&info, &bytes, left)?);
             result.nps = Some(nps);
             result.picks = Some(picks);
@@ -322,8 +331,8 @@ impl Recognizer {
             _ if support => "support",
             _ if party => "party",
             _ if battle => {
-                let wave = u32::from(self.number(frame, &WAVE).ok()??);
-                let turn = u32::from(self.number(frame, &TURN).ok()??);
+                let wave = u32::from(self.number(frame, &WAVE, Default::default()).ok()??);
+                let turn = u32::from(self.number(frame, &TURN, Default::default()).ok()??);
                 if wave > turn {
                     return None;
                 }

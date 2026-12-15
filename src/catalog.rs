@@ -60,6 +60,8 @@ pub struct Catalog {
     pub early_refresh: bool,
     pub keep_unmatched_supports: bool,
     pub mirrored: bool,
+    #[serde(skip)]
+    pub similarity: crate::config::Similarity,
     pub require_max_ascended: bool,
     #[serde(skip)]
     pub track_bond_ce_effect: bool,
@@ -375,6 +377,7 @@ fn resolve_in(
         .transpose()?;
     Ok(Catalog {
         server: q.server,
+        similarity: q.similarity,
         party_selection,
         registration,
         flow,
@@ -442,7 +445,8 @@ fn resolve_in(
                 ))
             })
             .collect::<Result<_>>()?,
-        track_np_colors: !q.transformation_forms.is_empty()
+        track_np_colors: q.similarity.checks_np_type()
+            || !q.transformation_forms.is_empty()
             || chains.any(|chain| *chain != Chain::Brave),
         loot: q.loot.clone(),
         min_level: q.support.min_level,
@@ -687,6 +691,22 @@ impl Catalog {
                     format!("{color:?}").to_ascii_lowercase()
                 ));
             }
+        }
+        if q.similarity.checks_np_type() {
+            let mut registered = false;
+            for slot in 1..=3 {
+                for color in ["arts", "buster", "quick"] {
+                    let name = format!("np-{slot}-{color}");
+                    if self.templates.join(format!("{name}.png")).is_file() {
+                        add(&name);
+                        registered = true;
+                    }
+                }
+            }
+            ensure!(
+                registered,
+                "similarity.np_card_type: 宝具色の手本 np-N-arts/buster/quick.png が必要です"
+            );
         }
         if q.shuffle.is_some() {
             add("master-ready-3");

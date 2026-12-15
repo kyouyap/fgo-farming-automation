@@ -190,7 +190,11 @@ fn header_has_detail(rgb: &[u8], Rect(x, y, width, height): Rect) -> bool {
     (0..3).any(|i| squares[i] * n - sums[i] * sums[i] >= 8 * 8 * n * n)
 }
 
-pub(super) fn selection(frame: &Pixels, root: &Path) -> Result<(Vec<u8>, u8)> {
+pub(super) fn selection(
+    frame: &Pixels,
+    root: &Path,
+    similarity: crate::config::Similarity,
+) -> Result<(Vec<u8>, u8)> {
     let mut nps = vec![];
     for (i, center) in NP_CENTERS.into_iter().enumerate() {
         for suffix in ["", "-alt", "-1x"] {
@@ -198,6 +202,7 @@ pub(super) fn selection(frame: &Pixels, root: &Path) -> Result<(Vec<u8>, u8)> {
             if path.is_file()
                 && small_template(&path)?
                     .locate(frame, Rect(center - 41, 61, 82, 68), 0.86)
+                    .filter(|hit| hit.score >= similarity.np_card_detection(0.86))
                     .is_some()
             {
                 nps.push(i as u8 + 1);
@@ -232,6 +237,7 @@ pub(super) fn named_nps(
             .is_some_and(|member| member.np.is_some())
             && small_template(&root.join(format!("spam-{actor}-np.png")))?
                 .locate(frame, Rect(center - 41, 61, 82, 68), 0.86)
+                .filter(|hit| hit.score >= catalog.similarity.np_card_detection(0.86))
                 .is_some()
         {
             nps.push(i as u8 + 1);
@@ -246,6 +252,7 @@ pub(super) fn np_colors(
     left: usize,
     root: &Path,
     ready: &[u8],
+    similarity: crate::config::Similarity,
 ) -> [Option<Color>; 3] {
     std::array::from_fn(|i| {
         let slot = i as u8 + 1;
@@ -283,10 +290,10 @@ pub(super) fn np_colors(
                     same += usize::from(has_hue(&rgb[k..k + 3], color));
                 }
             }
-            (total >= 12 && same * 10 >= total * 9).then_some(color)
+            (total >= 12 && same * 10 >= total * 9).then_some((color, hit.score))
         });
-        let color = matches.next()?;
-        matches.next().is_none().then_some(color)
+        let (color, score) = matches.next()?;
+        (matches.next().is_none() && score >= similarity.np_card_type(0.95)).then_some(color)
     })
 }
 
@@ -658,10 +665,110 @@ mod tests {
     }
 
     #[test]
+    fn np_color_floor_preserves_conflicting_color_candidates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path();
+        let (left, width, height) = (86, 868, 440);
+        let encode_color = |channel: usize, salt| {
+            let mut state: u32 = salt;
+            let shades: Vec<_> = (0..12 * 11)
+                .map(|_| {
+                    state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                    15 + (state >> 25) as u8
+                })
+                .collect();
+            (0..90 * 66)
+                .flat_map(|i| {
+                    let shade = shades[(i / 90 / 6) * 12 + (i % 90 / 8)];
+                    let mut pixel = [shade; 3];
+                    pixel[channel] = shade + 100;
+                    pixel
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut rgb = vec![20; width * height * 3];
+        let mut render = |color, channel, x, modifier: bool| {
+            let marker = encode_color(channel, (channel + 1) as u32);
+            let file = File::create(path.join(format!("np-2-{color}.png"))).unwrap();
+            let mut encoder = png::Encoder::new(file, 90, 66);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&marker)
+                .unwrap();
+            let [w, h] = template_size(90, 66);
+            let texture: Vec<_> = marker
+                .chunks_exact(3)
+                .map(|pixel| pixel[(channel + 1) % 3])
+                .collect();
+            let intensity = Pixels::from_decoded(
+                &png::OutputInfo {
+                    width: 90,
+                    height: 66,
+                    color_type: png::ColorType::Grayscale,
+                    bit_depth: png::BitDepth::Eight,
+                    line_size: 90,
+                },
+                &texture,
+            )
+            .unwrap()
+            .resize_area(w, h);
+            let mut rendered: Vec<_> = intensity
+                .bytes()
+                .iter()
+                .flat_map(|&value| {
+                    let mut pixel = [value; 3];
+                    pixel[channel] = value + 100;
+                    pixel
+                })
+                .collect();
+            if modifier {
+                for i in [31, 47, 99, 181, 260, 303, 460, 530, 615, 700] {
+                    let pixel = &mut rendered[i * 3..][..3];
+                    let base = pixel[(channel + 1) % 3];
+                    for tone in pixel {
+                        *tone = if base > 75 { *tone - 70 } else { *tone + 70 };
+                    }
+                }
+            }
+            for (row, pixels) in rendered.chunks_exact(w * 3).enumerate() {
+                let start = ((39 + 77 + row) * width + left + x) * 3;
+                rgb[start..start + pixels.len()].copy_from_slice(pixels);
+            }
+        };
+        render("buster", 0, 303, true);
+        render("arts", 2, 353, false);
+        let info = png::OutputInfo {
+            width: width as u32,
+            height: height as u32,
+            color_type: png::ColorType::Rgb,
+            bit_depth: png::BitDepth::Eight,
+            line_size: width * 3,
+        };
+        let frame = Pixels::from_decoded(&info, &rgb)
+            .unwrap()
+            .patch(Rect(left, 39, 697, 392))
+            .unwrap();
+        let strict = crate::config::parse("version: 1\nquest: q\nparty: p\nruns: 1\nsupport: {}\nmirrored: true\nturns: [{wave: 1, actions: []}]\nsimilarity: {np_card_type: 99}").unwrap().similarity;
+        let reads = |similarity| np_colors(&frame, &rgb, left, path, &[2], similarity)[1];
+        assert_eq!(reads(Default::default()), None);
+        assert_eq!(reads(strict), None);
+        let buster = path.join("np-2-buster.png");
+        let marker = std::fs::read(&buster).unwrap();
+        std::fs::remove_file(&buster).unwrap();
+        assert_eq!(reads(strict), Some(Color::Arts));
+        std::fs::write(buster, marker).unwrap();
+        std::fs::remove_file(path.join("np-2-arts.png")).unwrap();
+        assert_eq!(reads(Default::default()), Some(Color::Buster));
+        assert_eq!(reads(strict), None);
+    }
+
+    #[test]
     fn absent_selection_templates_do_not_imply_zero_picks() {
         let dir = tempfile::tempdir().unwrap();
         let path = Path::new(ASSETS).join("command_icon_q.png");
         let frame = Pixels::read(File::open(path).unwrap()).unwrap();
-        assert!(selection(&frame, dir.path()).is_err());
+        assert!(selection(&frame, dir.path(), Default::default()).is_err());
     }
 }

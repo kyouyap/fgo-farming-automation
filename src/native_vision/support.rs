@@ -281,9 +281,10 @@ pub fn match_library(
     library_root: &Path,
     include_crops: bool,
     canvas: Option<MirrorCanvas>,
+    similarity: crate::config::Similarity,
 ) -> Result<Vec<Vec<CropMatch>>> {
     let (library, _) = read_library(library_root)?;
-    matched_rows(source, anchor, &library, include_crops, canvas)
+    matched_rows(source, anchor, &library, include_crops, canvas, similarity)
 }
 
 /// Preview a workspace even before its first registration. Reading candidates
@@ -293,6 +294,7 @@ pub fn preview_library(
     root: &Path,
     server: crate::config::GameServer,
     canvas: Option<MirrorCanvas>,
+    similarity: crate::config::Similarity,
 ) -> Result<Vec<Vec<CropMatch>>> {
     let folder = server.registration(root).join("support-library");
     let library = if folder.try_exists()? {
@@ -300,7 +302,14 @@ pub fn preview_library(
     } else {
         Library::new()
     };
-    matched_rows(source, &server.support_anchor(), &library, true, canvas)
+    matched_rows(
+        source,
+        &server.support_anchor(),
+        &library,
+        true,
+        canvas,
+        similarity,
+    )
 }
 
 fn matched_rows(
@@ -309,6 +318,7 @@ fn matched_rows(
     library: &Library,
     include_crops: bool,
     canvas: Option<MirrorCanvas>,
+    similarity: crate::config::Similarity,
 ) -> Result<Vec<Vec<CropMatch>>> {
     let saved = SavedRows::read(source, anchor, canvas)?;
     let include_crops = include_crops && saved.needs_normalized_crop();
@@ -325,7 +335,12 @@ fn matched_rows(
                     Ok(CropMatch {
                         kind,
                         rect: saved.source_rect(rect),
-                        result: match_crop(&saved.image, area, library.get(&kind)),
+                        result: match_crop(
+                            &saved.image,
+                            area,
+                            library.get(&kind),
+                            similarity.minimum(MIN_SIMILARITY),
+                        ),
                         png: include_crops
                             .then(|| encode_crop(&saved.image, area))
                             .transpose()?,
@@ -434,6 +449,7 @@ impl Registration {
         top: usize,
         mirrored: bool,
         grand: bool,
+        similarity: crate::config::Similarity,
     ) -> RegisteredMatches {
         let bounds = (!mirrored || MIRROR_VISIBLE_TOPS.contains(&top))
             .then(|| candidate(top, mirrored, grand).regions());
@@ -446,7 +462,12 @@ impl Registration {
                 _ => {}
             }
             let (_, [x, y, w, h]) = bounds?.into_iter().find(|(crop, _)| *crop == kind)?;
-            match match_crop(frame, Rect(x, y, w, h), self.library.get(&kind)) {
+            match match_crop(
+                frame,
+                Rect(x, y, w, h),
+                self.library.get(&kind),
+                similarity.minimum(MIN_SIMILARITY),
+            ) {
                 MatchStatus::Matched { group } => Some(group),
                 MatchStatus::Unmatched | MatchStatus::Ambiguous => None,
             }
@@ -543,22 +564,28 @@ fn match_crop(
     frame: &Pixels,
     area: Rect,
     variants: Option<&BTreeMap<String, Vec<Template>>>,
+    minimum: f64,
 ) -> MatchStatus {
     let mut groups = variants
         .into_iter()
         .flatten()
         .filter_map(|(group, images)| {
-            images
+            let mut scores = images
                 .iter()
-                .any(|image| image.locate(frame, area, MIN_SIMILARITY).is_some())
-                .then_some(group)
+                .filter_map(|image| image.locate(frame, area, MIN_SIMILARITY))
+                .map(|hit| hit.score);
+            let first = scores.next()?;
+            Some((
+                group,
+                first >= minimum || scores.any(|score| score >= minimum),
+            ))
         });
     match (groups.next(), groups.next()) {
         (Some(_), Some(_)) => MatchStatus::Ambiguous,
-        (Some(group), None) => MatchStatus::Matched {
+        (Some((group, true)), None) => MatchStatus::Matched {
             group: group.clone(),
         },
-        (None, _) => MatchStatus::Unmatched,
+        _ => MatchStatus::Unmatched,
     }
 }
 
@@ -667,14 +694,14 @@ mod tests {
             .unwrap()
         };
         let proof = load();
-        let first = proof.read(&frame, 113, true, false);
+        let first = proof.read(&frame, 113, true, false, Default::default());
         assert_eq!((first.servant, first.friend_name), (Some(true), Some(true)));
-        let second = proof.read(&frame, 227, true, false);
+        let second = proof.read(&frame, 227, true, false, Default::default());
         assert_eq!(
             (second.servant, second.friend_name),
             (Some(true), Some(false))
         );
-        let clipped = proof.read(&frame, 299, true, false);
+        let clipped = proof.read(&frame, 299, true, false, Default::default());
         assert_eq!(
             (clipped.servant, clipped.friend_name),
             (Some(false), Some(false))
@@ -685,11 +712,71 @@ mod tests {
             library.join("player_b/player-b.png"),
         )
         .unwrap();
-        let conflict = load().read(&frame, 113, true, false);
+        let conflict = load().read(&frame, 113, true, false, Default::default());
         assert_eq!(
             (conflict.servant, conflict.friend_name),
             (Some(true), Some(false))
         );
-        assert_eq!(proof.read(&frame, 113, true, false).friend_name, Some(true));
+        assert_eq!(
+            proof
+                .read(&frame, 113, true, false, Default::default())
+                .friend_name,
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn tighter_registered_crop_floor_never_resolves_a_baseline_ambiguity() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let library = root.join("support-library");
+        let (width, height) = (697, 392);
+        let mut screen = vec![90; width * height];
+        let mut state = 7u32;
+        let exact: Vec<_> = (0..180 * 21)
+            .map(|_| {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                (state >> 24) as u8
+            })
+            .collect();
+        for (row, pixels) in exact.chunks_exact(180).enumerate() {
+            let start = (106 + row) * width + 208;
+            screen[start..start + 180].copy_from_slice(pixels);
+        }
+        let mut weaker = exact.clone();
+        weaker[15] ^= 127;
+        fs::create_dir_all(library.join("weaker")).unwrap();
+        fs::write(library.join("weaker/player-a.png"), image(180, 21, &weaker)).unwrap();
+        let frame = Pixels::read(Cursor::new(image(width, height, &screen))).unwrap();
+        let load = |name| {
+            Registration::load(root, &BTreeMap::new(), &[], &[name], &mut Sha256::new()).unwrap()
+        };
+        let strict = crate::config::parse(
+            "version: 1\nquest: q\nparty: p\nruns: 1\nsupport: {}\nturns: [{wave: 1, actions: []}]\nsimilarity: {minimum: 100}",
+        ).unwrap().similarity;
+        let proof = load("weaker".into());
+        assert_eq!(
+            proof
+                .read(&frame, 113, true, false, Default::default())
+                .friend_name,
+            Some(true)
+        );
+        assert_eq!(
+            proof.read(&frame, 113, true, false, strict).friend_name,
+            Some(false)
+        );
+        fs::create_dir_all(library.join("exact")).unwrap();
+        fs::write(library.join("exact/player-a.png"), image(180, 21, &exact)).unwrap();
+        let proof = load("exact".into());
+        assert_eq!(
+            proof
+                .read(&frame, 113, true, false, Default::default())
+                .friend_name,
+            Some(false)
+        );
+        assert_eq!(
+            proof.read(&frame, 113, true, false, strict).friend_name,
+            Some(false)
+        );
     }
 }

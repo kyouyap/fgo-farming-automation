@@ -14,7 +14,7 @@ struct Args {
     #[arg(
         long,
         conflicts_with = "tab_yaml",
-        help = "周回YAMLの mirror_canvas を使用します"
+        help = "周回YAMLの mirror_canvas とサポート画像の類似度を使用します"
     )]
     quest: Option<PathBuf>,
     #[arg(long,requires="tab_state",conflicts_with_all=["anchor","library"],help="指定したYAMLのクラスアイコンだけを手本に登録します")]
@@ -63,9 +63,15 @@ fn main() -> Result<()> {
         .transpose()?;
     let canvas = quest.as_ref().and_then(|q| q.mirror_canvas);
     let server = quest.as_ref().map(|q| q.server).unwrap_or_default();
+    let similarity = quest.as_ref().map(|q| q.similarity).unwrap_or_default();
     if args.profile_library {
-        let rows =
-            support::preview_library(&args.image, std::path::Path::new(".local"), server, canvas)?;
+        let rows = support::preview_library(
+            &args.image,
+            std::path::Path::new(".local"),
+            server,
+            canvas,
+            similarity,
+        )?;
         println!("{}", serde_json::json!({"server":server,"rows":rows}));
         return Ok(());
     }
@@ -96,6 +102,7 @@ fn main() -> Result<()> {
             &path,
             args.include_crops,
             canvas,
+            similarity,
         )?)?,
         None => serde_json::to_string(&support::candidates_in(&args.image, &anchor, canvas)?)?,
     };

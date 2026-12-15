@@ -1176,6 +1176,8 @@ pub struct Quest {
     pub mirror_canvas: Option<MirrorCanvas>,
     #[serde(default)]
     pub timing: Timing,
+    #[serde(default)]
+    pub similarity: Similarity,
     pub shuffle: Option<Shuffle>,
     pub version: u8,
     pub quest: String,
@@ -1235,6 +1237,67 @@ pub struct Quest {
     pub spam: BTreeMap<String, MemberSpam>,
     pub turns: Vec<Turn>,
 }
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(try_from = "u8")]
+struct SimilarityPercent(u8);
+
+impl TryFrom<u8> for SimilarityPercent {
+    type Error = &'static str;
+
+    fn try_from(percent: u8) -> std::result::Result<Self, Self::Error> {
+        if (1..=100).contains(&percent) {
+            Ok(Self(percent))
+        } else {
+            Err("similarity: 整数の1〜100を指定してください")
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Similarity {
+    minimum: Option<SimilarityPercent>,
+    mlb: Option<SimilarityPercent>,
+    stage_counter: Option<SimilarityPercent>,
+    np_card_type: Option<SimilarityPercent>,
+    np_card_detection: Option<SimilarityPercent>,
+}
+
+impl Similarity {
+    fn floor(self, default: f64, setting: Option<SimilarityPercent>) -> f64 {
+        self.minimum
+            .iter()
+            .chain(&setting)
+            .fold(default, |floor, percent| {
+                floor.max(f64::from(percent.0) / 100.0)
+            })
+    }
+
+    pub(crate) fn minimum(self, default: f64) -> f64 {
+        self.floor(default, None)
+    }
+
+    pub(crate) fn mlb(self, default: f64) -> f64 {
+        self.floor(default, self.mlb)
+    }
+
+    pub(crate) fn stage_counter(self, default: f64) -> f64 {
+        self.floor(default, self.stage_counter)
+    }
+
+    pub(crate) fn np_card_type(self, default: f64) -> f64 {
+        self.floor(default, self.np_card_type)
+    }
+
+    pub(crate) fn np_card_detection(self, default: f64) -> f64 {
+        self.floor(default, self.np_card_detection)
+    }
+
+    pub(crate) fn checks_np_type(self) -> bool {
+        self.np_card_type.is_some()
+    }
+}
 fn distinct_chains(chains: &[Chain]) -> bool {
     chains.iter().collect::<HashSet<_>>().len() == chains.len()
 }
@@ -1249,6 +1312,10 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
     let _: serde_yaml_ng::Value = serde_yaml_ng::from_str(text)?;
     let q: Quest = serde_yaml_ng::from_str(text).context("quest YAML")?;
     q.timing.validate()?;
+    ensure!(
+        q.mirrored || !q.similarity.checks_np_type(),
+        "similarity.np_card_type: mirrored: true が必要です"
+    );
     crate::command_spell::validate(&q)?;
     if let Some(slot) = q.party_selection {
         ensure!(

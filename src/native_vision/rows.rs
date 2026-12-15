@@ -213,6 +213,7 @@ pub(crate) fn observe(
                     source_y * frame.height / source.height,
                     catalog.mirrored,
                     grand,
+                    catalog.similarity,
                 )
             });
         let mut row = Row {
@@ -252,6 +253,7 @@ pub(crate) fn observe(
             main,
             &mlb,
             normal_ids.iter().map(|&id| (id, &ce_templates[&id])),
+            catalog.similarity,
         )? {
             row.ce = Some(id);
             row.mlb = unlocked;
@@ -283,6 +285,7 @@ pub(crate) fn observe(
                 grand_slot(button_top, 2),
                 &mlb,
                 reward_ids.iter().map(|&id| (id, &ce_templates[&id])),
+                catalog.similarity,
             )? {
                 row.reward_ce_matched = (catalog.reward_ce == Some(id)).then_some(true);
                 row.reward_mlb = unlocked;
@@ -396,6 +399,7 @@ fn check_ce<'a>(
     area: Rect,
     mlb: &Template,
     candidates: impl Iterator<Item = (u32, &'a Template)>,
+    similarity: crate::config::Similarity,
 ) -> Result<Option<(u32, Option<bool>)>> {
     let mut hits =
         candidates.filter_map(|(id, reference)| Some((id, reference.locate(game, area, 0.85)?)));
@@ -406,8 +410,16 @@ fn check_ce<'a>(
         hits.next().is_none(),
         "同じ装備欄に複数の礼装が一致しました"
     );
+    if hit.score < similarity.minimum(0.85) {
+        return Ok(None);
+    }
     let mark = Rect(hit.point[0] + 62, hit.point[1] - 8, 69, 52);
-    Ok(Some((id, mlb.locate(game, mark, 0.70).map(|_| true))))
+    Ok(Some((
+        id,
+        mlb.locate(game, mark, 0.70)
+            .filter(|hit| hit.score >= similarity.mlb(0.70))
+            .map(|_| true),
+    )))
 }
 
 fn scroll(rgb: &[u8], width: usize, x: usize, y: usize) -> Option<(u32, bool)> {
@@ -542,6 +554,74 @@ fn max_ascension_reads_only_portrait_stars_on_both_jp_layouts() {
 }
 
 #[test]
+fn mlb_floor_vetoes_only_the_star_and_keeps_ce_conflicts() {
+    let noise = |mut seed: u32, count| {
+        (0..count)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed >> 24) as u8
+            })
+            .collect::<Vec<_>>()
+    };
+    let ce_pixels = noise(3, 20 * 18);
+    let star_pixels = noise(4, 16 * 16);
+    let as_image = |width: u32, height: u32, data: &[u8]| {
+        Pixels::from_decoded(
+            &png::OutputInfo {
+                width,
+                height,
+                color_type: png::ColorType::Grayscale,
+                bit_depth: png::BitDepth::Eight,
+                line_size: width as usize,
+            },
+            data,
+        )
+        .unwrap()
+    };
+    let ce = Template::new(&as_image(20, 18, &ce_pixels)).unwrap();
+    let star = Template::new(&as_image(16, 16, &star_pixels)).unwrap();
+    let mut rendered = vec![20; 250 * 130];
+    for (x, y, w, pixels) in [(60, 54, 20, &ce_pixels), (140, 60, 16, &star_pixels)] {
+        for (row, data) in pixels.chunks_exact(w).enumerate() {
+            let start = (y + row) * 250 + x;
+            rendered[start..start + w].copy_from_slice(data);
+        }
+    }
+    rendered[61 * 250 + 141] ^= 127;
+    let frame = as_image(250, 130, &rendered);
+    let config = |settings| {
+        crate::config::parse(&format!(
+        "version: 1\nquest: q\nparty: p\nruns: 1\nsupport: {{}}\nturns: [{{wave: 1, actions: []}}]\nsimilarity: {settings}",
+    )).unwrap().similarity
+    };
+    let area = Rect(52, 48, 38, 33);
+    let read =
+        |similarity| check_ce(&frame, area, &star, [(1, &ce)].into_iter(), similarity).unwrap();
+    assert_eq!(read(Default::default()), Some((1, Some(true))));
+    assert_eq!(read(config("{mlb: 1}")), Some((1, Some(true))));
+    assert_eq!(read(config("{mlb: 100}")), Some((1, None)));
+
+    let mut weaker = ce_pixels;
+    weaker[15] ^= 127;
+    let weaker = Template::new(&as_image(20, 18, &weaker)).unwrap();
+    let strict = config("{minimum: 100}");
+    assert!(
+        check_ce(
+            &frame,
+            area,
+            &star,
+            [(1, &weaker), (2, &ce)].into_iter(),
+            strict
+        )
+        .is_err()
+    );
+    assert_eq!(
+        check_ce(&frame, area, &star, [(1, &weaker)].into_iter(), strict).unwrap(),
+        None
+    );
+}
+
+#[test]
 fn pinned_grand_support_keeps_normal_and_reward_ce_evidence_in_their_slots() {
     let path = ".local/upstream/mash/sidecar/cv-code/tests/test_data/screenshots/support/jp_score_grand_14_16_62_16.png";
     let source = Pixels::read(File::open(path).unwrap()).unwrap();
@@ -575,6 +655,7 @@ fn pinned_grand_support_keeps_normal_and_reward_ce_evidence_in_their_slots() {
             grand_slot(top, slot),
             &mlb,
             [(1, &normal), (2, &reward)].into_iter(),
+            Default::default(),
         )
     };
     assert_eq!(read(0).unwrap().map(|(id, _)| id), Some(1));
@@ -585,7 +666,8 @@ fn pinned_grand_support_keeps_normal_and_reward_ce_evidence_in_their_slots() {
             &game,
             grand_slot(top, 0),
             &mlb,
-            [(1, &normal), (2, &normal)].into_iter()
+            [(1, &normal), (2, &normal)].into_iter(),
+            Default::default(),
         )
         .is_err()
     );

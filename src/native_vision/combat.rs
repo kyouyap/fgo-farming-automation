@@ -130,7 +130,7 @@ pub(super) fn observe(
         if animation::cleared(frame, root) {
             out.screen = "enemy_clear".into();
         } else if badge("hud", hud, 0.60)
-            && let Some((wave, turn)) = animation::skill(frame, root)
+            && let Some((wave, turn)) = animation::skill(frame, root, catalog.similarity)
         {
             out.screen = "skill_animation".into();
             out.wave = Some(wave);
@@ -138,14 +138,15 @@ pub(super) fn observe(
         }
         return Ok(());
     }
-    let Ok(Some(wave)) = reader.number(viewport, &super::WAVE) else {
+    let Ok(Some(wave)) = reader.number(viewport, &super::WAVE, catalog.similarity) else {
         return Ok(());
     };
-    let turn = match reader.number(viewport, &super::TURN) {
+    let turn = match reader.number(viewport, &super::TURN, catalog.similarity) {
         Ok(Some(n)) if battle => Some(u32::from(n)),
         Ok(Some(1)) | Err(_) => None,
-        Ok(Some(n)) => animation::later_turn(frame, rgb, root).filter(|v| *v == u32::from(n)),
-        Ok(None) => animation::later_turn(frame, rgb, root),
+        Ok(Some(n)) => animation::later_turn(frame, rgb, root, catalog.similarity)
+            .filter(|v| *v == u32::from(n)),
+        Ok(None) => animation::later_turn(frame, rgb, root, catalog.similarity),
     };
     let Some(turn) = turn.filter(|n| *n >= u32::from(wave)) else {
         return Ok(());
@@ -420,8 +421,39 @@ fn named_spam_uses_the_registered_icons_in_the_recognized_member_slot() {
     assert_eq!(dealt.spam_nps, [2]);
     assert!(dealt.nps.is_empty());
     assert!(guard(&dealt, &verified, Intent::Np(2)).is_ok());
+    let strict = crate::config::parse(
+        "version: 1\nquest: q\nparty: p\nruns: 1\nmirrored: true\nsupport: {}\nturns: [{wave: 1, actions: []}]\nsimilarity: {stage_counter: 100, np_card_detection: 100}",
+    ).unwrap();
+    let strict_catalog = Catalog {
+        similarity: strict.similarity,
+        ..catalog.clone()
+    };
+    let mut uncertain_wave = ready.clone();
+    uncertain_wave[48 * 868 + 610] ^= 72;
+    assert_eq!(
+        vision
+            .observe(&frame(7, &uncertain_wave), &catalog)
+            .unwrap()
+            .wave,
+        Some(1)
+    );
+    let rejected = vision
+        .observe(&frame(8, &uncertain_wave), &strict_catalog)
+        .unwrap();
+    assert!(rejected.wave.is_none());
+    assert!(rejected.spam_ready.is_empty());
+    std::fs::copy(root.join("spam-member-np.png"), root.join("np-2.png")).unwrap();
+    hand[124 * 868 + 425] ^= 72;
+    let lenient = vision.observe(&frame(9, &hand), &catalog).unwrap();
+    assert_eq!(lenient.nps, [2]);
+    assert_eq!(lenient.spam_nps, [2]);
+    let rejected = vision.observe(&frame(10, &hand), &strict_catalog).unwrap();
+    assert!(rejected.nps.is_empty());
+    assert!(rejected.spam_nps.is_empty());
+    assert_eq!(rejected.picks, lenient.picks);
+
     paste(&mut hand, 175, 407, 82, &dimmed);
-    let changed = vision.observe(&frame(7, &hand), &catalog).unwrap();
+    let changed = vision.observe(&frame(11, &hand), &catalog).unwrap();
     assert!(changed.spam_nps.is_empty());
     assert!(guard(&dealt, &changed, Intent::Np(2)).is_err());
 }

@@ -130,7 +130,12 @@ pub fn import_fga(import: FgaImport<'_>, root: &Path) -> Result<PathBuf> {
 
     // Check existing groups using exactly the run-time recognition rule.
     let library_matches = read_library(&library)?.0;
-    match match_crop(&saved.image, bounds, library_matches.get(&kind)) {
+    match match_crop(
+        &saved.image,
+        bounds,
+        library_matches.get(&kind),
+        super::MIN_SIMILARITY,
+    ) {
         MatchStatus::Unmatched => {}
         MatchStatus::Matched { group: existing } if existing == group => {}
         _ => anyhow::bail!("この行は別の登録名と一致するか、一意に確認できません"),

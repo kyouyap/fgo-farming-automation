@@ -405,3 +405,54 @@ fn mirrored_gold_needs_lower_page_and_rejects_quartz_row_stock() {
         assert!(err.contains(name), "{err}");
     }
 }
+
+#[test]
+fn similarity_yaml_rejects_out_of_range_and_obsolete_keys() {
+    let yaml = "version: 1\nquest: q\nparty: p\nruns: 1\nmirrored: true\nsupport: {}\nturns: [{wave: 1, actions: []}]\n";
+    use fgo::config::parse;
+    for bad in [
+        "{minimum: 0}",
+        "{mlb: 101}",
+        "{stage_counter: -1}",
+        "{np_card_detection: 98.5}",
+        "{np_card_type: '99'}",
+        "{min_similarity: 95}",
+        "{stage_counter_similarity: 99}",
+        "{card_type_similarity: 95}",
+        "{np_card_detection_similarity: 90}",
+    ] {
+        assert!(parse(&format!("{yaml}similarity: {bad}")).is_err(), "{bad}");
+    }
+    assert!(parse(&format!("{yaml}minimumSimilarity: 95")).is_err());
+    assert!(parse(&format!("{yaml}mlb_similarity: 90")).is_err());
+    assert!(parse(&format!("{yaml}similarity: {{minimum: 1, mlb: 100, stage_counter: 99, np_card_type: 99, np_card_detection: 92}}")).is_ok());
+    assert!(
+        parse(&format!(
+            "{}similarity: {{np_card_type: 99}}",
+            yaml.replace("mirrored: true", "mirrored: false")
+        ))
+        .is_err()
+    );
+}
+
+#[test]
+fn an_explicit_np_color_floor_requires_registered_color_evidence() {
+    use fgo::{catalog::Catalog, config::parse};
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("preview.json"), "{}").unwrap();
+    let q = parse("version: 1\nquest: q\nparty: p\nruns: 1\nmirrored: true\nsupport: {}\nturns: [{wave: 1, actions: []}]\nsimilarity: {np_card_type: 99}").unwrap();
+    let catalog = Catalog {
+        templates: temp.path().into(),
+        ..Default::default()
+    };
+    assert!(
+        catalog
+            .preflight(&q)
+            .unwrap_err()
+            .to_string()
+            .contains("similarity.np_card_type")
+    );
+    std::fs::write(temp.path().join("np-2-arts.png"), "not a PNG").unwrap();
+    let reason = catalog.preflight(&q).unwrap_err().to_string();
+    assert!(reason.contains("np-2-arts.png"), "{reason}");
+}

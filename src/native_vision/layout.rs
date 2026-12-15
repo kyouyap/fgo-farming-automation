@@ -1,5 +1,5 @@
 //! Local templates for the standard 16:9 viewport.
-use super::{Pixels, Rect, Template, cards, classic, ocr, order_change, rows};
+use super::{Match, Pixels, Rect, Template, cards, classic, ocr, order_change, rows};
 use crate::{catalog::Catalog, config::Fruit, vision::Observation};
 use anyhow::Result;
 use std::{
@@ -15,13 +15,17 @@ const FRUITS: [(&str, Fruit); 4] = [
     ("gold", Fruit::Gold),
 ];
 
-fn locate(game: &Pixels, root: &Path, key: &str, area: Rect, threshold: f64) -> Option<[f64; 2]> {
+fn find_local(game: &Pixels, root: &Path, key: &str, area: Rect, threshold: f64) -> Option<Match> {
     if root.as_os_str().is_empty() {
         return None;
     }
     let path = root.join(format!("{key}.png"));
     let reference = Pixels::read(File::open(path).ok()?).ok()?;
-    let hit = Template::new(&reference)?.locate(game, area, threshold)?;
+    Template::new(&reference)?.locate(game, area, threshold)
+}
+
+fn locate(game: &Pixels, root: &Path, key: &str, area: Rect, threshold: f64) -> Option<[f64; 2]> {
+    let hit = find_local(game, root, key, area, threshold)?;
     Some([
         hit.point[0] as f64 / game.width as f64,
         hit.point[1] as f64 / game.height as f64,
@@ -47,17 +51,18 @@ pub(super) fn observe(
     let root = &catalog.templates;
     let whole = Rect(0, 0, game.width, game.height);
     let local = |key: &str| locate(game, root, key, whole, 0.94).is_some();
-    let around = |key: &str, x: f64, y: f64| {
-        locate(
+    let around = |key: &str, x: f64, y: f64, minimum: f64| {
+        find_local(
             game,
             root,
             key,
             region(game, [x - 0.058, y - 0.085, 0.116, 0.17]),
             0.94,
         )
+        .filter(|hit| hit.score >= minimum)
         .is_some()
     };
-    if around("defeat", 0.5, 0.5) {
+    if around("defeat", 0.5, 0.5, 0.94) {
         let ordinary_mark = local("loading")
             || local("animation")
             || local("target")
@@ -120,8 +125,8 @@ pub(super) fn observe(
                 return Ok(());
             }
             rows::observe(game, rgb, catalog, out)?;
-            let on = around("caster-on", 0.3355, 0.178);
-            let off = around("caster-off", 0.3355, 0.178);
+            let on = around("caster-on", 0.3355, 0.178, 0.94);
+            let off = around("caster-off", 0.3355, 0.178, 0.94);
             out.caster_tab = (on != off).then_some(on);
             out.end = classic::probe(
                 game,
@@ -150,7 +155,13 @@ pub(super) fn observe(
                 .into_iter()
                 .enumerate()
                 .filter_map(|(i, x)| {
-                    around(&format!("np-{}", i + 1), x, 0.242).then_some(i as u8 + 1)
+                    around(
+                        &format!("np-{}", i + 1),
+                        x,
+                        0.242,
+                        catalog.similarity.np_card_detection(0.94),
+                    )
+                    .then_some(i as u8 + 1)
                 })
                 .collect();
             out.picks = if local("selected-2") {

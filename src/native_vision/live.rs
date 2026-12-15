@@ -335,7 +335,7 @@ impl Recognizer {
                     has(&HUD) || has(&CARDS) || classic::classify(&centered, catalog, out, true);
             }
             if out.screen == "cards" {
-                (out.nps, out.picks) = cards::selection(&centered, root)?;
+                (out.nps, out.picks) = cards::selection(&centered, root, catalog.similarity)?;
                 if !catalog.spam.is_empty() {
                     faces::observe_cast_actors(frame, root, &catalog.cast_actors, out)?;
                     out.spam_nps = cards::named_nps(&centered, root, catalog, &out.front_actors)?;
@@ -347,7 +347,8 @@ impl Recognizer {
                         .chain(&out.spam_nps)
                         .copied()
                         .collect::<Vec<_>>();
-                    out.np_colors = cards::np_colors(&centered, rgb, left, root, &ready);
+                    out.np_colors =
+                        cards::np_colors(&centered, rgb, left, root, &ready, catalog.similarity);
                 }
                 out.cards = cards::read_suits(868, 440, 3, rgb, left)?;
                 let disabled = cards::exclude_disabled(&centered, &mut out.cards)?;
