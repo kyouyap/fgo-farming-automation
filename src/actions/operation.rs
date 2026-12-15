@@ -568,7 +568,7 @@ fn step(
             landing = Some(arrived);
             continue;
         }
-        // Only *_ready and friend_points_home may declare a non-consuming
+        // Only *_ready and summon home panels may declare a non-consuming
         // navigation. A fresh approval is mandatory if the dialog is interrupted.
         if opens {
             input.send(&dispatch, reader, || Ok(()))?;

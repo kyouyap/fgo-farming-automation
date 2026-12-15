@@ -111,6 +111,7 @@ fn panel_mode(reading: &Reading, policy: &Policy) -> Result<Mode> {
                 "friend_points_home"
                 | "friend_points"
                 | "friend_points_result"
+                | "daily_free_home"
                 | "daily_free"
                 | "daily_free_result",
             ),

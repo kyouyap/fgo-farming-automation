@@ -13,6 +13,9 @@
 
 `allow_daily_free` は既定で無効。無料枠だけを許可するなら、`mode: friend_points` の設定で `max_points: 0` と `allow_daily_free: true` を指定する。無料分も `max_draws` に含める。確認画面は `daily_free` とし、`free: true`、召喚先 `pool`、回数 `draws`、空き `free_slots` がすべて必要。結果画面は `daily_free_result` で同じ召喚先と回数に加え `claimed: true` を確認する。1つのjobで無料枠を利用できるのは1回。日付をまたいでも自動で予算を更新しない。ゲーム画面での表示と一致するかは未検証。
 
+無料召喚のボタンが確認画面を開くだけの場合は、開始画面を `daily_free_home`、確認を `daily_free` として登録できる。両方で無料表示、召喚先、回数、空き枠が完全に一致する必要がある。フレンドポイントを使う確認や、空き枠が読めない確認には進まない。最初のタップで召喚が確定する画面には `daily_free_home` を指定しない。日本版の遷移は未確認。
+
+
 ### フレンドポイント召喚の操作回数
 
 任意の `max_summons` は、同じジョブで承認できる召喚操作の累計上限。無料の10連も有料の100連も、それぞれ1操作として数える。FGA の `shouldLimitFP` と `limitFP` に相当する設定で、ジョブの累計に適用する。`max_summons: 0` では召喚を許可しない。省略時は従来どおり、`max_draws`（無料分も含めた召喚枚数）と `max_points`（消費フレンドポイント）の上限を適用する。[固定版FGAの召喚処理](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/entrypoints/AutoFriendGacha.kt)

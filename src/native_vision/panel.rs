@@ -818,10 +818,11 @@ struct Images {
     result: Option<PathBuf>,
 }
 
-// Unlike FP, these dialogs must independently prove every field again.
+// Unlike paid FP, these dialogs must independently prove every field again.
 fn exact_dialog(before: &crate::actions::Screen) -> Option<&'static str> {
     use crate::actions::Screen;
     match before {
+        Screen::DailyFree { .. } => Some("daily_free"),
         Screen::Enhance { .. } => Some("enhance"),
         Screen::Ascend { .. } => Some("ascend"),
         Screen::Reset { .. } => Some("reset"),
@@ -848,6 +849,7 @@ impl Reading {
             self.fields["screen"].as_str(),
             Some(
                 "friend_points_home"
+                    | "daily_free_home"
                     | "enhance_ready"
                     | "ascend_ready"
                     | "reset_ready"
@@ -906,6 +908,7 @@ impl Reading {
                 "召喚後残高は確認画面に指定してください"
             );
             fields["screen"] = match fields["screen"].as_str() {
+                Some("daily_free_home") => "daily_free",
                 Some("friend_points_home") => "friend_points",
                 Some("enhance_ready") => "enhance",
                 Some("ascend_ready") => "ascend",

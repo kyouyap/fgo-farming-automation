@@ -1710,7 +1710,42 @@ def fp_panel(image, points, result=False, advance=False):
     return panel("friend_points_result" if result else "friend_points", image, fields, advance=advance)
 
 
+def exercise_daily_home(run):
+    free = dict(pool="regular", draws=10, free_slots=20, free=True)
+    def configure(name, dialog):
+        Path("screen").write_text("before")
+        Path("touches").write_text("")
+        Path("task.yaml").write_text(
+            f"job: {name}\npolicy: {{mode: friend_points, pool: regular, max_draws: 20, "
+            "max_points: 0, allow_daily_free: true}\nprofile:\n  size: [320,180]\n  panels:\n"
+            + panel("daily_free_home", "before", free)
+            + dialog
+            + panel("daily_free_result", "other", dict(pool="regular", draws=10, claimed=True)))
+    same = panel("daily_free", "success", free)
+    configure("free-missing", fp_panel("success", 2000))
+    run("preview", ok=False, error="確認画面")
+    assert not Path("touches").read_text()
+    for suffix, other in [("paid", fp_panel("last", 2000)),
+                          ("slots", panel("daily_free", "last", dict(free, free_slots=19))),
+                          ("wrong", panel("daily_free", "last", dict(free, pool="limited")))]:
+        configure("free-" + suffix, same + other)
+        offer = run("preview")
+        assert offer["opens_dialog"] and offer["confirmation"]["free"]
+        run("dialog-change", offer["approve_once"], ok=False, error="消費条件")
+        assert len(Path("touches").read_text().splitlines()) == 1
+        assert run("ledger")["settled_count"] == 0
+    configure("free-ok", same)
+    result = run("dialog-ok", run("preview")["approve_once"])
+    usage = result["usage"]
+    assert usage["daily_free"] and usage["count"] == 10 and usage["spent"] == 0
+    Path("screen").write_text("before")
+    run("preview", ok=False)
+    assert len(Path("touches").read_text().splitlines()) == 2
+    assert run("ledger")["settled_count"] == 1
+
+
 def exercise_dialogs(run, binary, env):
+    exercise_daily_home(run)
     for suffix, wrong in [("late", {}), ("stuck", {}), ("ok", {}), ("wrong", {"pool": "limited"}), ("count", {"draws": 100})]:
         # Test-only input and journal isolated for each interrupted navigation.
         name = "dialog-" + suffix
