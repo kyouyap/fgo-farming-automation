@@ -203,6 +203,7 @@ struct Dashboard: View {
                 Menu("設定") {
                     Button("周回YAMLを編集…", action: edit)
                     Button("サポート画像を登録…", action: images)
+                    Button("テンプレート画像を切り出す…") { TemplateEditor.open() }
                     Button("クラスの選択状態を登録…", action: classTab).disabled(working)
                 }.fixedSize().controlSize(.small)
                 Button("モニターを終了", action: quit).controlSize(.small)
