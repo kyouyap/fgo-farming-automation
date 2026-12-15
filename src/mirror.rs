@@ -303,6 +303,7 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
         mirror_canvas,
         geometry,
         screen,
+        screen_overlap,
         rows,
         wave,
         turn,

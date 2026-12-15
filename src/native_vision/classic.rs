@@ -51,6 +51,7 @@ pub(super) fn classify(
         return true;
     }
     let Some(scene) = (scenes.len() == 1).then(|| scenes[0]) else {
+        out.screen_overlap |= scenes.len() > 1;
         return !scenes.is_empty();
     };
     if results_only

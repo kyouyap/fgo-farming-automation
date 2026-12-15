@@ -79,7 +79,8 @@ pub(super) fn observe(
         locate(game, root, &format!("confirm-{key}-one"), whole, 0.965).is_some()
     });
     if let Some((_, kind)) = kinds.next() {
-        if kinds.next().is_none()
+        out.screen_overlap = kinds.next().is_some();
+        if !out.screen_overlap
             && let Some([x, y]) = locate(game, root, "confirm-ok", whole, 0.965)
             && x > 0.5
             && x < 0.92

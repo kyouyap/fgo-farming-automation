@@ -61,6 +61,17 @@ pub struct Reading {
     pub size: [usize; 2],
 }
 
+#[derive(Debug)]
+pub(crate) struct NoPanel(&'static str);
+
+impl std::fmt::Display for NoPanel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for NoPanel {}
+
 pub struct Reader<'a> {
     profile: &'a Profile,
     root: &'a Path,
@@ -363,10 +374,12 @@ impl Reader<'_> {
         let image = Pixels::read(Cursor::new(png))?;
         let [w, h] = self.profile.size;
         ensure!(
-            (320..=4096).contains(&w)
-                && (180..=2304).contains(&h)
-                && w * image.height == h * image.width,
+            (320..=4096).contains(&w) && (180..=2304).contains(&h),
             "panel geometry mismatch"
+        );
+        ensure!(
+            w * image.height == h * image.width,
+            NoPanel("panel geometry mismatch")
         );
         let size = [image.width, image.height];
         let normalized = if size == self.profile.size {
@@ -381,7 +394,7 @@ impl Reader<'_> {
                 found = Some(panel);
             }
         }
-        let panel = found.context("unknown panel")?;
+        let panel = found.ok_or(NoPanel("unknown panel"))?;
         for mark in &panel.reject {
             ensure!(!mark.matches(self, &normalized)?, "blocking overlay");
         }

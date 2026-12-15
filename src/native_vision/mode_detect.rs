@@ -1,0 +1,176 @@
+use super::{
+    Pixels, live,
+    panel::{NoPanel, Profile, Reading},
+};
+use crate::{
+    actions::{Policy, Target},
+    catalog, config,
+    vision::{Frame, Vision},
+};
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    fs,
+    io::Cursor,
+    path::{Path, PathBuf},
+};
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Mode {
+    Battle,
+    SupportImageMaker,
+    FriendPoints,
+    Lottery,
+    Gifts,
+    ServantEnhance,
+    SkillEnhance,
+    CraftEssenceEnhance,
+}
+
+#[derive(Serialize)]
+pub struct Suggestion {
+    mode: Mode,
+    screen: String,
+    profile: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct PanelSettings {
+    policy: Policy,
+    profile: Profile,
+}
+
+fn unreadable(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::Object(fields) => fields.values().any(unreadable),
+        Value::Array(items) => items.iter().any(unreadable),
+        _ => false,
+    }
+}
+
+fn panel_mode(reading: &Reading, policy: &Policy) -> Result<Mode> {
+    let data = &reading.fields;
+    ensure!(!unreadable(data), "登録した画面の項目を読み取れません");
+    Ok(match (data["screen"].as_str(), policy) {
+        (
+            Some(
+                "friend_points_home"
+                | "friend_points"
+                | "friend_points_result"
+                | "daily_free"
+                | "daily_free_result",
+            ),
+            Policy::FriendPoints { pool, .. },
+        ) if data["pool"].as_str() == Some(pool) => Mode::FriendPoints,
+        (
+            Some(
+                "lottery_ready" | "lottery" | "lottery_result" | "reset_ready" | "reset"
+                | "reset_result",
+            ),
+            Policy::Lottery { event, .. },
+        ) if data["event"].as_str() == Some(event) => Mode::Lottery,
+        (Some("gift" | "gift_result"), Policy::Gifts { item, .. })
+            if data["item"].as_str() == Some(item) =>
+        {
+            Mode::Gifts
+        }
+        (Some("enhance_ready" | "enhance" | "enhance_result"), Policy::Enhance { target, .. })
+            if data["target"] == serde_json::to_value(target)? =>
+        {
+            match target {
+                Target::Servant { .. } => Mode::ServantEnhance,
+                Target::Skill { .. } => Mode::SkillEnhance,
+                Target::CraftEssence { .. } => Mode::CraftEssenceEnhance,
+            }
+        }
+        _ => bail!("画面の対象が登録済みのモードと一致しません"),
+    })
+}
+
+pub fn detect(
+    png: Vec<u8>,
+    quests: &[PathBuf],
+    panels: &[PathBuf],
+    root: &Path,
+    support_images: bool,
+) -> Result<Suggestion> {
+    let image = Pixels::read(Cursor::new(&png)).context("画像を読み取れません")?;
+    ensure!(
+        image.width > image.height,
+        "横向きの画面画像を指定してください"
+    );
+    let mirrored = live::mirrored_dimensions(image.width, image.height);
+    let standard = live::normal_view(&image).is_ok();
+    let frame = Frame {
+        id: 1,
+        png,
+        ..Default::default()
+    };
+    let mut matches = Vec::new();
+    if !quests.is_empty() {
+        let mut vision = Vision::open()?;
+        for path in quests {
+            let found = (|| {
+                let quest = config::parse(&fs::read_to_string(path)?)?;
+                if !(if quest.mirrored { mirrored } else { standard }) {
+                    return Ok(None);
+                }
+                let catalog = catalog::resolve(&quest, root)?;
+                let observation = vision.observe(&frame, &catalog)?;
+                ensure!(
+                    !observation.screen_overlap && observation.screen != "flow_uncertain",
+                    "複数の画面の目印が重なっているか、画面を照合できません"
+                );
+                let mode = match observation.screen.as_str() {
+                    "unknown" => return Ok(None),
+                    "support" if support_images => Mode::SupportImageMaker,
+                    "support" | "party" | "battle" | "cards" | "target" | "order_change"
+                    | "win" | "bond_up" | "exp" | "exp_up" | "master_up" | "loot" | "repeat"
+                    | "friend_request" | "refill" | "refill_top" | "refresh_confirm"
+                    | "confirm" => Mode::Battle,
+                    _ => bail!("この周回画面からはモードを提案できません"),
+                };
+                Ok(Some(Suggestion {
+                    mode,
+                    screen: observation.screen,
+                    profile: path.clone(),
+                }))
+            })()
+            .with_context(|| format!("周回設定 {}", path.display()))?;
+            matches.extend(found);
+        }
+    }
+    for path in panels {
+        let found = (|| {
+            let yaml = fs::read(path)?;
+            let PanelSettings { policy, profile } = serde_yaml_ng::from_slice(&yaml)?;
+            let dir = path.parent().unwrap_or_else(|| Path::new("."));
+            let mut reader = profile.reader(dir);
+            reader.select_policy(&policy);
+            reader.pin(&yaml)?;
+            let reading = match reader.read(&frame.png) {
+                Ok(reading) => reading,
+                Err(err) if err.is::<NoPanel>() => return Ok(None),
+                Err(err) => return Err(err),
+            };
+            Ok(Some(Suggestion {
+                mode: panel_mode(&reading, &policy)?,
+                screen: reading.fields["screen"]
+                    .as_str()
+                    .context("画面名が不明です")?
+                    .to_owned(),
+                profile: path.clone(),
+            }))
+        })()
+        .with_context(|| format!("周回外の設定 {}", path.display()))?;
+        matches.extend(found);
+    }
+    match matches.len() {
+        0 => bail!("登録済みの画面に一致しません"),
+        1 => Ok(matches.remove(0)),
+        _ => bail!("複数の設定に一致しました"),
+    }
+}

@@ -110,6 +110,7 @@ pub(super) fn observe(
     let cards = badge("cards", Rect(704, 372, 112, 48), 0.96);
     let attack = badge("attack", Rect(641, 325, 160, 86), 0.65);
     if cards {
+        out.screen_overlap = battle;
         if !battle {
             out.screen = "cards".into();
             out.card_back = reader

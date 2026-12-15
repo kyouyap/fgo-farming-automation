@@ -82,6 +82,7 @@ pub struct Observation {
     pub id: u64,
     pub geometry: crate::mirror::Geometry,
     pub screen: String,
+    pub screen_overlap: bool,
     pub rows: Vec<Row>,
     pub wave: Option<u8>,
     pub turn: Option<u32>,

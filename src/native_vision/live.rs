@@ -188,11 +188,13 @@ impl Recognizer {
         .filter(|v| *v)
         .count();
         if hits > 1 {
+            out.screen_overlap = true;
             catalog.flow.observe(&centered, out, true);
             return Ok(());
         }
         if fruit || bottom || top {
             if has(&HUD) || has(&CARDS) {
+                out.screen_overlap = true;
                 catalog.flow.observe(&centered, out, true);
                 return Ok(());
             }

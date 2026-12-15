@@ -151,6 +151,10 @@ cargo run --locked -- inspect .local/quest.yaml --image /path/to/support.png
 
 `check` は不足ファイルや形式を調べます。手本が正しい対象を表すかは画像で照合してください。`inspect` は入力を送りません。登録済みの編成画像があれば一部の手本がなくても使えます。候補の `?` は未確認または条件未指定です。
 
+### 保存画像からモードを確認する
+
+`cargo run --locked --bin detect-mode -- FRAME.png --quest QUEST.yaml --panel PANEL.yaml` は、1枚の保存PNGを登録済みの設定と照合します。一意に一致した場合に、モードと画面名を表示します。 [引数と判定範囲](docs/epic2/mode-detect.md)
+
 ### 保存画像で操作順を確認する
 
 ```sh
