@@ -5,6 +5,14 @@ mod shuffle;
 mod skill_choices;
 
 enum Pending {
+    Transform {
+        key: u8,
+        slot: usize,
+        before: u8,
+        seen: bool,
+        geometry: crate::mirror::Geometry,
+        origins: crate::vision::CaptureOrigins,
+    },
     Servant {
         key: u8,
         target: Option<u8>,
@@ -31,6 +39,7 @@ enum SwapStage {
 }
 
 struct Attack {
+    forms: [Option<u8>; 3],
     nps: Vec<u8>,
     auto_nps: Vec<AutoNp>,
     actors: [Option<String>; 3],
@@ -394,6 +403,17 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
         attack.actors[usize::from(rule.np - 1)] = rule.when.actor;
     }
     let planned = &attack.nps;
+    for &slot in &planned[nps_picked..] {
+        if let Some(spec) = q.transformation_forms.get(&slot) {
+            let i = usize::from(slot - 1);
+            let Some(form @ 0..=1) = attack.forms[i] else {
+                return Stop("宝具の発動元の形態が不明です");
+            };
+            if o.np_colors[i] != Some(spec.np_colors[usize::from(form)]) {
+                return Stop("前衛の形態と宝具色が一致しません");
+            }
+        }
+    }
     if let Some(decision) = shuffle::consider(q.shuffle, s.wave, &mut s.shuffle, planned, o) {
         return decision;
     }
@@ -634,6 +654,35 @@ fn acknowledge(s: &mut Battle, o: &Observation) -> Option<Decision> {
     }
     if let Some(pending) = &mut s.pending {
         match pending {
+            Pending::Transform {
+                key,
+                slot,
+                before,
+                seen,
+                geometry,
+                origins,
+            } => {
+                if o.geometry != *geometry
+                    || o.capture_origins.as_ref() != Some(origins)
+                    || o.screen_overlap
+                {
+                    return Some(Stop("変身の確認中に表示が変わりました"));
+                }
+                if o.master_open != Some(false)
+                    || !o.spent.contains(key)
+                    || o.ready.contains(key)
+                    || o.forms[*slot] != Some(1 - *before)
+                {
+                    if *seen {
+                        return Some(Stop("変身後の形態が安定しません"));
+                    }
+                    return Some(Wait);
+                }
+                if !*seen {
+                    *seen = true;
+                    return Some(Wait);
+                }
+            }
             Pending::Servant { key, target } => {
                 if target.is_some() || !o.spent.contains(key) || o.ready.contains(key) {
                     return Some(Wait);
@@ -795,6 +844,27 @@ fn prepare(
                 s.pending = Some(Pending::Enemy(n));
                 Act(Intent::EnemyTarget(n))
             }
+            Some(Action::Transform { transform: skill }) => {
+                let slot = usize::from(skill.servant - 1);
+                let (Some(before @ 0..=1), Some(origins)) =
+                    (o.forms[slot], o.capture_origins.clone())
+                else {
+                    return Stop("変身前の形態を確認できません");
+                };
+                if !ready_skill(o, skill.key()) || o.master_open != Some(false) || o.screen_overlap
+                {
+                    return Stop("変身スキルを使用できません");
+                }
+                s.pending = Some(Pending::Transform {
+                    key: skill.key(),
+                    slot,
+                    before,
+                    seen: false,
+                    geometry: o.geometry.clone(),
+                    origins,
+                });
+                Act(Intent::Skill(skill.servant, skill.slot))
+            }
             Some(Action::Skill { skill }) => {
                 if !ready_skill(o, skill.key()) {
                     return Stop("スキル使用不可");
@@ -845,6 +915,7 @@ fn prepare(
                     .cloned()
                     .collect();
                 s.attack = Some(Attack {
+                    forms: o.forms,
                     nps,
                     auto_nps,
                     actors: Default::default(),
@@ -856,6 +927,9 @@ fn prepare(
 }
 
 fn open_hand(s: &mut Battle, o: &Observation, details: bool) -> Decision {
+    if s.attack.as_ref().is_some_and(|a| a.forms != o.forms) {
+        return Stop("カード選択前に前衛の形態が変わりました");
+    }
     if details && !o.details_ready {
         let Some(slot @ 1..=3) = o.detail_slot else {
             return Stop("詳細を開く前衛を照合できません");

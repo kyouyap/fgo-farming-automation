@@ -106,6 +106,22 @@ impl LiveReader {
                 choices.observe(&dialog, &mut out);
             }
 
+            if out.screen == "battle"
+                && out.master_open == Some(false)
+                && !catalog.transformation_forms.is_empty()
+            {
+                let left = out
+                    .capture_origins
+                    .as_ref()
+                    .context("変身の基準位置なし")?
+                    .cards as usize;
+                let game = frame
+                    .patch(Rect(left, 39, 697, 392))
+                    .context("変身の画像範囲が不正です")?;
+                for (&slot, forms) in &catalog.transformation_forms {
+                    out.forms[usize::from(slot - 1)] = forms.read(&game);
+                }
+            }
             let portraits = if let Some(spec) = &catalog.servant_details {
                 details::Reader::read(&mut self.details, spec, &battle.root, &frame, &mut out)?
             } else {

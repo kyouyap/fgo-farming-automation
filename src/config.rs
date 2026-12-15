@@ -630,6 +630,7 @@ impl OrderChangeRow {
 #[serde(untagged, deny_unknown_fields)]
 pub enum Action {
     Skill { skill: Skill },
+    Transform { transform: Skill },
     SkillChoice { skill_choice: ChoiceSkill },
     MasterSkill { master_skill: MasterSkill },
     EnemyTarget { enemy_target: u8 },
@@ -639,7 +640,7 @@ pub enum Action {
 impl Action {
     pub(crate) fn servant_skill_key(&self) -> Option<u8> {
         match self {
-            Self::Skill { skill } => Some(skill.key()),
+            Self::Skill { skill } | Self::Transform { transform: skill } => Some(skill.key()),
             Self::SkillChoice { skill_choice } => Some(skill_choice.key()),
             _ => None,
         }
@@ -906,6 +907,8 @@ pub struct Quest {
     #[serde(default)]
     pub server: GameServer,
     pub servant_details: Option<ServantDetails>,
+    #[serde(default)]
+    pub transformation_forms: BTreeMap<u8, TransformationForms>,
     pub mirror_canvas: Option<MirrorCanvas>,
     #[serde(default)]
     pub timing: Timing,
@@ -988,6 +991,18 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
         q.servant_details.is_none() || q.mirrored,
         "servant_details はミラーリングのみ"
     );
+    for (&slot, spec) in &q.transformation_forms {
+        let [x, y, w, h] = spec.area;
+        ensure!(
+            q.mirrored
+                && (1..=3).contains(&slot)
+                && w >= 8
+                && h >= 8
+                && x.saturating_add(w) <= 697
+                && y.saturating_add(h) <= 392,
+            "transformation_forms の前衛か画像範囲が不正です"
+        );
+    }
     if let Some(details) = &q.servant_details {
         details.validate()?;
     }
@@ -1419,6 +1434,11 @@ fn validate_actions(q: &Quest, t: &Turn, actions: &[Action], path: &str) -> Resu
         ensure!(
             match act {
                 Action::Skill { skill } => nps.is_empty() && skill.valid(),
+                Action::Transform { transform } =>
+                    nps.is_empty()
+                        && transform.valid()
+                        && transform.target.is_none()
+                        && q.transformation_forms.contains_key(&transform.servant),
                 Action::SkillChoice { skill_choice } =>
                     q.mirrored && nps.is_empty() && skill_choice.valid(&q.skill_choice_dialogs),
                 Action::MasterSkill { master_skill: m } =>
@@ -1667,4 +1687,11 @@ impl ServantDetails {
         }
         Ok(())
     }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransformationForms {
+    pub area: [usize; 4],
+    pub np_colors: [Color; 2],
 }

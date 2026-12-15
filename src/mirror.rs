@@ -318,6 +318,7 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
         detail_button,
         detail_pixels,
         details_ready,
+        forms,
         enemies,
         priority_enemies,
         enemy_target,

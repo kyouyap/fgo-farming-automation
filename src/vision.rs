@@ -130,6 +130,8 @@ pub struct Observation {
     pub detail_pixels: Vec<u8>,
     #[serde(skip)]
     pub details_ready: bool,
+    #[serde(skip)]
+    pub forms: [Option<u8>; 3],
     pub bond_prompt: bool,
     pub flow_button: Option<[f64; 2]>,
     #[serde(skip)]

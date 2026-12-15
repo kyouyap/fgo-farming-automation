@@ -76,6 +76,8 @@ pub struct Catalog {
     pub natural_ap_wait: bool,
     #[serde(skip)]
     pub track_np_colors: bool,
+    #[serde(skip)]
+    pub transformation_forms: BTreeMap<u8, std::sync::Arc<crate::native_vision::details::Forms>>,
     pub loot: Option<crate::config::LootPolicy>,
     #[serde(skip)]
     pub flow: std::sync::Arc<crate::native_vision::flow::Reader>,
@@ -405,7 +407,20 @@ fn resolve_in(
         use_card_owner_templates: q.servant_details.is_none() && q.requires_card_owner_templates(),
         track_servant_priority: q.uses_servant_priority(),
         track_card_affinities,
-        track_np_colors: chains.any(|chain| *chain != Chain::Brave),
+        transformation_forms: q
+            .transformation_forms
+            .iter()
+            .map(|(&slot, spec)| {
+                Ok((
+                    slot,
+                    std::sync::Arc::new(crate::native_vision::details::Forms::open(
+                        &flow_root, slot, spec,
+                    )?),
+                ))
+            })
+            .collect::<Result<_>>()?,
+        track_np_colors: !q.transformation_forms.is_empty()
+            || chains.any(|chain| *chain != Chain::Brave),
         loot: q.loot.clone(),
         min_level: q.support.min_level,
         class_tab: q.support.class_tab,
@@ -428,6 +443,8 @@ impl Catalog {
         if !self.variants.is_empty() {
             let sub = self.variants.get(party).context("戦闘手本が未登録です")?;
             self.planned_skills = sub.planned_skills.clone();
+            self.transformation_forms
+                .clone_from(&sub.transformation_forms);
             self.battle_party = Some(sub.party.clone());
             self.battle_templates = Some(sub.templates.clone());
             self.battle_choice_dialogs = Some(sub.skill_choice_dialogs.clone());
@@ -583,7 +600,9 @@ impl Catalog {
         };
         for action in q.turns.iter().flat_map(|t| &t.actions) {
             match action {
-                Action::Skill { skill } => add_skill(&mut add, skill),
+                Action::Skill { skill } | Action::Transform { transform: skill } => {
+                    add_skill(&mut add, skill)
+                }
                 Action::SkillChoice { skill_choice } => {
                     let key = skill_choice.key();
                     add(&format!("ready-{key}"));
@@ -609,6 +628,18 @@ impl Catalog {
                 }
                 Action::EnemyTarget { .. } => {}
                 Action::Np { np } => add(&format!("np-{np}")),
+            }
+        }
+        for (&slot, spec) in &q.transformation_forms {
+            ensure!(
+                self.transformation_forms.contains_key(&slot),
+                "変身の手本がありません"
+            );
+            for color in spec.np_colors {
+                add(&format!(
+                    "np-{slot}-{}",
+                    format!("{color:?}").to_ascii_lowercase()
+                ));
             }
         }
         if q.shuffle.is_some() {

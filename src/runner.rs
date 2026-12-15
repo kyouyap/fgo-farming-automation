@@ -259,7 +259,9 @@ impl Runner {
             anyhow::ensure!(
                 !o.ready.is_empty()
                     && actions.iter().all(|a| match a {
-                        Action::Skill { .. } | Action::SkillChoice { .. } => a
+                        Action::Skill { .. }
+                        | Action::Transform { .. }
+                        | Action::SkillChoice { .. } => a
                             .servant_skill_key()
                             .is_some_and(|key| o.ready.contains(&key)),
                         Action::EnemyTarget { enemy_target } => o.visible_enemy(*enemy_target),
