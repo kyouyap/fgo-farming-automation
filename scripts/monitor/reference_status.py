@@ -1,15 +1,12 @@
-"""Read-only snapshot of the launcher, transaction journal and optional action log."""
+"""Frozen test oracle for pre-migration status messages. Fixtures provide process state."""
 import json
-from pathlib import Path
 import re
 import sqlite3
-import subprocess
 import time
 import unicodedata
 
 import yaml
 
-ROOT = Path(__file__).resolve().parents[2]
 ACTIONS = {
     'Scroll': '一覧を下へ', 'ScrollBack': '一覧を戻す', 'Refresh': '一覧を更新',
     'RefreshConfirm': '一覧更新を確定', 'Pick': 'サポートを選択', 'Start': '出撃',
@@ -25,16 +22,6 @@ EVENTS = {'EnableSupportRoutes': '編成分岐を設定', 'ChooseRoute': '戦闘
           'EnableBatchRefill': 'まとめ回復を設定', 'EnableFollowUp': '追撃設定を反映', 'Confirmed': 'AP回復', 'Stop': '停止', 'Finish': '終了', 'Abort': '中断',
           'Select': '回復を選択', 'Reserve': '回復を予約', 'ReserveBatch': '回復を予約',
           'Reconcile': '回復を照合', 'ManualRefill': '手動回復を記録'}
-
-
-def process_matches(pid, run):
-    if pid <= 1:
-        return False
-    cmd = subprocess.run(['/bin/ps', '-p', str(pid), '-o', 'command='],
-                         capture_output=True, text=True, timeout=1).stdout.strip()
-    base = 'fgo resume ' + run['id']
-    return (cmd == base or cmd.startswith(base + ' ') or
-            cmd in ('fgo run ' + run['path'], 'fgo run ' + run['path'] + ' --repeat-refill'))
 
 
 def action(log, run_id, start):
@@ -69,7 +56,7 @@ def action(log, run_id, start):
     return ''
 
 
-def snapshot(root=ROOT, check=process_matches):
+def snapshot(root, check):
     local = root / '.local'
     folder = local / 'verify2'
     profile = root / 'examples/lancer-vi.yaml'
@@ -167,7 +154,3 @@ def snapshot(root=ROOT, check=process_matches):
                 left=[max(0, limits[k]-counts.get(k, 0)) for k in ('bronze','silver')],
                 limits=[limits['bronze'], limits['silver']], events=events[:3],
                 updated=time.strftime('%H:%M:%S'), quest=config['quest'])
-
-
-if __name__ == '__main__':
-    print(json.dumps(snapshot(), ensure_ascii=False))

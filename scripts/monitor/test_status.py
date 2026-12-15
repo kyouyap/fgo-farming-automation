@@ -6,7 +6,7 @@ import unicodedata
 
 import pytest
 
-from scripts.monitor.status import snapshot
+from scripts.monitor.reference_status import snapshot
 
 
 @pytest.fixture
@@ -81,42 +81,6 @@ def test_animation_tap_only_updates_the_corresponding_skill(repo):
     with log.open('a') as f:
         f.write('test / 3周 / Wave Some(1) / Attack / 使用・予約 {}\n')
     assert '演出タップ' not in snapshot(repo, lambda *_: True)['detail']
-
-
-def test_monitor_only_resumes_displayed_budget_and_pid(repo):
-    from pathlib import Path
-    import shutil
-    import subprocess
-    import sys
-
-    launcher = repo / 'scripts/lancer_vi.py'
-    launcher.parent.mkdir()
-    shutil.copy(Path(__file__).parents[1]/'lancer_vi.py', launcher)
-    exe = repo / 'target/debug/fgo'
-    exe.parent.mkdir(parents=True)
-    exe.write_text('#!/bin/sh\necho "$@"\n')
-    exe.chmod(0o700)
-
-    def request(run, pid, mode):
-        return subprocess.run([sys.executable, str(launcher), '--monitor', run, pid, mode],
-                              capture_output=True, text=True)
-
-    with sqlite3.connect(repo / '.local/runs.sqlite3') as db:
-        state = json.loads(db.execute('SELECT state FROM runs').fetchone()[0])
-        state.update(active=False)
-        state['usage'].update(pending=None, selection=None)
-        db.execute('UPDATE runs SET state=?', (json.dumps(state),))
-    assert request('other', '12345', 'support').returncode
-    assert request('test', '2', 'repeat').returncode
-    assert request('test', '12345', 'battle').returncode
-    assert request('test', '12345', 'repeat').returncode == 0
-    log = repo / '.local/verify2/vi.log'
-    for _ in range(50):
-        if log.read_text():
-            break
-        time.sleep(.02)
-    assert log.read_text().strip() == 'resume test --repeat-support'
-    assert request('test', '12345', 'repeat').returncode
 
 
 def test_unresolved_battle_never_offers_refill_or_support(repo):

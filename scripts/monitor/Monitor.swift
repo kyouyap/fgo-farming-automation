@@ -449,7 +449,9 @@ final class Monitor: NSObject, NSApplicationDelegate {
     }
 }
 
+#if !FGO_MONITOR_TEST
 @main
+#endif
 enum FarmMonitor {
     static func main() {
         let app = NSApplication.shared
