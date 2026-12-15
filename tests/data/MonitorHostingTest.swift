@@ -9,7 +9,7 @@ extension PanelSession {
 
 extension ModeDetectionSession {
     fileprivate func displayTestSuggestion(_ suggestion: ModeSuggestion) {
-        phase = .suggested(suggestion)
+        phase = .suggested(suggestion, readStartedAt: nil)
     }
 }
 

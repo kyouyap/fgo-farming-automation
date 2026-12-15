@@ -182,7 +182,7 @@ struct Roundtrip {
         detector.chooseImage(before)
         detector.detect()
         try await waitUntilIdle { detector.busy }
-        guard case .suggested(let match) = detector.phase else { fatalError("Saved gift PNG was not identified: \(detector.phase)") }
+        guard case .suggested(let match, nil) = detector.phase else { fatalError("Saved gift PNG was not identified: \(detector.phase)") }
         precondition(match.mode == .gifts && match.screen == "gift")
         precondition(match.profile == copy.resolvingSymlinksInPath().path, match.profile)
         detector.chooseImage(unknown)
@@ -232,6 +232,20 @@ struct Roundtrip {
             fatalError("Expected a budget rejection for the over-budget gift: \(session.phase)")
         }
 
+        let detector = ModeDetectionSession(root: root)
+        detector.chooseSource(.live)
+        detector.chooseProfiles([task], kind: .panel)
+        let log = root.appendingPathComponent("mirror-requests")
+        let previous = try String(contentsOf: log, encoding: .utf8)
+        detector.detect()
+        try await waitUntilIdle { detector.busy }
+        guard case .suggested(let match, .some) = detector.phase else {
+            fatalError("Expected a timestamped live suggestion: \(detector.phase)")
+        }
+        precondition(match.mode == .gifts && match.screen == "gift" && match.profile == task.path)
+        let fresh = try String(contentsOf: log, encoding: .utf8).dropFirst(previous.count)
+        precondition(fresh.split(separator: "\n").filter { $0 == "screenshot" }.count == 2)
+        print("Live suggestion used two matching mirror captures with no input")
         let requests = try String(contentsOf: root.appendingPathComponent("mirror-requests"), encoding: .utf8)
         let methods = Set(requests.split(separator: "\n"))
         precondition(methods == ["initialize", "status", "screenshot"], "Unexpected mirror operations: \(methods)")
