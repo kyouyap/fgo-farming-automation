@@ -139,7 +139,8 @@ private struct PanelDashboard: View {
                         }
                     case .preview(let preview), .authorizing(let preview):
                         PanelOfferDetails(preview: preview)
-                        Button(preview.offer.run == .once ? "1回の実行を確認…" : "連続実行を確認…") {
+                        Button(preview.offer.selectsMaterialOnly ? "素材選択を確認…"
+                               : preview.offer.run == .once ? "1回の実行を確認…" : "連続実行を確認…") {
                             session.requestApproval(preview.id)
                         }
                     case .relocation(let review), .reviewingRelocation(let review):
@@ -233,8 +234,10 @@ private struct PanelApprovalSheet: View {
     @State private var reviewed = false
 
     var body: some View {
+        let offer = preview.offer
         VStack(alignment: .leading, spacing: 16) {
-            Text(preview.offer.run == .once ? "iPhoneの確認操作を1回送信" : "iPhoneの確認操作を連続送信")
+            Text(offer.selectsMaterialOnly ? "iPhoneで強化素材を1件選択"
+                 : offer.run == .once ? "iPhoneの確認操作を1回送信" : "iPhoneの確認操作を連続送信")
                 .font(.title2.bold())
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
@@ -249,7 +252,8 @@ private struct PanelApprovalSheet: View {
             HStack {
                 Spacer()
                 Button("キャンセル", action: cancel).keyboardShortcut(.cancelAction)
-                Button(preview.offer.run == .once ? "承認して1回実行" : "承認して連続実行") { send(preview.id, reviewed) }
+                Button(offer.selectsMaterialOnly ? "承認して素材を選択"
+                       : offer.run == .once ? "承認して1回実行" : "承認して連続実行") { send(preview.id, reviewed) }
                     .buttonStyle(.borderedProminent).disabled(!reviewed)
             }
         }
@@ -278,12 +282,19 @@ private struct PanelOfferDetails: View {
                         Text("設定の範囲内で、抽選と箱の切替を行うことがあります。")
                     }
                 case .enhance:
+                    if offer.summary.policy.pickMaterials {
+                        Text("素材の選択も1回に数えます。次の回で選択内容と予算を照合し、条件が合えばQPと素材を消費して強化します。")
+                            .foregroundStyle(.orange)
+                    }
                     Text("再臨段階の上限がある場合、連続処理には霊基再臨による素材とQPの消費も含みます。聖杯は使用しません。")
                 case .gifts:
                     EmptyView()
                 }
                 Divider()
                 Text("初回の確認内容").font(.headline)
+            }
+            if offer.selectsMaterialOnly {
+                Text("今回は素材の選択までです。QPと素材を消費する強化には別の承認が必要です。")
             }
             if offer.opensDialog {
                 Text("確認画面を開き、対象と消費条件を再照合してから決定します。1回の処理につき2回タップします。").foregroundStyle(.orange)
@@ -305,10 +316,19 @@ private struct PanelConfirmationDetails: View {
             Text(confirmation.title).font(.headline)
             PanelFields(fields: confirmation.fields)
             ForEach(Array(confirmation.materials.enumerated()), id: \.offset) { _, material in
-                LabeledContent("素材 \(material.item)") {
-                    Text("消費 \(material.quantity) / 在庫 \(material.stock)　保護 \(material.protected ? "あり" : "なし")　装備 \(material.equipped ? "あり" : "なし")")
-                }
+                PanelMaterialDetails(material: material, quantityLabel: confirmation.materialSelection == nil ? "消費" : "選択")
             }
+        }
+    }
+}
+
+private struct PanelMaterialDetails: View {
+    let material: PanelMaterial
+    let quantityLabel: String
+
+    var body: some View {
+        LabeledContent("素材 \(material.item)") {
+            Text("\(quantityLabel) \(material.quantity) / 在庫 \(material.stock)　保護 \(material.protected ? "あり" : "なし")　装備 \(material.equipped ? "あり" : "なし")")
         }
     }
 }
@@ -343,6 +363,14 @@ private struct PanelBudgetView: View {
                 }
             }
             PanelFields(fields: summary.policy.fields)
+            if let staged = (confirmedUsage ?? summary.usage).staged {
+                Text("選択済みの素材").font(.headline)
+                PanelMaterialDetails(material: staged.material, quantityLabel: "選択")
+                LabeledContent("選択時のレベル / 上限", value: "\(staged.current) / \(staged.levelCap)")
+            }
+            if let planned = projected?.staged, planned != summary.usage.staged {
+                LabeledContent("選択予定", value: "\(planned.material.item) ×\(planned.material.quantity)")
+            }
             if let dest = summary.usage.redirected {
                 LabeledContent("移動先", value: dest.label)
             }

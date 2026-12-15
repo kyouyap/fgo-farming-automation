@@ -14,7 +14,10 @@ enum PanelSessionTest {
                         "batch-wrong-limit", "batch-both-tokens", "batch-no-count", "batch-over-count", "batch-mixed-result",
                         "relocation", "relocation-mixed", "relocation-bad-token", "relocation-bad-geometry",
                         "relocation-same-geometry", "relocation-stale", "relocation-wrong-job", "relocation-reissued",
-                        "progress-once", "progress-batch", "progress-fail"]
+                        "progress-once", "progress-batch", "progress-fail",
+                        "material-once", "material-batch", "material-enhance", "material-mismatched-enhance",
+                        "material-disabled", "material-protected", "material-selected", "material-bad-projected",
+                        "material-false-result"]
         for name in fixtures {
             try "fixture: true\n".write(to: root.appendingPathComponent(name + ".yaml"), atomically: true, encoding: .utf8)
         }
@@ -139,6 +142,77 @@ enum PanelSessionTest {
         print("ウィンドウ変更時の画面情報と操作の表示・明示確認・読み取り専用の結果照合を確認")
         try await verifyProgress(root)
         print("終了前の進捗・確定済みと予約込みの予算・操作エラーの表示を確認")
+        try await verifyMaterialSelection(root)
+        print("素材選択の承認・選択後の予算・強化との分離・矛盾する応答の停止を確認")
+    }
+
+    private static func verifyMaterialSelection(_ root: URL) async throws {
+        let session = PanelSession(root: root) { _ in nil }
+        for name in ["material-once", "material-batch", "material-enhance"] {
+            let file = root.appendingPathComponent(name + ".yaml").resolvingSymlinksInPath()
+            session.choose(file)
+            let batch = name == "material-batch"
+            let enhance = name == "material-enhance"
+            if batch { session.setRun(.batch(2)) }
+            session.preview()
+            try await finish(session)
+            let preview = previewOf(session)
+            let offer = preview.offer
+            precondition(offer.summary.policy.pickMaterials && offer.selectsMaterialOnly == (!batch && !enhance))
+            if enhance {
+                precondition(offer.confirmation.isEnhancement && offer.summary.usage.staged?.material.item == "種火")
+                precondition(offer.projected.staged == nil && offer.projected.spent == 20)
+            } else {
+                guard let staged = offer.projected.staged else { fatalError("Missing projected material selection") }
+                precondition(offer.confirmation.materialSelection == staged && offer.summary.usage.staged == nil)
+                precondition(staged.current == 10 && staged.levelCap == 20 && staged.material.item == "種火")
+                precondition(offer.projected.spent == 0 && offer.projected.materials.isEmpty)
+            }
+            session.requestApproval(preview.id)
+            session.approve(preview.id, reviewed: true)
+            if batch {
+                try await wait {
+                    activeProgress(session)?.event.round == 2 && activeProgress(session)?.event.phase == .verifying
+                }
+                guard let reserved = activeProgress(session) else { fatalError("Missing pending enhancement") }
+                precondition(reserved.event.usage.spent == 20 && reserved.event.usage.staged == nil)
+                precondition(reserved.confirmed.spent == 0 && reserved.confirmed.staged == offer.projected.staged)
+                try Data().write(to: root.appendingPathComponent("material-batch-2"))
+            }
+            try await finish(session)
+            guard case .completed(let message, let summary) = session.phase else { fatalError("Missing material result") }
+            if batch || enhance {
+                precondition(summary.usage.staged == nil && summary.usage.spent == 20 && summary.usage.materials["種火"] == 1)
+            } else {
+                precondition(summary.usage.staged == offer.projected.staged && summary.usage.spent == 0)
+                precondition(summary.usage.materials.isEmpty && message.contains("別の承認"))
+            }
+            let history = try calls(root)
+            let arguments = batch
+                ? [file.path, "--batch-limit", "2", "--approve-batch", batchToken]
+                : [file.path, "--approve-once", token]
+            precondition(history.last == arguments)
+        }
+
+        for name in ["material-disabled", "material-protected", "material-selected", "material-bad-projected", "material-mismatched-enhance"] {
+            let file = root.appendingPathComponent(name + ".yaml").resolvingSymlinksInPath()
+            session.choose(file)
+            session.preview()
+            try await finish(session)
+            guard case .failed(_, requiresResult: false) = session.phase else { fatalError("Invalid material offer: " + name) }
+            let history = try calls(root)
+            precondition(session.approval == nil && history.last == [file.path])
+        }
+
+        session.choose(root.appendingPathComponent("material-false-result.yaml"))
+        session.preview()
+        try await finish(session)
+        let preview = previewOf(session)
+        session.requestApproval(preview.id)
+        session.approve(preview.id, reviewed: true)
+        try await finish(session)
+        guard case .failed(let problem, requiresResult: true) = session.phase else { fatalError("Selection reported unexpected spending") }
+        precondition(problem.contains("素材選択の結果") && !session.canPreview)
     }
 
     private static func verifyProgress(_ root: URL) async throws {
@@ -428,6 +502,53 @@ enum PanelSessionTest {
         policy = dict(mode="gifts", item="種火", max_stack=4, max_total=10)
         confirmation = dict(screen="gift", row="row1", item="種火", quantity=3, free_slots=9)
         projected = dict(usage, count=5)
+        if path.stem.startswith("material-"):
+            name = path.stem
+            target = dict(kind="servant", id="fixture")
+            candidate = dict(item="種火", quantity=1, stock=5, protected=name == "material-protected", equipped=False)
+            staged = dict(current=10, level_cap=20, material=candidate)
+            policy = dict(mode="enhance", target=target, goal=20, max_qp=100, materials={"種火": 5})
+            if name != "material-disabled":
+                policy["pick_materials"] = True
+            enhanced = dict(usage, count=3, level=12, spent=20, materials={"種火": 1})
+            enhance = name in ("material-enhance", "material-mismatched-enhance")
+            if enhance:
+                usage = dict(usage, staged=staged)
+                selected = dict(candidate, item="別の素材") if name == "material-mismatched-enhance" else candidate
+                confirmation = dict(screen="enhance", target=target, current=10, after=12, level_cap=20,
+                                    selected_total=1, selected=[selected], cost=20, qp=100)
+                projected = enhanced
+            else:
+                confirmation = dict(screen="pick_material", target=target,
+                                    selected_total=1 if name == "material-selected" else 0, **staged)
+                projected = dict(usage, staged=staged)
+                if name == "material-bad-projected":
+                    projected["spent"] = 1
+            if approved:
+                if batch:
+                    for phase, round, budget in [("confirmed", 1, projected), ("verifying", 2, enhanced)]:
+                        event = dict(round=round, limit=limit, phase=phase, usage=budget)
+                        print("FGO_PROGRESS " + json.dumps(event), file=sys.stderr, flush=True)
+                    gate = pathlib.Path("material-batch-2")
+                    deadline = time.monotonic() + 5
+                    while not gate.exists():
+                        if time.monotonic() > deadline:
+                            sys.exit("fixture timed out")
+                        time.sleep(0.01)
+                result = enhanced if batch or enhance else projected
+                if name == "material-false-result":
+                    result = dict(result, spent=1)
+                response = dict(job="fixture", policy=policy, usage=result, sent=True, confirmed=True, completed=limit)
+            else:
+                response = dict(job="fixture", policy=policy, usage=usage, sent=False,
+                                confirmation=confirmation, projected=projected)
+                if batch:
+                    response.update(batch_limit=limit, approve_batch=token)
+                else:
+                    response["approve_once"] = token
+            print(json.dumps(response))
+            sys.exit()
+
         if path.stem == "daily":
             policy = dict(mode="friend_points", pool="fixture", max_draws=10, max_points=2000, allow_daily_free=True)
             confirmation = dict(screen="daily_free", pool="fixture", draws=10, free_slots=15, free=True)

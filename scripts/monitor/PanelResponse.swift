@@ -6,6 +6,7 @@ struct PanelField {
 }
 
 private enum PanelKey: String, CodingKey {
+    case material, pickMaterials
     case screen, mode, pool, draws, points, cost, freeSlots, event, boxNumber, currency, giftSlots
     case resetWhen, prizeClaimed, remaining, resetAvailable, row, item, quantity, target, current, after, levelCap, qp, selected, selectedTotal
     case maxDraws, maxPoints, firstBox, maxBoxes, maxCurrency, maxStack, maxTotal, goal, maxQp, materials
@@ -55,10 +56,30 @@ private struct PanelTarget: Decodable {
     }
 }
 
-struct PanelMaterial: Decodable {
+struct PanelMaterial: Decodable, Equatable {
     let item: String
     let quantity, stock: UInt32
     let protected, equipped: Bool
+
+    var canSelect: Bool { quantity == 1 && stock >= quantity && !protected && !equipped }
+}
+
+struct PanelMaterialSelection: Decodable, Equatable {
+    let current, levelCap: UInt32
+    let material: PanelMaterial
+
+    init(from decoder: Decoder) throws {
+        try self.init(values: decoder.container(keyedBy: PanelKey.self))
+    }
+
+    fileprivate init(values: PanelValues) throws {
+        current = try values.decode(UInt32.self, forKey: .current)
+        levelCap = try values.decode(UInt32.self, forKey: .levelCap)
+        material = try values.decode(PanelMaterial.self, forKey: .material)
+        guard current > 0, current < levelCap, material.canSelect else {
+            throw DecodingError.dataCorruptedError(forKey: .material, in: values, debugDescription: "選択素材の条件が不正")
+        }
+    }
 }
 
 enum PanelDestination: String, Decodable {
@@ -69,16 +90,22 @@ enum PanelDestination: String, Decodable {
 struct PanelConfirmation: Decodable {
     private enum Screen: String, Decodable {
         case friendPoints = "friend_points", dailyFree = "daily_free", lottery, lotteryFull = "lottery_full", reset, gift, enhance, redirect, ascend
+        case pickMaterial = "pick_material"
     }
 
+    private let screen: Screen
     let mode: PanelPolicy.Mode
     let title: String
     let fields: [PanelField]
     let materials: [PanelMaterial]
+    let materialSelection: PanelMaterialSelection?
+
+    var isEnhancement: Bool { screen == .enhance }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: PanelKey.self)
-        let screen = try values.decode(Screen.self, forKey: .screen)
+        screen = try values.decode(Screen.self, forKey: .screen)
+        materialSelection = screen == .pickMaterial ? try PanelMaterialSelection(values: values) : nil
         switch screen {
         case .friendPoints:
             mode = .friendPoints
@@ -128,6 +155,15 @@ struct PanelConfirmation: Decodable {
                           values.field(.item, "受取対象", String.self),
                           values.field(.quantity, "今回受け取る個数", UInt32.self),
                           values.field(.freeSlots, "空き枠", UInt32.self)]
+        case .pickMaterial:
+            mode = .enhance
+            title = "強化素材を選択"
+            guard try values.decode(UInt32.self, forKey: .selectedTotal) == 0 else {
+                throw DecodingError.dataCorruptedError(forKey: .selectedTotal, in: values, debugDescription: "選択済みの素材があります")
+            }
+            fields = try values.decode(PanelTarget.self, forKey: .target).fields
+                + [values.field(.current, "現在のレベル", UInt32.self),
+                   values.field(.levelCap, "レベル上限", UInt32.self)]
         case .redirect, .ascend:
             mode = .enhance
             let current = try values.decode(PanelTarget.self, forKey: .target).fields
@@ -169,7 +205,11 @@ struct PanelConfirmation: Decodable {
                    values.field(.cost, "今回消費するQP", UInt32.self),
                    values.field(.qp, "QP残高", UInt32.self)] + progress
         }
-        materials = (screen == .enhance || screen == .ascend) ? try values.decode([PanelMaterial].self, forKey: .selected) : []
+        if let materialSelection {
+            materials = [materialSelection.material]
+        } else {
+            materials = (screen == .enhance || screen == .ascend) ? try values.decode([PanelMaterial].self, forKey: .selected) : []
+        }
     }
 }
 
@@ -182,6 +222,14 @@ struct PanelUsage: Decodable {
     let materials: [String: UInt32]
     let dailyFree: Bool?
     let received: UInt32?
+    let staged: PanelMaterialSelection?
+
+    func matchesSelection(_ selection: PanelMaterialSelection, before: PanelUsage) -> Bool {
+        staged == selection && count == before.count && spent == before.spent && resets == before.resets
+            && level == before.level && remainingExp == before.remainingExp && stage == before.stage && cap == before.cap
+            && redirected == before.redirected && materials == before.materials && dailyFree == before.dailyFree
+            && received == before.received
+    }
 }
 
 struct PanelProgress: Decodable {
@@ -217,12 +265,15 @@ struct PanelPolicy: Decodable {
     enum Mode: String, Decodable { case friendPoints = "friend_points", lottery, gifts, enhance }
 
     let mode: Mode
+    let pickMaterials: Bool
+
     struct GiftPlan: Decodable {
         let item: String
         let maxStack, maxTotal: UInt32
     }
     let onFull: GiftPlan?
     func accepts(_ action: PanelConfirmation, usage: PanelUsage) -> Bool {
+        if action.materialSelection != nil { return mode == .enhance && pickMaterials }
         if mode == .lottery && usage.received != nil { return onFull != nil && action.mode == .gifts }
         return action.mode == mode
     }
@@ -233,6 +284,10 @@ struct PanelPolicy: Decodable {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: PanelKey.self)
         mode = try values.decode(Mode.self, forKey: .mode)
+        pickMaterials = try values.decodeIfPresent(Bool.self, forKey: .pickMaterials) ?? false
+        guard mode == .enhance || !pickMaterials else {
+            throw DecodingError.dataCorruptedError(forKey: .pickMaterials, in: values, debugDescription: "素材選択を許可できるのは強化です")
+        }
         onFull = try values.decodeIfPresent(GiftPlan.self, forKey: .onFull)
 
         func limit(_ key: PanelKey, _ label: String, _ usage: KeyPath<PanelUsage, UInt32>) throws -> PanelLimit {
@@ -292,6 +347,9 @@ struct PanelPolicy: Decodable {
             limits = try bases + [limit(.maxQp, "QP", \.spent)] + materialLimits.sorted { $0.key < $1.key }.map { item, maximum in
                 PanelLimit(label: "素材 \(item)", maximum: maximum, used: { $0.materials[item, default: 0] })
             }
+            if pickMaterials {
+                bombFields.append(PanelField(label: "素材の自動選択", value: "許可"))
+            }
             fields = try bombFields + [values.field(.goal, "目標レベル", UInt32.self)]
         }
     }
@@ -341,6 +399,8 @@ struct PanelOffer {
     let run: PanelRun
     let token: String
     let opensDialog: Bool
+
+    var selectsMaterialOnly: Bool { run == .once && confirmation.materialSelection != nil }
 }
 
 struct PanelWindowGeometry: Decodable, Equatable {
@@ -395,6 +455,9 @@ enum PanelResponse: Decodable {
         let job = try values.decode(String.self, forKey: .job)
         let policy = try values.decode(PanelPolicy.self, forKey: .policy)
         let usage = try values.decode(PanelUsage.self, forKey: .usage)
+        guard usage.staged == nil || policy.pickMaterials else {
+            throw DecodingError.dataCorruptedError(forKey: .usage, in: values, debugDescription: "素材選択と設定が不一致")
+        }
         let summary = PanelSummary(job: job, policy: policy, usage: usage)
         let sent = try values.decode(Bool.self, forKey: .sent)
         if values.contains(.relocation) {
@@ -454,8 +517,23 @@ enum PanelResponse: Decodable {
         guard !sent, !values.contains(.completed), policy.accepts(confirmation, usage: usage), Self.validToken(token) else {
             throw DecodingError.dataCorruptedError(forKey: tokenKey, in: values, debugDescription: "承認用データが不正")
         }
-        self = .offer(try PanelOffer(summary: summary, confirmation: confirmation,
-                                     projected: values.decode(PanelUsage.self, forKey: .projected), run: run, token: token,
-                                     opensDialog: values.decodeIfPresent(Bool.self, forKey: .opensDialog) ?? false))
+        let projected = try values.decode(PanelUsage.self, forKey: .projected)
+        let opensDialog = try values.decodeIfPresent(Bool.self, forKey: .opensDialog) ?? false
+        if let selection = confirmation.materialSelection {
+            guard !opensDialog, usage.staged == nil, projected.matchesSelection(selection, before: usage) else {
+                throw DecodingError.dataCorruptedError(forKey: .projected, in: values, debugDescription: "素材選択の見込みが不一致")
+            }
+        } else {
+            guard projected.staged == nil else {
+                throw DecodingError.dataCorruptedError(forKey: .projected, in: values, debugDescription: "素材選択と操作が不一致")
+            }
+            if confirmation.isEnhancement && policy.pickMaterials {
+                guard let staged = usage.staged, confirmation.materials == [staged.material] else {
+                    throw DecodingError.dataCorruptedError(forKey: .confirmation, in: values, debugDescription: "選択した素材と強化の素材が不一致")
+                }
+            }
+        }
+        self = .offer(PanelOffer(summary: summary, confirmation: confirmation, projected: projected,
+                                 run: run, token: token, opensDialog: opensDialog))
     }
 }

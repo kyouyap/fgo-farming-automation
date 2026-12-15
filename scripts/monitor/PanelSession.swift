@@ -237,6 +237,19 @@ final class PanelSession: ObservableObject {
         case (.execute(let preview), .success(.sent(let summary, let completed)))
             where summary.job == preview.offer.summary.job && summary.policy.mode == preview.offer.summary.policy.mode:
             if let count = preview.offer.run.confirmedCount(completed) {
+                if count == 1, let selection = preview.offer.confirmation.materialSelection {
+                    guard summary.policy.pickMaterials,
+                          summary.usage.matchesSelection(selection, before: preview.offer.summary.usage) else {
+                        phase = .failed("素材選択の結果が承認内容と一致しませんでした。", requiresResult: true)
+                        return
+                    }
+                    phase = .completed("素材を1件選択しました。強化の確定には別の承認が必要です。", summary)
+                    return
+                }
+                if count == 1, preview.offer.confirmation.isEnhancement, summary.usage.staged != nil {
+                    phase = .failed("強化後に素材が選択済みとして記録されています。", requiresResult: true)
+                    return
+                }
                 let message: String
                 switch preview.offer.run {
                 case .once:
@@ -303,6 +316,7 @@ final class PanelSession: ObservableObject {
         guard active === process,
               case .running(let request, let stopping, let previous) = phase,
               case .execute(let preview) = request,
+              event.usage.staged == nil || preview.offer.summary.policy.pickMaterials,
               event.limit == (preview.offer.run.batchLimit ?? 1),
               (1...event.limit).contains(event.round),
               previous.map({ $0.event.round <= event.round }) ?? true else { return }
