@@ -6,35 +6,31 @@ Mac標準のiPhoneミラーリングに映ったサポート選択画面から�
 
 ## 準備
 
-Apple Silicon MacでGit、Swiftを含むXcodeの開発ツール、rustup、uvを用意し、以降のコマンドはこのリポジトリのルートで実行します。初回はダウンロードが発生します。
+iPhoneミラーリングに対応したApple Silicon Macで、Git、Swift 6を含むXcodeの開発ツール、rustupを用意します。以降のコマンドはリポジトリのルートで実行します。初回はダウンロードが発生します。
 
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH"
 rustup toolchain install 1.95.0
-export RUSTUP_TOOLCHAIN=1.95.0
-uv sync --frozen --python 3.12.9
-uv run --frozen python scripts/prepare.py
-cargo build --locked
+scripts/prepare.sh
+cargo build --locked --bins
 mkdir -p .local/templates
-cp examples/quest.yaml .local/quest.yaml
+cp -n examples/quest.yaml .local/quest.yaml
 ```
 
-[固定版一覧](upstream.lock.json)の[Mash](https://github.com/ZaiZheTingDun/mash-app/tree/8a8ea31626ba65e88f23d1d7493f536c7bf524e8)と[mirroir-mcp](https://github.com/jfarcand/mirroir-mcp/tree/065777deb497f4f2b2da018e0cb7ebfc30a34d47)を `.local/upstream/` に取得します。先にprepareを実行してください。Rustのビルド時にMashの条件判定と座標を参照します。画像・モデルの利用条件は上流のLICENSEと[個別の通知](https://github.com/ZaiZheTingDun/mash-app/tree/8a8ea31626ba65e88f23d1d7493f536c7bf524e8/THIRD_PARTY_NOTICES)を確認してください。ローカルの手本・履歴・権限ファイルはGit対象外です。
+`scripts/prepare.sh` は[固定版一覧](upstream.lock.json)のMashとmirroir-mcpを `.local/upstream/` に取得します。Mashの画像・OCRモデルを確認し、座標確認用の `.local/window-id` と標準のmirroir-mcpをビルドします。取得済みの環境は `scripts/prepare.sh --offline` でチェックできます。画像・モデルの利用条件は上流のLICENSEと[個別の通知](https://github.com/ZaiZheTingDun/mash-app/tree/8a8ea31626ba65e88f23d1d7493f536c7bf524e8/THIRD_PARTY_NOTICES)を参照してください。
+
+CLIは `target/debug/fgo --help` でコマンドを確認できます。GUIを使う場合は `scripts/monitor/install.sh` で「FGO 周回モニター」をビルドして開きます。セットアップにはPython・Kotlin・JVMの実行環境は不要です。
 
 ### 周回中の画像認識
 
-`fgo run`、`inspect`、`replay` は同じRustの認識処理を使います。OCRはMashのPP-OCRv6認識モデルと辞書を読み、RustからネイティブのONNX Runtimeを呼び出します。初回ビルド時に `ort` が対応するランタイムを取得します。ゲーム画面の認識にPythonプロセスやTesseractは使いません。モデルや端末固有の手本は引き続き必要です。
-
-Pythonは初期準備、任意の起動スクリプト、旧版との比較テストで使います。旧版に自動で切り替わる経路はありません。[保存画像での検証記録](docs/epic2/results.md) に確認範囲を記載しています。
+`fgo run`、`inspect`、`replay` は同じRustの認識処理を使います。OCRはMashのPP-OCRv6認識モデルと辞書を読み、RustからネイティブのONNX Runtimeを呼び出します。初回ビルド時に `ort` が対応するランタイムを取得します。端末固有の手本は [画像登録の手順](#画像を登録する) に従って用意してください。[保存画像での検証記録](docs/epic2/results.md) に確認範囲を記載しています。
 
 ### 高速版の座標タップ
 
-通常の準備後、次のコマンドで固定版のソースを一時ディレクトリに展開し、[差分](scripts/mirror-fast.patch)を適用します。元のソースと実行ファイルはそのまま残ります。テストは模擬入力を使い、ビルドとテストのどちらも端末に接続しません。
+通常の準備後に、[差分](scripts/mirror-fast.patch)を適用した高速版をビルドできます。固定コミットのソースを一時ディレクトリに展開します。テストは模擬入力を使います。
 
 ```sh
-.venv/bin/python scripts/prepare.py --offline --test-fast
-.venv/bin/python scripts/prepare.py --offline --build-fast
-cargo build --locked
+scripts/prepare.sh --offline --test-fast --build-fast
 ```
 
 `.local/mirroir-mcp-fast` があれば、操作を伴う実行時に自動で使います。標準版に戻すには起動前に `export FGO_STOCK_MIRROR=1`、高速版に戻すには `unset FGO_STOCK_MIRROR` を実行します。タップエラー時に別の実行ファイルで再送することはありません。
