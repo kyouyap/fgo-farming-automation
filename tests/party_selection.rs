@@ -525,6 +525,11 @@ fn route_slot_requires_a_complete_consistent_mapping() {
         ROUTE_PARTIES.replace("party_selection: 3,", ""),
         ROUTE_PARTIES.replace("party_selection: 3", "party_selection: 16"),
         ROUTE_PARTIES.replace("party: three", "party: one"),
+        ROUTE_PARTIES.replace("party_selection: 3", "party_selection: 1"),
+        ROUTE_PARTIES.replace(
+            "party_selection: 3",
+            "party_selection: 1, repeat_only: true",
+        ),
         ROUTE_PARTIES.replace("party: three", "party: three, repeat_only: true"),
         ROUTE_PARTIES.replace("party: default", "party: default\nparty_selection: 1"),
     ] {

@@ -1639,11 +1639,16 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
         let per_route_slot = s.routes.iter().any(|r| r.party_selection.is_some());
         if per_route_slot {
             let mut slots = BTreeMap::new();
+            let mut parties = BTreeMap::new();
             for route in &s.routes {
                 ensure!(
                     q.mirrored
                         && q.party_selection.is_none()
                         && route.party.is_some()
+                        && !route.repeat_only
+                        && parties
+                            .insert(route.party_selection, (&route.party, &route.servant))
+                            .is_none_or(|old| old == (&route.party, &route.servant))
                         && route.servant.is_some()
                         && route
                             .party_selection
@@ -1651,15 +1656,9 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
                         && slots
                             .insert(route.party.as_ref(), route.party_selection)
                             .is_none_or(|old| old == route.party_selection),
-                    "support.routes[].party_selection: 全分岐で編成ごとに同じ枠番号1〜15を指定してください"
+                    "support.routes[].party_selection: 各枠1〜15を1つの編成名・サポートに対応させてください。連続専用の分岐は使えません"
                 );
             }
-            ensure!(
-                s.routes.iter().all(|route| !route.repeat_only
-                    || s.routes.iter().any(|start| !start.repeat_only
-                        && start.party_selection == route.party_selection)),
-                "party_selection: 連続専用の編成枠には初回の候補が必要です"
-            );
         }
         let multi = s.servant.is_none()
             && s.routes
