@@ -265,6 +265,20 @@ struct Roundtrip {
         let fresh = try String(contentsOf: log, encoding: .utf8).dropFirst(previous.count)
         precondition(fresh.split(separator: "\n").filter { $0 == "screenshot" }.count == 2)
         print("Live suggestion used two matching mirror captures with no input")
+        let regions = PanelRegionsSession(root: root)
+        regions.chooseTask(task)
+        regions.readLive()
+        try await waitUntilIdle {
+            if case .loading = regions.phase { return true }
+            return false
+        }
+        guard case .liveReady(_, let report) = regions.phase else {
+            fatalError("No live region diagram")
+        }
+        precondition(report.live && report.sha256 == nil && report.size == [320,180])
+        precondition(report.panels.count == 1 && report.panels[0].screen == "gift")
+        precondition(report.panels[0].regions.count == 6 && report.panels[0].regions.allSatisfy { $0.status == .matched })
+        print("Live overlay matched one panel and six regions without returning a screenshot")
         let requests = try String(contentsOf: root.appendingPathComponent("mirror-requests"), encoding: .utf8)
         let methods = Set(requests.split(separator: "\n"))
         precondition(methods == ["initialize", "status", "screenshot"], "Unexpected mirror operations: \(methods)")
