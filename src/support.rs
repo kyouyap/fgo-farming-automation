@@ -58,11 +58,17 @@ fn matches_preferred_ces(row: &Row, candidates: &[PreferredCe], both: bool) -> b
 
 /// An ordered alternative only adds requirements to the common filters.
 pub fn route(row: &Row, q: &Quest, ce: Option<u32>) -> Option<usize> {
-    eligible_route(row, q, ce, true)
+    eligible_route(
+        row,
+        q,
+        ce,
+        !q.routed_parties() || q.party_selection.is_some(),
+    )
 }
 pub(crate) fn eligible_route(row: &Row, q: &Quest, ce: Option<u32>, repeat: bool) -> Option<usize> {
     q.support.routes.iter().position(|r| {
         (repeat || !r.repeat_only)
+            && (!repeat || r.party_selection.is_none() || r.party_selection == q.party_selection)
             && r.servant.as_ref().is_none_or(|name| {
                 row.name.as_ref() == Some(name) && row.np.as_ref().is_some_and(|np| !np.is_empty())
             })
@@ -102,7 +108,13 @@ pub(crate) fn eligible_route(row: &Row, q: &Quest, ce: Option<u32>, repeat: bool
     })
 }
 pub fn reason(row: &Row, q: &Quest, ce: Option<u32>) -> Option<&'static str> {
-    reason_for(row, q, ce, true, false)
+    reason_for(
+        row,
+        q,
+        ce,
+        !q.routed_parties() || q.party_selection.is_some(),
+        false,
+    )
 }
 fn reason_for(
     row: &Row,

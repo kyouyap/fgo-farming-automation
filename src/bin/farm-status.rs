@@ -98,6 +98,8 @@ struct Run {
     #[serde(default)]
     battle_route: serde_json::Value,
     #[serde(default)]
+    verified_party_slot: Option<u8>,
+    #[serde(default)]
     active: bool,
     #[serde(default)]
     spell_slot: Option<u8>,
@@ -763,9 +765,10 @@ fn read_snapshot(
             }
             modes.retain(|mode| match *mode {
                 "support" | "party" => true,
-                "repeat" => mirrored_resume,
+                "repeat" => mirrored_resume && config.repeat_slot_allowed(run.verified_party_slot),
                 "refill" => {
                     automatic_repeat
+                        && config.repeat_slot_allowed(run.verified_party_slot)
                         && (config.natural_ap_wait_secs.is_some()
                             || config.apples.iter().any(|apple| apple.limit > 0))
                 }

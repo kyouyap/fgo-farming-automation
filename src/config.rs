@@ -269,6 +269,7 @@ pub struct SupportRoute {
     pub repeat_only: bool,
     pub servant: Option<String>,
     pub party: Option<String>,
+    pub party_selection: Option<u8>,
     pub actions: Option<Vec<Action>>,
     pub min_class_score: Option<u32>,
     pub min_grand_score: Option<u32>,
@@ -1635,6 +1636,31 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
         "reward_mlb requires reward_ce"
     );
     if !s.routes.is_empty() {
+        let per_route_slot = s.routes.iter().any(|r| r.party_selection.is_some());
+        if per_route_slot {
+            let mut slots = BTreeMap::new();
+            for route in &s.routes {
+                ensure!(
+                    q.mirrored
+                        && q.party_selection.is_none()
+                        && route.party.is_some()
+                        && route.servant.is_some()
+                        && route
+                            .party_selection
+                            .is_some_and(|slot| (1..=PARTY_SLOTS).contains(&slot))
+                        && slots
+                            .insert(route.party.as_ref(), route.party_selection)
+                            .is_none_or(|old| old == route.party_selection),
+                    "support.routes[].party_selection: 全分岐で編成ごとに同じ枠番号1〜15を指定してください"
+                );
+            }
+            ensure!(
+                s.routes.iter().all(|route| !route.repeat_only
+                    || s.routes.iter().any(|start| !start.repeat_only
+                        && start.party_selection == route.party_selection)),
+                "party_selection: 連続専用の編成枠には初回の候補が必要です"
+            );
+        }
         let multi = s.servant.is_none()
             && s.routes
                 .iter()
@@ -1890,6 +1916,21 @@ fn validate_actions(q: &Quest, t: &Turn, actions: &[Action], path: &str) -> Resu
 }
 
 impl Quest {
+    pub fn routed_parties(&self) -> bool {
+        self.support
+            .routes
+            .iter()
+            .any(|r| r.party_selection.is_some())
+    }
+    pub fn repeat_slot_allowed(&self, slot: Option<u8>) -> bool {
+        !self.routed_parties()
+            || slot.is_some()
+                && self
+                    .support
+                    .routes
+                    .iter()
+                    .any(|r| !r.repeat_only && r.party_selection == slot)
+    }
     pub(crate) fn automatic_casts(&self) -> impl Iterator<Item = &AutoCasts> {
         self.turns.iter().flat_map(|t| {
             std::iter::once(&t.auto_casts).chain(t.if_enemies_remain.iter().map(|f| &f.auto_casts))
@@ -2114,6 +2155,7 @@ impl Quest {
         let route = self.support.routes.get(index)?;
         let mut q = self.clone();
         q.party = route.party.clone()?;
+        q.party_selection = route.party_selection;
         q.turns.first_mut()?.actions = route.actions.clone()?;
         q.support.servant = route.servant.clone();
         let mut forms = std::mem::take(&mut q.transformation_forms);

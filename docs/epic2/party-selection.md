@@ -21,4 +21,34 @@ party_selection: 3
 
 編成確認と開始ボタンを認識し、全15枠を照合して選択中のドットが1つに決まった場合に切り替えます。切り替え先がすでに選択中なら、編成の照合結果を待ちます。切り替える場合は、新しい画像でも同じ画面・枠・寸法を確認してから、設定したドットを1回だけ押します。切り替え先が選択中になり、既存の編成全体と開始ボタンの照合に通ったときに出撃できます。
 
-切り替えは送信前に台帳へ記録します。送信結果が分からない場合は編成を手動で確認してください。再開時も予約を引き継ぎ、すでに予約済みの出撃では切り替えを再送しません。サポート選択から直接出撃する連続出撃では、ドットを操作しません。サポート分岐で編成名が変わる設定は対象外です。 [固定版FGAの編成選択](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/PartySelection.kt)
+切り替えは送信前に台帳へ記録します。送信結果が分からない場合は編成を手動で確認してください。再開時も予約を引き継ぎ、すでに予約済みの出撃では切り替えを再送しません。サポート選択から直接出撃する連続出撃では、ドットを操作しません。分岐ごとに編成名が変わる場合は、次のように各候補へ番号を指定します。 [固定版FGAの編成選択](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/PartySelection.kt)
+
+## サポート分岐で編成枠を変える
+
+クエスト直下の `party_selection` を省き、全候補に `party_selection` を設定します。次はクエストの一部です。手本は各編成のディレクトリに登録します。
+
+```yaml
+mirrored: true
+runs: 3
+confirm_departure: true
+support:
+  routes:
+    - label: 候補A
+      servant: A
+      party: 編成A
+      party_selection: 1
+      actions: [{np: 1}]
+      min_level: 100
+      min_np_level: 2
+    - label: 候補B
+      servant: B
+      party: 編成B
+      party_selection: 3
+      actions: [{np: 2}]
+      min_level: 110
+      min_np_level: 3
+```
+
+同じ編成名には同じ枠を指定します。連続専用の候補を設定する場合は、同じ枠を初回に使える候補が必要です。最初に候補Bを借りた場合、編成3と出撃ボタンの確認後、出撃の送信直前に枠3を台帳へ記録します。候補を選んだ時点では確定しません。
+
+連続出撃では枠3の候補だけを選びます。別の枠を使うには通常のサポート選択から始めます。再開時に使用した枠を確認できなければ、連続出撃とAP回復を開始しません。枠番号を一切指定しない既存設定にはこの制限はかかりません。

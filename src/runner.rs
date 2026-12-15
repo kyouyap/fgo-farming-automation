@@ -80,7 +80,10 @@ impl Runner {
             self.last = None;
         }
     }
-    pub fn new(q: Quest, run: Run, ce: Option<u32>) -> Self {
+    pub fn new(mut q: Quest, run: Run, ce: Option<u32>) -> Self {
+        if q.routed_parties() {
+            q.party_selection = run.verified_party_slot;
+        }
         // Older journals only recorded the terminal stop reason.
         let refreshes = if run.reason == "サポート更新上限" {
             q.support.max_refreshes
@@ -137,6 +140,10 @@ impl Runner {
     }
     pub(crate) fn enter_refill(&mut self) -> Result<()> {
         anyhow::ensure!(
+            self.q.repeat_slot_allowed(self.run.verified_party_slot),
+            "回復前に連続出撃の編成枠が未確認です"
+        );
+        anyhow::ensure!(
             !self.run.active
                 && !self.run.initial_support_pending
                 && !self.run.flow_reserved.contains(&FlowScreen::QuestMenu)
@@ -189,6 +196,10 @@ impl Runner {
     }
 
     pub fn resume_repeat_support(&mut self, o: &Observation) -> Result<()> {
+        anyhow::ensure!(
+            self.q.repeat_slot_allowed(self.run.verified_party_slot),
+            "連続出撃の編成枠が未確認です"
+        );
         let r = &self.run;
         anyhow::ensure!(
             self.phase == Phase::Search
@@ -281,6 +292,7 @@ impl Runner {
         if let (Some(actions), Some(party)) = (&route.actions, &route.party) {
             self.q.turns[0].actions = actions.clone();
             self.q.party = party.clone();
+            self.q.party_selection = route.party_selection;
         }
         Ok(())
     }
@@ -689,6 +701,13 @@ impl Runner {
                     Stage::Open | Stage::Charge if self.run.spell_slot.is_none() => return Ok(()),
                     _ => anyhow::bail!("令呪の予約または対象不一致です"),
                 }
+            }
+            Start if !self.run.active && self.q.routed_parties() => {
+                let slot = self
+                    .q
+                    .party_selection
+                    .ok_or_else(|| anyhow::anyhow!("編成の枠番号が未確認です"))?;
+                Event::DepartParty(slot)
             }
             Start if !self.run.active => Event::Depart,
             Pick(_) | PickFirst(_) if self.q.mirrored && self.repeat => {
@@ -1147,6 +1166,13 @@ impl Runner {
         }
         Ok(match o.screen.as_str() {
             "support" if matches!(self.phase, Phase::Search | Phase::Repeating) => {
+                if self.repeat
+                    && self.q.routed_parties()
+                    && (self.run.verified_party_slot.is_none()
+                        || self.q.party_selection != self.run.verified_party_slot)
+                {
+                    return Ok(Stop("連続出撃の編成枠が未確認です"));
+                }
                 if self.run.usage.selection.is_some() {
                     return Ok(Stop("未確定の選択"));
                 }
@@ -1334,6 +1360,9 @@ impl Runner {
             }
             "friend_request" if self.phase == Phase::Results => Act(SkipFriend),
             "repeat" if self.phase == Phase::Results => {
+                if !self.q.repeat_slot_allowed(self.run.verified_party_slot) {
+                    return Ok(Stop("連続出撃の編成枠が未確認です"));
+                }
                 self.phase = Phase::Repeating;
                 self.gold_page = None;
                 self.manual_party = None;

@@ -462,6 +462,7 @@ impl Catalog {
             self.transformation_forms
                 .clone_from(&sub.transformation_forms);
             self.battle_party = Some(sub.party.clone());
+            self.party_selection.clone_from(&sub.party_selection);
             self.battle_templates = Some(sub.templates.clone());
             self.battle_choice_dialogs = Some(sub.skill_choice_dialogs.clone());
             self.support_card_badges

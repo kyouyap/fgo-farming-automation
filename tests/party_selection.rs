@@ -449,3 +449,85 @@ fn initial_manual_support_returns_to_verified_party_and_requires_approval() -> R
     }
     Ok(())
 }
+
+const ROUTE_PARTIES: &str = "version: 1
+quest: route-example
+mirrored: true
+party: default
+runs: 3
+confirm_departure: true
+support:
+  routes:
+    - {label: alpha, servant: A, party: one, party_selection: 1, actions: [{np: 1}], min_np_level: 1, min_level: 1}
+    - {label: beta, servant: B, party: three, party_selection: 3, actions: [{np: 2}], min_np_level: 1, min_level: 1}
+turns: [{wave: 1, actions: [{np: 1}]}]
+";
+
+fn routed(rows: &[&str]) -> Observation {
+    let mut o = frame("support");
+    o.rows = rows
+        .iter()
+        .enumerate()
+        .map(|(i, name)| Row {
+            name: Some((*name).into()),
+            np: Some("abc".into()),
+            y: 0.4 + i as f64 * 0.2,
+            level: Some(101),
+            np_level: Some(2),
+            ..Default::default()
+        })
+        .collect();
+    o
+}
+
+#[test]
+fn routed_party_change_keeps_the_verified_slot_across_repeat_resume() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut j = Journal::open(tmp.path())?;
+    let q = parse(ROUTE_PARTIES)?;
+    assert_eq!(q.battle_variant(1).unwrap().party_selection, Some(3));
+    let run = j.start(Path::new("route.yaml"), "digest")?;
+    let mut r = Runner::new(q.clone(), run, None);
+    assert_eq!(
+        step(&mut r, &mut j, routed(&["B"]), 1),
+        Decision::Act(Intent::Pick(0))
+    );
+    assert_eq!(r.run.verified_party_slot, None);
+    assert_eq!(
+        step(&mut r, &mut j, party(1, false), 2),
+        Decision::Act(Intent::SelectParty(3))
+    );
+    assert_eq!(
+        step(&mut r, &mut j, party(3, true), 3),
+        Decision::Act(Intent::Start)
+    );
+    assert_eq!(r.run.verified_party_slot, Some(3));
+    r.record(&mut j, Event::Victory)?;
+    let both = routed(&["A", "B"]);
+    let mut stale = r.run.clone();
+    stale.verified_party_slot = None;
+    let mut r = Runner::new(q.clone(), j.get(&r.run.id)?, None);
+    r.resume_repeat_support(&both)?;
+    assert_eq!(
+        step(&mut r, &mut j, both.clone(), 4),
+        Decision::Act(Intent::Pick(1))
+    );
+    assert_eq!(r.q.party, "three");
+    assert_eq!(r.run.departure, 2);
+    let mut missing = Runner::new(q, stale, None);
+    assert!(missing.resume_repeat_support(&both).is_err());
+    Ok(())
+}
+
+#[test]
+fn route_slot_requires_a_complete_consistent_mapping() {
+    for bad in [
+        ROUTE_PARTIES.replace("party_selection: 3,", ""),
+        ROUTE_PARTIES.replace("party_selection: 3", "party_selection: 16"),
+        ROUTE_PARTIES.replace("party: three", "party: one"),
+        ROUTE_PARTIES.replace("party: three", "party: three, repeat_only: true"),
+        ROUTE_PARTIES.replace("party: default", "party: default\nparty_selection: 1"),
+    ] {
+        assert!(parse(&bad).is_err(), "{bad}");
+    }
+}

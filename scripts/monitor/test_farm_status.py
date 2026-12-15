@@ -780,3 +780,19 @@ def test_manual_party_resume_is_initial_and_explicit(repo, profiles, stop, expec
         assert read_launch() == ['resume', 'initial', '--manual-party']
     else:
         assert not launches.exists()
+
+
+@pytest.mark.parametrize('slot,repeatable', [(None, False), (3, True), (2, False)])
+def test_routed_resume_options_require_a_verified_starting_slot(repo, profiles, slot, repeatable):
+    invoke, add_run, path, *_ = profiles
+    update_run(repo, finished=True)
+    settings = yaml.safe_load(path.read_text())
+    settings.update(mirrored=True, ap_cost=40, confirm_departure=True)
+    settings['support']['routes'] = [
+        dict(label='three', servant='B', party='party3', party_selection=3,
+             actions=[dict(np=1)], min_np_level=1, min_level=1)]
+    path.write_text(yaml.safe_dump(settings, allow_unicode=True))
+    add_run('routed', verified_party_slot=slot, battle_route=0)
+    modes = invoke('resume-options')['modes']
+    assert 'support' in modes
+    assert ('repeat' in modes) == repeatable

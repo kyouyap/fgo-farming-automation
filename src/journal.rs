@@ -74,6 +74,8 @@ pub struct Run {
     pub support_refreshes: u32,
     #[serde(default)]
     pub battle_route: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_party_slot: Option<u8>,
     #[serde(default)]
     pub party_switch_reserved: bool,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -126,6 +128,7 @@ pub enum Event {
     CancelInitialSupport,
     EnterBattle,
     Depart,
+    DepartParty(u8),
     Victory,
     Loot(BTreeMap<String, u32>),
     LootPage(Box<crate::loot_pages::Page>),
@@ -426,7 +429,21 @@ impl Journal {
                 }
                 r.repeat_support_pending = true;
             }
-            Event::Depart | Event::ReserveRepeatDeparture => {
+            Event::Depart | Event::DepartParty(_) | Event::ReserveRepeatDeparture => {
+                match event {
+                    Event::DepartParty(slot) => {
+                        ensure!(
+                            (1..=crate::config::PARTY_SLOTS).contains(&slot)
+                                && r.battle_route.is_some()
+                                && !r.initial_support_pending
+                                && !r.repeat_support_pending,
+                            "分岐の編成枠が未確認です"
+                        );
+                        r.verified_party_slot = Some(slot);
+                    }
+                    Event::Depart => r.verified_party_slot = None,
+                    _ => {}
+                }
                 ensure!(
                     !r.active
                         && (!r.initial_support_pending || matches!(event, Event::Depart))
