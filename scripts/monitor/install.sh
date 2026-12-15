@@ -1,11 +1,19 @@
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")/../.."
+local_git() (
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
+    GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= GIT_NO_REPLACE_OBJECTS=1 \
+        /usr/bin/git -c core.fsmonitor=false "$@"
+)
+build_commit=$(local_git rev-parse --verify HEAD 2>/dev/null) || build_commit=
+build_upstream=$(local_git rev-parse --symbolic-full-name '@{upstream}' 2>/dev/null) || build_upstream=
+build_changes=$(local_git status --porcelain --untracked-files=normal 2>/dev/null) || build_changes=unknown
 cargo build --locked --target-dir target --bin fgo --bin farm-status --bin support-crops --bin panel-action --bin detect-mode
 app="$HOME/Applications/FGO 周回モニター.app"
 contents="$app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources"
-swiftc -swift-version 5 scripts/monitor/Monitor.swift scripts/monitor/QuestEditor.swift scripts/monitor/SupportImages.swift scripts/monitor/Panel*.swift scripts/monitor/TemplateEditor.swift scripts/monitor/ModeDetector.swift -o "$contents/MacOS/FarmMonitor"
+swiftc -swift-version 5 scripts/monitor/Monitor.swift scripts/monitor/QuestEditor.swift scripts/monitor/SupportImages.swift scripts/monitor/Panel*.swift scripts/monitor/TemplateEditor.swift scripts/monitor/ModeDetector.swift scripts/monitor/UpdateNotice.swift -o "$contents/MacOS/FarmMonitor"
 if [ -L "$contents/Resources/root" ]; then unlink "$contents/Resources/root"; fi
 cat > "$contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -18,6 +26,17 @@ cat > "$contents/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 plutil -insert FarmWorkspace -string "$PWD" "$contents/Info.plist"
+if [ -n "$build_commit" ]; then
+    final_commit=$(local_git rev-parse --verify HEAD 2>/dev/null) || final_commit=
+    final_changes=$(local_git status --porcelain --untracked-files=normal 2>/dev/null) || final_changes=unknown
+    if [ "$build_commit" = "$final_commit" ]; then
+        build_dirty=true
+        if [ -z "$build_changes" ] && [ -z "$final_changes" ]; then build_dirty=false; fi
+        plutil -insert FarmBuildCommit -string "$build_commit" "$contents/Info.plist"
+        plutil -insert FarmBuildUpstream -string "$build_upstream" "$contents/Info.plist"
+        plutil -insert FarmBuildDirty -bool "$build_dirty" "$contents/Info.plist"
+    fi
+fi
 codesign --force --sign - --identifier local.fgo.farmmonitor "$app"
 codesign --verify --strict "$app"
 open -g "$app"

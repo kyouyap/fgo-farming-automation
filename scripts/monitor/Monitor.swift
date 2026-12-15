@@ -65,6 +65,7 @@ struct Selection: Equatable {
 }
 
 struct Dashboard: View {
+    @ObservedObject var updates: UpdateNotice
     let s: Snapshot?
     let control: (String) -> Void
     let message: String
@@ -196,6 +197,12 @@ struct Dashboard: View {
                 Text(message).font(.caption).foregroundStyle(.orange)
                     .lineLimit(5).fixedSize(horizontal:false, vertical:true).textSelection(.enabled).help(message)
             }
+            if let update = updates.status {
+                Text(update.message)
+                    .font(.caption)
+                    .foregroundStyle(update.hasUpdate ? Color.orange : Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Divider()
             Button("周回外の操作…", action: panelActions).fixedSize()
             HStack {
@@ -207,6 +214,10 @@ struct Dashboard: View {
                     Button("サポート画像を登録…", action: images)
                     Button("テンプレート画像を切り出す…") { TemplateEditor.open() }
                     Button("クラスの選択状態を登録…", action: classTab).disabled(working)
+                    Divider()
+                    Toggle("ローカルの更新通知", isOn: Binding(get: { updates.enabled }, set: updates.setEnabled))
+                    Button(updates.checking ? "確認中…" : "ローカルの更新状況を確認", action: updates.refresh)
+                        .disabled(!updates.enabled || updates.checking)
                 }.fixedSize().controlSize(.small)
                 Button("モニターを終了", action: quit).controlSize(.small)
                     .help("周回は停止しません")
@@ -223,6 +234,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
     var host: NSHostingView<Dashboard>?
     let root = URL(fileURLWithPath: Bundle.main.object(forInfoDictionaryKey:"FarmWorkspace") as! String)
     private lazy var panelActions = PanelWindow(root: root)
+    private lazy var updates = UpdateNotice(root: root, build: MonitorBuildRevision(bundle: .main))
     lazy var selection = Selection(profile: root.appendingPathComponent("examples/lancer-vi.yaml"))
     var busy = false
     var working = false
@@ -397,6 +409,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
         panel.hidesOnDeactivate = false
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary]
+        updates.refresh()
         poll()
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.poll() }
@@ -447,7 +460,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
         let title = value.map { "FGO  \($0.wins)勝  \($0.state)" } ?? "FGO  不明"
         item.button?.title = title
         item.button?.toolTip = value?.detail
-        let view = Dashboard(s:value, control:{ [weak self] mode in
+        let view = Dashboard(updates: updates, s:value, control:{ [weak self] mode in
             if let value { self?.control(mode, value) }
         }, message:message.isEmpty ? pollError : message, working:working, profile:selection.profile,
                              chooseProfile:{ [weak self] in self?.chooseProfile() },
