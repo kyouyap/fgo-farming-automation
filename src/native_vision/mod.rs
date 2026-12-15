@@ -30,7 +30,7 @@ mod refill_row;
 pub(crate) use pixels::{crop_png, recording_rgb, validate_template};
 pub mod support;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use pixels::{Match, Pixels, Rect, Template};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -118,8 +118,28 @@ const WIN: Anchor = Anchor {
     ..anchor("upstream-jp-bond", 38, 82, 175, 40)
 };
 const CONFIRM_BUTTON: Anchor = anchor("confirm-ok", 370, 294, 148, 43);
-const CONFIRM_BRONZE: Anchor = anchor("preview-kind-bronze", 145, 53, 192, 80);
-const CONFIRM_SILVER: Anchor = anchor("preview-kind-silver", 145, 53, 192, 80);
+const CONFIRM_KINDS: [(Anchor, Fruit, &str); 4] = [
+    (
+        anchor("preview-kind-bronze", 145, 53, 192, 80),
+        Fruit::Bronze,
+        "赤銅",
+    ),
+    (
+        anchor("preview-kind-silver", 145, 53, 192, 80),
+        Fruit::Silver,
+        "白銀",
+    ),
+    (
+        anchor("preview-kind-blue", 145, 53, 192, 80),
+        Fruit::Blue,
+        "青銅",
+    ),
+    (
+        anchor("preview-kind-gold", 145, 53, 192, 80),
+        Fruit::Gold,
+        "黄金",
+    ),
+];
 const FRUIT_DIALOG: Anchor = anchor("preview-fruit-dialog", 233, 15, 212, 40);
 const REFILL_TOP: Anchor = anchor("preview-refill-top", 525, 53, 30, 177);
 const REFILL_LIST: Anchor = anchor("preview-refill-list", 140, 222, 202, 72);
@@ -127,6 +147,62 @@ const REFILL_BOTTOM: Anchor = anchor("preview-refill-bottom", 525, 143, 30, 174)
 const REFILL_CLOSE: Anchor = anchor("preview-refill-close", 267, 314, 138, 45);
 const SILVER: Anchor = anchor("item-silver", 148, 76, 184, 69);
 const BRONZE: Anchor = anchor("item-bronze", 148, 237, 184, 69);
+const BLUE: Anchor = anchor("item-blue", 148, BLUE_Y - 34, 184, 69);
+const GOLD: Anchor = anchor("item-gold", 148, GOLD_Y - 34, 184, 69);
+
+pub(crate) fn validate_mirrored_template(path: &Path) -> Result<()> {
+    let ap_anchors = [
+        CONFIRM_BUTTON,
+        FRUIT_DIALOG,
+        REFILL_TOP,
+        REFILL_LIST,
+        REFILL_BOTTOM,
+        REFILL_CLOSE,
+        SILVER,
+        BRONZE,
+        BLUE,
+        GOLD,
+        REPEAT,
+        REPEAT_BUTTON,
+    ];
+    let Some(anchor) = ap_anchors
+        .iter()
+        .chain(CONFIRM_KINDS.iter().map(|(anchor, _, _)| anchor))
+        .find(|anchor| path.file_stem().is_some_and(|stem| stem == anchor.label))
+    else {
+        return validate_template(path);
+    };
+
+    let mut usable = false;
+    let mut impossible = Vec::new();
+    let alternate = path.with_file_name(format!("{}-2x.png", anchor.label));
+    for candidate in [path, alternate.as_path()] {
+        let image = match File::open(candidate) {
+            Ok(image) => image,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error).with_context(|| candidate.display().to_string()),
+        };
+        if Template::read(image)
+            .with_context(|| candidate.display().to_string())?
+            .is_some_and(|template| template.fits(anchor.area))
+        {
+            usable = true;
+        } else {
+            impossible.push(candidate.display().to_string());
+        }
+    }
+    let Rect(_, _, width, height) = anchor.area;
+    ensure!(
+        usable,
+        "AP手本はゲーム画面の探索枠 {width}×{height} px に収まる鮮明な画像が必要です（通常版または -2x 版）{}",
+        if impossible.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", impossible.join(", "))
+        }
+    );
+    Ok(())
+}
 
 #[derive(Deserialize)]
 struct CountRegions {
@@ -191,8 +267,7 @@ impl Recognizer {
             {
                 continue;
             }
-            let pixels = Pixels::read(File::open(&path)?)?;
-            if let Some(template) = Template::new(&pixels) {
+            if let Some(template) = Template::read(File::open(&path)?)? {
                 templates.insert(name.to_owned(), template);
             }
         }
@@ -373,7 +448,7 @@ impl Recognizer {
             ..Default::default()
         };
         if let Some(region) = self.count_regions.as_ref().and_then(|r| r.gold) {
-            self.read_extra_row(frame, &mut result, Fruit::Gold, region, GOLD_Y);
+            self.read_extra_row(frame, &mut result, Fruit::Gold, region);
         }
         result
     }
@@ -386,18 +461,13 @@ impl Recognizer {
         result: &mut Recognition,
         kind: Fruit,
         region: [f64; 4],
-        y: usize,
     ) {
-        let key = if kind == Fruit::Gold {
-            "item-gold"
-        } else {
-            "item-blue"
+        let (key, band, y) = match kind {
+            Fruit::Gold => ("gold", GOLD, GOLD_Y),
+            Fruit::Blue => ("blue", BLUE, BLUE_Y),
+            _ => return,
         };
-        if !valid_refill_region(key.trim_start_matches("item-"), region) {
-            return;
-        }
-        let band = anchor(key, 148, y - 34, 184, 69);
-        if self.locate(frame, &band).is_none() {
+        if !valid_refill_region(key, region) || self.locate(frame, &band).is_none() {
             return;
         }
         if let Some(stock) = count_patch(frame, region).and_then(|p| ocr::number(&p)) {
@@ -428,7 +498,7 @@ impl Recognizer {
             }
         }
         if let Some(region) = regions.blue {
-            self.read_extra_row(frame, &mut result, Fruit::Blue, region, BLUE_Y);
+            self.read_extra_row(frame, &mut result, Fruit::Blue, region);
         }
         result.bronze_required = ocr::japanese(&frame.patch(Rect(235, 277, 34, 20))?, |text| {
             let first = text.strip_suffix("個消")?;
@@ -450,22 +520,9 @@ impl Recognizer {
     fn read_confirmation(&self, frame: &Pixels) -> Option<Recognition> {
         let button = self.locate(frame, &CONFIRM_BUTTON)?;
         let [x, y] = confirm_button_center(frame, button.point)?;
-        let mut kinds = [
-            (CONFIRM_BRONZE, Fruit::Bronze, "赤銅"),
-            (CONFIRM_SILVER, Fruit::Silver, "白銀"),
-            (
-                anchor("preview-kind-blue", 145, 53, 192, 80),
-                Fruit::Blue,
-                "青銅",
-            ),
-            (
-                anchor("preview-kind-gold", 145, 53, 192, 80),
-                Fruit::Gold,
-                "黄金",
-            ),
-        ]
-        .into_iter()
-        .filter(|(a, _, _)| self.locate(frame, a).is_some());
+        let mut kinds = CONFIRM_KINDS
+            .into_iter()
+            .filter(|(anchor, _, _)| self.locate(frame, anchor).is_some());
         let (_, kind, name) = kinds.next()?;
         if kinds.next().is_some() {
             return None;

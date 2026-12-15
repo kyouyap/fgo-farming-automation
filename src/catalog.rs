@@ -824,8 +824,13 @@ impl Catalog {
             }
         }
         for file in files {
-            if let Err(error) = crate::native_vision::validate_template(&file) {
-                invalid.push(format!("{} ({error})", file.display()));
+            let check = if q.mirrored {
+                crate::native_vision::validate_mirrored_template(&file)
+            } else {
+                crate::native_vision::validate_template(&file)
+            };
+            if let Err(error) = check {
+                invalid.push(format!("{} ({error:#})", file.display()));
             }
         }
         if !keys.is_empty() {

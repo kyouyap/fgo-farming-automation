@@ -325,6 +325,14 @@ impl Template {
         Self::masked(image, None)
     }
 
+    pub(super) fn read(file: std::fs::File) -> Result<Option<Self>> {
+        Ok(Self::new(&Pixels::read(file)?))
+    }
+
+    pub(super) fn fits(&self, Rect(_, _, width, height): Rect) -> bool {
+        self.size[0] <= width && self.size[1] <= height
+    }
+
     pub(super) fn icon(path: &std::path::Path, width: usize, height: usize) -> Result<Self> {
         let (info, bytes) = decode(std::fs::File::open(path)?)?;
         Self::decoded_icon(&info, &bytes, [width, height])
@@ -366,7 +374,7 @@ impl Template {
     }
     fn find(&self, image: &Pixels, area: Rect, min_score: f64, unique: bool) -> Option<Match> {
         let [width, height] = self.size;
-        if !image.contains(area) || area.2 < width || area.3 < height {
+        if !image.contains(area) || !self.fits(area) {
             return None;
         }
         let (right, bottom) = area.end();

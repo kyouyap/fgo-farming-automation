@@ -407,6 +407,111 @@ fn mirrored_gold_needs_lower_page_and_rejects_quartz_row_stock() {
 }
 
 #[test]
+fn mirrored_refill_preflight_checks_native_anchor_size_and_contrast() {
+    use std::{fs, path::Path};
+
+    fn pattern(path: &Path, width: u32, height: u32, low: u8, high: u8) {
+        let mut encoder = png::Encoder::new(fs::File::create(path).unwrap(), width, height);
+        encoder.set_color(png::ColorType::Grayscale);
+        let pixels: Vec<_> = (0..width * height)
+            .map(|offset| if offset % 2 == 0 { low } else { high })
+            .collect();
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&pixels)
+            .unwrap();
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let q = parse(
+        "version: 1
+quest: pages
+mirrored: true
+party: p
+runs: 1
+support: {max_refreshes: 0}
+turns: [{wave: 1, actions: []}]
+ap_cost: 40
+apples: [{type: gold, limit: 1}, {type: blue, limit: 1}]",
+    )
+    .unwrap();
+    let cat = fgo::catalog::Catalog {
+        templates: root.into(),
+        ..Default::default()
+    };
+    fs::write(
+        root.join("preview.json"),
+        r#"{"size":[868,440],"viewport":[98,39,697,392]}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("counts.json"),
+        r#"{"ap":[0.52,0.1,0.07,0.05],"bronze":[0.64,0.60,0.08,0.04],"silver":[0.64,0.20,0.08,0.04],"blue":[0.63,0.41,0.07,0.05],"gold":[0.63,0.37,0.07,0.05]}"#,
+    )
+    .unwrap();
+    for key in [
+        "preview-support",
+        "preview-party",
+        "preview-start",
+        "preview-cards",
+        "preview-hud",
+        "preview-turn-1",
+        "preview-wave-1",
+        "preview-attack",
+        "preview-master",
+        "preview-menu",
+        "preview-master-cooldown",
+        "selected-1",
+        "selected-2",
+        "preview-refill-top",
+        "preview-refill-list",
+        "preview-refill-bottom",
+        "preview-fruit-dialog",
+        "preview-fruit-amount",
+        "item-bronze",
+        "item-silver",
+        "item-gold",
+        "item-blue",
+        "preview-kind-blue",
+        "preview-kind-gold",
+        "confirm-gold-one",
+        "confirm-blue-one",
+        "confirm-ok",
+    ] {
+        pattern(&root.join(format!("{key}.png")), 16, 16, 0, 255);
+    }
+    cat.preflight(&q).unwrap();
+
+    for (key, width, height, low, high) in [
+        ("item-blue", 185, 69, 0, 255),
+        ("preview-kind-gold", 193, 80, 0, 255),
+        ("preview-refill-bottom", 31, 174, 0, 255),
+        ("confirm-ok", 148, 44, 0, 255),
+        ("item-gold", 16, 16, 90, 104),
+    ] {
+        let path = root.join(format!("{key}.png"));
+        pattern(&path, width, height, low, high);
+        let error = cat.preflight(&q).unwrap_err().to_string();
+        assert!(error.contains(&format!("{key}.png")), "{error}");
+        pattern(&path, 16, 16, 0, 255);
+    }
+
+    let normal = root.join("preview-kind-gold.png");
+    let doubled = root.join("preview-kind-gold-2x.png");
+    fs::remove_file(&normal).unwrap();
+    pattern(&doubled, 193, 80, 0, 255);
+    let error = cat.preflight(&q).unwrap_err().to_string();
+    assert!(error.contains("preview-kind-gold-2x.png"), "{error}");
+
+    pattern(&doubled, 192, 80, 0, 255);
+    cat.preflight(&q).unwrap();
+    pattern(&normal, 193, 80, 0, 255);
+    cat.preflight(&q).unwrap();
+}
+
+#[test]
 fn similarity_yaml_rejects_out_of_range_and_obsolete_keys() {
     let yaml = "version: 1\nquest: q\nparty: p\nruns: 1\nmirrored: true\nsupport: {}\nturns: [{wave: 1, actions: []}]\n";
     use fgo::config::parse;
