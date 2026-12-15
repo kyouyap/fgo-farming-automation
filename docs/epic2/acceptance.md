@@ -1,6 +1,6 @@
 # Epic #2 の受け入れ条件
 
-2026年12月15日に [Epic #2](https://github.com/kyouyap/fgo-farming-automation/issues/2) の子Issueを取得した。17件すべて open。孫IssueとGitHubの依存リンクは0件で、以下の前提は各本文に従う。進捗は [機能対応表](features.tsv) と [検証記録](results.md) に記録する。
+2026年12月15日に [Epic #2](https://github.com/kyouyap/fgo-farming-automation/issues/2) の子Issueを取得した。2026年12月16日05:30 JST に正式な子Issueを再取得し、17件すべて open で本文と依存関係が変わっていないことを確認した。孫IssueとGitHubの依存リンクは0件で、以下の前提は各本文に従う。進捗は [機能対応表](features.tsv) と [検証記録](results.md) に記録する。
 
 ## 作業順
 
