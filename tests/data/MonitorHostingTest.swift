@@ -7,6 +7,12 @@ extension PanelSession {
     }
 }
 
+extension SupportImageSession {
+    fileprivate func displayTestCrops(_ crops: [SupportImages.Crop]) {
+        phase = .preview(UUID(), crops)
+    }
+}
+
 extension ModeDetectionSession {
     fileprivate func displayTestSuggestion(_ suggestion: ModeSuggestion) {
         phase = .suggested(suggestion, readStartedAt: nil)
@@ -57,6 +63,7 @@ enum MonitorHostingTest {
             let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
             try panel(root: root)
             try detection(root: root)
+            try registration(root: root)
         } catch {
             FileHandle.standardError.write(Data("Hosting test failed. \(error)\n".utf8))
             exit(1)
@@ -156,6 +163,27 @@ enum MonitorHostingTest {
         })
         let scrollSize = try measure("Gift scroll approval sheet", width: 570, scrollSheet)
         try require(abs(scrollSize.height - 500) < 1, "Gift scroll approval must fit the sheet")
+    }
+
+    private static func registration(root: URL) throws {
+        let profile = root.appendingPathComponent(String(repeating: "長い周回名", count: 8) + ".yaml")
+        let session = SupportImageSession(root: root, profile: profile)
+        let view = SupportImageRegistration(session: session)
+        _ = try measure("Registration source picker", width: 550, view)
+        guard let bitmap = CGContext(data: nil, width: 180, height: 21, bitsPerComponent: 8,
+                                     bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(),
+                                     bitmapInfo: CGImageAlphaInfo.none.rawValue)?.makeImage() else {
+            throw HostingFailure(description: "Missing fixture crop")
+        }
+        let crops = (1...12).map { i in
+            SupportImages.Crop(server: "jp", id: String(i), kind: "player", label: "登録名",
+                               registration: "未登録", image: bitmap, normalizedPNG: nil)
+        }
+        session.displayTestCrops(crops)
+        for width: CGFloat in [550, 590] {
+            let size = try measure("Support registration preview", width: width, view)
+            try require(size.height <= 670, "Preview must fit the initial registration window")
+        }
     }
 
     private static func detection(root: URL) throws {
