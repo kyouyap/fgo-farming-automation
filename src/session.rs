@@ -498,6 +498,7 @@ pub fn drive(
                 ),
             )?,
             Intent::Confirm(f) => r.record(j, Event::Reserve(f))?,
+            Intent::Flow(screen) => r.record(j, Event::ReserveFlow(screen))?,
             _ => {}
         }
         println!(

@@ -9,7 +9,7 @@ use crate::{
 use Decision::*;
 use Intent::*;
 use anyhow::Result;
-use std::{collections::BTreeSet, time::Duration};
+use std::time::Duration;
 #[derive(Debug, PartialEq, Eq)]
 enum Phase {
     Search,
@@ -29,7 +29,6 @@ pub struct Runner {
     last: Option<String>,
     last_id: Option<u64>,
     bond_retry: Option<u64>,
-    flow_sent: BTreeSet<FlowScreen>,
     pub(crate) repeat: bool,
     scroll_from: Option<u32>,
     correcting: Option<u32>,
@@ -66,7 +65,6 @@ impl Runner {
             last: None,
             last_id: None,
             bond_retry: None,
-            flow_sent: BTreeSet::new(),
             repeat: false,
             scroll_from: None,
             correcting: None,
@@ -619,13 +617,11 @@ impl Runner {
             "party" if self.phase == Phase::Picked && self.q.mirrored && !o.party_ok => Wait,
             "party" if self.phase == Phase::Picked && o.party_ok => {
                 self.record(j, Event::Depart)?;
-                self.flow_sent.clear();
                 self.phase = Phase::Playing;
                 Act(Start)
             }
             "battle" if self.phase == Phase::Picked && self.repeat => {
                 self.record(j, Event::Depart)?;
-                self.flow_sent.clear();
                 self.phase = Phase::Playing;
                 battle::next(&self.q, &mut self.battle, o)
             }
@@ -678,7 +674,7 @@ impl Runner {
         })
     }
 
-    fn interruption(&mut self, screen: FlowScreen, o: &Observation) -> Decision {
+    fn interruption(&self, screen: FlowScreen, o: &Observation) -> Decision {
         use FlowScreen::*;
         let last = self.last.as_deref();
         let results = self.phase == Phase::Results && self.run.just_won();
@@ -721,7 +717,7 @@ impl Runner {
         {
             return Stop("中断画面で未確定の操作があります");
         }
-        if self.flow_sent.contains(&screen) {
+        if self.run.flow_reserved.contains(&screen) {
             return if last == Some(screen.label()) {
                 Wait
             } else {
@@ -735,7 +731,6 @@ impl Runner {
                 Stop("中断画面に対応する進行を確認できません")
             };
         }
-        self.flow_sent.insert(screen);
         Act(Flow(screen))
     }
 }

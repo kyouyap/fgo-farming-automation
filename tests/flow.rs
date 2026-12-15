@@ -370,6 +370,47 @@ fn guarded_story_and_results_flow_uses_one_retry_and_one_victory_per_departure()
 }
 
 #[test]
+fn results_resume_does_not_retry_the_same_departure_twice() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut q, catalog) = setup(tmp.path(), false);
+    q.loot = parse(&format!("{BASE}loot: {{save_png: true}}\n"))
+        .unwrap()
+        .loot;
+    let (mut journal, mut runner) = runner(tmp.path(), q.clone());
+    let id = runner.run.id.clone();
+    let mut reader = Vision::open().unwrap();
+    let retry = flow_frame(&mut reader, &catalog, FlowScreen::NetworkRetry);
+    let exp = ordinary("exp");
+    let cancel = AtomicBool::new(false);
+
+    let mut mock = Mock::new();
+    for screen in ["support", "party", "win"] {
+        mock.push(&ordinary(screen), 3);
+    }
+    mock.push(&retry, 3);
+    mock.push(&exp, 3);
+    mock.push(&ordinary("flow_uncertain"), 1);
+    assert!(drive(&mut mock, &mut runner, &mut journal, &cancel).is_err());
+    assert_eq!(mock.taps.len(), 5);
+    assert_eq!(mock.taps[3]["x"], 509);
+    assert_eq!(mock.taps[3]["y"], 299);
+    let exp_tap = mock.taps[4].clone();
+    drop(journal);
+
+    let mut journal = Journal::open(tmp.path()).unwrap();
+    let mut resumed = Runner::new(q, journal.get(&id).unwrap(), None);
+    resumed.resume_results(&exp).unwrap();
+    let mut mock = Mock::new();
+    mock.push(&exp, 3);
+    mock.push(&retry, 3);
+    let error = drive(&mut mock, &mut resumed, &mut journal, &cancel).unwrap_err();
+    assert!(error.to_string().contains("同じ中断画面"), "{error}");
+    assert_eq!(mock.taps, [exp_tap]);
+    let run = journal.get(&id).unwrap();
+    assert_eq!((run.departure, run.wins), (1, 1));
+}
+
+#[test]
 fn failure_changes_no_win_or_usage_and_dispatches_no_recovery() {
     use FlowScreen::*;
     for (screen, after_departure, reserved, reason) in [

@@ -1,6 +1,6 @@
 //! Only the lock holder may mutate a run. Debit before sending the confirm gesture.
 use crate::{
-    config::{Apple, Fruit, Quest, Runs},
+    config::{Apple, FlowScreen, Fruit, Quest, Runs},
     recovery::{RefillAp, Usage},
 };
 use anyhow::{Context, Result, ensure};
@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{File, OpenOptions},
     path::{Path, PathBuf},
 };
@@ -65,6 +65,8 @@ pub struct Run {
     pub support_refreshes: u32,
     #[serde(default)]
     pub battle_route: Option<usize>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub flow_reserved: BTreeSet<FlowScreen>,
     pub active: bool,
     pub finished: bool,
     pub usage: Usage,
@@ -83,6 +85,7 @@ impl Run {
 pub enum Event {
     ChooseRoute(usize),
     RefreshSupport,
+    ReserveFlow(FlowScreen),
     Depart,
     Victory,
     Loot(BTreeMap<String, u32>),
@@ -292,10 +295,17 @@ impl Journal {
                 ensure!(!r.active, "戦闘中は一覧更新できません");
                 r.support_refreshes = r.support_refreshes.checked_add(1).context("更新数上限")?;
             }
+            Event::ReserveFlow(screen) => {
+                ensure!(
+                    r.flow_reserved.insert(screen),
+                    "同じ中断画面を再確認してください"
+                );
+            }
             Event::Depart => {
                 ensure!(!r.active && u.pending.is_none(), "出撃重複");
                 r.departure += 1;
                 r.support_refreshes = 0;
+                r.flow_reserved.clear();
                 r.reason.clear();
                 r.active = true;
             }
