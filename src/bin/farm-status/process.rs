@@ -1,7 +1,8 @@
-#[cfg(unix)]
-use anyhow::Context;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
+use fgo::session::monitor_stop::Request;
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::{
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
@@ -10,8 +11,6 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-#[cfg(unix)]
-use std::{io::Write, os::unix::fs::MetadataExt};
 
 pub(super) struct Running {
     pub command: String,
@@ -31,6 +30,8 @@ pub(super) struct StopRequest {
     identity: Identity,
     pub token: String,
     request_file: (u64, u64),
+    #[serde(default)]
+    supports_after_run: bool,
 }
 
 impl Running {
@@ -117,6 +118,7 @@ impl Running {
                 identity: self.identity,
                 token,
                 request_file: (metadata.dev(), metadata.ino()),
+                supports_after_run: true,
             },
         )?;
         let (_, path) = request.keep()?;
@@ -155,15 +157,34 @@ impl StopRequest {
         false
     }
 
-    #[cfg(unix)]
-    pub(super) fn send(&self, pid_file: &Path) -> Result<()> {
+    fn open(&self, pid_file: &Path, writable: bool) -> Result<File> {
         let path = self.path(pid_file).context("停止要求の保存先が不正です")?;
-        let mut file = File::options().write(true).open(path)?;
+        let file = File::options().read(true).write(writable).open(path)?;
         anyhow::ensure!(
             self.owns(&file.metadata()?),
             "停止要求の保存先が変わりました"
         );
-        file.write_all(b"1")?;
+        Ok(file)
+    }
+
+    pub(super) fn after_run_status(&self, pid_file: &Path) -> Option<&'static str> {
+        if !self.supports_after_run {
+            return None;
+        }
+        match Request::read(&self.open(pid_file, false).ok()?).ok()? {
+            None => Some("available"),
+            Some(Request::AfterRun) => Some("pending"),
+            Some(Request::Immediate) => None,
+        }
+    }
+
+    #[cfg(unix)]
+    pub(super) fn send(&self, pid_file: &Path, request: Request) -> Result<()> {
+        anyhow::ensure!(
+            request == Request::Immediate || self.supports_after_run,
+            "この周回は終了後の停止に対応していません"
+        );
+        request.write(&self.open(pid_file, true)?)?;
         Ok(())
     }
 }

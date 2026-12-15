@@ -2,6 +2,7 @@ use crate::{
     battle::Battle,
     config::{FlowScreen, Quest, Runs, SupportMode},
     journal::{Event, Journal, Run},
+    session::monitor_stop,
     support::{Choice, Search},
     vision::Observation,
     *,
@@ -138,6 +139,7 @@ impl Runner {
     }
     fn valid_results_resume(&self, o: &Observation) -> bool {
         (self.q.loot.is_some()
+            || (self.run.reason == monitor_stop::AFTER_RESULTS && o.screen == "repeat")
             || (self.q.mirrored
                 && (self.q.confirm_departure || matches!(self.q.runs, Runs::Unlimited))))
             && (!self.q.mirrored || o.capture_origins.is_some())
@@ -299,7 +301,37 @@ impl Runner {
             .map(|seconds| Duration::from_secs(seconds.get().into()))
     }
 
+    pub(crate) fn stop_after_run(&self, o: &Observation) -> Option<&'static str> {
+        if self.run.finished
+            || self.run.active
+            || (self.phase == Phase::Picked && self.repeat && o.screen != "party")
+            || self.awaiting_loot()
+        {
+            return None;
+        }
+        if o.screen == "repeat" && self.run.just_won() {
+            Some(monitor_stop::AFTER_RESULTS)
+        } else if self.phase != Phase::Results {
+            Some(monitor_stop::BEFORE_DEPARTURE)
+        } else {
+            None
+        }
+    }
+
     pub fn step(
+        &mut self,
+        o: &Observation,
+        elapsed: Duration,
+        j: &mut Journal,
+    ) -> Result<Decision> {
+        let decision = self.plan(o, elapsed, j)?;
+        if decision == Act(Start) {
+            self.record(j, Event::Depart)?;
+        }
+        Ok(decision)
+    }
+
+    pub(crate) fn plan(
         &mut self,
         o: &Observation,
         elapsed: Duration,
@@ -616,7 +648,6 @@ impl Runner {
             }
             "party" if self.phase == Phase::Picked && self.q.mirrored && !o.party_ok => Wait,
             "party" if self.phase == Phase::Picked && o.party_ok => {
-                self.record(j, Event::Depart)?;
                 self.phase = Phase::Playing;
                 Act(Start)
             }

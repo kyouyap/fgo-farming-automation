@@ -5,6 +5,7 @@ use fgo::{
     config::{self, Apple, Fruit, Runs},
     journal::RunProfile,
     recovery::Usage,
+    session::monitor_stop::{self, Request},
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -93,6 +94,8 @@ struct Snapshot {
     process_token: Option<String>,
     #[serde(skip)]
     stop_request: Option<StopRequest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stop_after_run: Option<&'static str>,
     modes: Vec<&'static str>,
     state: &'static str,
     detail: String,
@@ -508,6 +511,9 @@ fn read_snapshot(
         .filter(|_| live)
         .and_then(|running| running.recorded(&selection.pid_file));
     let process_token = stop_request.as_ref().map(|request| request.token.clone());
+    let stop_after_run = stop_request
+        .as_ref()
+        .and_then(|request| request.after_run_status(&selection.pid_file));
     let started = match start.filter(|_| live) {
         Some(start) => {
             let epoch = i64::try_from(start.duration_since(UNIX_EPOCH)?.as_secs())?;
@@ -600,6 +606,10 @@ fn read_snapshot(
         ("停止", detail)
     };
 
+    if stop_after_run == Some("pending") && !run.finished {
+        detail = format!("この周回で停止予定。{detail}");
+    }
+
     let mut modes = if selected.is_none()
         || live
         || run.finished
@@ -619,6 +629,8 @@ fn read_snapshot(
             detail = "敗北・撤退後は通常のサポート選択から再開してください".into();
         }
         vec!["support"]
+    } else if run.reason == monitor_stop::AFTER_RESULTS {
+        vec!["results"]
     } else if run.wins != 0 {
         vec!["support", "repeat", "results", "refill"]
     } else {
@@ -679,7 +691,11 @@ fn read_snapshot(
                                 .and_then(|index| config.support.routes.get(index))
                                 .is_some_and(|route| route.party.is_some()))
                 }
-                "results" => config.loot.is_some() || mirrored_resume,
+                "results" => {
+                    config.loot.is_some()
+                        || mirrored_resume
+                        || run.reason == monitor_stop::AFTER_RESULTS
+                }
                 _ => false,
             });
 
@@ -767,6 +783,7 @@ fn read_snapshot(
         pid,
         process_token,
         stop_request,
+        stop_after_run,
         modes,
         state,
         detail,
@@ -870,16 +887,22 @@ fn control(
     }
     fs::create_dir_all(&legacy)?;
     let _launcher = lock(&legacy.join("vi.launch"))?;
-    let runner = (mode != "stop")
+    let stop = match mode {
+        "stop" => Some(Request::Immediate),
+        "stop-after-run" => Some(Request::AfterRun),
+        _ => None,
+    };
+    let runner = stop
+        .is_none()
         .then(|| lock(&local.join("run.lock")))
         .transpose()?;
-    let snapshot = read_snapshot(selection, false, !matches!(mode, "start" | "stop"))?;
+    let snapshot = read_snapshot(selection, false, mode != "start" && stop.is_none())?;
     ensure!(
         snapshot.pid == expected_pid
-            && (snapshot.run_id == id || (mode == "stop" && id.is_empty())),
+            && (snapshot.run_id == id || (stop.is_some() && id.is_empty())),
         "実行プロセスまたは台帳が変わりました。再確認してください"
     );
-    if mode == "stop" {
+    if let Some(stop) = stop {
         ensure!(
             snapshot.live && !snapshot.finished,
             "対象プロセスを確認できません"
@@ -889,7 +912,7 @@ fn control(
             .filter(|request| Some(request.token.as_str()) == process_token)
             .context("対象プロセスを確認できません。画面を再確認してください")?;
         request
-            .send(&selection.pid_file)
+            .send(&selection.pid_file, stop)
             .context("停止要求を送信できません")?;
         return Ok(());
     }

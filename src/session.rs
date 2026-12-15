@@ -1,5 +1,8 @@
 //! All input paths converge here. Read-only inspection never calls send.
+pub mod monitor_stop;
 mod replay;
+
+use monitor_stop::Request;
 
 use crate::{
     Decision, Intent,
@@ -94,12 +97,37 @@ pub enum Command {
     },
 }
 
+#[derive(Debug)]
+struct DeferredStop(&'static str);
+
+impl std::fmt::Display for DeferredStop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for DeferredStop {}
+
 pub trait Device {
     fn select_battle(&mut self, _party: &str) -> Result<()> {
         Ok(())
     }
     fn observe(&mut self) -> Result<Observation>;
     fn send(&mut self, input: CheckedIntent) -> Result<()>;
+    fn stop_request(&self) -> Result<Option<Request>> {
+        Ok(None)
+    }
+    fn send_guarded(
+        &mut self,
+        input: CheckedIntent,
+        admit: impl FnOnce(Option<Request>) -> Result<()>,
+    ) -> Result<()>
+    where
+        Self: Sized,
+    {
+        admit(self.stop_request()?)?;
+        self.send(input)
+    }
     fn save_loot(&self, _run: &Run, _frame_id: u64) -> Result<()> {
         Ok(())
     }
@@ -130,6 +158,7 @@ struct Live {
     vision: Vision,
     catalog: Catalog,
     cancel: Arc<AtomicBool>,
+    monitor_stop: Option<fs::File>,
 }
 impl Device for Live {
     fn select_battle(&mut self, party: &str) -> Result<()> {
@@ -157,9 +186,27 @@ impl Device for Live {
         }
     }
     fn send(&mut self, input: CheckedIntent) -> Result<()> {
+        self.send_guarded(input, |request| {
+            ensure!(request != Some(Request::Immediate), "手動停止");
+            Ok(())
+        })
+    }
+
+    fn stop_request(&self) -> Result<Option<Request>> {
+        read_stop(self.monitor_stop.as_ref())
+    }
+
+    fn send_guarded(
+        &mut self,
+        input: CheckedIntent,
+        admit: impl FnOnce(Option<Request>) -> Result<()>,
+    ) -> Result<()> {
         unchanged(&self.path, &self.root, &self.digest)?;
+        let monitor_stop = self.monitor_stop.as_ref();
         self.mirror
-            .send(input, &mut self.vision, &self.catalog, &self.cancel)
+            .send_guarded(input, &mut self.vision, &self.catalog, &self.cancel, || {
+                admit(read_stop(monitor_stop)?)
+            })
     }
 }
 
@@ -321,6 +368,8 @@ pub fn drive(
     while !d.exhausted() {
         ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
         let before = d.observe()?;
+        let request = d.stop_request()?;
+        ensure!(request != Some(Request::Immediate), "手動停止");
         if let Some(card) = final_card.take()
             && d.now().duration_since(last) < Duration::from_secs(90)
             && card.geometry == before.geometry
@@ -424,6 +473,20 @@ pub fn drive(
             None
         };
         let started = d.now();
+        let stop_reason = r.stop_after_run(&before);
+        if let Some(reason) = stop_reason
+            && (request == Some(Request::AfterRun) || d.stop_request()? == Some(Request::AfterRun))
+        {
+            if reason == monitor_stop::AFTER_RESULTS {
+                crate::mirror::same_target(&before, &d.observe()?)?;
+            }
+            ensure!(
+                !cancel.load(Ordering::SeqCst) && d.stop_request()? != Some(Request::Immediate),
+                "手動停止"
+            );
+            r.record(j, Event::Stop(reason.into()))?;
+            return Ok(());
+        }
         if r.needs_confirmation(&before) {
             d.accept_departure(&r.q, r.run.wins)?;
             ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
@@ -439,7 +502,7 @@ pub fn drive(
             )?;
             last = d.now();
         }
-        let action = match r.step(&before, d.now().duration_since(last), j)? {
+        let action = match r.plan(&before, d.now().duration_since(last), j)? {
             Decision::Stop(why) => bail!("{why}"),
             Decision::Done => {
                 println!("完了 {}周 / 使用 {:?}", r.run.wins, r.run.usage.counts);
@@ -501,39 +564,55 @@ pub fn drive(
             guard(&before, &now, action.clone())?
         };
         ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
-        match action {
-            Intent::Apple(f) => r.record(
-                j,
-                Event::Select(f, now.ap, *now.stock.get(&f).context("在庫不明")?),
-            )?,
-            Intent::Confirm(f) if r.q.mirrored => r.record(
-                j,
-                Event::ReserveBatch(
-                    f,
-                    now.quantity.context("回復数不明")?,
-                    crate::recovery::RefillAp {
-                        current: now.ap.context("AP不明")?,
-                        cap: now.ap_cap.context("AP上限不明")?,
-                    },
-                    r.q.ap_cost.context("クエストの消費AP不明")?,
-                ),
-            )?,
-            Intent::Confirm(f) => r.record(j, Event::Reserve(f))?,
-            Intent::Flow(screen) => r.record(j, Event::ReserveFlow(screen))?,
-            _ => {}
-        }
-        println!(
-            "{} / {}周 / Wave {:?} / {:?} / 使用・予約 {:?}",
-            r.run.id, r.run.wins, now.wave, action, r.run.usage.counts
-        );
-        ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
         if !matches!(action, Intent::Flow(_)) {
             entering = matches!(
                 action,
                 Intent::Start | Intent::Pick(_) | Intent::PickFirst(_) | Intent::MasterSkill(_)
             );
         }
-        if let Err(err) = d.send(checked) {
+        let sent = d.send_guarded(checked, |request| {
+            ensure!(
+                !cancel.load(Ordering::SeqCst) && request != Some(Request::Immediate),
+                "手動停止"
+            );
+            if let Some(reason) = stop_reason
+                && request == Some(Request::AfterRun)
+            {
+                return Err(DeferredStop(reason).into());
+            }
+            match action {
+                Intent::Start => r.record(j, Event::Depart)?,
+                Intent::Apple(f) => r.record(
+                    j,
+                    Event::Select(f, now.ap, *now.stock.get(&f).context("在庫不明")?),
+                )?,
+                Intent::Confirm(f) if r.q.mirrored => r.record(
+                    j,
+                    Event::ReserveBatch(
+                        f,
+                        now.quantity.context("回復数不明")?,
+                        crate::recovery::RefillAp {
+                            current: now.ap.context("AP不明")?,
+                            cap: now.ap_cap.context("AP上限不明")?,
+                        },
+                        r.q.ap_cost.context("クエストの消費AP不明")?,
+                    ),
+                )?,
+                Intent::Confirm(f) => r.record(j, Event::Reserve(f))?,
+                Intent::Flow(screen) => r.record(j, Event::ReserveFlow(screen))?,
+                _ => {}
+            }
+            println!(
+                "{} / {}周 / Wave {:?} / {:?} / 使用・予約 {:?}",
+                r.run.id, r.run.wins, now.wave, action, r.run.usage.counts
+            );
+            Ok(())
+        });
+        if let Err(err) = sent {
+            if let Some(stop) = err.downcast_ref::<DeferredStop>() {
+                r.record(j, Event::Stop(stop.0.into()))?;
+                return Ok(());
+            }
             if action == Intent::Bond && err.is::<crate::mirror::BondTransition>() {
                 r.bond_not_sent();
                 eprintln!("{err}（未送信）");
@@ -646,14 +725,21 @@ fn print_ap_budget(q: &Quest, run: &Run) {
     }
 }
 
+fn read_stop(file: Option<&fs::File>) -> Result<Option<Request>> {
+    file.map(Request::read)
+        .transpose()
+        .map(Option::flatten)
+        .context("停止要求を確認できません")
+}
+
 fn watch_monitor_stop(file: fs::File, cancel: Arc<AtomicBool>) {
-    if file.metadata().is_ok_and(|metadata| metadata.len() != 0) {
+    if matches!(Request::read(&file), Ok(Some(Request::Immediate)) | Err(_)) {
         cancel.store(true, Ordering::SeqCst);
         return;
     }
     std::thread::spawn(move || {
         while !cancel.load(Ordering::SeqCst) {
-            if file.metadata().is_ok_and(|metadata| metadata.len() != 0) {
+            if matches!(Request::read(&file), Ok(Some(Request::Immediate)) | Err(_)) {
                 cancel.store(true, Ordering::SeqCst);
                 break;
             }
@@ -669,7 +755,9 @@ fn await_monitor_start(path: &Path, mut ready: impl std::io::Read) -> Result<fs:
         .read_exact(&mut token)
         .context("モニターが起動を中止しました")?;
     ensure!(
-        &token == b"1" && file.metadata()?.is_file() && file.metadata()?.len() == 0,
+        &token == b"1"
+            && file.metadata()?.is_file()
+            && Request::read(&file)? != Some(Request::Immediate),
         "起動前に停止しました"
     );
     Ok(file)
@@ -824,8 +912,8 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
     let cancel = Arc::new(AtomicBool::new(false));
     let flag = cancel.clone();
     ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))?;
-    if let Some(file) = stop_file {
-        watch_monitor_stop(file, cancel.clone());
+    if let Some(file) = &stop_file {
+        watch_monitor_stop(file.try_clone()?, cancel.clone());
     }
     ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
     let mut vision = Vision::with_cancel(cancel.clone())?;
@@ -856,6 +944,7 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         vision,
         catalog: cat,
         cancel: cancel.clone(),
+        monitor_stop: stop_file,
     };
     live.mirror.cancel = cancel.clone();
     let Some(mut j) = journal else {
@@ -977,15 +1066,17 @@ mod tests {
         assert!(await_monitor_start(f.path(), &b"1"[..]).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
-    fn monitor_stop_cancels_the_runner() {
-        use std::io::Write;
-
-        let mut request = tempfile::NamedTempFile::new().unwrap();
+    fn monitor_immediate_stop_overrides_a_deferred_request() {
+        let request = tempfile::NamedTempFile::new().unwrap();
+        Request::AfterRun.write(request.as_file()).unwrap();
         let cancel = Arc::new(AtomicBool::new(false));
         watch_monitor_stop(request.reopen().unwrap(), cancel.clone());
         assert!(!cancel.load(Ordering::SeqCst));
-        request.write_all(b"1").unwrap();
+        Request::Immediate.write(request.as_file()).unwrap();
+        Request::AfterRun.write(request.as_file()).unwrap();
+        assert!(Request::read(request.as_file()).unwrap() == Some(Request::Immediate));
         let deadline = Instant::now() + Duration::from_secs(1);
         while Instant::now() < deadline && !cancel.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(5));

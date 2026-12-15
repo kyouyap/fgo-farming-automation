@@ -915,7 +915,18 @@ impl Mirror {
         catalog: &crate::catalog::Catalog,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<()> {
-        // Re-read after any journal commit. Status alone cannot describe
+        self.send_guarded(approved, vision, catalog, cancel, || Ok(()))
+    }
+
+    pub(crate) fn send_guarded(
+        &mut self,
+        approved: CheckedIntent,
+        vision: &mut crate::vision::Vision,
+        catalog: &crate::catalog::Catalog,
+        cancel: &std::sync::atomic::AtomicBool,
+        admit: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        // Re-read before admitting the input. Status alone cannot describe
         // a changed viewport, pixel scale, or app inside the same window.
         let clear = approved.snapshot.screen == "enemy_clear";
         let animation = approved.animation();
@@ -949,6 +960,7 @@ impl Mirror {
             );
             break;
         }
+        admit()?;
         ensure!(
             !cancel.load(std::sync::atomic::Ordering::SeqCst),
             "手動停止"

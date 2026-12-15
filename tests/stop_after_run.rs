@@ -1,0 +1,314 @@
+use anyhow::{Result, anyhow};
+use fgo::{
+    config::{Fruit, parse},
+    journal::{Event, Journal},
+    mirror::{CheckedIntent, Geometry},
+    runner::Runner,
+    session::{
+        Device, drive,
+        monitor_stop::{AFTER_RESULTS, BEFORE_DEPARTURE, Request},
+    },
+    vision::{CaptureOrigins, Observation, Row},
+};
+use std::{collections::VecDeque, path::Path, sync::atomic::AtomicBool, time::Duration};
+
+const QUEST: &str = "version: 1
+quest: q
+party: p
+runs: 2
+support: {}
+turns: [{wave: 1, actions: []}]
+";
+const MIRRORED: &str = "version: 1
+quest: q
+party: p
+runs: unlimited
+mirrored: true
+ap_cost: 40
+apples: [{type: bronze, limit: 3}]
+support: {}
+turns: [{wave: 1, actions: []}]
+";
+
+fn frame(screen: &str, mirrored: bool) -> Observation {
+    Observation {
+        screen: screen.into(),
+        geometry: Geometry {
+            window: 1,
+            origin: [0, 0],
+            points_size: [868, 440],
+            pixels: [868, 440],
+            rect: [98, 39, 697, 392],
+        },
+        capture_origins: mirrored.then_some(CaptureOrigins {
+            skills: 43,
+            master: 117,
+            cards: 86,
+        }),
+        party_ok: screen == "party",
+        scroll_position: (screen == "support" && mirrored).then_some(96),
+        rows: (screen == "support")
+            .then(|| {
+                vec![Row {
+                    y: 0.4,
+                    fingerprint: Some("support-row".into()),
+                    ..Default::default()
+                }]
+            })
+            .unwrap_or_default(),
+        wave: (screen == "battle").then_some(1),
+        turn: (screen == "battle").then_some(1),
+        master_open: (screen == "battle").then_some(false),
+        loot: (screen == "loot").then(|| [("ce".into(), 1)].into()),
+        stock: (screen == "refill")
+            .then(|| [(Fruit::Bronze, 20)].into())
+            .unwrap_or_default(),
+        items: (screen == "refill")
+            .then(|| [(Fruit::Bronze, [0.3, 0.6])].into())
+            .unwrap_or_default(),
+        bronze_required: (screen == "refill").then_some(2),
+        ..Default::default()
+    }
+}
+
+struct Sequence {
+    frames: VecDeque<Observation>,
+    seen: u64,
+    requests: VecDeque<(u64, Request)>,
+    request: Option<Request>,
+    sent: Vec<String>,
+}
+
+impl Sequence {
+    fn new(mirror: bool, screen_counts: &[(&str, usize)], requests: &[(u64, Request)]) -> Self {
+        Self {
+            frames: screen_counts
+                .iter()
+                .flat_map(|(screen, copies)| std::iter::repeat_n(frame(screen, mirror), *copies))
+                .collect(),
+            seen: 0,
+            request: None,
+            requests: requests.iter().copied().collect(),
+            sent: Vec::new(),
+        }
+    }
+}
+
+impl Device for Sequence {
+    fn observe(&mut self) -> Result<Observation> {
+        let mut o = self
+            .frames
+            .pop_front()
+            .ok_or_else(|| anyhow!("capture missing"))?;
+        self.seen += 1;
+        o.id = self.seen;
+        if let Some((id, request)) = self.requests.front().copied()
+            && id == o.id
+        {
+            self.request = Some(request);
+            self.requests.pop_front();
+        }
+        Ok(o)
+    }
+
+    fn send(&mut self, input: CheckedIntent) -> Result<()> {
+        self.send_guarded(input, |_| Ok(()))
+    }
+
+    fn send_guarded(
+        &mut self,
+        input: CheckedIntent,
+        admit: impl FnOnce(Option<Request>) -> Result<()>,
+    ) -> Result<()> {
+        let latest = self.observe()?;
+        input.verify_latest(&latest)?;
+        admit(self.stop_request()?)?;
+        self.sent.push(latest.screen);
+        Ok(())
+    }
+
+    fn stop_request(&self) -> Result<Option<Request>> {
+        Ok(self.request)
+    }
+
+    fn pause(&mut self, _: Duration) {}
+
+    fn exhausted(&self) -> bool {
+        self.frames.is_empty()
+    }
+}
+
+fn setup(root: &Path, quest: &str) -> (Runner, Journal) {
+    let mut j = Journal::open(root).unwrap();
+    let run = j.start(Path::new("q.yaml"), "digest").unwrap();
+    (Runner::new(parse(quest).unwrap(), run, None), j)
+}
+
+#[test]
+fn finishes_only_the_departed_battle_and_can_resume_from_repeat() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let quest = format!("{QUEST}loot: {{templates: {{ce: [1]}}}}\n");
+    let (mut runner, mut j) = setup(temp.path(), &quest);
+    let mut d = Sequence::new(
+        false,
+        &[
+            ("support", 3),
+            ("party", 3),
+            ("loading", 1),
+            ("win", 3),
+            ("exp", 3),
+            ("loot", 3),
+            ("repeat", 2),
+        ],
+        &[(7, Request::AfterRun)],
+    );
+    drive(&mut d, &mut runner, &mut j, &AtomicBool::new(false))?;
+    assert_eq!(d.sent, ["support", "party", "win", "exp", "loot"]);
+    let run = j.get(&runner.run.id)?;
+    assert_eq!((run.wins, run.departure, run.last_loot), (1, 1, Some(1)));
+    assert_eq!(run.loot["ce"], 1);
+    assert_eq!(run.reason, AFTER_RESULTS);
+    assert!(!run.active && !run.finished);
+    assert!(run.usage.counts.is_empty());
+
+    let mut resumed = Runner::new(runner.q, run, None);
+    resumed.resume_results(&frame("repeat", false))?;
+    let mut d = Sequence::new(false, &[("repeat", 3)], &[]);
+    drive(&mut d, &mut resumed, &mut j, &AtomicBool::new(false))?;
+    assert_eq!(d.sent, ["repeat"]);
+    let run = j.get(&resumed.run.id)?;
+    assert_eq!((run.wins, run.departure, run.last_loot), (1, 1, Some(1)));
+    assert_eq!(run.loot["ce"], 1);
+    Ok(())
+}
+
+#[test]
+fn request_at_the_last_capture_blocks_start_repeat_and_refill() -> Result<()> {
+    for (path, expected_sent, reason) in [
+        (
+            vec![("support", 3), ("party", 3)],
+            vec!["support"],
+            BEFORE_DEPARTURE,
+        ),
+        (vec![("repeat", 3)], vec![], AFTER_RESULTS),
+        (
+            vec![("repeat", 3), ("refill", 3)],
+            vec!["repeat"],
+            BEFORE_DEPARTURE,
+        ),
+    ] {
+        let temp = tempfile::tempdir()?;
+        let (mut runner, mut j) = setup(temp.path(), MIRRORED);
+        let is_repeat = path[0].0 == "repeat";
+        let request_at = path.iter().map(|(_, n)| *n as u64).sum();
+        if is_repeat {
+            let id = runner.run.id.clone();
+            j.apply(&id, Event::Depart)?;
+            runner.run = j.apply(&id, Event::Victory)?;
+            runner.resume_results(&frame("repeat", true))?;
+        }
+        let mut d = Sequence::new(true, &path, &[(request_at, Request::AfterRun)]);
+        drive(&mut d, &mut runner, &mut j, &AtomicBool::new(false))?;
+        assert_eq!(d.sent, expected_sent);
+        let run = j.get(&runner.run.id)?;
+        let wins = u64::from(is_repeat);
+        assert_eq!((run.wins, run.departure), (wins, wins));
+        assert_eq!(run.reason, reason);
+        assert!(!run.active && !run.finished);
+        assert!(run.usage.counts.is_empty());
+        assert!(run.usage.pending.is_none() && run.usage.selection.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn request_after_direct_support_pick_includes_the_departure_already_sent() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut runner, mut j) = setup(temp.path(), MIRRORED);
+    let id = runner.run.id.clone();
+    j.apply(&id, Event::Depart)?;
+    runner.run = j.apply(&id, Event::Victory)?;
+    runner.resume_repeat_support(&frame("support", true))?;
+
+    let mut d = Sequence::new(
+        true,
+        &[
+            ("support", 3),
+            ("loading", 1),
+            ("battle", 4),
+            ("win", 3),
+            ("repeat", 2),
+        ],
+        &[(4, Request::AfterRun)],
+    );
+    drive(&mut d, &mut runner, &mut j, &AtomicBool::new(false))?;
+    assert_eq!(d.sent, ["support", "battle", "win"]);
+    let run = j.get(&id)?;
+    assert_eq!((run.wins, run.departure), (2, 2));
+    assert_eq!(run.reason, AFTER_RESULTS);
+    assert!(!run.active && !run.finished);
+    Ok(())
+}
+
+#[test]
+fn immediate_stop_overrides_a_late_stop_request_before_start() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut runner, mut j) = setup(temp.path(), QUEST);
+    let mut d = Sequence::new(
+        false,
+        &[("support", 3), ("party", 3), ("win", 3)],
+        &[(5, Request::AfterRun), (6, Request::Immediate)],
+    );
+    let error = drive(&mut d, &mut runner, &mut j, &AtomicBool::new(false)).unwrap_err();
+    assert_eq!(error.to_string(), "手動停止");
+    assert_eq!(d.sent, ["support"]);
+    let run = j.get(&runner.run.id)?;
+    assert_eq!((run.wins, run.departure), (0, 0));
+    Ok(())
+}
+
+#[test]
+fn immediate_stop_still_interrupts_a_departed_battle() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut runner, mut j) = setup(temp.path(), QUEST);
+    let mut d = Sequence::new(
+        false,
+        &[("support", 3), ("party", 3), ("loading", 1), ("win", 1)],
+        &[(7, Request::AfterRun), (8, Request::Immediate)],
+    );
+    let error = drive(&mut d, &mut runner, &mut j, &AtomicBool::new(false)).unwrap_err();
+    assert_eq!(error.to_string(), "手動停止");
+    assert_eq!(d.sent, ["support", "party"]);
+    let run = j.get(&runner.run.id)?;
+    assert_eq!((run.wins, run.departure), (0, 1));
+    assert!(run.active);
+    Ok(())
+}
+
+#[test]
+fn verified_repeat_is_required_for_the_deferred_results_resume() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut runner, mut j) = setup(temp.path(), QUEST);
+    let id = runner.run.id.clone();
+    j.apply(&id, Event::Depart)?;
+    runner.run = j.apply(&id, Event::Victory)?;
+    let mut d = Sequence::new(
+        false,
+        &[("repeat", 1), ("support", 1)],
+        &[(1, Request::AfterRun)],
+    );
+    assert!(drive(&mut d, &mut runner, &mut j, &AtomicBool::new(false)).is_err());
+    assert!(d.sent.is_empty());
+    assert!(j.get(&id)?.reason.is_empty());
+
+    let mut d = Sequence::new(false, &[("repeat", 2)], &[(1, Request::AfterRun)]);
+    drive(&mut d, &mut runner, &mut j, &AtomicBool::new(false))?;
+    assert!(d.sent.is_empty());
+    let run = j.get(&id)?;
+    assert_eq!(run.reason, AFTER_RESULTS);
+    assert_eq!((run.wins, run.departure), (1, 1));
+    let mut resumed = Runner::new(runner.q, run, None);
+    assert!(resumed.resume_results(&frame("win", false)).is_err());
+    resumed.resume_results(&frame("repeat", false))?;
+    Ok(())
+}

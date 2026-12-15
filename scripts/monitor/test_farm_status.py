@@ -89,8 +89,10 @@ int main(int argc, char **argv) {
     if (fclose(launch) || rename(".local/mock-launching", ".local/mock-launches")) return 1;
     const char *request = getenv("FGO_MONITOR_STOP_FILE");
     for (int i = 0; i < 500 && !access(".local/hold", F_OK); ++i) {
-        struct stat st;
-        if (request && !stat(request, &st) && st.st_size) {
+        FILE *pending = request ? fopen(request, "r") : NULL;
+        int signal = pending ? fgetc(pending) : EOF;
+        if (pending) fclose(pending);
+        if (signal == '1') {
             FILE *stopped = fopen(".local/mock-stopped", "w");
             if (!stopped) return 1;
             fputs("stop requested", stopped);
@@ -534,6 +536,62 @@ def test_explicit_stop_checks_profile_run_and_process(repo, profiles, hold_runne
     assert_stop_received(repo)
 
 
+def test_stop_after_run_is_authenticated_and_immediate_stop_takes_priority(repo, profiles, hold_runner):
+    invoke, add_run, profile, other, *_ = profiles
+    update_run(repo, finished=True)
+    add_run('stoppable')
+    invoke('control', 'stoppable', '0', 'support')
+    snapshot = invoke()
+    assert snapshot['stopAfterRun'] == 'available'
+    pid = str(snapshot['pid'])
+    token = snapshot['processToken']
+    args = ['--process-token', token]
+    invoke('control', 'stoppable', pid, 'stop-after-run', *args, selected=other, ok=False)
+    invoke('control', 'different', pid, 'stop-after-run', *args, ok=False)
+    invoke('control', 'stoppable', '0', 'stop-after-run', *args, ok=False)
+    invoke('control', 'stoppable', pid, 'stop-after-run', ok=False)
+    invoke('control', 'stoppable', pid, 'stop-after-run', '--process-token',
+           'older-generation', ok=False)
+
+    pid_file, = (repo / '.local/monitor').glob('*/run.pid')
+    request = pid_file.parent / token
+    record = pid_file.with_suffix('.process.json')
+    original = record.read_text()
+    stale = json.loads(original)
+    stale['identity']['started'] = 'unknown-start-time'
+    record.write_text(json.dumps(stale))
+    assert 'stopAfterRun' not in invoke()
+    invoke('control', 'stoppable', pid, 'stop-after-run', *args, ok=False)
+
+    legacy = json.loads(original)
+    legacy.pop('supports_after_run')
+    record.write_text(json.dumps(legacy))
+    assert 'stopAfterRun' not in invoke()
+    invoke('control', 'stoppable', pid, 'stop-after-run', *args, ok=False)
+    record.write_text(original)
+
+    # A file at the old path cannot receive either stop request.
+    saved = request.rename(request.with_suffix('.old'))
+    request.touch()
+    invoke('control', 'stoppable', pid, 'stop-after-run', *args, ok=False)
+    assert request.read_bytes() == b''
+    saved.replace(request)
+    assert request.read_bytes() == b''
+
+    profile.write_text('quest: 不十分\n')
+    invoke('control', 'stoppable', pid, 'stop-after-run', *args)
+    invoke('control', 'stoppable', pid, 'stop-after-run', *args)
+    pending = invoke()
+    assert pending['stopAfterRun'] == 'pending'
+    assert 'この周回で停止予定' in pending['detail']
+    assert pending['processToken'] == token
+    assert not (repo / '.local/mock-stopped').exists()
+
+    invoke('control', 'stoppable', pid, 'stop', *args)
+    assert_stop_received(repo)
+    assert request.read_bytes() == b'1'
+
+
 def test_explicit_stop_refuses_the_same_runner_in_another_workspace(repo, profiles, binary, tmp_path):
     invoke, add_run, profile, *_ = profiles
     update_run(repo, finished=True)
@@ -597,6 +655,9 @@ def test_starting_process_can_stop_before_creating_run_id(repo, profiles, hold_r
     snapshot = invoke()
     assert snapshot['runId'] == '' and snapshot['state'] == '実行中'
     assert snapshot['pid'] > 1 and not snapshot['canStart']
+    invoke('control', '', str(snapshot['pid']), 'stop-after-run',
+           '--process-token', snapshot['processToken'])
+    assert invoke()['stopAfterRun'] == 'pending'
     if assigned:
         ledger.with_suffix('.backup').rename(ledger)
         update_run(repo, finished=True)
@@ -614,3 +675,20 @@ def test_control_does_not_release_a_runner_if_stop_registration_fails(repo, cont
     assert result.returncode != 0
     assert not (repo / '.local/released').exists()
     assert not (repo / '.local/verify2/vi.process.json').exists()
+
+
+def test_scheduled_stop_resumes_from_verified_results_with_a_fresh_request(repo, profiles, hold_runner):
+    invoke, add_run, _, _, _, _, read_launch = profiles
+    update_run(repo, finished=True)
+    reason = 'この周回の終了後に停止しました'
+    add_run('paused', reason=reason, wins=1, departure=1)
+    paused = invoke('resume-options')
+    assert paused['detail'] == reason
+    assert paused['modes'] == ['results']
+    invoke('control', 'paused', '0', 'support', ok=False)
+    invoke('control', 'paused', '0', 'results')
+    assert read_launch() == ['resume', 'paused', '--results']
+    resumed = invoke()
+    assert resumed['stopAfterRun'] == 'available'
+    invoke('control', 'paused', str(resumed['pid']), 'stop', '--process-token', resumed['processToken'])
+    assert_stop_received(repo)

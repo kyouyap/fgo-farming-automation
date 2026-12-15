@@ -6,6 +6,7 @@ struct Snapshot: Decodable {
     let state, detail, victory, updated, quest: String
     let runId: String
     let processToken: String?
+    let stopAfterRun: String?
     let modes: [String]
     let wins, departures, refresh, pid: Int
     let profile: String
@@ -141,6 +142,9 @@ struct Dashboard: View {
                     Button { control("stop") } label: {
                         Label("周回を停止", systemImage: "stop.fill").frame(maxWidth:.infinity)
                     }.controlSize(.large).accessibilityLabel("周回を停止").disabled(s.processToken == nil)
+                    if s.stopAfterRun == "available" {
+                        Button("この周回で停止") { control("stop-after-run") }
+                    }
                     if s.processToken == nil {
                         Text("この周回は起動元で停止してください。").font(.caption)
                     }
@@ -260,7 +264,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
 
     func control(_ mode: String, _ snapshot: Snapshot) {
         guard !working else { return }
-        guard mode == "stop" || (CGPreflightScreenCaptureAccess() && AXIsProcessTrusted()) else {
+        guard Self.isStop(mode) || (CGPreflightScreenCaptureAccess() && AXIsProcessTrusted()) else {
             message = "画面収録とアクセシビリティの許可を確認してください"
             render(snapshot)
             return
@@ -352,11 +356,15 @@ final class Monitor: NSObject, NSApplicationDelegate {
         }
     }
 
+    private static func isStop(_ mode: String) -> Bool {
+        mode == "stop" || mode == "stop-after-run"
+    }
+
     func sendControl(_ mode: String, _ snapshot: Snapshot, _ target: Selection, digest: String? = nil) {
         let base = root
         let arguments = target.arguments + ["control", snapshot.runId, String(snapshot.pid), mode]
             + (digest.map { ["--digest", $0] } ?? [])
-            + (mode == "stop" ? snapshot.processToken.map { ["--process-token", $0] } ?? [] : [])
+            + (Self.isStop(mode) ? snapshot.processToken.map { ["--process-token", $0] } ?? [] : [])
         DispatchQueue.global(qos:.userInitiated).async {
             var notice = ""
             do { _ = try Self.request(root: base, arguments: arguments) }
