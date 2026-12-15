@@ -18,7 +18,7 @@ enum PanelSessionTest {
                         "progress-once", "progress-batch", "progress-fail",
                         "material-once", "material-batch", "material-enhance", "material-mismatched-enhance",
                         "material-disabled", "material-protected", "material-selected", "material-bad-projected",
-                        "material-false-result",
+                        "material-false-result", "ascension-return", "ascension-return-once", "ascension-return-wrong-stage",
                         "scroll-once", "scroll-batch-lottery", "scroll-disabled", "scroll-exhausted", "scroll-too-high", "scroll-receivable",
                         "scroll-bad-rows", "scroll-bad-projection", "scroll-before-transfer", "scroll-bad-result",
                         "scroll-lottery-navigation", "changed-lottery", "changed-lottery-nonzero", "changed-material",
@@ -166,6 +166,8 @@ enum PanelSessionTest {
         print("終了前の進捗・確定済みと予約込みの予算・操作エラーの表示を確認")
         try await verifyMaterialSelection(root)
         print("素材選択の承認・選択後の予算・強化との分離・矛盾する応答の停止を確認")
+        try await verifyAscensionReturn(root)
+        print("再臨確定後に戻れなかった場合の停止表示と再送なしを確認")
         try await verifyGiftScrolling(root)
         try await verifyPendingNavigation(root)
         print("一覧スクロールの個別承認と上限、画面移動後の未確定操作と実行承認の分離を確認")
@@ -184,6 +186,38 @@ enum PanelSessionTest {
         print("スキル枠の目標と共有予算、確定結果、移動後の結果照合を確認")
         try await verifySkillShortages(root)
         print("素材不足の個別承認、見送り後の枠選択と結果照合を確認")
+    }
+
+    private static func verifyAscensionReturn(_ root: URL) async throws {
+        for name in ["ascension-return", "ascension-return-once", "ascension-return-wrong-stage"] {
+            let session = PanelSession(root: root) { _ in nil }
+            let run: PanelRun = name.hasSuffix("once") ? .once : .batch(2)
+            let file = root.appendingPathComponent(name + ".yaml")
+            let previousCalls = try calls(root).count
+            session.choose(file)
+            session.setRun(run)
+            session.preview()
+            try await finish(session)
+            let preview = previewOf(session)
+            session.requestApproval(preview.id)
+            session.approve(preview.id, reviewed: true)
+            try await finish(session)
+            if name == "ascension-return" {
+                guard case .completed(let message, let summary) = session.phase else {
+                    fatalError("Missing verified ascension stop")
+                }
+                precondition(summary.ascensionReturnUnverified && summary.usage.stage == 2)
+                precondition(message.contains("再臨の結果を確認") && message.contains("復帰を確認できなかった"))
+                precondition(message.contains("自動で再試行しません"))
+            } else {
+                guard case .failed(_, requiresResult: true) = session.phase else {
+                    fatalError("Accepted a false ascension return outcome")
+                }
+            }
+            let sent = Array(try calls(root).dropFirst(previousCalls))
+            precondition(sent == [[file.path] + run.previewArguments,
+                                  [file.path] + run.executionArguments(token: preview.offer.token)])
+        }
     }
 
     private static func verifySkillGoals(_ root: URL) async throws {
@@ -1079,6 +1113,26 @@ enum PanelSessionTest {
         policy = dict(mode="gifts", item="種火", max_stack=4, max_total=10)
         confirmation = dict(screen="gift", row="row1", item="種火", quantity=3, free_slots=9)
         projected = dict(usage, count=5)
+        if path.stem.startswith("ascension-return"):
+            target = dict(kind="servant", id="fixture")
+            policy = dict(mode="enhance", goal=70, target=target, ascend_to=2,
+                          max_qp=120, materials={"piece": 1})
+            usage = dict(usage, count=0, level=60, stage=1, cap=60)
+            projected = dict(usage, spent=90, stage=2, cap=70, materials={"piece": 1})
+            confirmation = dict(screen="ascend", target=target, current=60, level_cap=60, stage=1,
+                                next_cap=70, selected_total=1, cost=90, qp=100,
+                                selected=[dict(item="piece", quantity=1, stock=3, protected=False, equipped=False)])
+            response = dict(job="fixture", policy=policy, usage=usage, sent=False)
+            if approved:
+                if path.stem.endswith("wrong-stage"):
+                    projected["stage"] = 1
+                response.update(usage=projected, sent=True, confirmed=True, completed=1,
+                                ascension_return_unverified=True)
+            else:
+                response.update(confirmation=confirmation, projected=projected)
+                response.update(dict(approve_batch=token, batch_limit=limit) if batch else dict(approve_once=token))
+            print(json.dumps(response))
+            sys.exit()
         if path.stem.startswith("skill-"):
             name = path.stem
             policy = dict(mode="skill_upgrade", servant="fixture", skill_goals={1: 9, 2: 8 if batch else 7, 3: 9},

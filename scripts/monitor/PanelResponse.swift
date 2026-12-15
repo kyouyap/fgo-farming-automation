@@ -51,6 +51,7 @@ struct PanelTarget: Decodable, Equatable {
     let skillSlot: Int?
     private let kind: Kind
     var isCraftEssence: Bool { kind == .craftEssence }
+    var isServant: Bool { kind == .servant }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -879,6 +880,7 @@ struct PanelPolicy: Decodable {
     let pickMaterials: Bool
     let maxPickMaterials: UInt32?
     let maxSummons: UInt32?
+    let ascendTo: UInt32?
     private let ceBaseItem: String?
     let ceBaseIDs: [String]?
     private let ceBaseRarity: UInt8?
@@ -1118,6 +1120,13 @@ struct PanelPolicy: Decodable {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: PanelKey.self)
         mode = try values.decode(Mode.self, forKey: .mode)
+        ascendTo = try values.decodeIfPresent(UInt32.self, forKey: .ascendTo)
+        if let ascendTo {
+            guard mode == .enhance, (1...4).contains(ascendTo),
+                  try values.decode(PanelTarget.self, forKey: .target).isServant else {
+                throw DecodingError.dataCorruptedError(forKey: .ascendTo, in: values, debugDescription: "再臨対象または上限が不正")
+            }
+        }
         if mode == .skillUpgrade {
             let servant = try values.decode(String.self, forKey: .servant)
             let goals = try values.decode([Int: UInt32].self, forKey: .skillGoals)
@@ -1277,6 +1286,7 @@ struct PanelSummary {
     let policy: PanelPolicy
     let usage: PanelUsage
     var ceBaseListUnverified = false
+    var ascensionReturnUnverified = false
 }
 
 enum PanelRun: Equatable {
@@ -1387,7 +1397,7 @@ enum PanelResponse: Decodable {
 
     private enum CodingKeys: String, CodingKey {
         case opensDialog, settledCount, job, policy, usage, confirmation, projected, approveOnce, approveBatch, batchLimit, sent, confirmed, completed
-        case relocation, reviewBlocked, ceBaseListUnverified
+        case relocation, reviewBlocked, ceBaseListUnverified, ascensionReturnUnverified
     }
 
     private static func validToken(_ token: String) -> Bool {
@@ -1410,7 +1420,16 @@ enum PanelResponse: Decodable {
                                     && policy.ceBaseIDs != nil && values.contains(.completed) && usage.ceBase == nil) else {
             throw DecodingError.dataCorruptedError(forKey: .ceBaseListUnverified, in: values, debugDescription: "礼装一覧への復帰情報が不正")
         }
-        let summary = PanelSummary(job: job, policy: policy, usage: usage, ceBaseListUnverified: unverifiedReturn)
+        let unverifiedAscension = try values.decodeIfPresent(Bool.self, forKey: .ascensionReturnUnverified) ?? false
+        if unverifiedAscension {
+            guard sent, confirmed == true, values.contains(.completed), !unverifiedReturn,
+                  let limit = policy.ascendTo, let stage = usage.stage, (1...limit).contains(stage),
+                  let level = usage.level, let cap = usage.cap, level > 0, level < cap else {
+                throw DecodingError.dataCorruptedError(forKey: .ascensionReturnUnverified, in: values, debugDescription: "再臨後の復帰情報が不正")
+            }
+        }
+        let summary = PanelSummary(job: job, policy: policy, usage: usage, ceBaseListUnverified: unverifiedReturn,
+                                   ascensionReturnUnverified: unverifiedAscension)
         if values.contains(.reviewBlocked) {
             let incompatible: [CodingKeys] = [.settledCount, .relocation, .completed, .approveOnce,
                                               .approveBatch, .batchLimit, .confirmation, .projected, .opensDialog]

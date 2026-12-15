@@ -349,6 +349,17 @@ final class PanelSession: ObservableObject {
                     phase = .failed("強化後に素材が選択済みとして記録されています。", requiresResult: true)
                     return
                 }
+                if summary.ascensionReturnUnverified {
+                    guard case .batch(let limit) = preview.offer.run, count < limit,
+                          summary.policy.ascendTo == prior.policy.ascendTo,
+                          (summary.usage.stage ?? 0) > (prior.usage.stage ?? 0),
+                          summary.usage.spent > prior.usage.spent else {
+                        phase = .failed("再臨の結果が承認内容と一致しませんでした。", requiresResult: true)
+                        return
+                    }
+                    phase = .completed("再臨の結果を確認しました。レベル強化画面への復帰を確認できなかったため停止しました。自動で再試行しません。", summary)
+                    return
+                }
                 let message: String
                 switch preview.offer.run {
                 case .once:
