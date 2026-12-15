@@ -1,11 +1,8 @@
 //! JP battle controls have separate left, right and centered viewport origins.
 use super::{Pixels, Rect, Template, animation};
-use crate::{catalog::Catalog, vision::Observation};
+use crate::vision::Observation;
 use anyhow::{Context, Result};
-use std::{
-    fs::{self, File},
-    path::Path,
-};
+use std::{fs::File, path::Path};
 
 fn hit(image: &Pixels, root: &Path, key: &str, rect: Rect, threshold: f64) -> bool {
     ["", "-2x"].into_iter().any(|suffix| {
@@ -25,35 +22,6 @@ fn hit(image: &Pixels, root: &Path, key: &str, rect: Rect, threshold: f64) -> bo
         }
         Template::new(&reference).is_some_and(|t| t.locate(image, rect, threshold).is_some())
     })
-}
-
-fn number(frame: &Pixels, root: &Path, key: &str, area: Rect) -> Option<u8> {
-    let mut found = None;
-    for entry in fs::read_dir(root).ok()? {
-        let path = entry.ok()?.path();
-        let Some(raw) = path
-            .file_name()?
-            .to_str()?
-            .strip_prefix(key)
-            .and_then(|s| s.strip_suffix(".png"))
-        else {
-            continue;
-        };
-        let raw = raw.strip_suffix("-2x").unwrap_or(raw);
-        let Ok(value) = raw.parse::<u8>() else {
-            continue;
-        };
-        if value != 0
-            && value.to_string() == raw
-            && hit(frame, root, &format!("{key}{value}"), area, 0.985)
-        {
-            if found.is_some_and(|n| n != value) {
-                return None;
-            }
-            found = Some(value);
-        }
-    }
-    found
 }
 
 fn color_score(rgb: &[u8], width: usize, area: Rect, reference: &[u8]) -> f64 {
@@ -130,13 +98,11 @@ pub(super) const SKILLS: [f64; 9] = [
 pub(super) fn observe(
     frame: &Pixels,
     rgb: &[u8],
-    catalog: &Catalog,
+    reader: &super::Recognizer,
+    viewport: &Pixels,
     out: &mut Observation,
 ) -> Result<()> {
-    let root = catalog
-        .battle_templates
-        .as_deref()
-        .unwrap_or(&catalog.templates);
+    let root = &reader.root;
     let badge =
         |key: &str, area, threshold| hit(frame, root, &format!("preview-{key}"), area, threshold);
     let hud = Rect(544, 39, 148, 67);
@@ -161,13 +127,14 @@ pub(super) fn observe(
         }
         return Ok(());
     }
-    let Some(wave) = number(frame, root, "preview-wave-", Rect(599, 39, 85, 30)) else {
+    let Ok(Some(wave)) = reader.number(viewport, &super::WAVE) else {
         return Ok(());
     };
-    let turn = match number(frame, root, "preview-turn-", Rect(599, 74, 85, 32)) {
-        Some(1) if battle => Some(1),
-        Some(1) => None,
-        _ => animation::later_turn(frame, rgb, root),
+    let turn = match reader.number(viewport, &super::TURN) {
+        Ok(Some(n)) if battle => Some(u32::from(n)),
+        Ok(Some(1)) | Err(_) => None,
+        Ok(Some(n)) => animation::later_turn(frame, rgb, root).filter(|v| *v == u32::from(n)),
+        Ok(None) => animation::later_turn(frame, rgb, root),
     };
     let Some(turn) = turn.filter(|n| *n >= u32::from(wave)) else {
         return Ok(());

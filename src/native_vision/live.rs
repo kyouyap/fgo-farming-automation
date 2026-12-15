@@ -10,6 +10,7 @@ use std::io::Cursor;
 #[derive(Default)]
 pub(crate) struct LiveReader {
     calibrated: Option<Recognizer>,
+    variant: Option<Recognizer>,
 }
 
 impl LiveReader {
@@ -55,7 +56,19 @@ impl LiveReader {
                 _ => raw.resize_area(868, 440),
             };
             let rgb = Pixels::rgb(&info, &bytes, Rect(0, 0, w, h), [868, 440])?;
-            reader.mirrored(&frame, &rgb, catalog, &mut out)?;
+            let battle = if let Some(path) = catalog
+                .battle_templates
+                .as_ref()
+                .filter(|p| **p != reader.root)
+            {
+                if self.variant.as_ref().is_none_or(|v| v.root != *path) {
+                    self.variant = Some(Recognizer::open(path)?);
+                }
+                self.variant.as_ref().context("missing battle variant")?
+            } else {
+                reader
+            };
+            reader.mirrored(&frame, &rgb, catalog, battle, &mut out)?;
             if out.screen == "loot" {
                 let x = out.capture_origins.as_ref().unwrap().cards as usize;
                 out.loot = read_loot(
@@ -126,6 +139,7 @@ impl Recognizer {
         frame: &Pixels,
         rgb: &[u8],
         catalog: &Catalog,
+        battle: &Recognizer,
         out: &mut Observation,
     ) -> Result<()> {
         let viewport = frame
@@ -207,7 +221,7 @@ impl Recognizer {
             }
             .into();
         } else {
-            combat::observe(frame, rgb, catalog, out)?;
+            combat::observe(frame, rgb, battle, &viewport, out)?;
             if out.screen == "unknown" && !has(&HUD) && !has(&CARDS) {
                 let left = out.capture_origins.as_ref().context("result origin")?.cards as usize;
                 let crop = frame

@@ -188,7 +188,7 @@ impl Recognizer {
         locate(anchor.label).or_else(|| locate(format!("{}-2x", anchor.label).as_str()))
     }
 
-    fn number(&self, frame: &Pixels, anchor: &Anchor) -> Option<u32> {
+    fn number(&self, frame: &Pixels, anchor: &Anchor) -> Result<Option<u8>> {
         let mut found = None;
         for (name, template) in &self.templates {
             let Some(key) = name.strip_prefix(anchor.label) else {
@@ -206,13 +206,13 @@ impl Recognizer {
             {
                 continue;
             }
-            let number = u32::from(value);
-            if found.is_some_and(|previous| previous != number) {
-                return None;
-            }
-            found = Some(number);
+            ensure!(
+                found.is_none_or(|previous| previous == value),
+                "conflicting HUD digits"
+            );
+            found = Some(value);
         }
-        found
+        Ok(found)
     }
 
     pub fn recognize(&self, file: &Path) -> Result<Recognition> {
@@ -273,8 +273,8 @@ impl Recognizer {
             _ if support => "support",
             _ if party => "party",
             _ if battle => {
-                let wave = self.number(frame, &WAVE)?;
-                let turn = self.number(frame, &TURN)?;
+                let wave = u32::from(self.number(frame, &WAVE).ok()??);
+                let turn = u32::from(self.number(frame, &TURN).ok()??);
                 if wave > turn {
                     return None;
                 }
