@@ -1,6 +1,7 @@
-use crate::config::{Action, MasterSkill, OrderChange, Skill};
+use crate::config::{Action, ChoiceSkill, MasterSkill, OrderChange, Skill, SkillChoice};
 use anyhow::{Result, anyhow, bail, ensure};
 use serde::Serialize;
+use std::{iter::Peekable, str::CharIndices};
 
 #[derive(Serialize)]
 struct Fragment {
@@ -21,16 +22,16 @@ pub(super) fn yaml(command: &str) -> Result<String> {
     for (wave, commands) in command.split(",#,").enumerate() {
         let wave = u8::try_from(wave + 1).map_err(|_| error(wave_start, "more than 255 waves"))?;
         let mut turn_start = wave_start;
-        for turn in commands.split(',') {
-            turns.push(parse_turn(wave, turn, turn_start)?);
-            turn_start += turn.len() + 1;
+        for (turn, commands) in commands.split(',').enumerate() {
+            turns.push(parse_turn(wave, turn + 1, commands, turn_start)?);
+            turn_start += commands.len() + 1;
         }
         wave_start += commands.len() + ",#,".len();
     }
     Ok(serde_yaml_ng::to_string(&Fragment { turns })?)
 }
 
-fn parse_turn(wave: u8, text: &str, start: usize) -> Result<ImportedTurn> {
+fn parse_turn(wave: u8, turn: usize, text: &str, start: usize) -> Result<ImportedTurn> {
     let mut input = text.char_indices().peekable();
     let mut actions = Vec::new();
     let mut cards = None;
@@ -67,8 +68,65 @@ fn parse_turn(wave: u8, text: &str, start: usize) -> Result<ImportedTurn> {
                 nps.push(np);
                 Action::Np { np }
             }
-            'a'..='l' => {
+            'a'..='i' => {
                 let index = code as u8 - b'a';
+                let servant = index / 3 + 1;
+                let slot = index % 3 + 1;
+                let grouped = input.peek().is_some_and(|&(_, code)| code == '(');
+                let choices = if grouped {
+                    input.next();
+                    read_sequence(&mut input, start, text.len())?
+                } else {
+                    read_skill_target(&mut input, start)?.into_iter().collect()
+                };
+                match choices.as_slice() {
+                    [] => Action::Skill {
+                        skill: Skill {
+                            servant,
+                            slot,
+                            target: None,
+                        },
+                    },
+                    [ImportedTarget::Slot(target)] if !grouped => Action::Skill {
+                        skill: Skill {
+                            servant,
+                            slot,
+                            target: Some(*target),
+                        },
+                    },
+                    _ => {
+                        let action = actions.len() + 1;
+                        let choices = choices
+                            .into_iter()
+                            .enumerate()
+                            .map(|(step, choice)| {
+                                let step = step + 1;
+                                let dialog = format!("w{wave}-t{turn}-a{action}-step{step}");
+                                match choice {
+                                    ImportedTarget::Slot(target) => {
+                                        SkillChoice::Target { dialog, target }
+                                    }
+                                    ImportedTarget::Option { option, count } => {
+                                        SkillChoice::Option {
+                                            dialog,
+                                            option,
+                                            option_count: Some(count),
+                                        }
+                                    }
+                                }
+                            })
+                            .collect();
+                        Action::SkillChoice {
+                            skill_choice: ChoiceSkill {
+                                servant,
+                                slot,
+                                choices,
+                            },
+                        }
+                    }
+                }
+            }
+            'j'..='l' => {
                 let target = match input.peek() {
                     Some(&(_, digit @ '1'..='3')) => {
                         input.next();
@@ -76,22 +134,12 @@ fn parse_turn(wave: u8, text: &str, start: usize) -> Result<ImportedTurn> {
                     }
                     _ => None,
                 };
-                if index < 9 {
-                    Action::Skill {
-                        skill: Skill {
-                            servant: index / 3 + 1,
-                            slot: index % 3 + 1,
-                            target,
-                        },
-                    }
-                } else {
-                    Action::MasterSkill {
-                        master_skill: MasterSkill {
-                            slot: index - 8,
-                            target,
-                            order_change: None,
-                        },
-                    }
+                Action::MasterSkill {
+                    master_skill: MasterSkill {
+                        slot: code as u8 - b'j' + 1,
+                        target,
+                        order_change: None,
+                    },
                 }
             }
             't' => Action::EnemyTarget {
@@ -111,11 +159,11 @@ fn parse_turn(wave: u8, text: &str, start: usize) -> Result<ImportedTurn> {
                 }
             }
             'o' => bail!(error(pos, "command spells are unsupported")),
-            '(' | ')' => bail!(error(pos, "multiple skill targets are unsupported")),
+            '(' | ')' => bail!(error(pos, "a target sequence must follow a servant skill")),
             '[' | ']' | 'K' | 'U' | '7' | '8' | 'M' => {
                 bail!(error(
                     pos,
-                    "skill choices and transformations are unsupported"
+                    "skill choices and transformations are unsupported here"
                 ));
             }
             _ => bail!(error(pos, format_args!("unknown code {code:?}"))),
@@ -136,6 +184,80 @@ fn parse_turn(wave: u8, text: &str, start: usize) -> Result<ImportedTurn> {
         actions,
         cards_before_np: cards.map(|(count, _)| count).filter(|&count| count != 0),
     })
+}
+
+enum ImportedTarget {
+    Slot(u8),
+    Option { option: u8, count: u8 },
+}
+
+fn read_sequence(
+    input: &mut Peekable<CharIndices<'_>>,
+    start: usize,
+    end: usize,
+) -> Result<Vec<ImportedTarget>> {
+    let mut targets = Vec::new();
+    loop {
+        let Some(&(offset, code)) = input.peek() else {
+            bail!(error(start + end, "unclosed skill target sequence"));
+        };
+        if code == ')' {
+            input.next();
+            ensure!(
+                !targets.is_empty(),
+                error(start + offset, "empty skill target sequence")
+            );
+            return Ok(targets);
+        }
+        let step = read_skill_target(input, start)?
+            .ok_or_else(|| error(start + offset, "invalid skill target in sequence"))?;
+        targets.push(step);
+    }
+}
+
+fn read_skill_target(
+    input: &mut Peekable<CharIndices<'_>>,
+    start: usize,
+) -> Result<Option<ImportedTarget>> {
+    let Some(&(offset, code)) = input.peek() else {
+        return Ok(None);
+    };
+    let (option, count) = match code {
+        '1'..='3' => {
+            input.next();
+            return Ok(Some(ImportedTarget::Slot(code as u8 - b'0')));
+        }
+        '7' | 'K' => (1, 2),
+        '8' | 'U' => (2, 2),
+        '[' => {
+            input.next();
+            let mut code = String::new();
+            loop {
+                match input.next() {
+                    Some((_, ']')) => break,
+                    Some((_, token @ ('2' | '3' | 'A'..='C' | 'h'))) => code.push(token),
+                    Some((at, _)) => bail!(error(start + at, "invalid bracketed skill choice")),
+                    None => bail!(error(start + offset, "unclosed bracketed skill choice")),
+                }
+            }
+            let (option, count) = match code.as_str() {
+                "Ch2A" => (1, 2),
+                "Ch2B" => (2, 2),
+                "Ch3A" => (1, 3),
+                "Ch3B" => (2, 3),
+                "Ch3C" => (3, 3),
+                _ => bail!(error(start + offset, "unknown bracketed skill choice")),
+            };
+            return Ok(Some(ImportedTarget::Option { option, count }));
+        }
+        'M' => bail!(error(
+            start + offset,
+            "skill choices and transformations are unsupported here"
+        )),
+        _ => return Ok(None),
+    };
+    input.next();
+    Ok(Some(ImportedTarget::Option { option, count }))
 }
 
 fn read_digit(

@@ -44,6 +44,7 @@ pub enum Intent {
     Skill(u8, u8),
     SkillChoiceOpen(u8, u8),
     SkillChoicePick(String, u8),
+    SkillChoiceTarget(String, u8),
     MasterMenu(bool),
     MasterSkill(u8),
     OrderChangeSkill,

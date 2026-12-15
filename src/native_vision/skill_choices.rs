@@ -1,7 +1,7 @@
 use super::{Pixels, Rect, Template};
 use crate::{
     config::{Action, SkillChoiceDialog},
-    vision::{Observation, SkillChoiceObservation},
+    vision::{Observation, SkillChoiceObservation, SkillTargetObservation},
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -24,7 +24,20 @@ impl std::fmt::Debug for Reader {
 struct Dialog {
     id: String,
     title: Mark,
-    buttons: Vec<Mark>,
+    buttons: Vec<(u8, Mark)>,
+    target: bool,
+}
+
+impl Dialog {
+    fn is_sub_layout_of(&self, other: &Self) -> bool {
+        self.title.same_marker(&other.title)
+            && self.buttons.iter().all(|(_, mark)| {
+                other
+                    .buttons
+                    .iter()
+                    .any(|(_, candidate)| mark.same_marker(candidate))
+            })
+    }
 }
 
 struct Mark {
@@ -56,6 +69,22 @@ impl Mark {
             .locate(image, self.area, 0.97)
             .map(|m| m.point)
     }
+
+    fn matches(&self, other: &Self) -> bool {
+        self.template
+            .locate(
+                &other.image,
+                Rect(0, 0, other.image.width, other.image.height),
+                0.97,
+            )
+            .is_some()
+    }
+
+    fn same_marker(&self, other: &Self) -> bool {
+        let Rect(x, y, w, h) = self.area;
+        let Rect(a, b, c, d) = other.area;
+        [x, y, w, h] == [a, b, c, d] && self.matches(other)
+    }
 }
 
 impl Reader {
@@ -66,44 +95,50 @@ impl Reader {
     ) -> Result<Self> {
         let ids: BTreeSet<_> = actions
             .flat_map(Action::skill_choices)
-            .map(|choice| &choice.dialog)
+            .map(|choice| choice.dialog())
             .collect();
-        let dialogs = ids
+        let dialogs: Vec<_> = ids
             .into_iter()
             .map(|id| {
                 let spec = config
                     .get(id)
                     .with_context(|| format!("選択式スキルの画面が未登録です {id}"))?;
-                let title = Mark::read(root, id, "title", spec.title)?;
+                let title = Mark::read(root, id, "title", spec.title())?;
+                let target = matches!(spec, SkillChoiceDialog::Targets { .. });
+                let prefix = if target { "target" } else { "option" };
                 let buttons = spec
-                    .options
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &area)| Mark::read(root, id, &format!("option-{}", i + 1), area))
+                    .buttons()
+                    .into_iter()
+                    .map(|(key, area)| {
+                        Ok((key, Mark::read(root, id, &format!("{prefix}-{key}"), area)?))
+                    })
                     .collect::<Result<Vec<_>>>()?;
                 ensure!(
-                    buttons.iter().enumerate().all(|(i, mark)| {
-                        buttons.iter().enumerate().all(|(j, other)| {
-                            i == j
-                                || mark
-                                    .template
-                                    .locate(
-                                        &other.image,
-                                        Rect(0, 0, other.image.width, other.image.height),
-                                        0.97,
-                                    )
-                                    .is_none()
-                        })
+                    buttons.iter().all(|(key, mark)| {
+                        buttons
+                            .iter()
+                            .all(|(other_key, other)| key == other_key || !mark.matches(other))
                     }),
-                    "選択肢の画像を区別できません {id}"
+                    "スキルの対象枠または選択肢の画像を区別できません {id}"
                 );
                 Ok(Dialog {
-                    id: id.clone(),
+                    id: id.into(),
                     title,
                     buttons,
+                    target,
                 })
             })
             .collect::<Result<_>>()?;
+        for (i, dialog) in dialogs.iter().enumerate() {
+            for other in &dialogs[..i] {
+                ensure!(
+                    !dialog.is_sub_layout_of(other) && !other.is_sub_layout_of(dialog),
+                    "スキルのダイアログ画像を区別できません {} / {}",
+                    dialog.id,
+                    other.id
+                );
+            }
+        }
         Ok(Self(dialogs))
     }
 
@@ -112,6 +147,8 @@ impl Reader {
     }
 
     pub(super) fn observe(&self, image: &Pixels, out: &mut Observation) {
+        let generic_target = out.screen == "target";
+        let modal_screen = matches!(out.screen.as_str(), "unknown" | "skill_animation");
         let mut seen = false;
         let mut complete = None;
         for dialog in &self.0 {
@@ -119,31 +156,40 @@ impl Reader {
             let centers: Vec<_> = dialog
                 .buttons
                 .iter()
-                .map(|button| button.center(image))
+                .map(|(key, button)| button.center(image).map(|point| (*key, point)))
                 .collect();
-            seen |= title || centers.iter().any(Option::is_some);
-            if title && let Some(options) = centers.into_iter().collect::<Option<Vec<_>>>() {
+            seen |= title
+                || (!dialog.target && centers.iter().any(Option::is_some))
+                || (dialog.target && modal_screen && centers.iter().all(Option::is_some));
+            if title && let Some(buttons) = centers.into_iter().collect::<Option<Vec<_>>>() {
                 if complete.is_some() {
                     out.screen = "skill_choice_uncertain".into();
                     return;
                 }
-                complete = Some(SkillChoiceObservation {
-                    dialog: dialog.id.clone(),
-                    options,
-                });
+                complete = Some((dialog, buttons));
             }
         }
-        if seen {
-            out.screen = if let Some(choice) = complete
-                && !out.screen_overlap
-                && matches!(out.screen.as_str(), "unknown" | "skill_animation")
-            {
-                out.skill_choice = Some(choice);
-                "skill_choice"
+        let matched = complete.is_some();
+        if let Some((dialog, buttons)) = complete
+            && !out.screen_overlap
+            && (modal_screen || (generic_target && dialog.target))
+        {
+            if dialog.target {
+                out.skill_target = Some(SkillTargetObservation {
+                    dialog: dialog.id.clone(),
+                    targets: buttons.into_iter().collect(),
+                });
             } else {
-                "skill_choice_uncertain"
+                out.skill_choice = Some(SkillChoiceObservation {
+                    dialog: dialog.id.clone(),
+                    options: buttons.into_iter().map(|(_, point)| point).collect(),
+                });
             }
-            .into();
+            if !generic_target {
+                out.screen = "skill_choice".into();
+            }
+        } else if seen && (!generic_target || matched) {
+            out.screen = "skill_choice_uncertain".into();
         }
     }
 }

@@ -425,51 +425,128 @@ impl ChoiceSkill {
         (self.servant - 1) * 3 + self.slot
     }
 
-    fn valid(&self, dialogs: &BTreeMap<String, SkillChoiceDialog>) -> bool {
+    fn validate(&self, dialogs: &BTreeMap<String, SkillChoiceDialog>) -> Result<()> {
+        ensure!(
+            (1..=3).contains(&self.servant)
+                && (1..=3).contains(&self.slot)
+                && !self.choices.is_empty(),
+            "skill_choice: 前衛・スキル枠は1〜3、choices は1件以上です"
+        );
         let mut seen = HashSet::new();
-        (1..=3).contains(&self.servant)
-            && (1..=3).contains(&self.slot)
-            && !self.choices.is_empty()
-            && self.choices.iter().all(|choice| {
-                seen.insert(&choice.dialog)
-                    && dialogs.get(&choice.dialog).is_some_and(|panel| {
-                        (1..=panel.options.len()).contains(&usize::from(choice.option))
-                    })
-            })
+        for choice in &self.choices {
+            let id = choice.dialog();
+            ensure!(
+                seen.insert(id),
+                "同じスキルにダイアログ {id} が重複しています"
+            );
+            let layout = dialogs
+                .get(id)
+                .with_context(|| format!("skill_choice_dialogs に {id} を登録してください"))?;
+            ensure!(
+                layout.accepts(choice),
+                "ダイアログ {id} の対象枠または選択肢が不一致です"
+            );
+        }
+        Ok(())
     }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct SkillChoice {
-    pub dialog: String,
-    pub option: u8,
+#[serde(untagged, deny_unknown_fields)]
+pub enum SkillChoice {
+    Option {
+        dialog: String,
+        option: u8,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        option_count: Option<u8>,
+    },
+    Target {
+        dialog: String,
+        target: u8,
+    },
+}
+
+impl SkillChoice {
+    pub(crate) fn dialog(&self) -> &str {
+        match self {
+            Self::Option { dialog, .. } | Self::Target { dialog, .. } => dialog,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SkillChoiceDialog {
-    pub title: [usize; 4],
-    pub options: Vec<[usize; 4]>,
+#[serde(untagged, deny_unknown_fields)]
+pub enum SkillChoiceDialog {
+    Options {
+        title: [usize; 4],
+        options: Vec<[usize; 4]>,
+    },
+    Targets {
+        title: [usize; 4],
+        targets: BTreeMap<u8, [usize; 4]>,
+    },
 }
 
 impl SkillChoiceDialog {
+    pub(crate) fn title(&self) -> [usize; 4] {
+        match self {
+            Self::Options { title, .. } | Self::Targets { title, .. } => *title,
+        }
+    }
+
+    pub(crate) fn buttons(&self) -> Vec<(u8, [usize; 4])> {
+        match self {
+            Self::Options { options, .. } => (1..).zip(options.iter().copied()).collect(),
+            Self::Targets { targets, .. } => {
+                targets.iter().map(|(&slot, &rect)| (slot, rect)).collect()
+            }
+        }
+    }
+
+    fn accepts(&self, step: &SkillChoice) -> bool {
+        match (self, step) {
+            (
+                Self::Options { options, .. },
+                SkillChoice::Option {
+                    option,
+                    option_count,
+                    ..
+                },
+            ) => {
+                (1..=options.len()).contains(&usize::from(*option))
+                    && option_count.is_none_or(|count| usize::from(count) == options.len())
+            }
+            (Self::Targets { targets, .. }, SkillChoice::Target { target, .. }) => {
+                targets.contains_key(target)
+            }
+            _ => false,
+        }
+    }
+
     fn valid(&self) -> bool {
-        let areas = std::iter::once(self.title).chain(self.options.iter().copied());
-        matches!(self.options.len(), 2 | 3)
-            && areas.clone().all(|[x, y, w, h]| {
-                let [width, height] = FLOW_SIZE;
-                (8..=width).contains(&w)
-                    && (8..=height).contains(&h)
-                    && x <= width - w
-                    && y <= height - h
-            })
-            && areas.clone().enumerate().all(|(i, [x, y, w, h])| {
-                areas
-                    .clone()
-                    .skip(i + 1)
-                    .all(|[a, b, c, d]| x + w <= a || a + c <= x || y + h <= b || b + d <= y)
-            })
+        let count_valid = match self {
+            Self::Options { options, .. } => matches!(options.len(), 2 | 3),
+            Self::Targets { targets, .. } => {
+                !targets.is_empty() && targets.keys().all(|slot| (1..=3).contains(slot))
+            }
+        };
+        if !count_valid {
+            return false;
+        }
+        let areas: Vec<_> = std::iter::once(self.title())
+            .chain(self.buttons().into_iter().map(|(_, rect)| rect))
+            .collect();
+        areas.iter().all(|&[x, y, w, h]| {
+            let [width, height] = FLOW_SIZE;
+            (8..=width).contains(&w)
+                && (8..=height).contains(&h)
+                && x <= width - w
+                && y <= height - h
+        }) && areas.iter().enumerate().all(|(i, &[x, y, w, h])| {
+            areas[i + 1..]
+                .iter()
+                .all(|&[a, b, c, d]| x + w <= a || a + c <= x || y + h <= b || b + d <= y)
+        })
     }
 }
 
@@ -1351,7 +1428,7 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
                 && q.skill_choice_dialogs
                     .iter()
                     .all(|(id, panel)| valid_actor_id(id) && panel.valid())),
-        "skill_choice_dialogs: ミラーリングで2〜3個の選択肢と重ならない範囲を指定してください"
+        "skill_choice_dialogs: ミラーリングで対象枠または2〜3個の選択肢と重ならない範囲を指定してください"
     );
     let mut wave = 0;
     for (i, t) in q.turns.iter().enumerate() {
@@ -1431,6 +1508,11 @@ fn validate_actions(q: &Quest, t: &Turn, actions: &[Action], path: &str) -> Resu
     let mut nps = HashSet::new();
     for (j, act) in actions.iter().enumerate() {
         let valid = |n: u8| (1..=3).contains(&n);
+        if let Action::SkillChoice { skill_choice } = act {
+            skill_choice
+                .validate(&q.skill_choice_dialogs)
+                .with_context(|| format!("{path}.actions[{j}]"))?;
+        }
         ensure!(
             match act {
                 Action::Skill { skill } => nps.is_empty() && skill.valid(),
@@ -1439,8 +1521,7 @@ fn validate_actions(q: &Quest, t: &Turn, actions: &[Action], path: &str) -> Resu
                         && transform.valid()
                         && transform.target.is_none()
                         && q.transformation_forms.contains_key(&transform.servant),
-                Action::SkillChoice { skill_choice } =>
-                    q.mirrored && nps.is_empty() && skill_choice.valid(&q.skill_choice_dialogs),
+                Action::SkillChoice { .. } => q.mirrored && nps.is_empty(),
                 Action::MasterSkill { master_skill: m } =>
                     nps.is_empty()
                         && valid(m.slot)

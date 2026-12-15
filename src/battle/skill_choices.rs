@@ -1,7 +1,7 @@
 use crate::{
     Decision::{self, Act, Stop, Wait},
     Intent,
-    config::{ChoiceSkill, Quest, SkillChoice},
+    config::{ChoiceSkill, Quest, SkillChoice, SkillChoiceDialog},
     mirror::Geometry,
     vision::{CaptureOrigins, Observation},
 };
@@ -59,32 +59,45 @@ impl Cast {
                     Some(Stop("選択肢の確認前にスキルが終了"))
                 }
             }
-            "skill_choice" => Some(self.pick(q, o)),
+            "skill_choice" | "target" => Some(self.pick(q, o)),
             _ => Some(Stop("選択式スキルの画面を照合できません")),
         }
     }
 
     fn pick(&mut self, q: &Quest, o: &Observation) -> Decision {
-        let Some(proof) = o.skill_choice.as_ref() else {
-            return Stop("選択式スキルの照合がありません");
+        let id = match (&o.skill_choice, &o.skill_target) {
+            (Some(choice), None) if o.screen == "skill_choice" => &choice.dialog,
+            (None, Some(target)) => &target.dialog,
+            _ => return Stop("選択式スキルの対象枠または選択肢を照合できません"),
         };
-        if self.picked > 0 && self.choices[self.picked - 1].dialog == proof.dialog {
+        if self.picked > 0 && self.choices[self.picked - 1].dialog() == id {
             return Wait;
         }
-        let Some(choice) = self.choices.get(self.picked) else {
+        let Some(step) = self.choices.get(self.picked) else {
             return Stop("選択式スキルに予定外の選択肢が表示されました");
         };
-        if proof.button(&choice.dialog, choice.option).is_none()
-            || q.skill_choice_dialogs
-                .get(&choice.dialog)
-                .is_none_or(|dialog| proof.options.len() != dialog.options.len())
-        {
-            return Stop("選択式スキルの画面または選択肢が不一致");
-        }
+        let intent = match (step, q.skill_choice_dialogs.get(id)) {
+            (
+                SkillChoice::Option { dialog, option, .. },
+                Some(SkillChoiceDialog::Options { options, .. }),
+            ) if o.skill_choice.as_ref().is_some_and(|proof| {
+                proof.options.len() == options.len() && proof.button(dialog, *option).is_some()
+            }) =>
+            {
+                Intent::SkillChoicePick(dialog.clone(), *option)
+            }
+            (
+                SkillChoice::Target { dialog, target },
+                Some(SkillChoiceDialog::Targets { targets, .. }),
+            ) if o.skill_target.as_ref().is_some_and(|proof| {
+                proof.targets.keys().eq(targets.keys()) && proof.button(dialog, *target).is_some()
+            }) =>
+            {
+                Intent::SkillChoiceTarget(dialog.clone(), *target)
+            }
+            _ => return Stop("選択式スキルの画面・対象枠・選択肢が不一致"),
+        };
         self.picked += 1;
-        Act(Intent::SkillChoicePick(
-            choice.dialog.clone(),
-            choice.option,
-        ))
+        Act(intent)
     }
 }

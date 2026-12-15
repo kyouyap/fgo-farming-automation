@@ -65,19 +65,42 @@ impl SkillChoiceObservation {
         if self.dialog != id || !matches!(self.options.len(), 2 | 3) {
             return None;
         }
-        let [width, height] = crate::config::FLOW_SIZE;
-        if self
-            .options
-            .iter()
-            .enumerate()
-            .any(|(i, &[x, y])| x >= width || y >= height || self.options[..i].contains(&[x, y]))
-        {
+        dialog_button(
+            self.options.iter().copied(),
+            self.options
+                .get(usize::from(option.checked_sub(1)?))
+                .copied()?,
+        )
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct SkillTargetObservation {
+    pub dialog: String,
+    pub targets: std::collections::BTreeMap<u8, [usize; 2]>,
+}
+
+impl SkillTargetObservation {
+    pub(crate) fn button(&self, id: &str, target: u8) -> Option<[usize; 2]> {
+        if self.dialog != id || !self.targets.keys().all(|slot| (1..=3).contains(slot)) {
             return None;
         }
-        self.options
-            .get(usize::from(option.checked_sub(1)?))
-            .copied()
+        dialog_button(self.targets.values().copied(), *self.targets.get(&target)?)
     }
+}
+
+fn dialog_button(
+    buttons: impl Iterator<Item = [usize; 2]> + Clone,
+    selected: [usize; 2],
+) -> Option<[usize; 2]> {
+    let [width, height] = crate::config::FLOW_SIZE;
+    buttons
+        .clone()
+        .enumerate()
+        .all(|(i, [x, y])| {
+            x < width && y < height && !buttons.clone().take(i).any(|point| point == [x, y])
+        })
+        .then_some(selected)
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -154,6 +177,7 @@ pub struct Observation {
     pub master_spent: Vec<u8>,
     pub order_change: Option<OrderChangeSelection>,
     pub skill_choice: Option<SkillChoiceObservation>,
+    pub skill_target: Option<SkillTargetObservation>,
     pub enemies: Vec<u8>,
     pub priority_enemies: Vec<u8>,
     pub enemy_target: Option<u8>,

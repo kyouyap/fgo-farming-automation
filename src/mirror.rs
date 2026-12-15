@@ -314,6 +314,7 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
         master_spent,
         order_change,
         skill_choice,
+        skill_target,
         detail_slot,
         detail_button,
         detail_pixels,
@@ -425,7 +426,10 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
         g.rect[0] = match intent {
             Skill(..) | SkillChoiceOpen(..) => layout.skills,
             MasterMenu(_) | MasterSkill(_) | OrderChangeSkill | Attack => layout.master,
-            OrderChangeSelect(..) | OrderChangeConfirm(_) | SkillChoicePick(..) => layout.cards,
+            OrderChangeSelect(..)
+            | OrderChangeConfirm(_)
+            | SkillChoicePick(..)
+            | SkillChoiceTarget(..) => layout.cards,
             Card(_) | Np(_) | Bond | Exp | Loot | LootScroll | Repeat | RetryRepeat
             | SkipFriend => layout.cards,
             DetailOpen(_) | DetailInfo(_) | DetailClose(_) | Flow(_) => layout.cards,
@@ -576,6 +580,7 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
         }
         ("skill_choice", SkillChoicePick(id, index))
             if !now.screen_overlap
+                && now.skill_target.is_none()
                 && calibrated
                 && now.geometry.calibrated_viewport(now.mirror_canvas) =>
         {
@@ -584,6 +589,20 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
                 .as_ref()
                 .and_then(|proof| proof.button(&id, index))
                 .context("選択式スキルのボタン不明")?;
+            let [width, height] = crate::config::FLOW_SIZE;
+            Point(x as f64 / width as f64, y as f64 / height as f64)
+        }
+        ("skill_choice" | "target", SkillChoiceTarget(id, slot))
+            if !now.screen_overlap
+                && now.skill_choice.is_none()
+                && calibrated
+                && now.geometry.calibrated_viewport(now.mirror_canvas) =>
+        {
+            let [x, y] = now
+                .skill_target
+                .as_ref()
+                .and_then(|proof| proof.button(&id, slot))
+                .context("選択式スキルの対象枠が不明です")?;
             let [width, height] = crate::config::FLOW_SIZE;
             Point(x as f64 / width as f64, y as f64 / height as f64)
         }

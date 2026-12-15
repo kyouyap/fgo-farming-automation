@@ -1,11 +1,11 @@
 use fgo::{
     Decision::{Act, Stop, Wait},
-    Intent::{Attack, SkillChoiceOpen, SkillChoicePick},
+    Intent::{Attack, SkillChoiceOpen, SkillChoicePick, SkillChoiceTarget},
     battle::{Battle, next},
     catalog::resolve,
     config::{Quest, parse},
     mirror::{Geometry, guard},
-    vision::{Frame, Observation, SkillChoiceObservation, Vision},
+    vision::{Frame, Observation, SkillChoiceObservation, SkillTargetObservation, Vision},
 };
 use std::{fs, path::Path};
 
@@ -20,6 +20,16 @@ skill_choice_dialogs:
   second: {title: [200, 70, 32, 12], options: [[110, 205, 32, 12], [300, 205, 32, 12], [490, 205, 32, 12]]}
 "#;
 const ACTION: &str = "{skill_choice: {servant: 1, slot: 2, choices: [{dialog: first, option: 2}, {dialog: second, option: 3}]}}";
+
+const TARGETS: &str = r#"  ally: {title: [200, 70, 32, 12], targets: {1: [110, 205, 32, 12], 3: [410, 205, 32, 12]}}
+  another: {title: [200, 110, 32, 12], targets: {2: [220, 205, 32, 12]}}
+"#;
+
+fn mixed_quest(steps: &str) -> Quest {
+    parse(&format!(
+        "{HEAD}{TARGETS}turns: [{{wave: 1, actions: [{{skill_choice: {{servant: 1, slot: 2, choices: [{steps}]}}}}]}}]"
+    )).unwrap()
+}
 
 fn quest() -> Quest {
     parse(&format!("{HEAD}turns: [{{wave: 1, actions: [{ACTION}]}}]")).unwrap()
@@ -45,6 +55,99 @@ fn dialog(id: u64, key: &str, options: &[[usize; 2]]) -> Observation {
         options: options.into(),
     });
     o
+}
+
+fn targets(id: u64, key: &str, points: &[(u8, [usize; 2])]) -> Observation {
+    let mut o = dialog(id, key, &[]);
+    o.skill_choice = None;
+    o.skill_target = Some(SkillTargetObservation {
+        dialog: key.into(),
+        targets: points.iter().copied().collect(),
+    });
+    o
+}
+
+#[test]
+fn mixed_cast_uses_separate_proofs_for_each_target_and_option() {
+    let q = mixed_quest(
+        "{dialog: ally, target: 3}, {dialog: first, option: 2}, {dialog: another, target: 2}, {dialog: second, option: 3}",
+    );
+    let first_target = [(1, [126, 211]), (3, [426, 211])];
+    let last_target = [(2, [236, 211])];
+    let first_choice = [[126, 211], [426, 211]];
+    let last_choice = [[126, 211], [316, 211], [506, 211]];
+    let mut battle = Battle::default();
+    for (view, expected) in [
+        (hud(1), Act(SkillChoiceOpen(1, 2))),
+        (
+            targets(2, "ally", &first_target),
+            Act(SkillChoiceTarget("ally".into(), 3)),
+        ),
+        (targets(3, "ally", &first_target), Wait),
+        (
+            dialog(4, "first", &first_choice),
+            Act(SkillChoicePick("first".into(), 2)),
+        ),
+        (dialog(5, "first", &first_choice), Wait),
+        (
+            targets(6, "another", &last_target),
+            Act(SkillChoiceTarget("another".into(), 2)),
+        ),
+        (targets(7, "another", &last_target), Wait),
+        (
+            dialog(8, "second", &last_choice),
+            Act(SkillChoicePick("second".into(), 3)),
+        ),
+        (hud(9), Wait),
+    ] {
+        assert_eq!(next(&q, &mut battle, &view), expected);
+    }
+    let mut spent = hud(10);
+    spent.ready.clear();
+    spent.spent = vec![2];
+    assert_eq!(next(&q, &mut battle, &spent), Act(Attack));
+}
+
+#[test]
+fn wrong_target_shape_and_stale_target_coordinates_are_rejected() {
+    let q = mixed_quest("{dialog: ally, target: 3}, {dialog: another, target: 2}");
+    let valid = [(1, [126, 211]), (3, [426, 211])];
+    for bad in [
+        targets(2, "another", &[(2, [236, 211])]),
+        targets(2, "ally", &[(3, [426, 211])]),
+        targets(2, "ally", &[(1, [426, 211]), (3, [426, 211])]),
+        dialog(2, "ally", &[[126, 211], [426, 211]]),
+    ] {
+        let mut battle = Battle::default();
+        assert_eq!(next(&q, &mut battle, &hud(1)), Act(SkillChoiceOpen(1, 2)));
+        assert!(matches!(next(&q, &mut battle, &bad), Stop(_)), "{bad:?}");
+    }
+
+    let mut battle = Battle::default();
+    assert_eq!(next(&q, &mut battle, &hud(1)), Act(SkillChoiceOpen(1, 2)));
+    assert_eq!(
+        next(&q, &mut battle, &targets(2, "ally", &valid)),
+        Act(SkillChoiceTarget("ally".into(), 3))
+    );
+    assert_eq!(
+        next(&q, &mut battle, &targets(3, "another", &[(2, [236, 211])])),
+        Act(SkillChoiceTarget("another".into(), 2))
+    );
+    assert!(matches!(
+        next(&q, &mut battle, &targets(4, "ally", &valid)),
+        Stop(_)
+    ));
+
+    let before = targets(2, "ally", &valid);
+    let fresh = targets(3, "ally", &valid);
+    let intent = SkillChoiceTarget("ally".into(), 3);
+    let checked = guard(&before, &fresh, intent.clone()).unwrap();
+    assert_eq!(checked.arguments(), &serde_json::json!({"x":512,"y":250}));
+    assert!(guard(&before, &fresh, SkillChoiceTarget("ally".into(), 2)).is_err());
+    assert!(guard(&before, &fresh, SkillChoicePick("ally".into(), 2)).is_err());
+    let changed = targets(4, "ally", &[(1, [126, 211]), (3, [427, 211])]);
+    assert!(guard(&before, &changed, intent).is_err());
+    assert!(checked.verify_latest(&changed).is_err());
 }
 
 #[test]
@@ -205,9 +308,7 @@ fn save_dialog(root: &Path, name: &str, markers: &[Vec<u8>]) {
     }
 }
 
-#[test]
-fn saved_pixels_recognize_only_a_complete_registered_choice_layout() {
-    let q = quest();
+fn fixture() -> tempfile::TempDir {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let templates = root.join("templates");
@@ -223,6 +324,35 @@ fn saved_pixels_recognize_only_a_complete_registered_choice_layout() {
         r#"{"size":[868,440],"viewport":[98,39,697,392],"battle":{"skills":43,"master":117,"cards":86}}"#,
     )
     .unwrap();
+    temp
+}
+
+fn marked_frame(id: u64, marks: impl Iterator<Item = ([usize; 2], Vec<u8>)>) -> Frame {
+    let mut pixels = vec![41; 868 * 440];
+    for ([x, y], mark) in marks {
+        for (row, line) in mark.chunks_exact(32).enumerate() {
+            let i = (39 + y + row) * 868 + 86 + x;
+            pixels[i..i + 32].copy_from_slice(line);
+        }
+    }
+    Frame {
+        id,
+        png: png([868, 440], &pixels),
+        geometry: Geometry {
+            window: 1,
+            pixels: [868, 440],
+            points_size: [868, 440],
+            ..Default::default()
+        },
+    }
+}
+
+#[test]
+fn saved_pixels_recognize_only_a_complete_registered_choice_layout() {
+    let q = quest();
+    let temp = fixture();
+    let root = temp.path();
+    let templates = root.join("templates");
     let first = [noise(1), noise(2), noise(3)];
     let second = [noise(4), noise(5), noise(6), noise(7)];
     assert!(resolve(&q, root).is_err());
@@ -232,27 +362,13 @@ fn saved_pixels_recognize_only_a_complete_registered_choice_layout() {
     let (cat, _pin) = cat.pin(&q, root).unwrap();
     let mut vision = Vision::open().unwrap();
     let make_frame = |markers: usize| {
-        let mut pixels = vec![41; 868 * 440];
-        for ([x, y], mark) in [[200, 70], [110, 205], [410, 205]]
-            .into_iter()
-            .zip(&first)
-            .take(markers)
-        {
-            for (row, line) in mark.chunks_exact(32).enumerate() {
-                let i = (39 + y + row) * 868 + 86 + x;
-                pixels[i..i + 32].copy_from_slice(line);
-            }
-        }
-        Frame {
-            id: markers as u64,
-            png: png([868, 440], &pixels),
-            geometry: Geometry {
-                window: 1,
-                pixels: [868, 440],
-                points_size: [868, 440],
-                ..Default::default()
-            },
-        }
+        marked_frame(
+            markers as u64,
+            [[200, 70], [110, 205], [410, 205]]
+                .into_iter()
+                .zip(first.iter().cloned())
+                .take(markers),
+        )
     };
     let partial = vision.observe(&make_frame(2), &cat).unwrap();
     assert_eq!(partial.screen, "skill_choice_uncertain");
@@ -275,11 +391,60 @@ fn saved_pixels_recognize_only_a_complete_registered_choice_layout() {
     ))
     .unwrap();
     save_dialog(&templates, "second", &first);
-    let overlap_catalog = resolve(&overlap_quest, root).unwrap();
-    let overlap = vision.observe(&make_frame(3), &overlap_catalog).unwrap();
-    assert_eq!(overlap.screen, "skill_choice_uncertain");
-    assert!(overlap.skill_choice.is_none());
+    assert!(resolve(&overlap_quest, root).is_err());
 
     save_dialog(&templates, "first", &[noise(1), noise(2), noise(2)]);
     assert!(resolve(&q, root).is_err());
+}
+
+#[test]
+fn registered_target_pixels_have_their_own_slot_and_overlapping_dialogs_stop() {
+    let q = mixed_quest("{dialog: another, target: 2}, {dialog: second, option: 3}");
+    let temp = fixture();
+    let root = temp.path();
+    let templates = root.join("templates");
+    let header = noise(10);
+    let target = noise(11);
+    let options = [noise(4), noise(5), noise(6), noise(7)];
+    save_dialog(&templates, "second", &options);
+    fs::write(
+        templates.join("skill-choice-another-title.png"),
+        png([32, 12], &header),
+    )
+    .unwrap();
+    let missing = resolve(&q, root).unwrap_err();
+    assert!(format!("{missing:#}").contains("skill-choice-another-target-2.png"));
+    fs::write(
+        templates.join("skill-choice-another-target-2.png"),
+        png([32, 12], &target),
+    )
+    .unwrap();
+    let cat = resolve(&q, root).unwrap();
+    let mut vision = Vision::open().unwrap();
+    let target_marks = || [([200, 110], header.clone()), ([220, 205], target.clone())];
+    let partial = vision
+        .observe(&marked_frame(1, target_marks().into_iter().take(1)), &cat)
+        .unwrap();
+    assert_eq!(partial.screen, "skill_choice_uncertain");
+    assert!(partial.skill_target.is_none());
+    let proven = vision
+        .observe(&marked_frame(2, target_marks().into_iter()), &cat)
+        .unwrap();
+    assert_eq!(
+        proven.skill_target,
+        Some(SkillTargetObservation {
+            dialog: "another".into(),
+            targets: [(2, [236, 211])].into(),
+        }),
+    );
+    assert!(proven.skill_choice.is_none());
+    let both = target_marks().into_iter().chain(
+        [[200, 70], [110, 205], [300, 205], [490, 205]]
+            .into_iter()
+            .zip(options),
+    );
+    let overlap = vision.observe(&marked_frame(3, both), &cat).unwrap();
+    assert_eq!(overlap.screen, "skill_choice_uncertain");
+    assert!(overlap.skill_choice.is_none());
+    assert!(overlap.skill_target.is_none());
 }

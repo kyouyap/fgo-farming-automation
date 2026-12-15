@@ -97,11 +97,17 @@ fn malformed_and_unsupported_input_never_emits_partial_yaml() {
     let overflow = ",#,".repeat(255);
     for (input, error) in [
         ("a4,#,o2", "byte 6: command spells"),
-        ("a4,#,b(12)4", "byte 7: multiple skill targets"),
-        ("b[Ch2B]", "byte 2: skill choices"),
+        ("a4,#,b(1q)4", "byte 9: invalid skill target"),
+        ("b()", "byte 3: empty skill target sequence"),
+        ("b(12", "byte 5: unclosed skill target sequence"),
+        ("b[Ch3B", "byte 2: unclosed bracketed skill choice"),
+        ("b[Ch2C]", "byte 2: unknown bracketed skill choice"),
+        ("b(1[Ch3B])2", "unknown code"),
+        (
+            "j(12)",
+            "byte 2: a target sequence must follow a servant skill",
+        ),
         ("cM4", "byte 2: skill choices"),
-        ("a7", "byte 2: skill choices"),
-        ("cK", "byte 2: skill choices"),
         ("jU", "byte 2: skill choices"),
         ("a4,#,t0", "byte 7: enemy slot"),
         ("x2", "byte 3: reserve slot"),
@@ -129,5 +135,111 @@ fn malformed_and_unsupported_input_never_emits_partial_yaml() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains(error), "{input:?}: {stderr}");
     }
+    assert!(!dir.path().join(".local").exists());
+}
+
+#[test]
+fn fga_targets_and_choices_round_trip_once_each_in_original_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = cli(dir.path())
+        .args([
+            "import-turns",
+            "a(1[Ch3B]3)b7c8dKeUf[Ch2A],g([Ch2B]2),#,h(13)i[Ch3C]",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let fragment: serde_yaml_ng::Value = serde_yaml_ng::from_slice(&output.stdout).unwrap();
+    let turns = fragment["turns"].as_sequence().unwrap();
+    assert_eq!(turns.len(), 3);
+    let check = |turn: usize, action: usize, expected: &str| {
+        let actual = &turns[turn]["actions"][action]["skill_choice"]["choices"];
+        assert_eq!(
+            actual,
+            &serde_yaml_ng::from_str::<serde_yaml_ng::Value>(expected).unwrap()
+        );
+    };
+    check(
+        0,
+        0,
+        "[{dialog: w1-t1-a1-step1, target: 1}, {dialog: w1-t1-a1-step2, option: 2, option_count: 3}, {dialog: w1-t1-a1-step3, target: 3}]",
+    );
+    check(
+        0,
+        1,
+        "[{dialog: w1-t1-a2-step1, option: 1, option_count: 2}]",
+    );
+    check(
+        0,
+        2,
+        "[{dialog: w1-t1-a3-step1, option: 2, option_count: 2}]",
+    );
+    check(
+        0,
+        3,
+        "[{dialog: w1-t1-a4-step1, option: 1, option_count: 2}]",
+    );
+    check(
+        0,
+        4,
+        "[{dialog: w1-t1-a5-step1, option: 2, option_count: 2}]",
+    );
+    check(
+        0,
+        5,
+        "[{dialog: w1-t1-a6-step1, option: 1, option_count: 2}]",
+    );
+    check(
+        1,
+        0,
+        "[{dialog: w1-t2-a1-step1, option: 2, option_count: 2}, {dialog: w1-t2-a1-step2, target: 2}]",
+    );
+    check(
+        2,
+        0,
+        "[{dialog: w2-t1-a1-step1, target: 1}, {dialog: w2-t1-a1-step2, target: 3}]",
+    );
+    check(
+        2,
+        1,
+        "[{dialog: w2-t1-a2-step1, option: 3, option_count: 3}]",
+    );
+}
+
+#[test]
+fn imported_sequence_requires_matching_registered_dialog_specs() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = cli(dir.path())
+        .args(["import-turns", "a(1[Ch3B]3)4"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let fragment = String::from_utf8(output.stdout).unwrap();
+    let quest = dir.path().join("quest.yaml");
+    let header = "version: 1\nquest: fixture\nparty: test\nruns: 1\nmirrored: true\nsupport: {}\n";
+    let check = |dialogs: &str| {
+        std::fs::write(&quest, format!("{header}{dialogs}{fragment}")).unwrap();
+        cli(dir.path())
+            .args(["check", "--yaml-only"])
+            .arg(&quest)
+            .output()
+            .unwrap()
+    };
+    let missing = check("");
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("w1-t1-a1-step1"));
+    let dialogs = r#"skill_choice_dialogs:
+  w1-t1-a1-step1: {title: [10, 10, 30, 10], targets: {1: [110, 205, 32, 12]}}
+  w1-t1-a1-step2: {title: [100, 10, 30, 10], options: [[100, 205, 32, 12], [220, 205, 32, 12], [400, 205, 32, 12]]}
+  w1-t1-a1-step3: {title: [200, 10, 30, 10], targets: {3: [410, 205, 32, 12]}}
+"#;
+    let wrong_count = check(&dialogs.replace(", [400, 205, 32, 12]", ""));
+    assert!(!wrong_count.status.success());
+    assert!(String::from_utf8_lossy(&wrong_count.stderr).contains("w1-t1-a1-step2"));
+    let wrong_slot = check(&dialogs.replace("targets: {3:", "targets: {2:"));
+    assert!(!wrong_slot.status.success());
+    assert!(String::from_utf8_lossy(&wrong_slot.stderr).contains("w1-t1-a1-step3"));
+    let correct = check(dialogs);
+    assert!(correct.status.success(), "{correct:?}");
     assert!(!dir.path().join(".local").exists());
 }
