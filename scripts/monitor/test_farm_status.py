@@ -82,3 +82,81 @@ def test_refuses_missing_or_ambiguous_ledger(repo, binary):
     result = subprocess.run(command, capture_output=True)
     assert result.returncode != 0
     assert not ledger.exists()
+
+
+@pytest.fixture
+def control(repo, binary):
+    exe = repo / 'target/debug/fgo'
+    exe.parent.mkdir(parents=True)
+    exe.write_text('#!/bin/sh\necho "$@"\n')
+    exe.chmod(0o700)
+    (repo / '.local/verify2/vi.pid').write_text('0')
+
+    def request(mode, run='test', pid=0):
+        return subprocess.run([binary, '--root', repo, 'control', run, str(pid), mode],
+                              capture_output=True, text=True, timeout=5)
+
+    return request
+
+
+def update_run(repo, **fields):
+    with sqlite3.connect(repo / '.local/runs.sqlite3') as db:
+        state = json.loads(db.execute('SELECT state FROM runs').fetchone()[0])
+        state.update(fields)
+        db.execute('UPDATE runs SET state=?', (json.dumps(state),))
+
+
+@pytest.mark.parametrize('mode,flag', [
+    ('support', ''), ('repeat', ' --repeat-support'), ('battle', ' --turn-one'),
+    ('results', ' --results'), ('refill', ' --repeat-refill'),
+])
+def test_only_resume_existing_budget(repo, control, mode, flag):
+    import time
+    update_run(repo, active=mode == 'battle')
+    ledger = repo / '.local/runs.sqlite3'
+    before = ledger.read_bytes()
+    result = control(mode)
+    assert not result.returncode, result.stderr
+    assert control(mode).returncode  # Same stale snapshot submitted twice.
+    log = repo / '.local/verify2/vi.log'
+    for _ in range(100):
+        if log.read_text():
+            break
+        time.sleep(.01)
+    assert log.read_text().strip() == 'resume test' + flag
+    assert before == ledger.read_bytes()
+
+
+def test_control_rechecks_locks_history_and_display(repo, control):
+    import fcntl
+    for lock in ('verify2/vi.launch', 'run.lock'):
+        with (repo / '.local' / lock).open('a') as file:
+            fcntl.flock(file, fcntl.LOCK_EX)
+            assert control('support').returncode
+    assert control('repeat', run='wrong').returncode
+    assert control('support', pid=42).returncode
+    assert control('stop').returncode
+    assert control('battle').returncode
+    assert control('start').returncode
+    update_run(repo, active=True)
+    assert control('repeat').returncode
+    for key in ('pending', 'selection'):
+        update_run(repo, active=False, usage={'counts': {}, key: 'bronze'})
+        assert control('refill').returncode
+    update_run(repo, finished=True, usage={'counts': {}})
+    assert control('support').returncode
+    assert not (repo / '.local/verify2/vi.log').exists()
+
+
+def test_control_stop_only_current_mock(repo, control, tmp_path):
+    import signal
+    (tmp_path / 'resume').write_text('read -r stop\n')
+    with subprocess.Popen(['fgo', 'resume', 'test'], executable='/bin/sh',
+                          cwd=tmp_path, stdin=subprocess.PIPE) as mock:
+        (repo / '.local/verify2/vi.pid').write_text(str(mock.pid))
+        assert control('stop', pid=0).returncode
+        assert control('support', pid=mock.pid).returncode
+        assert mock.poll() is None
+        result = control('stop', pid=mock.pid)
+        assert not result.returncode, result.stderr
+        assert mock.wait(timeout=3) in (-signal.SIGINT, 128 + signal.SIGINT)

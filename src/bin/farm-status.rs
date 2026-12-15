@@ -1,4 +1,4 @@
-//! Emit the read-only snapshot consumed by the Swift monitor.
+//! Read monitor snapshots and control an existing run on explicit request.
 use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
 use fgo::{
@@ -18,10 +18,21 @@ use std::{
 use unicode_normalization::UnicodeNormalization;
 
 #[derive(Parser)]
-#[command(about = "周回モニター向けの状態を読み取り専用で取得します")]
+#[command(about = "周回状態を取得します。control 指定時のみ既存の周回を再開・停止します")]
 struct Args {
     #[arg(long)]
     root: PathBuf,
+    #[command(subcommand)]
+    action: Option<Action>,
+}
+
+#[derive(clap::Subcommand)]
+enum Action {
+    Control {
+        run_id: String,
+        pid: i32,
+        mode: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -73,6 +84,10 @@ fn present_victory<'de, D: serde::Deserializer<'de>>(
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Snapshot {
+    #[serde(skip)]
+    live: bool,
+    #[serde(skip)]
+    finished: bool,
     run_id: String,
     pid: i32,
     modes: &'static [&'static str],
@@ -460,6 +475,8 @@ fn read_snapshot(root: &Path) -> Result<Snapshot> {
 
     let updated = db.query_row("SELECT time('now','localtime')", [], |row| row.get(0))?;
     Ok(Snapshot {
+        live,
+        finished: run.finished,
         run_id: run.id,
         pid,
         modes,
@@ -479,8 +496,100 @@ fn read_snapshot(root: &Path) -> Result<Snapshot> {
     })
 }
 
+#[cfg(unix)]
+fn control(root: &Path, id: &str, expected_pid: i32, mode: &str) -> Result<()> {
+    use std::{io::Write, os::unix::process::CommandExt};
+
+    fn lock(path: &Path) -> Result<File> {
+        let file = File::options().create(true).append(true).open(path)?;
+        file.try_lock().context("別の実行が進行中です")?;
+        Ok(file)
+    }
+
+    let root = root.canonicalize()?;
+    let local = root.join(".local");
+    let folder = local.join("verify2");
+    ensure!(
+        local.join("runs.sqlite3").is_file(),
+        "周回台帳が見つかりません"
+    );
+    fs::create_dir_all(&folder)?;
+    let _launcher = lock(&folder.join("vi.launch"))?;
+    let runner = (mode != "stop")
+        .then(|| lock(&local.join("run.lock")))
+        .transpose()?;
+    let snapshot = read_snapshot(&root)?;
+    ensure!(
+        snapshot.run_id == id && snapshot.pid == expected_pid,
+        "実行プロセスまたは台帳が変わりました。再確認してください"
+    );
+    if mode == "stop" {
+        ensure!(
+            expected_pid > 1 && snapshot.live && !snapshot.finished,
+            "対象プロセスを確認できません"
+        );
+        ensure!(
+            Command::new("/bin/kill")
+                .args(["-INT", &expected_pid.to_string()])
+                .status()?
+                .success(),
+            "停止要求を送信できません"
+        );
+        return Ok(());
+    }
+    ensure!(
+        !snapshot.live && !snapshot.finished && snapshot.modes.contains(&mode),
+        "台帳と再開位置が一致しません。回復・出撃履歴を確認してください"
+    );
+    let flag = match mode {
+        "support" => None,
+        "repeat" => Some("--repeat-support"),
+        "battle" => Some("--turn-one"),
+        "results" => Some("--results"),
+        "refill" => Some("--repeat-refill"),
+        _ => bail!("再開位置を選択してください"),
+    };
+    let log = File::options()
+        .create(true)
+        .append(true)
+        .open(folder.join("vi.log"))?;
+    let mut pid = tempfile::NamedTempFile::new_in(&folder)?;
+    let mut command = Command::new(root.join("target/debug/fgo"));
+    command
+        .current_dir(&root)
+        .arg0("fgo")
+        .args(["resume", id])
+        .args(flag)
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log);
+    // fgo acquires run.lock itself. Serialize monitor requests until the PID is visible.
+    drop(runner);
+    let mut child = command.spawn().context("周回プログラムを開始できません")?;
+    let publish = || -> Result<()> {
+        write!(pid, "{}", child.id())?;
+        pid.persist(folder.join("vi.pid"))?;
+        Ok(())
+    };
+    if let Err(error) = publish() {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn control(_: &Path, _: &str, _: i32, _: &str) -> Result<()> {
+    bail!("この環境ではモニターから操作できません")
+}
+
 fn main() -> Result<()> {
     let args = Args::parse();
+    if let Some(Action::Control { run_id, pid, mode }) = args.action {
+        return control(&args.root, &run_id, pid, &mode);
+    }
     println!("{}", serde_json::to_string(&read_snapshot(&args.root)?)?);
     Ok(())
 }

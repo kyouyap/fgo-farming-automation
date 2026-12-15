@@ -158,9 +158,8 @@ final class Monitor: NSObject, NSApplicationDelegate {
         let base = root
         DispatchQueue.global(qos:.userInitiated).async {
             let p = Process(), pipe = Pipe()
-            p.executableURL = base.appendingPathComponent(".venv/bin/python")
-            p.arguments = [base.appendingPathComponent("scripts/lancer_vi.py").path,
-                           "--monitor", snapshot.runId, String(snapshot.pid), mode]
+            p.executableURL = base.appendingPathComponent("target/debug/farm-status")
+            p.arguments = ["--root", base.path, "control", snapshot.runId, String(snapshot.pid), mode]
             p.standardError = pipe
             p.standardOutput = pipe
             var notice = ""
