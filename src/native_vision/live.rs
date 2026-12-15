@@ -11,10 +11,19 @@ use std::io::Cursor;
 pub(crate) struct LiveReader {
     calibrated: Option<Recognizer>,
     variant: Option<Recognizer>,
+    faces: Option<faces::Faces>,
 }
 
 impl LiveReader {
     pub(crate) fn observe(&mut self, input: &Frame, catalog: &Catalog) -> Result<Observation> {
+        let result = self.read(input, catalog);
+        if result.is_err() {
+            self.faces = None;
+        }
+        result
+    }
+
+    fn read(&mut self, input: &Frame, catalog: &Catalog) -> Result<Observation> {
         let (info, bytes) = pixels::decode(Cursor::new(&input.png))?;
         let size = [info.width, info.height];
         ensure!(
@@ -69,6 +78,15 @@ impl LiveReader {
                 reader
             };
             reader.mirrored(&frame, &rgb, catalog, battle, &mut out)?;
+            if catalog.track_card_owners {
+                let root = catalog
+                    .battle_templates
+                    .as_ref()
+                    .unwrap_or(&catalog.templates);
+                self.faces = faces::Faces::observe(self.faces.take(), &frame, root, &mut out);
+            } else {
+                self.faces = None;
+            }
             if out.screen == "loot" {
                 let x = out.capture_origins.as_ref().unwrap().cards as usize;
                 out.loot = read_loot(
@@ -87,6 +105,7 @@ impl LiveReader {
                 origins.cards = sx(origins.cards);
             }
         } else {
+            self.faces = None;
             let x = if w as f64 / h as f64 > 1.81 {
                 ((w as f64 - h as f64 * 16. / 9.) / 2.).round_ties_even() as usize
             } else {

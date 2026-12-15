@@ -309,6 +309,7 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
         nps,
         picks,
         cards,
+        card_owners,
         party_ok,
         caster_tab,
         end,

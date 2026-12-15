@@ -193,3 +193,25 @@ fn support_images_require_consistent_mirrored_slots() {
         assert!(parse(&quest(bad)).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn owner_priority_requires_distinct_mirrored_field_slots() {
+    let mirrored = include_str!("../examples/lancer-vi.yaml");
+    assert_eq!(
+        parse(&format!("{mirrored}\ncard_owner_priority: [3, 1]\n"))
+            .unwrap()
+            .card_owner_priority,
+        vec![3, 1]
+    );
+    for invalid in ["[3, 3]", "[0, 2]", "[1, 4]"] {
+        let yaml = format!("{mirrored}\ncard_owner_priority: {invalid}\n");
+        assert!(
+            parse(&yaml)
+                .unwrap_err()
+                .to_string()
+                .contains("card_owner_priority")
+        );
+    }
+    let standard = include_str!("../examples/quest.yaml");
+    assert!(parse(&format!("{standard}\ncard_owner_priority: [1]\n")).is_err());
+}

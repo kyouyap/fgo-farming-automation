@@ -19,6 +19,13 @@ struct NpCheck {
     attempts: u8,
 }
 
+#[derive(Clone, Copy)]
+struct FacePick {
+    slot: u8,
+    color: Color,
+    owner: Option<u8>,
+}
+
 #[derive(Default)]
 pub struct Battle {
     last_id: Option<u64>,
@@ -31,7 +38,7 @@ pub struct Battle {
     locked_enemy: Option<u8>,
     attacking: bool,
     picks: usize,
-    faces: Vec<(u8, Color)>,
+    faces: Vec<FacePick>,
     np_check: Option<NpCheck>,
 }
 impl Battle {
@@ -261,37 +268,57 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
         eprintln!("宝具照合成功 再確認{}回 検出枠 {:?}", check.attempts, o.nps);
     }
     let faces_picked = s.picks - nps_picked;
-    if s.faces[faces_picked..]
-        .iter()
-        .any(|&(slot, color)| o.cards[slot as usize - 1] != Some(color))
-    {
+    if s.faces[faces_picked..].iter().any(|card| {
+        let i = usize::from(card.slot - 1);
+        o.cards[i] != Some(card.color)
+            || card
+                .owner
+                .is_some_and(|owner| o.card_owners[i] != Some(owner))
+    }) {
         return Stop("カード選択中に手札が変化");
     }
-    let pick = if s.picks >= cards_before_np
-        && let Some(n) = remaining.first()
-    {
-        Intent::Np(*n)
-    } else {
-        if s.faces.is_empty() {
-            let mut known: Vec<_> = o
-                .cards
-                .into_iter()
-                .enumerate()
-                .filter_map(|(i, c)| c.map(|color| (i as u8 + 1, color)))
-                .collect();
-            known.sort_by_key(|(_, c)| priority.iter().position(|color| color == c));
-            let needed = 3 - planned.len();
-            if known.len() < needed {
-                return Stop("必要な通常カードを識別できません");
-            }
-            s.faces = if chains.is_empty() {
-                known.truncate(needed);
-                known
+    let next_np = remaining.first().filter(|_| s.picks >= cards_before_np);
+    let need_owner = !q.card_owner_priority.is_empty();
+    let needed = 3 - planned.len();
+    if s.faces.is_empty() && needed > 0 && (need_owner || next_np.is_none()) {
+        let owner_rank = |owner| q.card_owner_priority.iter().position(|n| Some(*n) == owner);
+        let mut known: Vec<_> = o
+            .cards
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, color)| {
+                let color = color?;
+                let owner = o.card_owners[i].filter(|n| owner_rank(Some(*n)).is_some());
+                (!need_owner || owner.is_some()).then_some(FacePick {
+                    slot: i as u8 + 1,
+                    color,
+                    owner,
+                })
+            })
+            .collect();
+        if known.len() < needed {
+            return Stop(if need_owner {
+                "指定した前衛の通常カードを必要枚数確認できません"
             } else {
-                choose_chain(&known, chains).to_vec()
-            };
+                "必要な通常カードを識別できません"
+            });
         }
-        Intent::Card(s.faces[faces_picked].0)
+        known.sort_by_key(|card| {
+            (
+                owner_rank(card.owner),
+                priority.iter().position(|c| *c == card.color),
+            )
+        });
+        s.faces = if chains.is_empty() {
+            known.truncate(needed);
+            known
+        } else {
+            choose_chain(&known, chains).to_vec()
+        };
+    }
+    let pick = match next_np {
+        Some(n) => Intent::Np(*n),
+        None => Intent::Card(s.faces[faces_picked].slot),
     };
     s.picks += 1;
     Act(pick)
@@ -423,14 +450,14 @@ fn prepare(actions: &[Action], s: &mut Battle, o: &Observation) -> Decision {
     }
 }
 
-fn choose_chain(known: &[(u8, Color)], chains: &[Chain]) -> [(u8, Color); 3] {
-    // At most ten triples. Equal ranks preserve color priority and left-to-right order.
+fn choose_chain(known: &[FacePick], chains: &[Chain]) -> [FacePick; 3] {
+    // At most ten triples. Equal ranks preserve owner and color priority, then left-to-right order.
     let mut best = [known[0], known[1], known[2]];
     let mut rank = usize::MAX;
     for (i, &a) in known.iter().enumerate() {
         for (j, &b) in known.iter().enumerate().skip(i + 1) {
             for &c in &known[j + 1..] {
-                let kind = match (a.1, b.1, c.1) {
+                let kind = match (a.color, b.color, c.color) {
                     (Color::Arts, Color::Arts, Color::Arts) => Chain::Arts,
                     (Color::Buster, Color::Buster, Color::Buster) => Chain::Buster,
                     (Color::Quick, Color::Quick, Color::Quick) => Chain::Quick,

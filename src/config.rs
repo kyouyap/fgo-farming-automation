@@ -197,6 +197,8 @@ pub struct Quest {
     #[serde(default = "priority")]
     pub card_priority: Priority,
     #[serde(default)]
+    pub card_owner_priority: Vec<u8>,
+    #[serde(default)]
     pub wave_cards: BTreeMap<u8, WaveCards>,
     pub turns: Vec<Turn>,
 }
@@ -228,6 +230,14 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
             .len()
             == q.apples.len(),
         "duplicate apples"
+    );
+    ensure!(
+        q.card_owner_priority.is_empty()
+            || (q.mirrored
+                && q.card_owner_priority.iter().all(|n| (1..=3).contains(n))
+                && q.card_owner_priority.iter().collect::<HashSet<_>>().len()
+                    == q.card_owner_priority.len()),
+        "card_owner_priority: ミラーリングで前衛の枠番号1〜3を重複なく指定してください"
     );
     let mirrored_recovery = q.mirrored && q.apples.iter().any(|a| a.limit > 0);
     ensure!(

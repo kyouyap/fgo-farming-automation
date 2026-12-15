@@ -9,6 +9,7 @@ mod rows;
 mod text;
 pub(crate) use live::LiveReader;
 mod cards;
+mod faces;
 use crate::{config::Fruit, vision::CaptureOrigins};
 use std::collections::HashMap;
 mod ocr;

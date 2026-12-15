@@ -40,6 +40,8 @@ pub struct Catalog {
     pub registration: Option<std::sync::Arc<crate::native_vision::support::Registration>>,
     pub keep_unmatched_supports: bool,
     pub mirrored: bool,
+    #[serde(skip)]
+    pub track_card_owners: bool,
     pub loot: Option<crate::config::LootPolicy>,
     pub min_level: Option<u32>,
     pub party: PathBuf,
@@ -220,6 +222,7 @@ fn resolve_in(
         ce,
         reward_ce,
         mirrored: q.mirrored,
+        track_card_owners: !q.card_owner_priority.is_empty(),
         loot: q.loot.clone(),
         min_level: q.support.min_level,
         keep_unmatched_supports: q.support.mode == crate::config::SupportMode::First

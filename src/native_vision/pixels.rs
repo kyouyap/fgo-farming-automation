@@ -123,6 +123,13 @@ impl Pixels {
         })
     }
 
+    pub(super) fn dimmed(mut self, percent: u16) -> Self {
+        for value in &mut self.data {
+            *value = ((u16::from(*value) * percent + 50) / 100) as u8;
+        }
+        self
+    }
+
     pub fn half_size(&self) -> Self {
         let (width, height) = (self.width / 2, self.height / 2);
         let data = (0..height)

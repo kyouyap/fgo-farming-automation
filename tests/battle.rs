@@ -387,3 +387,53 @@ turns:
         assert!(matches!(next(&quest, &mut state, &obs), Decision::Stop(_)));
     }
 }
+
+#[test]
+fn owner_priority_uses_active_slots_and_rechecks_the_remaining_card() {
+    let mut quest = q();
+    quest.mirrored = true;
+    quest.card_owner_priority = vec![3, 1];
+    let mut battle = Battle::default();
+    let mut o = frame(1, 1, 1);
+    assert_eq!(next(&quest, &mut battle, &o), Decision::Act(Intent::Attack));
+    o.screen = "cards".into();
+    o.cards = [
+        Some(Color::Buster),
+        Some(Color::Quick),
+        Some(Color::Arts),
+        Some(Color::Buster),
+        Some(Color::Buster),
+    ];
+    o.card_owners = [None, Some(3), Some(1), Some(3), Some(2)];
+    o.id += 1;
+    assert_eq!(
+        next(&quest, &mut battle, &o),
+        Decision::Act(Intent::Card(4))
+    );
+    o.id += 1;
+    o.picks = 1;
+    assert_eq!(
+        next(&quest, &mut battle, &o),
+        Decision::Act(Intent::Card(2))
+    );
+    o.id += 1;
+    o.picks = 2;
+    o.card_owners[2] = None;
+    assert_eq!(
+        next(&quest, &mut battle, &o),
+        Decision::Stop("カード選択中に手札が変化")
+    );
+}
+
+#[test]
+fn an_unidentified_owner_stops_before_a_planned_np_pick() {
+    let (mut quest, mut battle, mut o) = mirrored_np_screen();
+    quest.card_owner_priority = vec![2];
+    o.nps = vec![1, 3];
+    o.cards = [Some(Color::Arts); 5];
+    o.card_owners = [Some(1), Some(3), Some(1), Some(3), None];
+    assert_eq!(
+        next(&quest, &mut battle, &o),
+        Decision::Stop("指定した前衛の通常カードを必要枚数確認できません")
+    );
+}
