@@ -1,7 +1,10 @@
 use crate::{
     Decision::{self, Act, Stop, Wait},
     Intent,
-    config::{AllySide, ChoiceSkill, Quest, SkillChoice, SkillChoiceDialog, TWO_ALLY_DIALOG},
+    config::{
+        AllySide, ChoiceSkill, Quest, SOLO_ALLY_DIALOG, SkillChoice, SkillChoiceDialog,
+        TWO_ALLY_DIALOG,
+    },
     mirror::Geometry,
     vision::{CaptureOrigins, Observation},
 };
@@ -57,16 +60,8 @@ impl Cast {
             wave,
             turn,
         )?;
-        if matches!(
-            q.skill_choice_dialogs.get(TWO_ALLY_DIALOG),
-            Some(SkillChoiceDialog::TwoTargets { .. })
-        ) && let Some(side) = compact_side(o, slot)
-        {
-            cast.compact_target = Some(SkillChoice::Side {
-                dialog: TWO_ALLY_DIALOG.into(),
-                side,
-            });
-        }
+        cast.compact_target = compact_target(o, slot)
+            .filter(|choice| q.skill_choice_dialogs.contains_key(choice.dialog()));
         Some(cast)
     }
     pub(super) fn picker(
@@ -186,9 +181,9 @@ impl Cast {
     }
 }
 
-fn compact_side(o: &Observation, slot: u8) -> Option<AllySide> {
+fn compact_target(o: &Observation, slot: u8) -> Option<SkillChoice> {
     // Missing skill icons or names do not establish that a slot is empty.
-    // The registered two-person layout must independently confirm the count.
+    // The registered one- or two-person layout must independently confirm the count.
     let occupied: Vec<_> = (1..=3)
         .filter(|&front| {
             let name = &o.front_actors[usize::from(front - 1)];
@@ -204,9 +199,19 @@ fn compact_side(o: &Observation, slot: u8) -> Option<AllySide> {
                 .any(|&key| ((front - 1) * 3 + 1..=front * 3).contains(&key))
         })
         .collect();
-    match occupied.as_slice() {
-        [left, _] if *left == slot => Some(AllySide::Left),
-        [_, right] if *right == slot => Some(AllySide::Right),
-        _ => None,
-    }
+    let side = match occupied.as_slice() {
+        [only] if *only == slot => {
+            return Some(SkillChoice::Target {
+                dialog: SOLO_ALLY_DIALOG.into(),
+                target: 2,
+            });
+        }
+        [left, _] if *left == slot => AllySide::Left,
+        [_, right] if *right == slot => AllySide::Right,
+        _ => return None,
+    };
+    Some(SkillChoice::Side {
+        dialog: TWO_ALLY_DIALOG.into(),
+        side,
+    })
 }

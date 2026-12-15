@@ -553,6 +553,7 @@ impl AllySide {
     }
 }
 
+pub(crate) const SOLO_ALLY_DIALOG: &str = "single-target-one";
 pub(crate) const TWO_ALLY_DIALOG: &str = "single-target-two";
 
 impl SkillChoice {
@@ -604,6 +605,10 @@ impl SkillChoiceDialog {
     }
 
     fn accepts(&self, step: &SkillChoice) -> bool {
+        // Only a verified numeric target can resolve to the sole survivor.
+        if step.dialog() == SOLO_ALLY_DIALOG {
+            return false;
+        }
         match (self, step) {
             (
                 Self::Options { options, .. },
@@ -1806,6 +1811,7 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
                     .iter()
                     .all(|(id, panel)| valid_actor_id(id)
                         && panel.valid()
+                        && (id != SOLO_ALLY_DIALOG || matches!(panel, SkillChoiceDialog::Targets {targets,..} if targets.keys().copied().eq([2])))
                         && (id != TWO_ALLY_DIALOG
                             || matches!(panel, SkillChoiceDialog::TwoTargets { .. })))),
         "skill_choice_dialogs: ミラーリングで対象枠または2〜3個の選択肢と重ならない範囲を指定してください"

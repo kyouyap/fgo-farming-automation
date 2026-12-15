@@ -1,6 +1,6 @@
 use super::{Pixels, Rect, Template};
 use crate::{
-    config::{Action, SkillChoiceDialog, TWO_ALLY_DIALOG},
+    config::{Action, SOLO_ALLY_DIALOG, SkillChoiceDialog, TWO_ALLY_DIALOG},
     vision::{Observation, SkillChoiceObservation, SkillTargetObservation},
 };
 use anyhow::{Context, Result, ensure};
@@ -106,7 +106,7 @@ impl Reader {
         }
         if single {
             ids.extend(
-                ["single-target", TWO_ALLY_DIALOG]
+                ["single-target", SOLO_ALLY_DIALOG, TWO_ALLY_DIALOG]
                     .into_iter()
                     .filter(|id| config.contains_key(*id)),
             );

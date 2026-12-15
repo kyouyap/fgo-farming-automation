@@ -701,3 +701,73 @@ fn transform_choice_requires_the_dialog_then_two_matching_changed_faces() {
         }
     }
 }
+
+#[test]
+fn solo_target_needs_a_unique_modal_and_the_same_surviving_slot() {
+    use fgo::Intent::Skill;
+    let temp = fixture();
+    for (name, seed) in [("single-target", 60), ("single-target-one", 65)] {
+        let button = if name == "single-target" { 1 } else { 2 };
+        for (kind, data) in [
+            ("title".to_owned(), noise(seed)),
+            (format!("target-{button}"), noise(seed + 1)),
+        ] {
+            fs::write(
+                temp.path()
+                    .join(format!("templates/skill-choice-{name}-{kind}.png")),
+                png([32, 12], &data),
+            )
+            .unwrap();
+        }
+    }
+    let text = format!(
+        "{HEAD}  single-target: {{title: [200,110,32,12], targets: {{1: [220,205,32,12]}}}}\n  single-target-one: {{title: [200,110,32,12], targets: {{2: [330,205,32,12]}}}}\nturns: [{{wave: 1, actions: [{{skill: {{servant: 1, slot: 2, target: 1}}}}]}}]"
+    );
+    let q = parse(&text).unwrap();
+    let cat = resolve(&q, temp.path()).unwrap();
+    let mut v = Vision::open().unwrap();
+    let modal = v
+        .observe(
+            &marked_frame(
+                2,
+                [([200, 110], noise(65)), ([330, 205], noise(66))].into_iter(),
+            ),
+            &cat,
+        )
+        .unwrap();
+    assert_eq!(
+        modal.skill_target.as_ref().unwrap().dialog,
+        "single-target-one"
+    );
+    for extra in [false, true] {
+        let mut battle = Battle::default();
+        let mut start = hud(1);
+        if extra {
+            start.spent.push(8);
+        }
+        assert_eq!(next(&q, &mut battle, &start), Act(Skill(1, 2)));
+        let decision = next(&q, &mut battle, &modal);
+        if extra {
+            assert!(matches!(decision, Stop(_)));
+            continue;
+        }
+        let action = SkillChoiceTarget("single-target-one".into(), 2);
+        assert_eq!(decision, Act(action.clone()));
+        let latest = Observation {
+            id: 3,
+            ..modal.clone()
+        };
+        assert!(guard(&modal, &latest, action).is_ok());
+        assert_eq!(next(&q, &mut battle, &latest), Wait);
+    }
+    let other = parse(
+        &text
+            .replace("target: 1", "target: 3")
+            .replace("1: [220", "3: [220"),
+    )
+    .unwrap();
+    let mut state = Battle::default();
+    assert_eq!(next(&other, &mut state, &hud(1)), Act(Skill(1, 2)));
+    assert!(matches!(next(&other, &mut state, &modal), Stop(_)));
+    assert!(parse(&text.replace("2: [330", "1: [330")).is_err());
+}
