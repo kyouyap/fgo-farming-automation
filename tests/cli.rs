@@ -118,7 +118,7 @@ fn inspect_over_stdio_is_readonly() {
     offline_bridge("readonly")
 }
 #[test]
-fn cancel_during_recognition() {
+fn cancel_during_capture() {
     offline_bridge("interrupt")
 }
 

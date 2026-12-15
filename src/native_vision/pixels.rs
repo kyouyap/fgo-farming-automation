@@ -46,6 +46,59 @@ impl Pixels {
         })
     }
 
+    pub(super) fn rgb(
+        info: &png::OutputInfo,
+        bytes: &[u8],
+        area: Rect,
+        size: [usize; 2],
+    ) -> Result<Vec<u8>> {
+        let n = info.color_type.samples();
+        let width = info.width as usize;
+        let (right, bottom) = area.end();
+        ensure!(
+            right <= width && bottom <= info.height as usize,
+            "invalid image area"
+        );
+        Ok(Self::convert_rgb(bytes, width, n, area, size, false))
+    }
+
+    pub(super) fn resize_rgb(bytes: &[u8], width: usize, area: Rect, size: [usize; 2]) -> Vec<u8> {
+        Self::convert_rgb(bytes, width, 3, area, size, true)
+    }
+
+    fn convert_rgb(
+        bytes: &[u8],
+        width: usize,
+        n: usize,
+        area: Rect,
+        size: [usize; 2],
+        cubic: bool,
+    ) -> Vec<u8> {
+        let (right, bottom) = area.end();
+        let mut rgb = vec![0; size[0] * size[1] * 3];
+        for channel in 0..3 {
+            let offset = if n >= 3 { channel } else { 0 };
+            let data = (area.1..bottom)
+                .flat_map(|y| (area.0..right).map(move |x| bytes[(y * width + x) * n + offset]))
+                .collect();
+            let plane = Self {
+                width: area.2,
+                height: area.3,
+                data,
+            };
+            let plane = match size {
+                [w, h] if w == area.2 && h == area.3 => plane,
+                [w, h] if cubic => plane.resize_cubic(w, h),
+                [w, h] if w * 2 == area.2 && h * 2 == area.3 => plane.half_size(),
+                [w, h] => plane.resize_area(w, h),
+            };
+            for (pixel, value) in rgb.chunks_exact_mut(3).zip(plane.data) {
+                pixel[channel] = value;
+            }
+        }
+        rgb
+    }
+
     pub fn contains(&self, rect: Rect) -> bool {
         let (right, bottom) = rect.end();
         rect.2 > 0 && rect.3 > 0 && right <= self.width && bottom <= self.height
@@ -121,14 +174,19 @@ impl Pixels {
         }
     }
 
-    pub fn pgm(&self, scale: usize) -> Vec<u8> {
-        let (width, height) = (self.width * scale + 16, self.height * scale + 16);
-        let mut bytes = format!("P5\n{width} {height}\n255\n").into_bytes();
-        let edge = self.pixel(0, 0);
-        let samples = |length: usize| {
-            (0..length * scale)
+    pub(super) fn map(&self, f: impl Fn(u8) -> u8) -> Self {
+        Self {
+            width: self.width,
+            height: self.height,
+            data: self.data.iter().copied().map(f).collect(),
+        }
+    }
+
+    pub(super) fn resize_cubic(&self, width: usize, height: usize) -> Self {
+        let samples = |length: usize, target: usize| {
+            (0..target)
                 .map(|i| {
-                    let pos = (i as f64 + 0.5) / scale as f64 - 0.5;
+                    let pos = (i as f64 + 0.5) * length as f64 / target as f64 - 0.5;
                     let base = pos.floor() as isize;
                     [-1, 0, 1, 2].map(|delta| {
                         let source = base + delta;
@@ -143,30 +201,39 @@ impl Pixels {
                 })
                 .collect::<Vec<_>>()
         };
-        let (xs, ys) = (samples(self.width), samples(self.height));
-        bytes.extend(std::iter::repeat_n(edge, width * 8));
-        for py in ys {
-            bytes.extend(std::iter::repeat_n(edge, 8));
+        let (xs, ys) = (samples(self.width, width), samples(self.height, height));
+        // Separable cubic interpolation. Share the horizontally resampled lines.
+        let mut lines = Vec::with_capacity(width * self.height);
+        for line in self.data.chunks_exact(self.width) {
             for px in &xs {
-                let value: f64 = py
-                    .iter()
-                    .flat_map(|&(y, yw)| {
-                        px.iter()
-                            .map(move |&(x, xw)| f64::from(self.pixel(x, y)) * xw * yw)
-                    })
-                    .sum();
-                bytes.push(value.round().clamp(0.0, 255.0) as u8);
+                lines.push(px.iter().map(|&(x, w)| f64::from(line[x]) * w).sum::<f64>());
             }
-            bytes.extend(std::iter::repeat_n(edge, 8));
         }
-        bytes.extend(std::iter::repeat_n(edge, width * 8));
-        bytes
+        let mut data = Vec::with_capacity(width * height);
+        for py in ys {
+            for x in 0..width {
+                let value = py
+                    .iter()
+                    .map(|&(y, w)| lines[y * width + x] * w)
+                    .sum::<f64>();
+                data.push(value.round().clamp(0., 255.) as u8);
+            }
+        }
+        Self {
+            width,
+            height,
+            data,
+        }
+    }
+
+    pub(super) fn bytes(&self) -> &[u8] {
+        &self.data
     }
 }
 
 pub(super) struct Match {
     pub point: [usize; 2],
-    score: f64,
+    pub(super) score: f64,
 }
 
 pub(super) struct Template {
@@ -182,16 +249,17 @@ struct Sample {
 }
 
 impl Sample {
-    fn new(image: &Pixels, stride: usize) -> Self {
+    fn new(image: &Pixels, stride: usize, mask: Option<&Pixels>) -> Self {
         let mut pixels: Vec<_> = (0..image.height)
             .step_by(stride)
             .flat_map(|y| {
                 (0..image.width)
                     .step_by(stride)
+                    .filter(move |&x| mask.is_none_or(|m| m.pixel(x, y) > 100))
                     .map(move |x| (x, y, f64::from(image.pixel(x, y))))
             })
             .collect();
-        let mean = pixels.iter().map(|p| p.2).sum::<f64>() / pixels.len() as f64;
+        let mean = pixels.iter().map(|p| p.2).sum::<f64>() / pixels.len().max(1) as f64;
         for (_, _, value) in &mut pixels {
             *value -= mean;
         }
@@ -227,9 +295,27 @@ impl Sample {
 
 impl Template {
     pub fn new(image: &Pixels) -> Option<Self> {
-        let full = Sample::new(image, 1);
-        let stride = (image.width.min(image.height) / 5).clamp(1, 4);
-        let rough = Sample::new(image, stride);
+        Self::masked(image, None)
+    }
+
+    pub(super) fn icon(path: &std::path::Path, width: usize, height: usize) -> Result<Self> {
+        let (info, bytes) = decode(std::fs::File::open(path)?)?;
+        let original = Pixels::from_decoded(&info, &bytes)?;
+        let alpha = (info.color_type == png::ColorType::Rgba).then(|| {
+            Pixels {
+                width: original.width,
+                height: original.height,
+                data: bytes.chunks_exact(4).map(|p| p[3]).collect(),
+            }
+            .resize_area(width, height)
+        });
+        Self::masked(&original.resize_area(width, height), alpha.as_ref()).context("invalid icon")
+    }
+
+    fn masked(image: &Pixels, mask: Option<&Pixels>) -> Option<Self> {
+        let full = Sample::new(image, 1, mask);
+        let stride = (image.width.min(image.height) / 5).max(1);
+        let rough = Sample::new(image, stride, mask);
         (full.energy > 81.0 * full.pixels.len() as f64).then_some(Self {
             size: [image.width, image.height],
             full,
@@ -238,6 +324,12 @@ impl Template {
     }
 
     pub fn locate(&self, image: &Pixels, area: Rect, min_score: f64) -> Option<Match> {
+        self.find(image, area, min_score, true)
+    }
+    pub(super) fn locate_best(&self, image: &Pixels, area: Rect, min_score: f64) -> Option<Match> {
+        self.find(image, area, min_score, false)
+    }
+    fn find(&self, image: &Pixels, area: Rect, min_score: f64, unique: bool) -> Option<Match> {
         let [width, height] = self.size;
         if !image.contains(area) || area.2 < width || area.3 < height {
             return None;
@@ -246,7 +338,8 @@ impl Template {
         let mut matches = Vec::new();
         for y in area.1..=bottom - height {
             for x in area.0..=right - width {
-                if self.rough.energy > 0.0
+                if self.rough.pixels.len() >= 16
+                    && self.rough.energy > 0.0
                     && self.rough.score(image, x, y, false) < min_score - 0.19
                 {
                     continue;
@@ -261,10 +354,12 @@ impl Template {
             }
         }
         let best = matches.iter().max_by(|a, b| a.score.total_cmp(&b.score))?;
-        if matches.iter().any(|hit| {
-            hit.point[0].abs_diff(best.point[0]) > width / 2
-                || hit.point[1].abs_diff(best.point[1]) > height / 2
-        }) {
+        if unique
+            && matches.iter().any(|hit| {
+                hit.point[0].abs_diff(best.point[0]) > width / 2
+                    || hit.point[1].abs_diff(best.point[1]) > height / 2
+            })
+        {
             return None;
         }
         Some(Match {

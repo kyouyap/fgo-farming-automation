@@ -70,7 +70,9 @@ def main():
         build_fast(mirror)
     mash=UPSTREAM/"mash"
     required=[mash/"src-tauri/resources/servers"/server/"templates" for server in ("jp","shared")]
-    required += [mash/"sidecar/cv-runtime/models"/f"PP-OCRv6_{name}_small.onnx" for name in ("det","rec")]
+    required += [mash/"sidecar/cv-runtime/models"/name for name in (
+        "PP-OCRv6_det_small.onnx", "PP-OCRv6_rec_small.onnx", "PP-OCRv6_small_rec_dict.txt",
+    )]
     missing=[str(p) for p in required if not p.exists()]
     binary=mirror/".build/release/mirroir-mcp"
     if not os.access(binary,os.X_OK):

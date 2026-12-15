@@ -1,0 +1,309 @@
+use super::*;
+use crate::{
+    catalog::Catalog,
+    vision::{Frame, Observation},
+};
+use anyhow::Context;
+use sha2::{Digest, Sha256};
+use std::io::Cursor;
+
+#[derive(Default)]
+pub(crate) struct LiveReader {
+    calibrated: Option<Recognizer>,
+}
+
+impl LiveReader {
+    pub(crate) fn observe(&mut self, input: &Frame, catalog: &Catalog) -> Result<Observation> {
+        let (info, bytes) = pixels::decode(Cursor::new(&input.png))?;
+        let size = [info.width, info.height];
+        ensure!(
+            input.geometry.pixels == [0, 0] || input.geometry.pixels == size,
+            "mismatched window"
+        );
+        ensure!(info.width > info.height, "inactive or mismatched window");
+        let mut out = Observation {
+            id: input.id,
+            geometry: input.geometry.clone(),
+            screen: "unknown".into(),
+            ..Default::default()
+        };
+        let raw = Pixels::from_decoded(&info, &bytes)?;
+        let (w, h) = (raw.width, raw.height);
+        if catalog.mirrored {
+            ensure!(
+                (330..=1320).contains(&h) && (w * 440).abs_diff(h * 868) <= 868,
+                "missing or mismatched mirroring calibration ({w}x{h}px)"
+            );
+            if self
+                .calibrated
+                .as_ref()
+                .is_none_or(|reader| reader.root != catalog.templates)
+            {
+                self.calibrated = Some(Recognizer::open(&catalog.templates)?);
+            }
+            let reader = self.calibrated.as_ref().context("missing calibration")?;
+            out.capture_origins = Some(
+                reader
+                    .origins
+                    .clone()
+                    .context("missing battle calibration")?,
+            );
+            out.geometry.rect = [98, 39, 697, 392];
+            let frame = match (w, h) {
+                (868, 440) => raw,
+                (1736, 880) => raw.half_size(),
+                _ => raw.resize_area(868, 440),
+            };
+            let rgb = Pixels::rgb(&info, &bytes, Rect(0, 0, w, h), [868, 440])?;
+            reader.mirrored(&frame, &rgb, catalog, &mut out)?;
+            if out.screen == "loot" {
+                let x = out.capture_origins.as_ref().unwrap().cards as usize;
+                out.loot = read_loot(
+                    &frame
+                        .patch(Rect(x, 39, 697, 392))
+                        .context("loot viewport")?,
+                    catalog,
+                )?;
+            }
+            let sx = |x: u32| (x as f64 * w as f64 / 868.).round_ties_even() as u32;
+            let sy = |y: u32| (y as f64 * h as f64 / 440.).round_ties_even() as u32;
+            out.geometry.rect = [sx(98), sy(39), sx(697), sy(392)];
+            if let Some(ref mut origins) = out.capture_origins {
+                origins.skills = sx(origins.skills);
+                origins.master = sx(origins.master);
+                origins.cards = sx(origins.cards);
+            }
+        } else {
+            let x = if w as f64 / h as f64 > 1.81 {
+                ((w as f64 - h as f64 * 16. / 9.) / 2.).round_ties_even() as usize
+            } else {
+                0
+            };
+            ensure!(
+                ((w - 2 * x) as f64 / h as f64 - 16. / 9.).abs() <= 0.04,
+                "unknown viewport"
+            );
+            if x > 0 {
+                for edge in [0, w - x] {
+                    let sum: u64 = (0..h)
+                        .map(|y| {
+                            (edge..edge + x)
+                                .map(|xx| u64::from(raw.pixel(xx, y)))
+                                .sum::<u64>()
+                        })
+                        .sum();
+                    ensure!(sum <= 15 * (h * x) as u64, "unverified wide viewport");
+                }
+            }
+            let area = Rect(x, 0, w - 2 * x, h);
+            let game = if x == 0 {
+                raw
+            } else {
+                raw.patch(area).context("invalid viewport")?
+            };
+            let rgb = Pixels::rgb(&info, &bytes, area, [game.width, h])?;
+            out.geometry.rect = [0, 0, game.width as u32, h as u32];
+            layout::observe(&game, &rgb, catalog, &mut out)?;
+            if out.screen == "loot" {
+                out.loot = read_loot(&game, catalog)?;
+            }
+            out.geometry.rect[0] = x as u32;
+        }
+        Ok(out)
+    }
+}
+
+const START: Anchor = anchor("preview-start", 585, 321, 147, 71);
+const DEFEAT: Anchor = anchor("preview-defeat", 216, 78, 265, 158);
+const PROMPT: Anchor = Anchor {
+    threshold: 0.9,
+    ..anchor("preview-bond-prompt", 174, 329, 314, 47)
+};
+
+impl Recognizer {
+    fn mirrored(
+        &self,
+        frame: &Pixels,
+        rgb: &[u8],
+        catalog: &Catalog,
+        out: &mut Observation,
+    ) -> Result<()> {
+        let viewport = frame
+            .patch(Rect(98, 39, 770, 392))
+            .context("invalid viewport")?;
+        let has = |rule| self.locate(&viewport, rule).is_some();
+        let fruit = has(&FRUIT_DIALOG);
+        let bottom = has(&REFILL_BOTTOM);
+        let top = has(&REFILL_TOP) && has(&REFILL_LIST);
+        let support = has(&SUPPORT);
+        let party = has(&PARTY);
+        let refresh = has(&REFRESH);
+        let repeat = has(&REPEAT);
+        let loot = has(&LOOT);
+        let defeat = has(&DEFEAT);
+        let win = has(&WIN);
+        let result = has(&RESULT) || win;
+        let hits = [
+            fruit, bottom, top, support, party, refresh, repeat, loot, defeat, result,
+        ]
+        .into_iter()
+        .filter(|v| *v)
+        .count();
+        if hits > 1 {
+            return Ok(());
+        }
+        if fruit || bottom || top {
+            if has(&HUD) || has(&CARDS) {
+                return Ok(());
+            }
+            let recovery = if fruit {
+                self.read_confirmation(&viewport)
+            } else if bottom {
+                self.read_refill(&viewport)
+            } else {
+                Some(Recognition {
+                    screen: "refill_top",
+                    ..Default::default()
+                })
+            };
+            if let Some(r) = recovery {
+                out.screen = r.screen.into();
+                out.stock = r.stock;
+                out.items = r.items;
+                out.selected = r.selected;
+                out.ap = r.ap;
+                out.ap_cap = r.ap_cap;
+                out.after_ap = r.after_ap;
+                out.quantity = r.quantity;
+                out.quantity_max = r.quantity_max;
+                out.bronze_required = r.bronze_required;
+                out.confirm_at = r.confirm_at;
+            }
+            return Ok(());
+        }
+        let root = catalog
+            .battle_templates
+            .as_ref()
+            .unwrap_or(&catalog.templates);
+        if support {
+            rows::observe(frame, rgb, catalog, out)?;
+        } else if party {
+            out.screen = "party".into();
+            let primary = catalog.battle_party.as_ref().unwrap_or(&catalog.party);
+            out.party_ok = has(&START) && party_matches(&viewport, primary, root)?;
+        } else if hits == 1 {
+            out.screen = match () {
+                _ if defeat => "defeat",
+                _ if refresh && has(&REFRESH_YES) => "refresh_confirm",
+                _ if repeat && has(&REPEAT_BUTTON) => "repeat",
+                _ if loot && has(&NEXT) => "loot",
+                _ if result => match (has(&EXP), has(&BOND_UP), win) {
+                    (true, false, false) => "exp",
+                    (false, true, false) => "bond_up",
+                    (false, false, true) => "win",
+                    _ => "unknown",
+                },
+                _ => "unknown",
+            }
+            .into();
+        } else {
+            combat::observe(frame, rgb, catalog, out)?;
+            if out.screen == "unknown" && !has(&HUD) && !has(&CARDS) {
+                let left = out.capture_origins.as_ref().context("result origin")?.cards as usize;
+                let crop = frame
+                    .patch(Rect(left, 39, 697, 392))
+                    .context("invalid result viewport")?;
+                classic::classify(&crop, catalog, out, true);
+            }
+            if out.screen == "cards" {
+                let left = out.capture_origins.as_ref().context("cards origin")?.cards as usize;
+                let crop = frame
+                    .patch(Rect(left, 39, 697, 392))
+                    .context("invalid card viewport")?;
+                (out.nps, out.picks) = cards::selection(&crop, root)?;
+                out.cards = cards::read_suits(868, 440, 3, rgb, left)?;
+                cards::exclude_disabled(&crop, &mut out.cards)?;
+            }
+        }
+        if out.screen == "win" {
+            out.bond_prompt = has(&PROMPT);
+        }
+        Ok(())
+    }
+}
+
+fn party_matches(viewport: &Pixels, primary: &Path, root: &Path) -> Result<bool> {
+    if !primary.is_file() {
+        return Ok(false);
+    }
+    let bytes = fs::read(primary)?;
+    let reference = Pixels::read(Cursor::new(&bytes))?;
+    let game = viewport
+        .patch(Rect(0, 0, 697, 392))
+        .context("party viewport")?
+        .resize_cubic(1920, 1080);
+    let matches = |image: &Pixels| {
+        image.width == reference.width
+            && image.height == reference.height
+            && Template::new(image)
+                .is_some_and(|t| t.locate(&game, Rect(0, 0, 1920, 1080), 0.94).is_some())
+    };
+    if matches(&reference) {
+        return Ok(true);
+    }
+    let prefix = format!("preview-party-{:x}-", Sha256::digest(bytes));
+    for entry in fs::read_dir(root)? {
+        let path = entry?.path();
+        if path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.starts_with(&prefix) && s.ends_with(".png"))
+            && matches(&Pixels::read(File::open(path)?)?)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn read_loot(game: &Pixels, catalog: &Catalog) -> Result<Option<BTreeMap<String, u32>>> {
+    let Some(policy) = &catalog.loot else {
+        return Ok(None);
+    };
+    let mut found = BTreeMap::<String, u32>::new();
+    if policy.templates.is_empty() {
+        return Ok(Some(found));
+    }
+    let load = |file: &str| {
+        Template::new(&Pixels::read(File::open(catalog.templates.join(file))?)?)
+            .context("invalid loot template")
+    };
+    let mut templates = vec![];
+    for (key, counts) in &policy.templates {
+        for count in counts {
+            templates.push((key, count.get(), load(&format!("loot-{key}-{count}.png"))?));
+        }
+    }
+    let game = game.resize_area(1920, 1080);
+    if load("loot-layout.png")?
+        .locate(&game, Rect(0, 0, 1000, 131), 0.98)
+        .is_none()
+    {
+        return Ok(None);
+    }
+    for y in [131, 344] {
+        for x in [232, 438, 644, 851, 1057, 1263, 1469] {
+            let mut hits = templates.iter().filter(|(_, _, template)| {
+                template.locate(&game, Rect(x, y, 177, 194), 0.98).is_some()
+            });
+            if let Some((key, count, _)) = hits.next() {
+                if hits.next().is_some() {
+                    return Ok(None);
+                }
+                let slot = found.entry((*key).clone()).or_default();
+                *slot = slot.checked_add(*count).context("loot count overflow")?;
+            }
+        }
+    }
+    Ok(Some(found))
+}

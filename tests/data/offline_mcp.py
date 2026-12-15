@@ -1,4 +1,4 @@
-"""Isolated fake server. Only the real JP fixture and vision worker are shared."""
+"""Isolated fake server. Only the real JP fixture and MCP fixture are shared."""
 import base64
 import json
 import os
@@ -32,6 +32,9 @@ def server(case):
                 status = "Disconnected"
             result = {"content": [{"text": status}]}
         elif name == "screenshot":
+            if case == "interrupt" and captures == 0:
+                import signal
+                os.kill(os.getppid(), signal.SIGINT)
             captures += 1
             if not testing_recovery and captures == 3:
                 image = cv2.resize(image, (1280, 720))
@@ -55,15 +58,7 @@ def exercise(binary, case):
         prefix = root / ".local"
         stub = prefix / "upstream/mirror/.build/release/mirroir-mcp"
         stub.parent.mkdir(parents=True)
-        for p in [".venv", ".local/upstream/mash"]:
-            (root / p).symlink_to(base / p, target_is_directory=True)
-        if case == "interrupt":
-            (root / "vision").mkdir()
-            (root / "vision/worker.py").write_text(
-                "import os,sys,time,signal\nsys.stdin.readline()\n"
-                "os.kill(os.getppid(),signal.SIGINT)\ntime.sleep(4)\n")
-        else:
-            (root / "vision").symlink_to(base / "vision", target_is_directory=True)
+        (prefix / "upstream/mash").symlink_to(base / ".local/upstream/mash", target_is_directory=True)
         mirror = prefix / "upstream/mirror"
         git = ["git", "-C", str(mirror), "-c", "core.hooksPath=/dev/null"]
         subprocess.run([*git, "init", "-q"], check=True)
@@ -97,10 +92,10 @@ echo 1
                 assert cv2.imwrite(str(prefix / file), image)
         else:
             (prefix / "p.png").symlink_to(fixture)
-        stub.write_text('#!/bin/sh\nexec .venv/bin/python "' + str(Path(__file__).resolve()) + '" server ' + case + '\n')
+        stub.write_text('#!/bin/sh\nexec "' + sys.executable + '" "' + str(Path(__file__).resolve()) + '" server ' + case + '\n')
         stub.chmod(0o755)
         if case == "check":
-            (root / ".venv").unlink()
+            assert not (root / ".venv").exists()
             def check():
                 return subprocess.run([binary, "check", "q.yaml"], cwd=root,
                                       capture_output=True, text=True, timeout=30)

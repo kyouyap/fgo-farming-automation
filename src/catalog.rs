@@ -20,7 +20,7 @@ struct Index {
     #[serde(default)]
     party_templates: HashMap<String, String>,
 }
-#[derive(Serialize, Debug, Default)]
+#[derive(Clone, Serialize, Debug, Default)]
 pub struct Catalog {
     pub player_aliases: HashMap<String, String>,
     pub friend_template_height: Option<std::num::NonZeroU32>,

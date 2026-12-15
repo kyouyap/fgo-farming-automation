@@ -1,8 +1,28 @@
 use fgo::{catalog::Catalog, vision::*};
 #[test]
-fn reject_wrong_id() {
-    assert!(reply(8, r#"{"id":7,"screen":"support","rows":[]}"#).is_err());
-    assert!(reply(8, r#"{"id":8,"error":"bad image"}"#).is_err());
+fn cancelled_frame_never_returns_an_observation() {
+    let mut v = Vision::with_cancel(std::sync::Arc::new(true.into())).unwrap();
+    assert_eq!(
+        v.observe(&Frame::default(), &Catalog::default())
+            .unwrap_err()
+            .to_string(),
+        "手動停止"
+    );
+}
+
+#[test]
+fn mismatched_window_never_returns_an_observation() {
+    let mut frame = Frame::default();
+    frame.geometry.pixels = [868, 440];
+    frame.png = std::fs::read(
+        ".local/upstream/mash/sidecar/cv-code/tests/test_data/screenshots/support/jp_select.png",
+    )
+    .unwrap();
+    let err = Vision::open()
+        .unwrap()
+        .observe(&frame, &Catalog::default())
+        .unwrap_err();
+    assert!(err.to_string().contains("mismatched window"));
 }
 #[test]
 fn observe_saved() {

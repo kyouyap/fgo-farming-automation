@@ -1,50 +1,34 @@
-use std::io::Write;
-use std::process::{Command, Stdio};
-
 use super::pixels::{Pixels, Rect};
 
-fn read(image: &Pixels, language: &str, whitelist: Option<&str>, scale: usize) -> Option<String> {
-    let mut command = Command::new("tesseract");
-    command.args(["stdin", "stdout", "-l", language, "--psm", "7"]);
-    if let Some(whitelist) = whitelist {
-        command.args(["-c", &format!("tessedit_char_whitelist={whitelist}")]);
-    }
-    let mut child = command
-        .arg("tsv")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let written = child.stdin.take()?.write_all(&image.pgm(scale)).is_ok();
-    let output = child.wait_with_output().ok()?;
-    if !written || !output.status.success() {
+fn read(image: &Pixels, scale: usize) -> Option<String> {
+    if image.width.checked_mul(image.height)? > 100_000 {
         return None;
     }
-    let mut words = String::new();
-    for line in std::str::from_utf8(&output.stdout).ok()?.lines() {
-        let columns: Vec<_> = line.split('\t').collect();
-        if columns.len() == 12 && columns[0] == "5" {
-            if columns[10].parse::<f64>().ok()? < 85.0 {
-                return None;
-            }
-            words.push_str(columns[11]);
+    let resized = image.resize_cubic(image.width * scale, image.height * scale);
+    let mut rgb = Vec::with_capacity(resized.width * resized.height * 3);
+    for y in 0..resized.height {
+        for x in 0..resized.width {
+            rgb.extend([resized.pixel(x, y); 3]);
         }
     }
-    (!words.is_empty()).then_some(words)
+    let (text, confidence) = super::text::read(
+        &rgb,
+        resized.width,
+        Rect(0, 0, resized.width, resized.height),
+    )
+    .ok()?;
+    (confidence >= 0.95).then_some(text)
 }
 
 fn concordant<T: PartialEq>(
     image: &Pixels,
     scales: &[usize],
-    language: &str,
-    whitelist: Option<&str>,
     parse: impl Fn(&str) -> Option<T>,
 ) -> Option<T> {
     let mut accepted = None;
     let mut agreement = 0;
     for &scale in scales {
-        if let Some(value) = read(image, language, whitelist, scale).and_then(|text| parse(&text)) {
+        if let Some(value) = read(image, scale).and_then(|text| parse(&text)) {
             if accepted.as_ref().is_some_and(|previous| previous != &value) {
                 return None;
             }
@@ -56,7 +40,7 @@ fn concordant<T: PartialEq>(
 }
 
 pub(super) fn number(image: &Pixels) -> Option<u32> {
-    concordant(image, &[3, 5, 7], "eng", Some("0123456789"), count)
+    concordant(image, &[3, 5, 7], count)
 }
 
 pub(super) fn japanese<T: PartialEq>(
@@ -71,14 +55,12 @@ pub(super) fn japanese_at_scales<T: PartialEq>(
     scales: &[usize],
     parse: impl Fn(&str) -> Option<T>,
 ) -> Option<T> {
-    concordant(image, scales, "jpn", None, |text| {
-        parse(&normalize_japanese(text))
-    })
+    concordant(image, scales, |text| parse(&normalize_japanese(text)))
 }
 
 pub(super) fn ap(image: &Pixels) -> Option<(u32, u32)> {
     let digits = after_colon(image)?;
-    concordant(&digits, &[3, 5, 7], "eng", Some("0123456789/"), ap_ratio)
+    concordant(&digits, &[3, 5, 7], ap_ratio)
 }
 
 fn after_colon(image: &Pixels) -> Option<Pixels> {

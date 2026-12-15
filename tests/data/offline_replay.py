@@ -18,8 +18,7 @@ def exercise(binary):
         local = root / ".local"
         templates = local / "templates"
         templates.mkdir(parents=True)
-        for path in [".venv", "vision", ".local/upstream"]:
-            (root / path).symlink_to(base / path, target_is_directory=True)
+        (local / "upstream").symlink_to(base / ".local/upstream", target_is_directory=True)
         (local / "catalog.json").write_text(json.dumps({"parties": {"p": "party.png"}}))
         def at_one_x(png):
             path = root / png.name
@@ -44,6 +43,7 @@ def exercise(binary):
             result = subprocess.run(
                 [binary, "replay", "q.yaml", "frames.json"],
                 cwd=root, capture_output=True, text=True, timeout=90,
+                env={"PATH": "/nonexistent", "HOME": str(root)},
             )
             output = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
             assert not (local / "runs.sqlite3").exists()

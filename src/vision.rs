@@ -1,16 +1,13 @@
 use crate::catalog::Catalog;
 use anyhow::{Result, bail, ensure};
-use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, Command, Stdio};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
 use std::time::{Duration, Instant};
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Frame {
     pub id: u64,
     pub geometry: crate::mirror::Geometry,
@@ -100,90 +97,64 @@ impl Observation {
                 .is_some_and(|n| (1..=6).contains(&n) && self.enemies.contains(&n))
     }
 }
-pub fn reply(expected: u64, line: &str) -> Result<Observation> {
-    let v: serde_json::Value = serde_json::from_str(line)?;
-    ensure!(v["id"].as_u64() == Some(expected), "stale frame");
-    if let Some(e) = v.get("error") {
-        bail!("vision: {e}")
-    }
-    ensure!(v["screen"].is_string(), "no screen");
-    Ok(serde_json::from_value(v)?)
-}
 pub struct Vision {
     pub(crate) loot_png: Option<(u64, Vec<u8>)>,
-    child: Child,
-    requests: mpsc::Sender<String>,
-    replies: mpsc::Receiver<String>,
+    requests: mpsc::SyncSender<(Frame, Catalog)>,
+    replies: mpsc::Receiver<Result<Observation>>,
     cancel: Arc<AtomicBool>,
 }
 impl Vision {
     pub fn open() -> Result<Self> {
         Self::with_cancel(Arc::default())
     }
+
     pub fn with_cancel(cancel: Arc<AtomicBool>) -> Result<Self> {
-        let mut child = Command::new(".venv/bin/python")
-            .args(["-m", "vision.worker"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
-        let output = BufReader::new(child.stdout.take().unwrap());
-        let mut input = child.stdin.take().unwrap();
-        let (requests, rx) = mpsc::channel::<String>();
+        let (requests, rx) = mpsc::sync_channel(1);
         let (tx, replies) = mpsc::channel();
-        // Keep both potentially blocking pipe operations off the control thread.
-        std::thread::spawn(move || {
-            let mut lines = output.lines();
-            for request in rx {
-                if writeln!(input, "{request}").is_err() {
-                    break;
+        std::thread::Builder::new()
+            .name("vision".into())
+            .spawn(move || {
+                let mut reader = crate::native_vision::LiveReader::default();
+                for (frame, catalog) in rx {
+                    if tx.send(reader.observe(&frame, &catalog)).is_err() {
+                        break;
+                    }
                 }
-                let Some(Ok(line)) = lines.next() else { break };
-                if tx.send(line).is_err() {
-                    break;
-                }
-            }
-        });
+            })?;
         Ok(Self {
             loot_png: None,
-            child,
             requests,
             replies,
             cancel,
         })
     }
+
     pub fn observe(&mut self, frame: &Frame, catalog: &Catalog) -> Result<Observation> {
-        let msg = serde_json::json!({"id":frame.id,"pngBase64":STANDARD.encode(&frame.png),"catalog":catalog,"pixels":frame.geometry.pixels});
+        self.loot_png = None;
+        ensure!(!self.cancel.load(Ordering::SeqCst), "手動停止");
         self.requests
-            .send(msg.to_string())
-            .map_err(|_| anyhow::anyhow!("vision exited"))?;
+            .try_send((frame.clone(), catalog.clone()))
+            .map_err(|_| anyhow::anyhow!("画像認識を開始できません"))?;
         let start = Instant::now();
-        let line = loop {
+        let mut obs = loop {
             ensure!(!self.cancel.load(Ordering::SeqCst), "手動停止");
             ensure!(
                 start.elapsed() < Duration::from_secs(120),
                 "画像認識タイムアウト"
             );
             match self.replies.recv_timeout(Duration::from_millis(100)) {
-                Ok(line) => break line,
+                Ok(result) => break result?,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(_) => bail!("vision exited"),
+                Err(_) => bail!("画像認識が終了しました"),
             }
         };
-        let mut obs = reply(frame.id, &line)?;
+        ensure!(!self.cancel.load(Ordering::SeqCst), "手動停止");
+        ensure!(obs.id == frame.id, "stale frame");
         obs.filter_ready_skills(catalog);
         self.loot_png = (obs.screen == "loot"
             && catalog.loot.as_ref().is_some_and(|loot| loot.save_png))
         .then(|| (frame.id, frame.png.clone()));
-        let rect = obs.geometry.rect;
-        obs.geometry = frame.geometry.clone();
-        obs.geometry.rect = rect;
         Ok(obs)
-    }
-}
-impl Drop for Vision {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 
@@ -204,6 +175,31 @@ impl Observation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cancellation_during_recognition_discards_reply() {
+        let (requests, rx) = mpsc::sync_channel(1);
+        let (tx, replies) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut reader = Vision {
+            requests,
+            replies,
+            cancel: cancel.clone(),
+            loot_png: None,
+        };
+        let worker = std::thread::spawn(move || {
+            let (frame, _) = rx.recv().unwrap();
+            cancel.store(true, Ordering::SeqCst);
+            tx.send(Ok(Observation {
+                id: frame.id,
+                ..Default::default()
+            }))
+            .unwrap();
+        });
+        let result = reader.observe(&Frame::default(), &Catalog::default());
+        worker.join().unwrap();
+        assert_eq!(result.unwrap_err().to_string(), "手動停止");
+    }
+
     #[test]
     fn only_unplanned_ready_icons_can_flicker() {
         let catalog = Catalog {

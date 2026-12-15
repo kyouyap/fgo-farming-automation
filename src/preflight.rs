@@ -45,10 +45,8 @@ pub(crate) fn dependencies(root: &Path) -> Result<()> {
             .join("templates");
         ensure!(folder.is_dir(), "画像がありません {}", folder.display());
     }
-    for key in ["det", "rec"] {
-        let file = mash.join(format!(
-            "sidecar/cv-runtime/models/PP-OCRv6_{key}_small.onnx"
-        ));
+    for name in ["PP-OCRv6_rec_small.onnx", "PP-OCRv6_small_rec_dict.txt"] {
+        let file = mash.join("sidecar/cv-runtime/models").join(name);
         ensure!(file.is_file(), "OCRモデルがありません {}", file.display());
     }
     for binary in [

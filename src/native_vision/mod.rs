@@ -1,4 +1,15 @@
+mod animation;
+mod classic;
+mod combat;
+mod controls;
+mod layout;
+mod live;
+mod rows;
+mod text;
+pub(crate) use live::LiveReader;
 mod cards;
+use crate::{config::Fruit, vision::CaptureOrigins};
+use std::collections::HashMap;
 mod ocr;
 mod pixels;
 pub(crate) use pixels::validate_template;
@@ -24,21 +35,16 @@ pub struct Recognition {
     pub after_ap: Option<u32>,
     pub quantity: Option<u32>,
     pub quantity_max: Option<u32>,
-    pub selected: Option<&'static str>,
+    pub selected: Option<Fruit>,
     pub bronze_required: Option<u32>,
     pub confirm_at: Option<[f64; 2]>,
-    pub stock: BTreeMap<&'static str, u32>,
-    pub items: BTreeMap<&'static str, [f64; 2]>,
-}
-
-#[derive(Deserialize)]
-struct BattleOrigins {
-    cards: usize,
+    pub stock: HashMap<Fruit, u32>,
+    pub items: HashMap<Fruit, [f64; 2]>,
 }
 
 #[derive(Deserialize)]
 struct Calibration {
-    battle: Option<BattleOrigins>,
+    battle: Option<CaptureOrigins>,
     size: [usize; 2],
     viewport: [usize; 4],
 }
@@ -105,7 +111,7 @@ struct CountRegions {
 
 pub struct Recognizer {
     root: std::path::PathBuf,
-    card_origin: Option<usize>,
+    origins: Option<CaptureOrigins>,
     templates: BTreeMap<String, Template>,
     count_regions: Option<CountRegions>,
 }
@@ -118,6 +124,14 @@ impl Recognizer {
             calibration.size == [868, 440] && calibration.viewport == [98, 39, 697, 392],
             "unsupported preview calibration"
         );
+        if let Some(origins) = &calibration.battle {
+            ensure!(
+                [origins.skills, origins.master, origins.cards]
+                    .into_iter()
+                    .all(|v| v <= 171),
+                "invalid battle origin"
+            );
+        }
         let mut templates = BTreeMap::new();
         for entry in fs::read_dir(root)? {
             let path = entry?.path();
@@ -125,6 +139,7 @@ impl Recognizer {
                 continue;
             };
             if path.extension().and_then(|extension| extension.to_str()) != Some("png")
+                || name.starts_with("preview-party-") && name != "preview-party-2x"
                 || !(name.starts_with("preview-")
                     || name.starts_with("item-")
                     || name == "confirm-ok")
@@ -157,7 +172,7 @@ impl Recognizer {
         };
         Ok(Self {
             root: root.to_owned(),
-            card_origin: calibration.battle.map(|b| b.cards),
+            origins: calibration.battle,
             templates,
             count_regions,
         })
@@ -215,7 +230,7 @@ impl Recognizer {
         let viewport = frame.patch(Rect(98, 39, 770, 392)).unwrap();
         let mut result = self.classify(&viewport).unwrap_or_else(unknown);
         if result.screen == "cards"
-            && let Some(left) = self.card_origin
+            && let Some(left) = self.origins.as_ref().map(|b| b.cards as usize)
         {
             let Some(crop) = frame.patch(Rect(left, 39, 697, 392)) else {
                 return Ok(unknown());
@@ -291,14 +306,14 @@ impl Recognizer {
             ..Default::default()
         };
         for (kind, anchor, region) in [
-            ("silver", SILVER, regions.silver),
-            ("bronze", BRONZE, regions.bronze),
+            (Fruit::Silver, SILVER, regions.silver),
+            (Fruit::Bronze, BRONZE, regions.bronze),
         ] {
             self.locate(frame, &anchor)?;
             result
                 .stock
                 .insert(kind, ocr::number(&count_patch(frame, region)?)?);
-            let y = if kind == "silver" { 110.0 } else { 271.0 };
+            let y = if kind == Fruit::Silver { 110.0 } else { 271.0 };
             result.items.insert(kind, [191.0 / 697.0, y / 392.0]);
         }
         result.bronze_required = ocr::japanese(&frame.patch(Rect(235, 277, 34, 20))?, |text| {
@@ -316,8 +331,8 @@ impl Recognizer {
             self.locate(frame, &CONFIRM_BRONZE).is_some(),
             self.locate(frame, &CONFIRM_SILVER).is_some(),
         ) {
-            (true, false) => ("bronze", "赤銅"),
-            (false, true) => ("silver", "白銀"),
+            (true, false) => (Fruit::Bronze, "赤銅"),
+            (false, true) => (Fruit::Silver, "白銀"),
             _ => return None,
         };
         let Rect(left, top, width, height) = count_rect(self.count_regions.as_ref()?.ap?)?;
@@ -335,13 +350,13 @@ impl Recognizer {
         )?;
         let stock = ocr::number(&frame.patch(Rect(401, 60, 73, 24))?)?;
         let quantity_max = ocr::number(&frame.patch(Rect(518, 150, 32, 24))?)?;
-        let recovered = if kind == "bronze" { 10 } else { cap / 2 };
+        let recovered = if kind == Fruit::Bronze { 10 } else { cap / 2 };
         if cap != after_cap
             || recovered == 0
             || ap >= cap
             || !(quantity..=(cap - ap).div_ceil(recovered)).contains(&quantity_max)
             || quantity_max > stock
-            || after_ap != ap + quantity * recovered
+            || after_ap != ap.checked_add(quantity.checked_mul(recovered)?)?
         {
             return None;
         }

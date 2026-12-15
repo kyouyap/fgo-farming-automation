@@ -18,3 +18,8 @@ base64 = "0.22"
 tempfile = "3"
 png = "0.18"
 unicode-normalization = "0.1"
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "download-binaries", "tls-native", "api-24"] }
+
+# The monitor launches target/debug/fgo. Pixel matching runs on each captured frame.
+[profile.dev.package.fgo]
+opt-level = 2

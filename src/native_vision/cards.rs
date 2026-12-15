@@ -1,4 +1,4 @@
-//! Offline card observations on the calibrated JP cards viewport.
+//! Card observations on the calibrated JP cards viewport.
 //! Mash command card slots and saturation-weighted suit signatures (see THIRD_PARTY_NOTICES).
 use super::pixels::{Pixels, Rect, Template, decode};
 use crate::config::Color;
@@ -46,23 +46,42 @@ pub(super) fn suits(
     bytes: &[u8],
     left: usize,
 ) -> Result<[Option<Color>; 5]> {
+    read_suits(
+        info.width as usize,
+        info.height as usize,
+        info.color_type.samples(),
+        bytes,
+        left,
+    )
+}
+
+pub(super) fn read_suits(
+    width: usize,
+    height: usize,
+    n: usize,
+    bytes: &[u8],
+    left: usize,
+) -> Result<[Option<Color>; 5]> {
     let icons = [
         (Color::Arts, icon("a")?),
         (Color::Buster, icon("b")?),
         (Color::Quick, icon("q")?),
     ];
-    let n = info.color_type.samples();
-    let width = info.width as usize;
+
     ensure!(
-        n >= 3 && left <= 171 && matches!((width, info.height), (868, 440) | (1736, 880)),
+        n >= 3
+            && bytes.len() >= width * height * n
+            && ((width == 697 && height == 392 && left == 0)
+                || (left <= 171 && matches!((width, height), (868, 440) | (1736, 880)))),
         "invalid card viewport"
     );
-    let scale = width / 868;
+    let scale = (width / 868).max(1);
+    let top = if width == 697 { 268 } else { 307 };
     Ok(std::array::from_fn(|slot| {
         let x = left + (slot * 697 + 2) / 5 + [0, 0, 0, 1, 3][slot] + 29;
         let mut rgb = [0.; 3];
         let mut saturation = 0.;
-        for y in 307 * scale..365 * scale {
+        for y in top * scale..(top + 58) * scale {
             for col in x * scale..(x + 81) * scale {
                 let offset = (y * width + col) * n;
                 let pixel = &bytes[offset..offset + n];
@@ -116,6 +135,31 @@ pub(super) fn selection(frame: &Pixels, root: &Path) -> Result<(Vec<u8>, u8)> {
         }
     }
     Ok((nps, picks))
+}
+
+pub(super) fn exclude_disabled(game: &Pixels, cards: &mut [Option<Color>; 5]) -> Result<()> {
+    let game = game.resize_area(697, 392);
+    for kind in ["seal_a", "seal_b", "seal_q", "sleep", "stun"] {
+        let original = Pixels::read(File::open(
+            Path::new(ASSETS).join(format!("command_{kind}.png")),
+        )?)?;
+        let Some(mark) = Template::new(&original.resize_area(
+            (original.width * 697 + 1280) / 2560,
+            (original.height * 697 + 1280) / 2560,
+        )) else {
+            anyhow::bail!("invalid card restriction template")
+        };
+        for (slot, card) in cards.iter_mut().enumerate() {
+            if card.is_some()
+                && mark
+                    .locate(&game, Rect(slot * 697 / 5, 241, 72, 78), 0.70)
+                    .is_some()
+            {
+                *card = None;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
