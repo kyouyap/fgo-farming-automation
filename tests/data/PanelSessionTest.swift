@@ -22,7 +22,9 @@ enum PanelSessionTest {
                         "scroll-bad-rows", "scroll-bad-projection", "scroll-before-transfer", "scroll-bad-result",
                         "scroll-lottery-navigation", "changed-lottery", "changed-lottery-nonzero", "changed-material",
                         "changed-material-mismatch",
-                        "changed-scroll", "summon-cap", "summon-missing-count", "summon-over-cap", "summon-wrong-result"]
+                        "changed-scroll", "summon-cap", "summon-missing-count", "summon-over-cap", "summon-wrong-result",
+                        "checkbox-pick", "checkbox-receive", "checkbox-wrong-row", "checkbox-wrong-total",
+                        "checkbox-disabled", "checkbox-wrong-projection"]
         for name in fixtures {
             try "fixture: true\n".write(to: root.appendingPathComponent(name + ".yaml"), atomically: true, encoding: .utf8)
         }
@@ -154,6 +156,34 @@ enum PanelSessionTest {
         print("一覧スクロールの個別承認と上限、画面移動後の未確定操作と実行承認の分離を確認")
         try await verifySummonLimit(root)
         print("フレンドポイント召喚の操作数・枚数・消費ポイント・予約済み回数を確認")
+        try await verifyCheckboxGift(root)
+        print("プレゼントの単一選択と受取、選択行と予算の一致を確認")
+    }
+
+    private static func verifyCheckboxGift(_ root: URL) async throws {
+        let session = PanelSession(root: root) { _ in nil }
+        for (name, selecting) in [("checkbox-pick", true), ("checkbox-receive", false)] {
+            session.choose(root.appendingPathComponent(name + ".yaml"))
+            session.preview()
+            try await finish(session)
+            let preview = previewOf(session)
+            precondition(preview.offer.selectsGiftOnly == selecting)
+            precondition(preview.offer.confirmation.checkboxGift?.row == "r1")
+            precondition(preview.offer.projected.count == (selecting ? 2 : 5))
+            session.requestApproval(preview.id)
+            session.approve(preview.id, reviewed: true)
+            try await finish(session)
+            guard case .completed(let message, let result) = session.phase else { fatalError("Missing checked gift result") }
+            precondition(result.usage == preview.offer.projected)
+            if selecting { precondition(message.contains("別の承認")) }
+        }
+        for name in ["checkbox-wrong-row", "checkbox-wrong-total", "checkbox-disabled", "checkbox-wrong-projection"] {
+            session.choose(root.appendingPathComponent(name + ".yaml"))
+            session.preview()
+            try await finish(session)
+            guard case .failed(_, requiresResult: false) = session.phase else { fatalError("Accepted an invalid checked gift") }
+            precondition(session.approval == nil)
+        }
     }
 
     private static func verifySummonLimit(_ root: URL) async throws {
@@ -647,6 +677,28 @@ enum PanelSessionTest {
         policy = dict(mode="gifts", item="種火", max_stack=4, max_total=10)
         confirmation = dict(screen="gift", row="row1", item="種火", quantity=3, free_slots=9)
         projected = dict(usage, count=5)
+        if path.stem.startswith("checkbox-"):
+            name = path.stem
+            policy["select_gifts"] = name != "checkbox-disabled"
+            gift = dict(row="r1", item="種火", quantity=3)
+            receiving = name in ("checkbox-receive", "checkbox-wrong-row")
+            confirmation = dict(screen="receive_gift" if receiving else "select_gift", gift=gift, free_slots=7,
+                                selected_total=1 if receiving else 2 if name == "checkbox-wrong-total" else 0)
+            if receiving:
+                usage["selected_gift"] = dict(gift, row="r2") if name == "checkbox-wrong-row" else gift
+                projected = dict(count=5, spent=0, resets=0, level=None, materials={})
+            else:
+                projected = dict(usage, selected_gift=gift)
+                if name == "checkbox-wrong-projection":
+                    projected["count"] = 5
+            response = dict(job="fixture", policy=policy, usage=usage, sent=False)
+            if approved:
+                response.update(usage=projected, sent=True, confirmed=True, completed=1)
+            else:
+                response.update(confirmation=confirmation, projected=projected, approve_once=token)
+            print(json.dumps(response))
+            sys.exit()
+
         if path.stem.startswith("summon-"):
             name = path.stem
             policy = dict(mode="friend_points", pool="fixture", max_draws=40, max_points=6000,

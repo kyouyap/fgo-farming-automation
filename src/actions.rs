@@ -1,4 +1,4 @@
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -25,6 +25,8 @@ pub enum ResetWhen {
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct GiftPlan {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub select_gifts: bool,
     #[serde(default, skip_serializing_if = "zero")]
     pub max_scrolls: u32,
     pub item: String,
@@ -75,6 +77,8 @@ pub enum Policy {
         on_full: Option<GiftPlan>,
     },
     Gifts {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        select_gifts: bool,
         #[serde(default, skip_serializing_if = "zero")]
         max_scrolls: u32,
         item: String,
@@ -188,6 +192,16 @@ pub enum Screen {
         gift_slots: u32,
         full: bool,
     },
+    SelectGift {
+        gift: GiftRow,
+        free_slots: u32,
+        selected_total: u32,
+    },
+    ReceiveGift {
+        gift: GiftRow,
+        free_slots: u32,
+        selected_total: u32,
+    },
     ScrollGifts {
         rows: Vec<GiftRow>,
         free_slots: u32,
@@ -249,6 +263,8 @@ pub struct Staged {
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Usage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_gift: Option<GiftRow>,
     #[serde(default, skip_serializing_if = "zero")]
     pub summons: u32,
     #[serde(default, skip_serializing_if = "zero")]
@@ -364,16 +380,97 @@ impl Screen {
     pub(crate) fn is_transfer(&self) -> bool {
         matches!(
             self,
-            Self::LotteryFull { .. } | Self::ScrollGifts { .. } | Self::PickMaterial { .. }
+            Self::LotteryFull { .. }
+                | Self::ScrollGifts { .. }
+                | Self::SelectGift { .. }
+                | Self::PickMaterial { .. }
         )
     }
 }
 
 impl Policy {
+    pub(crate) fn selects_gifts(&self) -> bool {
+        match self {
+            Self::Gifts { select_gifts, .. } => *select_gifts,
+            Self::Lottery {
+                on_full: Some(plan),
+                ..
+            } => plan.select_gifts,
+            _ => false,
+        }
+    }
+
+    fn review_gift_checkbox(&self, screen: &Screen, state: &mut Usage) -> Result<()> {
+        let (gift, slots, selected) = match screen {
+            Screen::SelectGift {
+                gift,
+                free_slots,
+                selected_total,
+            } => (gift, *free_slots, *selected_total),
+            Screen::ReceiveGift {
+                gift,
+                free_slots,
+                selected_total,
+            } => (gift, *free_slots, *selected_total),
+            _ => bail!("受取のチェック状態が不明です"),
+        };
+        ensure!(self.selects_gifts(), "チェック式の受取が無効です");
+        let (item, stack, total, used) = match self {
+            Self::Gifts {
+                item,
+                max_stack,
+                max_total,
+                ..
+            } => (item, *max_stack, *max_total, &mut state.count),
+            Self::Lottery {
+                on_full: Some(plan),
+                ..
+            } => (
+                &plan.item,
+                plan.max_stack,
+                plan.max_total,
+                state
+                    .received
+                    .as_mut()
+                    .context("満杯画面からの移動が未確認です")?,
+            ),
+            _ => bail!("チェック式の受取が無効です"),
+        };
+        ensure!(
+            !gift.row.trim().is_empty()
+                && !item.trim().is_empty()
+                && gift.item == *item
+                && gift.quantity > 0
+                && gift.quantity <= slots.min(stack).min(total.saturating_sub(*used)),
+            "受取対象・個数・空き枠"
+        );
+        if matches!(screen, Screen::SelectGift { .. }) {
+            ensure!(
+                selected == 0 && state.selected_gift.is_none(),
+                "未選択の一覧が必要です"
+            );
+            state.selected_gift = Some(gift.clone());
+        } else {
+            ensure!(
+                selected == 1 && state.selected_gift.as_ref() == Some(gift),
+                "単一の選択記録と受取行が一致しません"
+            );
+            debit(used, gift.quantity, total)?;
+            state.selected_gift = None;
+        }
+        Ok(())
+    }
+
     pub(crate) fn review(&self, screen: &Screen, state: &mut Usage) -> Result<()> {
         ensure!(
             state.received.is_none()
-                || matches!(screen, Screen::Gift { .. } | Screen::ScrollGifts { .. }),
+                || matches!(
+                    screen,
+                    Screen::Gift { .. }
+                        | Screen::ScrollGifts { .. }
+                        | Screen::SelectGift { .. }
+                        | Screen::ReceiveGift { .. }
+                ),
             "受取に移行した後は抽選・箱切替に戻れません"
         );
         if matches!(
@@ -393,6 +490,20 @@ impl Policy {
                 "選択した素材と強化画面の素材・レベルが不一致です"
             );
         }
+        if matches!(
+            screen,
+            Screen::SelectGift { .. } | Screen::ReceiveGift { .. }
+        ) {
+            return self.review_gift_checkbox(screen, state);
+        }
+        ensure!(
+            state.selected_gift.is_none(),
+            "選択した行の受取を照合してください"
+        );
+        ensure!(
+            !self.selects_gifts() || !matches!(screen, Screen::Gift { .. }),
+            "チェック欄と選択済みの受取ボタンが必要です"
+        );
         if let Screen::ScrollGifts { rows, free_slots } = screen {
             let (item, stack, total, max, received) = match self {
                 Self::Gifts {
@@ -400,6 +511,7 @@ impl Policy {
                     max_stack,
                     max_total,
                     max_scrolls,
+                    ..
                 } => (item, *max_stack, *max_total, *max_scrolls, state.count),
                 Self::Lottery {
                     on_full: Some(g), ..

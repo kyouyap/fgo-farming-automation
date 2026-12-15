@@ -80,6 +80,21 @@ fn panel_mode(reading: &Reading, policy: &Policy) -> Result<Mode> {
             },
         ) if data["item"].as_str() == Some(&plan.item) => Mode::Gifts,
         (
+            Some("select_gift" | "receive_gift"),
+            Policy::Lottery {
+                on_full: Some(plan),
+                ..
+            },
+        ) if plan.select_gifts && data["gift"]["item"].as_str() == Some(&plan.item) => Mode::Gifts,
+        (
+            Some("select_gift" | "receive_gift"),
+            Policy::Gifts {
+                select_gifts: true,
+                item,
+                ..
+            },
+        ) if data["gift"]["item"].as_str() == Some(item) => Mode::Gifts,
+        (
             Some("scroll_gifts"),
             Policy::Gifts {
                 max_scrolls: 1..=100,

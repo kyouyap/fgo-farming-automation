@@ -243,6 +243,18 @@ final class PanelSession: ObservableObject {
                     phase = .failed("召喚操作の結果が承認した回数と一致しませんでした。", requiresResult: true)
                     return
                 }
+                if count == 1, let gift = preview.offer.confirmation.checkboxGift {
+                    let selecting = preview.offer.confirmation.selectsGift
+                    guard summary.policy.selectsGifts,
+                          summary.usage.matchesGift(gift, from: prior.usage, selecting: selecting) else {
+                        phase = .failed("プレゼントの操作結果が承認内容と一致しませんでした。", requiresResult: true)
+                        return
+                    }
+                    if selecting {
+                        phase = .completed("プレゼント1行を選択しました。受取には別の承認が必要です。", summary)
+                        return
+                    }
+                }
                 if preview.offer.confirmation.isGiftScroll {
                     guard summary.policy.maxScrolls == preview.offer.summary.policy.maxScrolls,
                           summary.usage.scrollCount >= preview.offer.projected.scrollCount,

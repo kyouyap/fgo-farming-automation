@@ -316,6 +316,7 @@ fn live_receipts_cannot_be_settled_by_offline_input_or_a_new_profile() {
     let tmp = tempfile::tempdir().unwrap();
     let db = tmp.path().join("test.sqlite3");
     let policy = super::Policy::Gifts {
+        select_gifts: false,
         max_scrolls: 0,
         item: "ember".into(),
         max_stack: 5,

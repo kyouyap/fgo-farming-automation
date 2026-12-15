@@ -252,7 +252,8 @@ private struct PanelApprovalSheet: View {
             HStack {
                 Spacer()
                 Button("キャンセル", action: cancel).keyboardShortcut(.cancelAction)
-                Button(offer.scrollsOnly ? "承認してスクロール"
+                Button(offer.selectsGiftOnly ? "承認して1行を選択"
+                       : offer.scrollsOnly ? "承認してスクロール"
                        : offer.selectsMaterialOnly ? "承認して素材を選択"
                        : offer.run == .once ? "承認して1回実行" : "承認して連続実行") { send(preview.id, reviewed) }
                     .buttonStyle(.borderedProminent).disabled(!reviewed)
@@ -291,6 +292,10 @@ private struct PanelOfferDetails: View {
                 case .gifts:
                     EmptyView()
                 }
+                if offer.summary.policy.selectsGifts {
+                    Text("1行の選択と受取は、それぞれ1回に数えます。同じ1行だけが選択済みと照合できた場合に受け取ります。")
+                        .foregroundStyle(.orange)
+                }
                 if offer.summary.policy.maxScrolls != nil {
                     Text("一覧のスクロールも1回に数えます。次の画面で受取条件と残りの上限が合えば、登録した品目を受け取ります。")
                         .foregroundStyle(.orange)
@@ -300,6 +305,9 @@ private struct PanelOfferDetails: View {
             }
             if offer.selectsMaterialOnly {
                 Text("今回は素材の選択までです。QPと素材を消費する強化には別の承認が必要です。")
+            }
+            if offer.selectsGiftOnly {
+                Text("今回はプレゼント1行の選択までです。受取には別の承認が必要です。")
             }
             if offer.scrollsOnly {
                 Text("今回は一覧のスクロールまでです。プレゼントを受け取るには別の承認が必要です。")
@@ -371,6 +379,9 @@ private struct PanelBudgetView: View {
                 }
             }
             PanelFields(fields: summary.policy.fields)
+            if let gift = (confirmedUsage ?? summary.usage).selectedGift {
+                LabeledContent("選択済みのプレゼント", value: "\(gift.item) ×\(gift.quantity)（\(gift.row)）")
+            }
             if let staged = (confirmedUsage ?? summary.usage).staged {
                 Text("選択済みの素材").font(.headline)
                 PanelMaterialDetails(material: staged.material, quantityLabel: "選択")

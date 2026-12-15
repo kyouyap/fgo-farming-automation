@@ -33,6 +33,8 @@ struct Panel {
     #[serde(default)]
     gift_rows: Vec<gifts::RowSpec>,
     #[serde(default)]
+    receive_button: Option<Mark>,
+    #[serde(default)]
     scroll: Option<gifts::ScrollSpec>,
     #[serde(default)]
     end_mark: Option<Mark>,
@@ -87,7 +89,7 @@ impl std::error::Error for NoPanel {}
 pub struct Reader<'a> {
     profile: &'a Profile,
     root: &'a Path,
-    gifts: Option<(String, u32)>,
+    gifts: Option<(String, u32, bool)>,
     material_plan: Option<(crate::actions::Policy, crate::actions::Usage)>,
     samples: BTreeMap<PathBuf, Pixels>,
 }
@@ -182,6 +184,24 @@ fn expected_result(screen: &crate::actions::Screen) -> Option<Value> {
             item,
             quantity,
             row,
+            ..
+        }
+        | SelectGift {
+            gift:
+                crate::actions::GiftRow {
+                    item,
+                    quantity,
+                    row,
+                },
+            ..
+        }
+        | ReceiveGift {
+            gift:
+                crate::actions::GiftRow {
+                    item,
+                    quantity,
+                    row,
+                },
             ..
         } => json!({"screen":"gift_result","item":item,"quantity":quantity,"row":row}),
         Redirect {
@@ -341,7 +361,11 @@ impl Reader<'_> {
                     && (!panel.advance || panel.screen.ends_with("_result")),
                 "invalid panel"
             );
-            panel.validate_rows(&mut marks, size)?;
+            panel.validate_rows(
+                &mut marks,
+                size,
+                self.gifts.as_ref().is_some_and(|plan| plan.2),
+            )?;
             panel.validate_candidates(&mut marks, size)?;
             panel.validate_material_slots(size)?;
             collect(&panel.fields, &mut marks, size)?;
@@ -644,6 +668,16 @@ impl Reading {
             return matches!(self.checked(),Ok(crate::actions::Screen::Enhance{target:t,current:c,level_cap:l,selected_total:1,selected,..}) if target==&t && *current==c && *level_cap==l && selected.as_slice()==std::slice::from_ref(material));
         }
         use crate::actions::Screen;
+        if let Screen::SelectGift {
+            gift, free_slots, ..
+        } = screen
+        {
+            return matches!(
+                self.checked(),
+                Ok(Screen::ReceiveGift { gift: observed, free_slots: slots, selected_total: 1 })
+                    if *gift == observed && *free_slots == slots
+            );
+        }
         if let Screen::ScrollGifts { rows, free_slots } = screen {
             let next = &self.gift_page.rows;
             return rows.len() >= 2
@@ -656,13 +690,15 @@ impl Reading {
                 && (self.fields["screen"] == "gift_end"
                     || matches!(
                         self.checked(),
-                        Ok(Screen::Gift { .. } | Screen::ScrollGifts { .. })
+                        Ok(Screen::Gift { .. }
+                            | Screen::SelectGift { .. }
+                            | Screen::ScrollGifts { .. })
                     ));
         }
         if matches!(screen, Screen::LotteryFull { .. }) {
             return matches!(
                 self.checked(),
-                Ok(Screen::Gift { .. } | Screen::ScrollGifts { .. })
+                Ok(Screen::Gift { .. } | Screen::SelectGift { .. } | Screen::ScrollGifts { .. })
             );
         }
         expected_result(screen).is_some_and(|expected| {

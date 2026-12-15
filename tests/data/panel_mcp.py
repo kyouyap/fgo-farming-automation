@@ -3,6 +3,9 @@ import base64
 from itertools import count
 import json
 import os
+import random
+import struct
+import zlib
 from pathlib import Path
 import shlex
 import sqlite3
@@ -43,10 +46,12 @@ def server():
                 {"mimeType": "image/png", "data": base64.b64encode(Path(file).read_bytes()).decode()},
             ]}
         elif name == "swipe":
-            assert case.startswith("scroll")
+            assert case.startswith(("scroll", "checkbox-scroll"))
             with open("touches","a") as f:
                 print(json.dumps(msg["params"]["arguments"]),file=f)
-            Path("screen").write_text("last" if case=="scroll-wrong" else "before")
+            destinations = {"scroll-wrong": "last", "checkbox-scroll": "checkbox-base",
+                            "checkbox-scroll-prechecked": "checkbox-checked"}
+            Path("screen").write_text(destinations.get(case, "before"))
             if case=="scroll-lost":
                 return
             data={"content":[]}
@@ -55,6 +60,14 @@ def server():
                 print(json.dumps(msg["params"]["arguments"]), file=f)
             if Path("next-screen").is_file():
                 Path("screen").write_text(Path("next-screen").read_text())
+            elif case.startswith("checkbox"):
+                frame = Path("screen").read_text()
+                next_frame = {
+                    "other": "checkbox-base", "checkbox-base": "checkbox-checked", "checkbox-checked": "success",
+                }[frame]
+                Path("screen").write_text(next_frame)
+                if case == "checkbox-lost":
+                    return
             elif case == "full":
                 Path("screen").write_text({"other":"before","before":"success"}[Path("screen").read_text()])
             elif case.startswith("dialog-"):
@@ -346,7 +359,153 @@ def exercise_lottery_and_enhancement(root, run):
                     dict(usage, spent=90, level=8, remaining_exp=23400, materials={"material": 2}), wrong_result="other")
 
 
-def exercise(binary, root):
+def exercise_checkboxes(root, run):
+    def png(path, pixels):
+        def chunk(tag, data):
+            return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+        rows = b"".join(b"\0" + pixels[y * 320:(y + 1) * 320] for y in range(180))
+        path.write_bytes(b"\x89PNG\r\n\x1a\n"
+                         + chunk(b"IHDR", struct.pack(">IIBBBBB", 320, 180, 8, 0, 0, 0, 0))
+                         + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+    noise = random.Random(180)
+    base = noise.randbytes(320 * 180)
+    total = [138, 5, 25, 22]
+    receive = [268, 5, 42, 25]
+    boxes = [[200, 50, 60, 25], [200, 120, 60, 25]]
+    other_total = noise.randbytes(total[2] * total[3])
+    other_receive = noise.randbytes(receive[2] * receive[3])
+    checked_boxes = [noise.randbytes(w * h) for _, _, w, h in boxes]
+
+    def with_patches(*patches):
+        image = bytearray(base)
+        for (x, y, w, h), data in patches:
+            for line in range(h):
+                start = (y + line) * 320 + x
+                image[start:start + w] = data[line * w:(line + 1) * w]
+        return image
+
+    first = (boxes[0], checked_boxes[0])
+    second = (boxes[1], checked_boxes[1])
+    one = (total, other_total)
+    enabled = (receive, other_receive)
+    preceding_title = ([0, 0, 40, 32], noise.randbytes(40 * 32))
+    pictures = {
+        "checkbox-base": base,
+        "checkbox-prior": with_patches(preceding_title),
+        "checkbox-checked": with_patches(second, one, enabled),
+        "checkbox-wrong": with_patches(first, one, enabled),
+        "checkbox-multi": with_patches(first, second, one, enabled),
+        "checkbox-offscreen": with_patches(one, enabled),
+        "checkbox-no-button": with_patches(second, one),
+    }
+    for name, pixels in pictures.items():
+        png(root / name, pixels)
+
+    policy = dict(mode="gifts", item="ember", max_stack=5, max_total=5, select_gifts=True)
+    expected = dict(row="r1", item="ember", quantity=5)
+
+    def file(name, job_policy=policy, *, listing=None):
+        cwd = root / name
+        local = cwd / ".local"
+        local.mkdir(parents=True, exist_ok=True)
+        if not (local / "upstream").exists():
+            (local / "upstream").symlink_to(root / ".local/upstream", target_is_directory=True)
+            (local / "window-id").symlink_to(root / ".local/window-id")
+            for frame in (*pictures, "other", "success", "upstream.lock.json"):
+                (cwd / frame).symlink_to(root / frame)
+            (cwd / "touches").touch()
+        results = panel("gift_result", "success", expected)
+        if job_policy["mode"] == "lottery":
+            results += panel("lottery_full", "other", dict(event="winter", box_number=1, gift_slots=0, full=True))
+        (cwd / "task.yaml").write_text(f"job: {name}\npolicy: {json.dumps(job_policy)}\n"
+                                      "profile:\n  size: [320,180]\n  panels:\n"
+                                      + (checkboxes if listing is None else listing) + results)
+        return cwd
+
+    def touches(cwd):
+        return [json.loads(line) for line in (cwd / "touches").read_text().splitlines()]
+
+    checkboxes = Path(__file__).with_name("gift-list.yaml").read_text().split("    - screen: gift_list\n", 1)[1]
+    checkboxes = "    - screen: gift_list\n" + checkboxes.split("    - screen: gift_result", 1)[0]
+    checkboxes = checkboxes.replace("image: before", "image: checkbox-base")
+    options = [dict(image=image, rect=total, value=n) for n, image in enumerate(["checkbox-base", "checkbox-checked"])]
+    checkboxes = checkboxes.replace("      gift_rows:",
+        f"        selected_total: !choices {json.dumps(options)}\n"
+        f"      receive_button: {{image: checkbox-checked, rect: {receive}}}\n"
+        "      gift_rows:")
+    for rect, reference in zip(boxes, ["checkbox-wrong", "checkbox-checked"]):
+        mark = f"          button: {{image: checkbox-base, rect: [{','.join(map(str, rect))}]}}"
+        checkboxes = checkboxes.replace(mark, mark + f"\n          checked_button: {{image: {reference}, rect: {rect}}}")
+
+    cwd = file("checkbox-single")
+    for invalid in ["checkbox-checked", "checkbox-multi", "checkbox-offscreen", "checkbox-no-button"]:
+        (cwd / "screen").write_text(invalid)
+        run("preview", ok=False, cwd=cwd)
+    assert not touches(cwd)
+    bad = file("checkbox-disabled", dict(policy, select_gifts=False))
+    (bad / "screen").write_text("checkbox-base")
+    run("preview", ok=False, cwd=bad)
+    assert not touches(bad)
+
+    (cwd / "screen").write_text("checkbox-base")
+    offer = run("preview", cwd=cwd)
+    assert offer["confirmation"]["screen"] == "select_gift" and offer["confirmation"]["gift"] == expected
+    assert offer["projected"]["selected_gift"] == expected and offer["projected"]["count"] == 0
+    click = {"x": 230, "y": 132}
+    receive_click = {"x": 289, "y": 17}
+    run("checkbox-lost", offer["approve_once"], ok=False, cwd=cwd)
+    assert touches(cwd) == [click]
+    for invalid in ["checkbox-base", "checkbox-wrong", "checkbox-multi", "checkbox-offscreen", "checkbox-no-button"]:
+        (cwd / "screen").write_text(invalid)
+        run("normal", check=True, ok=False, cwd=cwd)
+    (cwd / "screen").write_text("checkbox-checked")
+    run("checkbox-lost", offer["approve_once"], ok=False, cwd=cwd)
+    result = run("normal", check=True, cwd=cwd)
+    assert not result["sent"] and result["usage"]["selected_gift"] == expected and touches(cwd) == [click]
+    offer = run("preview", cwd=cwd)
+    assert offer["confirmation"]["screen"] == "receive_gift" and offer["projected"]["count"] == 5
+    assert "selected_gift" not in offer["projected"]
+    response = run("checkbox-normal", offer["approve_once"], cwd=cwd)
+    assert response["usage"] == offer["projected"] and touches(cwd) == [click, receive_click]
+
+    lottery = dict(mode="lottery", event="winter", first_box=1, max_boxes=1, max_draws=10, max_currency=20,
+                   on_full={key: value for key, value in policy.items() if key != "mode"})
+    cwd = file("checkbox-lottery", lottery)
+    (cwd / "screen").write_text("other")
+    approval = run("preview", limit=3, cwd=cwd)["approve_batch"]
+    response = run("checkbox-normal", approval, limit=3, cwd=cwd)
+    assert response["completed"] == 3 and response["usage"]["received"] == 5 and response["usage"]["count"] == 0
+    assert touches(cwd) == [click, click, receive_click]
+    preceding = checkboxes.replace("image: checkbox-base", "image: checkbox-prior")
+    preceding = (preceding.replace("value: r2", "value: r3").replace("value: r1", "value: r2")
+                 .replace("value: 5", "value: 6"))
+    preceding = preceding.replace("      gift_rows:",
+                                  "      scroll: {thumb: {image: checkbox-prior, rect: [298,126,14,20]}, x: 307}\n"
+                                  "      gift_rows:")
+    gesture = dict(from_x=307, from_y=130, to_x=307, to_y=65, duration_ms=470, expect_change=True)
+    for name in ["checkbox-scroll", "checkbox-scroll-prechecked"]:
+        cwd = file(name, dict(policy, max_scrolls=1), listing=preceding + checkboxes)
+        (cwd / "screen").write_text("checkbox-prior")
+        offer = run("preview", limit=3, cwd=cwd)
+        assert offer["confirmation"]["screen"] == "scroll_gifts"
+        if name == "checkbox-scroll":
+            response = run(name, offer["approve_batch"], limit=3, cwd=cwd)
+            assert response["completed"] == 3 and response["usage"]["count"] == 5 and response["usage"]["scrolls"] == 1
+            log = touches(cwd)
+            assert log == [gesture, click, receive_click]
+        else:
+            run(name, offer["approve_batch"], limit=3, ok=False, cwd=cwd)
+            assert touches(cwd) == [gesture]
+            run("normal", check=True, ok=False, cwd=cwd)
+            (cwd / "screen").write_text("checkbox-base")
+            assert run("normal", check=True, cwd=cwd)["usage"]["count"] == 0
+            assert len(touches(cwd)) == 1
+    print("Checked gift flow preserved the reserved row, rejected multiple/unknown selections, and received only after approval")
+
+
+def exercise(binary, root, *, checkbox_only=False):
     assert set(root.iterdir()) == {root / file for file in FRAMES}, root
     assert all((root / file).is_file() and not (root / file).is_symlink() for file in FRAMES), root
     local = root / ".local"
@@ -406,6 +565,10 @@ def exercise(binary, root):
             assert error in out.stderr, (cwd.name, case, out.stderr)
         if ok:
             return json.loads(out.stdout)
+
+    if checkbox_only:
+        exercise_checkboxes(root, run)
+        return
 
     Path("screen").write_text("before")
     for value in ["!digits [318,40,40,30]", "!choices []",
@@ -693,6 +856,7 @@ def exercise(binary, root):
     assert json.loads(Path("touches").read_text())==gesture
 
     exercise_lottery_and_enhancement(root, run)
+    exercise_checkboxes(root, run)
     assert not list(root.rglob("runs.sqlite3"))
 
 
@@ -700,4 +864,4 @@ if __name__ == "__main__":
     if sys.argv[1] == "stub":
         server()
     else:
-        exercise(sys.argv[1], Path(sys.argv[2]))
+        exercise(sys.argv[1], Path(sys.argv[2]), checkbox_only=sys.argv[3:] == ["checkbox"])

@@ -6,7 +6,7 @@ struct PanelField {
 }
 
 private enum PanelKey: String, CodingKey {
-    case material, pickMaterials, rows, maxScrolls
+    case material, pickMaterials, rows, maxScrolls, gift, selectGifts
     case screen, mode, pool, draws, points, cost, freeSlots, event, boxNumber, currency, giftSlots
     case resetWhen, prizeClaimed, remaining, resetAvailable, row, item, quantity, target, current, after, levelCap, qp, selected, selectedTotal
     case maxDraws, maxPoints, firstBox, maxBoxes, maxCurrency, maxStack, maxTotal, goal, maxQp, materials
@@ -95,21 +95,25 @@ enum PanelDestination: String, Decodable {
     var label: String { self == .ascension ? "霊基再臨" : "聖杯転臨" }
 }
 
-struct PanelGiftScroll {
-    struct Row: Decodable {
-        let row, item: String
-        let quantity: UInt32
-    }
+struct PanelGiftRow: Decodable, Equatable {
+    let row, item: String
+    let quantity: UInt32
 
-    let rows: [Row]
+    var valid: Bool {
+        !row.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !item.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && quantity > 0
+    }
+}
+
+struct PanelGiftScroll {
+    let rows: [PanelGiftRow]
     let freeSlots: UInt32
 
     fileprivate init(values: PanelValues) throws {
-        rows = try values.decode([Row].self, forKey: .rows)
+        rows = try values.decode([PanelGiftRow].self, forKey: .rows)
         freeSlots = try values.decode(UInt32.self, forKey: .freeSlots)
         guard rows.count >= 2, freeSlots > 0, Set(rows.map(\.row)).count == rows.count,
-              rows.allSatisfy({ !$0.row.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                  && !$0.item.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.quantity > 0 }) else {
+              rows.allSatisfy(\.valid) else {
             throw DecodingError.dataCorruptedError(forKey: .rows, in: values, debugDescription: "プレゼント一覧の行・空き枠が不正")
         }
     }
@@ -125,6 +129,7 @@ struct PanelConfirmation: Decodable {
     private enum Screen: String, Decodable {
         case friendPoints = "friend_points", dailyFree = "daily_free", lottery, lotteryFull = "lottery_full", reset, gift, enhance, redirect, ascend
         case pickMaterial = "pick_material", scrollGifts = "scroll_gifts"
+        case selectGift = "select_gift", receiveGift = "receive_gift"
     }
 
     private let screen: Screen
@@ -134,17 +139,32 @@ struct PanelConfirmation: Decodable {
     let materials: [PanelMaterial]
     let materialSelection: PanelMaterialSelection?
     let giftScroll: PanelGiftScroll?
+    let checkboxGift: PanelGiftRow?
+
+    var selectsGift: Bool { screen == .selectGift }
+    var isLegacyGift: Bool { screen == .gift }
 
     var isEnhancement: Bool { screen == .enhance }
     var isLotteryFull: Bool { screen == .lotteryFull }
     var isGiftScroll: Bool { giftScroll != nil }
-    var hasPendingState: Bool { isLotteryFull || isGiftScroll || materialSelection != nil }
+    var hasPendingState: Bool { isLotteryFull || isGiftScroll || checkboxGift != nil || materialSelection != nil }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: PanelKey.self)
         screen = try values.decode(Screen.self, forKey: .screen)
         materialSelection = screen == .pickMaterial ? try PanelMaterialSelection(values: values) : nil
         giftScroll = screen == .scrollGifts ? try PanelGiftScroll(values: values) : nil
+        if screen == .selectGift || screen == .receiveGift {
+            let row = try values.decode(PanelGiftRow.self, forKey: .gift)
+            let capacity = try values.decode(UInt32.self, forKey: .freeSlots)
+            let count = try values.decode(UInt32.self, forKey: .selectedTotal)
+            guard row.valid, row.quantity <= capacity, count == (screen == .selectGift ? 0 : 1) else {
+                throw DecodingError.dataCorruptedError(forKey: .gift, in: values, debugDescription: "受取行・選択数・空き枠が不一致")
+            }
+            checkboxGift = row
+        } else {
+            checkboxGift = nil
+        }
         switch screen {
         case .friendPoints:
             mode = .friendPoints
@@ -197,6 +217,16 @@ struct PanelConfirmation: Decodable {
             fields = try [values.field(.row, "受取行", String.self),
                           values.field(.item, "受取対象", String.self),
                           values.field(.quantity, "今回受け取る個数", UInt32.self),
+                          values.field(.freeSlots, "空き枠", UInt32.self)]
+        case .selectGift, .receiveGift:
+            mode = .gifts
+            title = screen == .selectGift ? "プレゼント1行を選択" : "選択したプレゼントを受取"
+            guard let gift = checkboxGift else {
+                throw DecodingError.dataCorruptedError(forKey: .gift, in: values, debugDescription: "選択する行が不明")
+            }
+            fields = try [PanelField(label: "対象行", value: gift.row),
+                          PanelField(label: "品目", value: gift.item),
+                          PanelField(label: "個数", value: gift.quantity.formatted()),
                           values.field(.freeSlots, "空き枠", UInt32.self)]
         case .scrollGifts:
             mode = .gifts
@@ -261,15 +291,17 @@ struct PanelConfirmation: Decodable {
 }
 
 struct PanelUsage: Decodable, Equatable {
-    let count, spent, resets: UInt32
+    private(set) var count: UInt32
+    let spent, resets: UInt32
     let level: UInt32?
     let remainingExp: UInt32?
     let stage, cap: UInt32?
     let redirected: PanelDestination?
     let materials: [String: UInt32]
     let dailyFree: Bool?
-    let received: UInt32?
+    private(set) var received: UInt32?
     let staged: PanelMaterialSelection?
+    let selectedGift: PanelGiftRow?
     private let scrolls, summons: UInt32?
 
     var scrollCount: UInt32 { scrolls ?? 0 }
@@ -279,12 +311,32 @@ struct PanelUsage: Decodable, Equatable {
         UInt64(summonCount) == UInt64(before.summonCount) + UInt64(rounds)
     }
 
+    func matchesGift(_ gift: PanelGiftRow, from prior: PanelUsage, selecting: Bool) -> Bool {
+        var expected = prior
+        if selecting {
+            return prior.selectedGift == nil && selectedGift == gift && sameCounters(as: prior)
+                && staged == prior.staged && scrollCount == prior.scrollCount
+        }
+        guard prior.selectedGift == gift, selectedGift == nil else { return false }
+        if let received = prior.received {
+            let (updated, overflow) = received.addingReportingOverflow(gift.quantity)
+            guard !overflow else { return false }
+            expected.received = updated
+        } else {
+            let (updated, overflow) = prior.count.addingReportingOverflow(gift.quantity)
+            guard !overflow else { return false }
+            expected.count = updated
+        }
+        return sameCounters(as: expected) && staged == prior.staged && scrollCount == prior.scrollCount
+    }
+
     func matchesSelection(_ selection: PanelMaterialSelection, before: PanelUsage) -> Bool {
-        staged == selection && scrollCount == before.scrollCount && sameCounters(as: before)
+        staged == selection && selectedGift == before.selectedGift && scrollCount == before.scrollCount && sameCounters(as: before)
     }
 
     func matchesScroll(from before: PanelUsage) -> Bool {
-        UInt64(scrollCount) == UInt64(before.scrollCount) + 1 && staged == before.staged && sameCounters(as: before)
+        UInt64(scrollCount) == UInt64(before.scrollCount) + 1 && staged == before.staged
+            && selectedGift == before.selectedGift && sameCounters(as: before)
     }
 
     private func sameCounters(as before: PanelUsage) -> Bool {
@@ -335,6 +387,7 @@ struct PanelPolicy: Decodable {
         let item: String
         let maxStack, maxTotal: UInt32
         let maxScrolls: UInt32?
+        let selectGifts: Bool
 
         init(from decoder: Decoder) throws {
             try self.init(values: decoder.container(keyedBy: PanelKey.self))
@@ -345,14 +398,18 @@ struct PanelPolicy: Decodable {
             maxStack = try values.decode(UInt32.self, forKey: .maxStack)
             maxTotal = try values.decode(UInt32.self, forKey: .maxTotal)
             maxScrolls = try values.scrollLimit()
+            selectGifts = try values.decodeIfPresent(Bool.self, forKey: .selectGifts) ?? false
         }
     }
     let onFull: GiftPlan?
     private let gifts: GiftPlan?
     var maxScrolls: UInt32? { (gifts ?? onFull)?.maxScrolls }
+    var selectsGifts: Bool { (gifts ?? onFull)?.selectGifts == true }
 
     func acceptsUsage(_ usage: PanelUsage) -> Bool {
         (usage.staged == nil || pickMaterials) && usage.scrollCount <= (maxScrolls ?? 0)
+            && (usage.selectedGift == nil || (selectsGifts && usage.selectedGift?.valid == true
+                && (mode == .gifts || usage.received != nil)))
             && usage.summonCount <= (maxSummons ?? 0)
             && (maxSummons == nil || (usage.summonCount <= usage.count && (usage.summonCount > 0 || usage.count == 0)))
             && (mode != .lottery || usage.received != nil || usage.scrollCount == 0)
@@ -360,6 +417,11 @@ struct PanelPolicy: Decodable {
 
     func acceptsPreview(_ action: PanelConfirmation, usage: PanelUsage) -> Bool {
         if let maxSummons, usage.summonCount >= maxSummons { return false }
+        if let gift = action.checkboxGift {
+            guard acceptsCheckbox(gift, usage: usage) else { return false }
+            return action.selectsGift ? usage.selectedGift == nil : usage.selectedGift == gift
+        }
+        if usage.selectedGift != nil || (selectsGifts && action.isLegacyGift) { return false }
         if action.isLotteryFull { return mode == .lottery && onFull != nil && usage.received == nil }
         if action.materialSelection != nil { return mode == .enhance && pickMaterials && usage.staged == nil }
         if let scroll = action.giftScroll {
@@ -369,12 +431,26 @@ struct PanelPolicy: Decodable {
     }
 
     func acceptsRelocation(_ action: PanelConfirmation, usage: PanelUsage) -> Bool {
+        if let gift = action.checkboxGift {
+            guard selectsGifts, mode == .gifts || usage.received != nil else { return false }
+            if action.selectsGift { return usage.selectedGift == gift && acceptsCheckbox(gift, usage: usage) }
+            let received = mode == .gifts ? usage.count : usage.received ?? 0
+            guard let plan = gifts ?? onFull else { return false }
+            return usage.selectedGift == nil && plan.item == gift.item && gift.quantity <= min(plan.maxStack, received) && received <= plan.maxTotal
+        }
+        if usage.selectedGift != nil || (selectsGifts && action.isLegacyGift) { return false }
         if action.isLotteryFull { return mode == .lottery && onFull != nil && usage.received == 0 && usage.scrollCount == 0 }
         if let selection = action.materialSelection { return mode == .enhance && pickMaterials && usage.staged == selection }
         if let scroll = action.giftScroll {
             return usage.scrollCount > 0 && acceptsScroll(scroll, usage: usage)
         }
         return acceptsMode(of: action, usage: usage)
+    }
+
+    private func acceptsCheckbox(_ gift: PanelGiftRow, usage: PanelUsage) -> Bool {
+        guard let plan = gifts ?? onFull, plan.selectGifts, plan.item == gift.item,
+              let used = mode == .gifts ? usage.count : usage.received, used < plan.maxTotal else { return false }
+        return gift.quantity <= min(plan.maxStack, plan.maxTotal - used)
     }
 
     private func acceptsScroll(_ scroll: PanelGiftScroll, usage: PanelUsage) -> Bool {
@@ -530,6 +606,7 @@ struct PanelOffer {
 
     var selectsMaterialOnly: Bool { run == .once && confirmation.materialSelection != nil }
     var scrollsOnly: Bool { run == .once && confirmation.isGiftScroll }
+    var selectsGiftOnly: Bool { run == .once && confirmation.selectsGift }
 }
 
 struct PanelWindowGeometry: Decodable, Equatable {
@@ -653,6 +730,13 @@ enum PanelResponse: Decodable {
         }
         if policy.maxSummons != nil, !projected.matchesSummons(from: usage, rounds: 1) {
             throw DecodingError.dataCorruptedError(forKey: .projected, in: values, debugDescription: "召喚操作の見込み回数が不一致")
+        }
+        if let gift = confirmation.checkboxGift {
+            guard !opensDialog, projected.matchesGift(gift, from: usage, selecting: confirmation.selectsGift) else {
+                throw DecodingError.dataCorruptedError(forKey: .projected, in: values, debugDescription: "プレゼントの操作後の見込みが不一致")
+            }
+        } else if projected.selectedGift != usage.selectedGift {
+            throw DecodingError.dataCorruptedError(forKey: .projected, in: values, debugDescription: "選択済みの受取行が不一致")
         }
         if confirmation.isGiftScroll {
             guard !opensDialog, projected.matchesScroll(from: usage) else {
