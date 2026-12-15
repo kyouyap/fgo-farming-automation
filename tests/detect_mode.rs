@@ -298,3 +298,47 @@ fn saved_support_list_suggests_image_crops_only_on_request() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires private JP frames and FGO_REFERENCE_FRAMES"]
+fn archived_suggestions_match_the_monitor_cli() {
+    let manifest = fs::read_to_string(std::env::var("FGO_REFERENCE_FRAMES").unwrap()).unwrap();
+    let root = std::env::var("FGO_REFERENCE_ROOT").unwrap_or_else(|_| ".".to_owned());
+    let mut counts = [0usize; 3];
+    for (index, line) in manifest.lines().enumerate() {
+        let case: Value = serde_json::from_str(line).unwrap();
+        let expected = case["expected"]["screen"].as_str().unwrap();
+        let path = Path::new(&root).join(case["frame"].as_str().unwrap());
+        let path = path.canonicalize().expect("missing archived frame");
+        let output = Command::new(env!("CARGO_BIN_EXE_detect-mode"))
+            .current_dir(&root)
+            .arg(path)
+            .args(["--quest", "examples/lancer-vi.yaml", "--support-images"])
+            .output()
+            .unwrap();
+        if expected == "unknown" {
+            assert!(
+                !output.status.success() && output.stdout.is_empty(),
+                "frame {index}"
+            );
+            counts[0] += 1;
+            continue;
+        }
+        assert!(output.status.success(), "no suggestion on frame {index}");
+        let suggestion: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(suggestion["screen"], expected, "frame {index}");
+        let mode = if expected == "support" {
+            counts[1] += 1;
+            "support_image_maker"
+        } else {
+            counts[2] += 1;
+            "battle"
+        };
+        assert_eq!(suggestion["mode"], mode, "frame {index}");
+        assert_eq!(suggestion["profile"], "examples/lancer-vi.yaml");
+    }
+    assert!(
+        counts.iter().all(|n| *n > 0),
+        "include rejected, support and battle frames"
+    );
+}
