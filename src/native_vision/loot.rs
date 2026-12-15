@@ -633,10 +633,11 @@ mod tests {
                     raw[at..at + w].copy_from_slice(&frame.bytes()[row * w..row * w + w]);
                 }
                 let raw = Pixels::read(Cursor::new(encode(mw, mh, &raw))).unwrap();
-                super::super::live::mirror_size(raw)
+                let calibrated = super::super::live::mirror_size(raw)
                     .patch(Rect(86, 39, 697, 392))
-                    .unwrap()
-                    .resize_area(1920, 1080)
+                    .unwrap();
+                std::fs::write(&path, encode(697, 392, calibrated.bytes())).unwrap();
+                calibrated.resize_area(1920, 1080)
             };
             // The JP fixture is an event reward page, not a regular loot
             // receipt. Only use its icon in a synthetic regular second slot.
@@ -660,6 +661,18 @@ mod tests {
                 // At minimum size the game-area crop lost fractional edge
                 // information. Refuse an ambiguous count rather than record 0.
                 assert!(observation.is_none());
+                // Re-register from the exact pixels used by live recognition.
+                let report = material::candidates(&path, &folder).unwrap();
+                let hit = report["candidates"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|c| c["key"] == "ghost_lantern")
+                    .expect("calibrated lantern");
+                let data = STANDARD.decode(hit["icon_png"].as_str().unwrap()).unwrap();
+                std::fs::write(root.join("loot-ghost_lantern-icon.png"), data).unwrap();
+                let row = read(&composite, &config).unwrap().unwrap();
+                assert_eq!(row.get("ghost_lantern"), Some(&1));
                 continue;
             }
             let row = observation.unwrap();
