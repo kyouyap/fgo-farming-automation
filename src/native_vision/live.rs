@@ -256,7 +256,12 @@ impl Recognizer {
         } else if party {
             out.screen = "party".into();
             let primary = catalog.battle_party.as_ref().unwrap_or(&catalog.party);
-            out.party_ok = has(&START) && party_matches(&viewport, primary, root)?;
+            if has(&START) {
+                out.party_ok = party_matches(&viewport, primary, root)?;
+                if let Some(reader) = &catalog.party_selection {
+                    out.party_selection = reader.observe(&viewport);
+                }
+            }
         } else if hits == 1 {
             out.screen = match () {
                 _ if defeat => "defeat",

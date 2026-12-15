@@ -624,6 +624,7 @@ impl FlowScreen {
 }
 
 pub(crate) const FLOW_SIZE: [usize; 2] = [697, 392];
+pub(crate) const PARTY_SLOTS: u8 = 15;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -764,6 +765,7 @@ pub struct Quest {
     #[serde(default)]
     pub notes: String,
     pub party: String,
+    pub party_selection: Option<u8>,
     pub runs: Runs,
     #[serde(default)]
     pub mirrored: bool,
@@ -817,6 +819,15 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
     let _: serde_yaml_ng::Value = serde_yaml_ng::from_str(text)?;
     let q: Quest = serde_yaml_ng::from_str(text).context("quest YAML")?;
     q.timing.validate()?;
+    if let Some(slot) = q.party_selection {
+        ensure!(
+            q.mirrored
+                && !q.turns.is_empty()
+                && (1..=PARTY_SLOTS).contains(&slot)
+                && q.support.routes.iter().all(|route| route.party.is_none()),
+            "party_selection: ミラーリングで固定編成の枠番号1〜15を指定してください"
+        );
+    }
     ensure!(
         q.servant_details.is_none() || q.mirrored,
         "servant_details はミラーリングのみ"

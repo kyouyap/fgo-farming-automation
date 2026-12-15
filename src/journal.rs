@@ -67,6 +67,8 @@ pub struct Run {
     pub support_refreshes: u32,
     #[serde(default)]
     pub battle_route: Option<usize>,
+    #[serde(default)]
+    pub party_switch_reserved: bool,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub flow_reserved: BTreeSet<FlowScreen>,
     pub active: bool,
@@ -90,6 +92,7 @@ impl Run {
 #[derive(Debug)]
 pub enum Event {
     ChooseRoute(usize),
+    ReservePartySwitch,
     RefreshSupport,
     ReserveFlow(FlowScreen),
     Depart,
@@ -306,6 +309,16 @@ impl Journal {
                 );
                 r.battle_route = Some(index);
             }
+            Event::ReservePartySwitch => {
+                ensure!(
+                    !r.party_switch_reserved
+                        && !r.active
+                        && u.pending.is_none()
+                        && u.selection.is_none(),
+                    "編成切り替えを手動で確認してください"
+                );
+                r.party_switch_reserved = true;
+            }
             Event::RefreshSupport => {
                 ensure!(!r.active, "戦闘中は一覧更新できません");
                 r.support_refreshes = r.support_refreshes.checked_add(1).context("更新数上限")?;
@@ -321,6 +334,7 @@ impl Journal {
                 r.departure += 1;
                 r.support_refreshes = 0;
                 r.flow_reserved.clear();
+                r.party_switch_reserved = false;
                 r.reason.clear();
                 r.active = true;
             }

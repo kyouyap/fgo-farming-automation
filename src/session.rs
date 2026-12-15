@@ -295,6 +295,12 @@ fn report(o: &Observation, q: &Quest, ce: Option<u32>) {
             "編成と開始ボタンの照合 {}",
             if o.party_ok { "一致" } else { "未確認" }
         );
+        if let Some(target) = q.party_selection {
+            match o.verified_party_selection(target) {
+                Some(evidence) => println!("編成枠 {} / 指定 {target}", evidence.current),
+                None => println!("編成枠 未確認 / 指定 {target}"),
+            }
+        }
     }
     if let Some(position) = o.scroll_position {
         println!(
@@ -721,6 +727,7 @@ pub fn drive(
             }
             match action {
                 Intent::Start => r.record(j, Event::Depart)?,
+                Intent::SelectParty(_) => r.record(j, Event::ReservePartySwitch)?,
                 Intent::Apple(f) => r.record(
                     j,
                     Event::Select(f, now.ap, *now.stock.get(&f).context("在庫不明")?),

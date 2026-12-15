@@ -53,6 +53,12 @@ pub struct CaptureOrigins {
     pub cards: u32,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub struct PartySelection {
+    pub current: u8,
+    pub target: u8,
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct OrderChangeSelection {
     pub front: Option<u8>,
@@ -123,6 +129,7 @@ pub struct Observation {
     pub card_affinities: [Option<crate::config::Affinity>; 5],
     pub card_owners: [Option<u8>; 5],
     pub party_ok: bool,
+    pub party_selection: Option<PartySelection>,
     pub caster_tab: Option<bool>,
     pub first_portrait: Vec<u8>,
     pub all_tab: Option<bool>,
@@ -145,6 +152,17 @@ pub struct Observation {
     pub confirm_at: Option<[f64; 2]>,
 }
 impl Observation {
+    pub(crate) fn verified_party_selection(&self, target: u8) -> Option<PartySelection> {
+        self.party_selection.filter(|selection| {
+            self.screen == "party"
+                && !self.screen_overlap
+                && self.capture_origins.is_some()
+                && self.geometry.window != 0
+                && selection.target == target
+                && (1..=crate::config::PARTY_SLOTS).contains(&selection.current)
+        })
+    }
+
     pub(crate) fn tab_selected(&self, tab: crate::config::SupportClass) -> Option<bool> {
         if tab == crate::config::SupportClass::All && self.all_tab.is_some() {
             self.all_tab

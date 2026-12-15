@@ -329,6 +329,7 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
         card_affinities,
         card_owners,
         party_ok,
+        party_selection,
         caster_tab,
         class_tab,
         all_tab,
@@ -513,6 +514,24 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
         ("support", Refresh) if now.refresh_ready && calibrated => Point(0.683, 0.177),
         ("support", Refresh) if now.refresh_ready => SUPPORT_REFRESH_BUTTON,
         ("refresh_confirm", RefreshConfirm) => SUPPORT_REFRESH_CONFIRM_BUTTON,
+        ("party", SelectParty(slot))
+            if g.calibrated_viewport(now.mirror_canvas)
+                && now
+                    .verified_party_selection(slot)
+                    .is_some_and(|selection| selection.current != slot) =>
+        {
+            let [x, y] = crate::native_vision::party_selection::point(slot)
+                .context("編成枠番号が不正です")?;
+            Point(x, y)
+        }
+        ("party", Start)
+            if now.party_selection.is_some_and(|selection| {
+                now.verified_party_selection(selection.target)
+                    .is_none_or(|verified| verified.current != verified.target)
+            }) =>
+        {
+            bail!("指定した編成枠を確認できません")
+        }
         ("party", Start) if now.party_ok && calibrated => Point(0.95, 0.894),
         ("party", Start) if now.party_ok => Point(0.91, 0.93),
         ("battle", MasterMenu(open)) if now.master_open == Some(!open) => EQUIPMENT_BUTTON,

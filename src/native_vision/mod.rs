@@ -9,6 +9,7 @@ mod loot;
 pub mod mode_detect;
 mod order_change;
 pub mod panel;
+pub mod party_selection;
 mod rows;
 pub(crate) use rows::{validate_bond_effect_template, validate_ce_template};
 mod text;

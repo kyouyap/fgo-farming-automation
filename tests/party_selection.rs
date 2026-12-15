@@ -1,0 +1,363 @@
+use anyhow::{Context, Result};
+use fgo::{
+    Decision, Intent,
+    config::{Quest, Runs, parse},
+    journal::{Event, Journal, Run},
+    mirror::{CheckedIntent, Geometry, guard},
+    runner::Runner,
+    session::{Device, drive, monitor_stop::Request},
+    vision::{CaptureOrigins, Observation, PartySelection, Row},
+};
+use serde_json::{Value, json};
+use std::{collections::VecDeque, path::Path, sync::atomic::AtomicBool, time::Duration};
+
+const QUEST: &str = "version: 1
+quest: q
+party: p
+party_selection: 3
+runs: 1
+mirrored: true
+support: {}
+turns: [{wave: 1, actions: []}]
+";
+
+fn setup(root: &Path) -> Result<(Runner, Journal)> {
+    let mut journal = Journal::open(root)?;
+    let run = journal.start(Path::new("q.yaml"), "digest")?;
+    Ok((Runner::new(parse(QUEST)?, run, None), journal))
+}
+
+fn frame(screen: &str) -> Observation {
+    Observation {
+        screen: screen.into(),
+        geometry: Geometry {
+            window: 1,
+            points_size: [868, 440],
+            pixels: [868, 440],
+            rect: [98, 39, 697, 392],
+            ..Default::default()
+        },
+        capture_origins: Some(CaptureOrigins {
+            skills: 43,
+            master: 117,
+            cards: 86,
+        }),
+        rows: if screen == "support" {
+            vec![Row {
+                y: 0.4,
+                ..Default::default()
+            }]
+        } else {
+            vec![]
+        },
+        ..Default::default()
+    }
+}
+
+fn party(current: u8, party_ok: bool) -> Observation {
+    Observation {
+        party_ok,
+        party_selection: Some(PartySelection { current, target: 3 }),
+        ..frame("party")
+    }
+}
+
+struct Sequence {
+    frames: VecDeque<Observation>,
+    count: u64,
+    sent: Vec<(Value, bool, u64)>,
+    db: rusqlite::Connection,
+    id: String,
+}
+
+impl Device for Sequence {
+    fn observe(&mut self) -> Result<Observation> {
+        let mut o = self.frames.pop_front().context("missing test capture")?;
+        self.count += 1;
+        o.id = self.count;
+        Ok(o)
+    }
+
+    fn send(&mut self, _: CheckedIntent) -> Result<()> {
+        panic!("test requires live admission and separate pre-send verification")
+    }
+
+    fn send_guarded(
+        &mut self,
+        input: CheckedIntent,
+        admit: impl FnOnce(Option<Request>) -> Result<()>,
+    ) -> Result<()> {
+        input.verify_latest(&self.observe()?)?;
+        admit(None)?;
+        let entry: String =
+            self.db
+                .query_row("SELECT state FROM runs WHERE id=?", [&self.id], |row| {
+                    row.get(0)
+                })?;
+        let run: Run = serde_json::from_str(&entry)?;
+        self.sent.push((
+            input.arguments().clone(),
+            run.party_switch_reserved,
+            run.departure,
+        ));
+        Ok(())
+    }
+
+    fn pause(&mut self, _: Duration) {}
+
+    fn exhausted(&self) -> bool {
+        self.frames.is_empty()
+    }
+}
+
+#[test]
+fn changes_party_once_and_departs_only_after_full_match() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut runner, mut journal) = setup(tmp.path())?;
+    let mut device = Sequence {
+        frames: [
+            frame("support"),
+            frame("support"),
+            frame("support"),
+            party(1, false),
+            party(1, false),
+            party(1, false),
+            party(1, false),
+            party(3, false),
+            party(3, true),
+            party(3, true),
+            party(3, true),
+            frame("win"),
+        ]
+        .into(),
+        count: 0,
+        sent: vec![],
+        db: rusqlite::Connection::open(tmp.path().join("runs.sqlite3"))?,
+        id: runner.run.id.clone(),
+    };
+    drive(
+        &mut device,
+        &mut runner,
+        &mut journal,
+        &AtomicBool::new(false),
+    )?;
+    assert_eq!(
+        device.sent,
+        [
+            (json!({"x":377, "y":196}), false, 0),
+            (json!({"x":378, "y":66}), true, 0),
+            (json!({"x":760, "y":389}), false, 1),
+        ]
+    );
+    assert_eq!(runner.run.wins, 1);
+    assert!(runner.run.finished);
+    Ok(())
+}
+
+fn step(runner: &mut Runner, journal: &mut Journal, mut o: Observation, id: u64) -> Decision {
+    o.id = id;
+    runner.step(&o, Duration::ZERO, journal).unwrap()
+}
+
+#[test]
+fn already_selected_party_does_not_receive_a_switch() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut runner, mut journal) = setup(tmp.path())?;
+    assert_eq!(
+        step(&mut runner, &mut journal, frame("support"), 1),
+        Decision::Act(Intent::Pick(0))
+    );
+    assert_eq!(
+        step(&mut runner, &mut journal, party(3, false), 2),
+        Decision::Wait
+    );
+    assert_eq!(
+        step(&mut runner, &mut journal, party(3, true), 3),
+        Decision::Act(Intent::Start)
+    );
+    assert!(!runner.run.party_switch_reserved);
+    Ok(())
+}
+
+#[test]
+fn stale_ambiguous_and_changed_party_evidence_cannot_send() -> Result<()> {
+    let original = Observation {
+        id: 1,
+        ..party(1, false)
+    };
+    let fresh = Observation {
+        id: 2,
+        ..original.clone()
+    };
+    assert!(guard(&original, &fresh, Intent::SelectParty(3)).is_ok());
+    assert!(guard(&original, &fresh, Intent::SelectParty(4)).is_err());
+    assert!(
+        guard(
+            &party(1, true),
+            &Observation {
+                id: 1,
+                ..party(1, true)
+            },
+            Intent::Start
+        )
+        .is_err()
+    );
+    assert!(guard(&original, &original, Intent::SelectParty(3)).is_err());
+
+    let mut changed = fresh.clone();
+    changed.geometry.origin = [100, 40];
+    assert!(guard(&original, &changed, Intent::SelectParty(3)).is_err());
+    changed = fresh.clone();
+    changed.screen_overlap = true;
+    assert!(
+        guard(
+            &changed,
+            &Observation {
+                id: 3,
+                ..changed.clone()
+            },
+            Intent::SelectParty(3)
+        )
+        .is_err()
+    );
+    let current = Observation {
+        id: 1,
+        ..party(3, true)
+    };
+    assert!(
+        guard(
+            &current,
+            &Observation {
+                id: 2,
+                ..current.clone()
+            },
+            Intent::SelectParty(3)
+        )
+        .is_err()
+    );
+
+    for outcome in [
+        frame("party"),
+        party(2, false),
+        Observation {
+            geometry: fresh.geometry.clone(),
+            screen_overlap: true,
+            ..party(3, true)
+        },
+        Observation {
+            geometry: changed_geometry(&fresh),
+            ..party(3, true)
+        },
+    ] {
+        let tmp = tempfile::tempdir()?;
+        let (mut runner, mut journal) = setup(tmp.path())?;
+        step(&mut runner, &mut journal, frame("support"), 1);
+        assert_eq!(
+            step(&mut runner, &mut journal, party(1, false), 2),
+            Decision::Act(Intent::SelectParty(3))
+        );
+        assert!(matches!(
+            step(&mut runner, &mut journal, outcome, 3),
+            Decision::Stop(_)
+        ));
+        assert_eq!(runner.run.departure, 0);
+        assert!(runner.run.party_switch_reserved);
+    }
+    Ok(())
+}
+
+fn changed_geometry(frame: &Observation) -> Geometry {
+    Geometry {
+        pixels: [440, 868],
+        ..frame.geometry.clone()
+    }
+}
+
+#[test]
+fn restart_requires_manual_switch_if_the_reserved_attempt_has_no_effect() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut runner, mut journal) = setup(tmp.path())?;
+    step(&mut runner, &mut journal, frame("support"), 1);
+    assert_eq!(
+        step(&mut runner, &mut journal, party(1, false), 2),
+        Decision::Act(Intent::SelectParty(3))
+    );
+    let id = runner.run.id.clone();
+    drop(journal);
+
+    let mut journal = Journal::open(tmp.path())?;
+    let mut resumed = Runner::new(parse(QUEST)?, journal.resume(&id, "digest")?, None);
+    step(&mut resumed, &mut journal, frame("support"), 1);
+    assert!(matches!(
+        step(&mut resumed, &mut journal, party(1, false), 2),
+        Decision::Stop(_)
+    ));
+    assert!(journal.apply(&id, Event::ReservePartySwitch).is_err());
+
+    let mut resumed = Runner::new(parse(QUEST)?, journal.resume(&id, "digest")?, None);
+    step(&mut resumed, &mut journal, frame("support"), 1);
+    assert_eq!(
+        step(&mut resumed, &mut journal, party(3, true), 2),
+        Decision::Act(Intent::Start)
+    );
+    assert_eq!(resumed.run.departure, 1);
+    Ok(())
+}
+
+#[test]
+fn repeat_never_chooses_a_party() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut runner, mut journal) = setup(tmp.path())?;
+    runner.q.runs = Runs::Unlimited;
+    runner.record(&mut journal, Event::Depart)?;
+    runner.record(&mut journal, Event::Victory)?;
+    runner.resume_repeat_support(&frame("support"))?;
+    assert_eq!(
+        step(&mut runner, &mut journal, frame("support"), 1),
+        Decision::Act(Intent::Pick(0))
+    );
+    assert!(matches!(
+        step(&mut runner, &mut journal, party(1, false), 2),
+        Decision::Stop(_)
+    ));
+    assert_eq!(runner.run.departure, 1);
+    assert!(!runner.run.party_switch_reserved);
+
+    let mut resumed = Runner::new(runner.q, journal.get(&runner.run.id)?, None);
+    resumed.resume_repeat_support(&frame("support"))?;
+    step(&mut resumed, &mut journal, frame("support"), 1);
+    let battle = Observation {
+        wave: Some(1),
+        turn: Some(1),
+        master_open: Some(false),
+        ..frame("battle")
+    };
+    assert_ne!(
+        step(&mut resumed, &mut journal, battle, 2),
+        Decision::Act(Intent::SelectParty(3))
+    );
+    assert_eq!(resumed.run.departure, 2);
+    Ok(())
+}
+
+#[test]
+fn configuration_requires_a_numbered_fixed_party_in_mirroring() {
+    for bad in [
+        QUEST.replace("mirrored: true", "mirrored: false"),
+        QUEST.replace("party_selection: 3", "party_selection: 0"),
+        QUEST.replace("party_selection: 3", "party_selection: 16"),
+        QUEST.replace(
+            "support: {}",
+            "support: {routes: [{label: other, party: other, min_level: 1, min_np_level: 1}]}",
+        ),
+    ] {
+        assert!(
+            parse(&bad)
+                .unwrap_err()
+                .to_string()
+                .contains("party_selection")
+        );
+    }
+    let q: Quest = parse(QUEST).unwrap();
+    assert_eq!(q.party_selection, Some(3));
+}

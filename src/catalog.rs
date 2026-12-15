@@ -70,6 +70,8 @@ pub struct Catalog {
     pub loot: Option<crate::config::LootPolicy>,
     #[serde(skip)]
     pub flow: std::sync::Arc<crate::native_vision::flow::Reader>,
+    #[serde(skip)]
+    pub party_selection: Option<std::sync::Arc<crate::native_vision::party_selection::Reader>>,
     pub min_level: Option<u32>,
     pub party: PathBuf,
     pub templates: PathBuf,
@@ -306,7 +308,15 @@ fn resolve_in(
     let flow = std::sync::Arc::new(crate::native_vision::flow::Reader::open(
         &flow_root, &q.flow,
     )?);
+    let party_selection = q
+        .party_selection
+        .map(|slot| {
+            crate::native_vision::party_selection::Reader::open(&flow_root, slot)
+                .map(std::sync::Arc::new)
+        })
+        .transpose()?;
     Ok(Catalog {
+        party_selection,
         registration,
         flow,
         candidates,

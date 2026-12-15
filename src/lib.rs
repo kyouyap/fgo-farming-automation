@@ -26,6 +26,7 @@ pub enum Intent {
     SupportTab(config::SupportClass),
     Refresh,
     RefreshConfirm,
+    SelectParty(u8),
     Start,
     Bond,
     Exp,

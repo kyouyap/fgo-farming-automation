@@ -2,9 +2,10 @@ use crate::{
     battle::Battle,
     config::{FlowScreen, Quest, Runs, SupportMode},
     journal::{Event, Journal, Run},
+    mirror::Geometry,
     session::monitor_stop,
     support::{Choice, Search},
-    vision::Observation,
+    vision::{CaptureOrigins, Observation},
     *,
 };
 use Decision::*;
@@ -21,10 +22,26 @@ enum Phase {
     Repeating,
     Stopped,
 }
+struct PartySwitch {
+    geometry: Geometry,
+    origins: Option<CaptureOrigins>,
+    canvas: Option<[u32; 4]>,
+    previous_slot: u8,
+}
+
+impl PartySwitch {
+    fn same_view(&self, o: &Observation) -> bool {
+        self.geometry == o.geometry
+            && self.origins == o.capture_origins
+            && self.canvas == o.mirror_canvas
+    }
+}
+
 pub struct Runner {
     pub q: Quest,
     pub run: Run,
     phase: Phase,
+    party_switch: Option<PartySwitch>,
     search: Search,
     battle: Battle,
     last: Option<String>,
@@ -59,6 +76,7 @@ impl Runner {
             q,
             run,
             phase: Phase::Search,
+            party_switch: None,
             search: Search {
                 refreshes,
                 ce,
@@ -82,6 +100,7 @@ impl Runner {
     pub(crate) fn enter_refill(&mut self) -> Result<()> {
         anyhow::ensure!(
             !self.run.active
+                && !self.run.party_switch_reserved
                 && !self.run.finished
                 && self.run.usage.pending.is_none()
                 && self.run.usage.selection.is_none()
@@ -99,6 +118,7 @@ impl Runner {
                 && self.q.mirrored
                 && (self.q.confirm_departure || matches!(self.q.runs, Runs::Unlimited))
                 && !r.active
+                && !r.party_switch_reserved
                 && !r.finished
                 && (r.wins > 0
                     || (!self.q.confirm_departure
@@ -301,9 +321,62 @@ impl Runner {
             && !self.run.finished
             && !self.awaiting_loot()
             && !self.target_met()
-            && ((self.phase == Phase::Picked && o.screen == "party" && o.party_ok)
+            && ((self.phase == Phase::Picked && o.screen == "party" && self.party_ready(o))
                 || (self.phase == Phase::Results && o.screen == "repeat"))
     }
+    fn party_ready(&self, o: &Observation) -> bool {
+        o.party_ok
+            && self.q.party_selection.is_none_or(|target| {
+                o.verified_party_selection(target)
+                    .is_some_and(|evidence| evidence.current == target)
+                    && self
+                        .party_switch
+                        .as_ref()
+                        .is_none_or(|sent| sent.same_view(o))
+            })
+    }
+
+    fn confirm_party(&mut self, o: &Observation) -> Decision {
+        if self.party_ready(o) {
+            self.party_switch = None;
+            self.phase = Phase::Playing;
+            return Act(Start);
+        }
+        let Some(target) = self.q.party_selection else {
+            return if self.q.mirrored {
+                Wait
+            } else {
+                Stop("画面・編成・進行が一致しません")
+            };
+        };
+        let Some(evidence) = o.verified_party_selection(target) else {
+            return Stop("編成の選択状態を確認できません");
+        };
+        if evidence.current == target {
+            return Wait;
+        }
+        if self.repeat {
+            return Stop("連続出撃の編成を手動で確認してください");
+        }
+        if let Some(sent) = &self.party_switch {
+            return if evidence.current == sent.previous_slot {
+                Wait
+            } else {
+                Stop("別の編成に切り替わりました")
+            };
+        }
+        if self.run.party_switch_reserved {
+            return Stop("編成切り替えを手動で確認してください");
+        }
+        self.party_switch = Some(PartySwitch {
+            geometry: o.geometry.clone(),
+            origins: o.capture_origins.clone(),
+            canvas: o.mirror_canvas,
+            previous_slot: evidence.current,
+        });
+        Act(SelectParty(target))
+    }
+
     pub fn record(&mut self, j: &mut Journal, e: Event) -> Result<()> {
         self.run = j.apply(&self.run.id, e)?;
         Ok(())
@@ -380,8 +453,10 @@ impl Runner {
         j: &mut Journal,
     ) -> Result<Decision> {
         let decision = self.plan(o, elapsed, j)?;
-        if decision == Act(Start) {
-            self.record(j, Event::Depart)?;
+        match decision {
+            Act(Start) => self.record(j, Event::Depart)?,
+            Act(SelectParty(_)) => self.record(j, Event::ReservePartySwitch)?,
+            _ => {}
         }
         Ok(decision)
     }
@@ -437,6 +512,16 @@ impl Runner {
         Ok(d)
     }
     fn decide(&mut self, o: &Observation, j: &mut Journal, elapsed: Duration) -> Result<Decision> {
+        if let Some(sent) = &self.party_switch {
+            if o.screen_overlap || !sent.same_view(o) {
+                return Ok(Stop("編成切り替え中に画面が変わりました"));
+            }
+            match o.screen.as_str() {
+                "unknown" | "loading" => return Ok(Wait),
+                "party" => return Ok(self.confirm_party(o)),
+                _ => return Ok(Stop("切り替え後の編成画面を確認できません")),
+            }
+        }
         if self.run.withdrawing() {
             return self.withdrawal(o, j);
         }
@@ -766,11 +851,7 @@ impl Runner {
                 self.phase = Phase::Search;
                 Act(RefreshConfirm)
             }
-            "party" if self.phase == Phase::Picked && self.q.mirrored && !o.party_ok => Wait,
-            "party" if self.phase == Phase::Picked && o.party_ok => {
-                self.phase = Phase::Playing;
-                Act(Start)
-            }
+            "party" if self.phase == Phase::Picked => self.confirm_party(o),
             "battle" if self.phase == Phase::Picked && self.repeat => {
                 self.record(j, Event::Depart)?;
                 self.phase = Phase::Playing;
