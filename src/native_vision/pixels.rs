@@ -74,6 +74,71 @@ impl Pixels {
         size: [usize; 2],
         cubic: bool,
     ) -> Vec<u8> {
+        // The mirror usually supplies packed RGB(A) at 1x or 2x. Preserve
+        // the same rounding as half_size without allocating color planes.
+        if n >= 3
+            && (size == [area.2, area.3]
+                || (!cubic
+                    && size == [area.2 / 2, area.3 / 2]
+                    && area.2.is_multiple_of(2)
+                    && area.3.is_multiple_of(2)))
+        {
+            return match n {
+                3 => Self::packed_rgb::<3>(bytes, width, area, size),
+                4 => Self::packed_rgb::<4>(bytes, width, area, size),
+                _ => unreachable!(),
+            };
+        }
+        Self::planar_rgb(bytes, width, n, area, size, cubic)
+    }
+
+    fn packed_rgb<const N: usize>(
+        bytes: &[u8],
+        width: usize,
+        area: Rect,
+        size: [usize; 2],
+    ) -> Vec<u8> {
+        let mut rgb = Vec::with_capacity(size[0] * size[1] * 3);
+        let row = |y: usize| {
+            let start = ((area.1 + y) * width + area.0) * N;
+            &bytes[start..start + area.2 * N]
+        };
+        if area.2 == size[0] {
+            for y in 0..area.3 {
+                if N == 3 {
+                    rgb.extend_from_slice(row(y));
+                } else {
+                    for pixel in row(y).chunks_exact(N) {
+                        rgb.extend_from_slice(&pixel[..3]);
+                    }
+                }
+            }
+        } else {
+            for y in 0..size[1] {
+                let top = row(y * 2).chunks_exact(2 * N);
+                let bottom = row(y * 2 + 1).chunks_exact(2 * N);
+                for (a, b) in top.zip(bottom) {
+                    for c in 0..3 {
+                        let sum = u16::from(a[c])
+                            + u16::from(a[c + N])
+                            + u16::from(b[c])
+                            + u16::from(b[c + N]);
+                        rgb.push(((sum + 2) / 4) as u8);
+                    }
+                }
+            }
+        }
+        rgb
+    }
+
+    fn planar_rgb(
+        bytes: &[u8],
+        width: usize,
+        n: usize,
+        area: Rect,
+        size: [usize; 2],
+        cubic: bool,
+    ) -> Vec<u8> {
         let (right, bottom) = area.end();
         let mut rgb = vec![0; size[0] * size[1] * 3];
         for channel in 0..3 {
@@ -577,6 +642,25 @@ pub(crate) fn validate_template(path: &std::path::Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_crops_match_planar_channels_with_padding_and_alpha() {
+        for n in 1..=4 {
+            let bytes = (0..79 * 47 * n)
+                .map(|i| ((i * 73 + i * i * 11 + 81) % 256) as u8)
+                .collect::<Vec<_>>();
+            for area in [Rect(7, 3, 72, 44), Rect(1, 0, 73, 45), Rect(0, 0, 2, 2)] {
+                for size in [[area.2, area.3], [area.2 / 2, area.3 / 2], [9, 7]] {
+                    for cubic in [false, true] {
+                        assert_eq!(
+                            Pixels::convert_rgb(&bytes, 79, n, area, size, cubic),
+                            Pixels::planar_rgb(&bytes, 79, n, area, size, cubic)
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn neighboring_scores_match_scalar_even_at_last_column() {

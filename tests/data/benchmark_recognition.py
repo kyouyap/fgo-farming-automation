@@ -75,9 +75,16 @@ def benchmark(args, cases):
             "--", "--ignored", "--exact", "--nocapture", "saved_observations_match_the_live_reader"]
     python = [sys.executable, str(Path(__file__).resolve()), str(args.manifest),
               "--reference-root", str(args.reference_root), "--warmups", str(args.warmups), "--python-pass"]
-    runs = {"rust": [], "python": []}
+    commands = {"rust": rust, "python": python}
+    if args.compare_rust:
+        commands = {
+            name: [str(binary), "--ignored", "--exact", "--nocapture",
+                   "saved_observations_match_the_live_reader"]
+            for name, binary in zip(("before", "after"), args.compare_rust)
+        }
+    runs = {name: [] for name in commands}
     for i in range(args.runs):
-        order = [("rust", rust), ("python", python)]
+        order = list(commands.items())
         if i % 2:
             order.reverse()
         for engine, command in order:
@@ -88,7 +95,7 @@ def benchmark(args, cases):
         "screen_counts": dict(Counter(case["expected"]["screen"] for case in cases)),
         "runs_per_engine": args.runs,
         "warmup_passes": args.warmups,
-        "rust_profile": args.profile,
+        "rust_profile": "prebuilt" if args.compare_rust else args.profile,
         "summary": {engine: stats([sample for run in batches for sample in run])
                     for engine, batches in runs.items()},
         "runs": {engine: [dict(stats(run), total_ms=milliseconds(sum(run))) for run in batches]
@@ -111,6 +118,9 @@ def main():
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--warmups", type=int, default=1)
     parser.add_argument("--profile", default="dev")
+    parser.add_argument("--compare-rust", type=lambda value: Path(value).resolve(),
+                        nargs=2, metavar=("BEFORE", "AFTER"),
+                        help="Compare two trusted live_vision test executables on identical inputs")
     parser.add_argument("--python-pass", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.runs < 1 or args.warmups < 0:
