@@ -1,4 +1,4 @@
-use fgo::{config::Fruit::Gold, journal::*};
+use fgo::{config::Fruit::Gold, journal::*, recovery::RefillAp};
 use std::path::Path;
 #[test]
 fn crash_after_confirm() {
@@ -58,7 +58,19 @@ fn batch_survives_restart() {
     let mut j = Journal::open(tmp.path()).unwrap();
     let r = j.start(Path::new("q"), "digest").unwrap();
     j.apply(&r.id, Event::Select(Bronze, None, 666)).unwrap();
-    j.apply(&r.id, Event::ReserveBatch(Bronze, 3, 11)).unwrap();
+    j.apply(
+        &r.id,
+        Event::ReserveBatch(
+            Bronze,
+            3,
+            RefillAp {
+                current: 11,
+                cap: 142,
+            },
+            40,
+        ),
+    )
+    .unwrap();
     drop(j);
     let mut j = Journal::open(tmp.path()).unwrap();
     assert!(j.resume(&r.id, "digest").is_err());
@@ -75,11 +87,80 @@ fn multi_run_refills_debit_once_and_reconcile_exact_stock() {
         let mut j = Journal::open(tmp.path()).unwrap();
         let id = j.start(Path::new("test"), "digest").unwrap().id;
         j.apply(&id, Event::Select(fruit, None, 100)).unwrap();
-        assert!(j.apply(&id, Event::ReserveBatch(fruit, n + 1, 11)).is_err());
-        j.apply(&id, Event::ReserveBatch(fruit, n, 11)).unwrap();
-        assert!(j.apply(&id, Event::ReserveBatch(fruit, n, 11)).is_err());
+        assert!(
+            j.apply(
+                &id,
+                Event::ReserveBatch(
+                    fruit,
+                    n + 1,
+                    RefillAp {
+                        current: 11,
+                        cap: 142
+                    },
+                    40
+                )
+            )
+            .is_err()
+        );
+        j.apply(
+            &id,
+            Event::ReserveBatch(
+                fruit,
+                n,
+                RefillAp {
+                    current: 11,
+                    cap: 142,
+                },
+                40,
+            ),
+        )
+        .unwrap();
+        assert!(
+            j.apply(
+                &id,
+                Event::ReserveBatch(
+                    fruit,
+                    n,
+                    RefillAp {
+                        current: 11,
+                        cap: 142
+                    },
+                    40
+                )
+            )
+            .is_err()
+        );
         assert!(j.apply(&id, Event::Reconcile(99)).is_err());
         let r = j.apply(&id, Event::Reconcile(100 - n)).unwrap();
         assert_eq!(r.usage.counts[&fruit], n);
     }
+}
+
+#[test]
+fn legacy_pending_single_apple_preserves_the_existing_debit() {
+    let temp = tempfile::tempdir().unwrap();
+    let id = {
+        let mut j = Journal::open(temp.path()).unwrap();
+        let id = j.start(Path::new("q"), "digest").unwrap().id;
+        j.apply(&id, Event::Select(Gold, None, 9)).unwrap();
+        j.apply(&id, Event::Reserve(Gold)).unwrap();
+        id
+    };
+    let db = rusqlite::Connection::open(temp.path().join("runs.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE runs SET state=json_remove(state,'$.usage.pending_quantity') WHERE id=?",
+        [&id],
+    )
+    .unwrap();
+    drop(db);
+
+    let mut j = Journal::open(temp.path()).unwrap();
+    assert!(j.resume(&id, "digest").is_err());
+    assert!(j.apply(&id, Event::Reconcile(7)).is_err());
+    assert_eq!(
+        j.apply(&id, Event::Reconcile(8)).unwrap().usage.counts[&Gold],
+        1
+    );
+    assert!(j.apply(&id, Event::Reconcile(8)).is_err());
+    assert_eq!(j.resume(&id, "digest").unwrap().usage.counts[&Gold], 1);
 }

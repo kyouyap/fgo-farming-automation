@@ -7,7 +7,11 @@ use fgo::{
 fn input() -> (Quest, Observation) {
     let mut q = parse(include_str!("../examples/quest.yaml")).unwrap();
     q.apples = [Bronze, Blue, Silver, Gold]
-        .map(|kind| Apple { kind, limit: 1 })
+        .map(|kind| Apple {
+            kind,
+            limit: 1,
+            batch_max: None,
+        })
         .into();
     let mut o = Observation {
         screen: "refill".into(),
@@ -67,6 +71,7 @@ fn lancer_vi_budget_and_ap_gate() {
     assert_eq!(q.apples.len(), 2);
     let (_, mut o) = input();
     o.bronze_required = Some(1);
+    o.ap_cap = Some(142);
     o.quantity_max = Some(8);
     let mut u = Usage::default();
     for (kind, limit) in [(Bronze, 200), (Silver, 10)] {
@@ -110,6 +115,8 @@ fn default_bronze_must_be_minimal_and_fit_budget() {
     o.screen = "confirm".into();
     o.confirm_at = Some([0.64, 0.8]);
     o.ap = Some(11);
+    o.ap_cap = Some(142);
+    o.quantity_max = Some(8);
     o.quantity = Some(3);
     o.after_ap = Some(41);
     assert!(matches!(next(&q, &u, &o), Decision::Stop(_)));
@@ -137,6 +144,7 @@ fn batch_targets_visible_max_bounded_by_budget_and_stock() {
     let mut o = Observation {
         screen: "confirm".into(),
         selected: Some(Bronze),
+        ap_cap: Some(142),
         confirm_at: Some([0.64, 0.81]),
         ..Default::default()
     };
@@ -188,6 +196,7 @@ fn silver_two_only_when_budget_stock_and_screen_allow() {
     let mut o = Observation {
         screen: "confirm".into(),
         selected: Some(Silver),
+        ap_cap: Some(142),
         ap: Some(11),
         quantity: Some(1),
         quantity_max: Some(2),
@@ -243,6 +252,7 @@ fn adjusting_a_batch_never_confirms_on_the_old_frame() {
         o.confirm_at = Some([445. / 697., 317. / 392.]);
         o.stock.insert(kind, 600);
         o.ap = Some(11);
+        o.ap_cap = Some(142);
         o.quantity = Some(n);
         o.selected = Some(kind);
         o.quantity_max = Some(goal);
@@ -274,4 +284,45 @@ fn adjusting_a_batch_never_confirms_on_the_old_frame() {
         );
         assert!(r.run.usage.counts.is_empty());
     }
+}
+
+#[test]
+fn configurable_cap_cost_and_batch_limit() {
+    let profile = include_str!("../examples/lancer-vi.yaml")
+        .replace("ap_cost: 40", "ap_cost: 55\nap_cap: 160")
+        .replace("limit: 200", "limit: 200, batch_max: 6");
+    let q = parse(&profile).unwrap();
+    let mut used = Usage::default();
+    let (_, mut o) = input();
+    o.bronze_required = Some(5);
+    o.stock.insert(Bronze, 4);
+    assert_eq!(next(&q, &used, &o), Decision::Act(Intent::Apple(Silver)));
+    o.stock.insert(Bronze, 100);
+    assert_eq!(next(&q, &used, &o), Decision::Act(Intent::Apple(Bronze)));
+    used.selection = Some(Bronze);
+    used.before_stock = Some(100);
+    o.screen = "confirm".into();
+    o.selected = Some(Bronze);
+    o.confirm_at = Some([0.64, 0.81]);
+    o.ap = Some(11);
+    o.ap_cap = Some(160);
+    o.after_ap = Some(61);
+    o.quantity = Some(5);
+    o.quantity_max = Some(15);
+    assert_eq!(next(&q, &used, &o), Decision::Act(Intent::IncreaseFruit(6)));
+    used.counts.insert(Bronze, 195);
+    assert_eq!(next(&q, &used, &o), Decision::Act(Intent::Confirm(Bronze)));
+    used.counts.insert(Bronze, 196);
+    assert!(matches!(next(&q, &used, &o), Decision::Stop(_)));
+    used.counts.clear();
+    o.ap_cap = Some(142);
+    assert!(matches!(next(&q, &used, &o), Decision::Stop(_)));
+    o.ap_cap = Some(160);
+    o.quantity_max = Some(16);
+    assert!(matches!(next(&q, &used, &o), Decision::Stop(_)));
+    o.selected = Some(Gold);
+    used.selection = Some(Gold);
+    assert!(matches!(next(&q, &used, &o), Decision::Stop(_)));
+    assert!(parse(&profile.replace("ap_cap: 160", "ap_cap: 54")).is_err());
+    assert!(parse(&profile.replace("batch_max: 6", "batch_max: 0")).is_err());
 }

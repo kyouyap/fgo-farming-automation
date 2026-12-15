@@ -402,7 +402,11 @@ pub fn drive(
                 Event::ReserveBatch(
                     f,
                     now.quantity.context("回復数不明")?,
-                    now.ap.context("AP不明")?,
+                    crate::recovery::RefillAp {
+                        current: now.ap.context("AP不明")?,
+                        cap: now.ap_cap.context("AP上限不明")?,
+                    },
+                    r.q.ap_cost.context("クエストの消費AP不明")?,
                 ),
             )?,
             Intent::Confirm(f) => r.record(j, Event::Reserve(f))?,
@@ -701,6 +705,22 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         "実行ID {} / 完了 {}周 / 使用 {:?}",
         run.id, run.wins, run.usage.counts
     );
+    if !q.apples.is_empty() {
+        let remaining: Vec<_> = q
+            .apples
+            .iter()
+            .map(|apple| {
+                let used = run
+                    .usage
+                    .counts
+                    .get(&apple.kind)
+                    .copied()
+                    .unwrap_or_default();
+                (apple.kind, apple.limit.saturating_sub(used))
+            })
+            .collect();
+        println!("りんごの残り予算 {remaining:?}");
+    }
     let mut runner = Runner::new(q, run, ce);
     if refill {
         runner.enter_refill()?;

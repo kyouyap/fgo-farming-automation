@@ -26,4 +26,18 @@ def test_single_digit_ap_needs_exact_label_if_number_crop_fails(tmp_path, monkey
         result = mirrored_ap.detect(object(),np.zeros((392,697,3),np.uint8),tmp_path)
         assert result["screen"] == expected
         if expected == "confirm":
-            assert (result["ap"],result["quantity"],result["after_ap"]) == (4,14,144)
+            assert (result["ap"],result["ap_cap"],result["quantity"],result["after_ap"]) == (4,142,14,144)
+
+def test_mirrored_dialog_reads_and_matches_both_ap_caps(tmp_path, monkeypatch):
+    import json
+    from vision import mirrored_ap
+    (tmp_path/"counts.json").write_text(json.dumps({"ap":[.49,.53,.1,.05]}))
+    monkeypatch.setattr(mirrored_ap, "match", lambda _, path, **kw: "silver" not in path.name)
+    img = np.zeros((392,697,3), np.uint8)
+    for after_cap, expected in [(160, "confirm"), (142, "unknown")]:
+        monkeypatch.setattr(mirrored_ap, "digits", lambda *_: [
+            "5/160", "16個", "608", f"165/{after_cap}", "16", "赤銅の果実の消費数：16個"])
+        result = mirrored_ap.detect(object(), img, tmp_path)
+        assert result["screen"] == expected
+        if expected == "confirm":
+            assert (result["ap_cap"], result["quantity"], result["after_ap"]) == (160, 16, 165)

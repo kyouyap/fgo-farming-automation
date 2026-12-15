@@ -1,5 +1,8 @@
 //! Only the lock holder may mutate a run. Debit before sending the confirm gesture.
-use crate::{config::Fruit, recovery::Usage};
+use crate::{
+    config::Fruit,
+    recovery::{RefillAp, Usage},
+};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -44,7 +47,7 @@ pub enum Event {
     Abort,
     Select(Fruit, Option<u32>, u32),
     Reserve(Fruit),
-    ReserveBatch(Fruit, u32, u32),
+    ReserveBatch(Fruit, u32, RefillAp, u32),
     Confirmed,
     Reconcile(u32),
     Stop(String),
@@ -75,7 +78,11 @@ impl Journal {
         let state: String =
             self.db
                 .query_row("SELECT state FROM runs WHERE id=?", [id], |row| row.get(0))?;
-        Ok(serde_json::from_str(&state)?)
+        let mut run: Run = serde_json::from_str(&state)?;
+        if run.usage.pending.is_some() && run.usage.pending_quantity.is_none() {
+            run.usage.pending_quantity = Some(1);
+        }
+        Ok(run)
     }
     pub fn start(&mut self, path: &Path, digest: &str) -> Result<Run> {
         let pending: Option<String> = self
@@ -172,19 +179,14 @@ impl Journal {
                 u.before_stock = Some(n);
             }
             Event::Reserve(f) | Event::ReserveBatch(f, ..) => {
-                let n = if let Event::ReserveBatch(_, n, ap) = event {
+                let n = if let Event::ReserveBatch(_, n, ap, cost) = event {
                     ensure!(
-                        (match f {
-                            Fruit::Bronze =>
-                                ap < 40
-                                    && ((40 - ap).div_ceil(10)..=(142 - ap).div_ceil(10))
-                                        .contains(&n),
-                            Fruit::Silver => ap < 40 && (1..=2).contains(&n),
-                            _ => false,
-                        }) && u.before_stock.is_some_and(|v| v >= n),
+                        u.before_stock
+                            .and_then(|stock| ap.amounts(f, cost, stock))
+                            .is_some_and(|(minimum, maximum)| (minimum..=maximum).contains(&n)),
                         "消費数不明"
                     );
-                    u.before_ap = Some(ap);
+                    u.before_ap = Some(ap.current);
                     n
                 } else {
                     1

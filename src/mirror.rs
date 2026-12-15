@@ -313,6 +313,7 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
         last_level,
         refresh_ready,
         ap,
+        ap_cap,
         stock,
         items,
         selected,
@@ -492,7 +493,9 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
             Point(x, y)
         }
         ("confirm", IncreaseFruit(target)) if calibrated && g.calibrated_viewport() => {
-            let (n, max) = crate::recovery::batch_range(now).context("りんごの数量不明")?;
+            let above_current = now.ap.and_then(|ap| ap.checked_add(1)).context("AP不明")?;
+            let (n, _, max) =
+                crate::recovery::confirm_amounts(now, above_current).context("りんごの数量不明")?;
             ensure!(n < target && target <= max, "りんごの調整範囲外");
             // Slider end for a full refill, +1 for a limited remaining budget.
             let x = if target == max && n + 1 < target {
@@ -504,10 +507,14 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
         }
         ("confirm", Confirm(kind))
             if now.selected == Some(kind)
-                && (now.quantity == Some(1)
-                    || (calibrated
-                        && (crate::recovery::verified_amount(now, kind, 40).is_some()
-                            || crate::recovery::batch_range(now).is_some()))) =>
+                && if calibrated {
+                    now.ap
+                        .and_then(|ap| ap.checked_add(1))
+                        .and_then(|cost| crate::recovery::confirm_amounts(now, cost))
+                        .is_some()
+                } else {
+                    now.quantity == Some(1)
+                } =>
         {
             let [x, y] = now.confirm_at.context("確認ボタン不明")?;
             Point(x, y)
@@ -959,6 +966,11 @@ mod report_tests {
         frame.nps = vec![3];
         frame.party_ok = true;
         frame.quantity = Some(1);
+        frame.quantity_max = Some(2);
+        frame.ap = Some(11);
+        frame.ap_cap = Some(142);
+        frame.after_ap = Some(21);
+        frame.stock.insert(Fruit::Bronze, 2);
         frame.selected = Some(Fruit::Bronze);
         frame.confirm_at = Some([0.6, 0.8]);
         frame.items.insert(Fruit::Bronze, [0.3, 0.7]);

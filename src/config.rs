@@ -33,6 +33,7 @@ pub struct Apple {
     #[serde(rename = "type")]
     pub kind: Fruit,
     pub limit: u32,
+    pub batch_max: Option<std::num::NonZeroU32>,
 }
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -149,6 +150,7 @@ pub struct Quest {
     pub apples: Vec<Apple>,
     #[serde(default)]
     pub ap_cost: Option<u32>,
+    pub ap_cap: Option<u32>,
     #[serde(default)]
     pub batch_refill: bool,
     pub support: Support,
@@ -182,14 +184,21 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
             == q.apples.len(),
         "duplicate apples"
     );
+    let mirrored_recovery = q.mirrored && q.apples.iter().any(|a| a.limit > 0);
     ensure!(
-        !q.batch_refill
-            || (q.mirrored
-                && q.ap_cost == Some(40)
+        q.ap_cap.is_none_or(|cap| (1..=999).contains(&cap))
+            && (!mirrored_recovery
+                || q.ap_cost
+                    .is_some_and(|cost| (1..=q.recovery_ap_cap()).contains(&cost))),
+        "ap_cost must be positive and at most ap_cap for mirrored recovery"
+    );
+    ensure!(
+        !(q.batch_refill || q.apples.iter().any(|a| a.batch_max.is_some()))
+            || (mirrored_recovery
                 && q.apples
                     .iter()
-                    .any(|a| matches!(a.kind, Fruit::Bronze | Fruit::Silver))),
-        "batch_refill requires mirrored AP40 and bronze or silver"
+                    .any(|a| { a.limit > 0 && matches!(a.kind, Fruit::Bronze | Fruit::Silver) })),
+        "batch recovery requires mirrored bronze or silver"
     );
     ensure!(colors(q.card_priority), "card_priority");
     ensure!(
@@ -356,6 +365,10 @@ fn validate_actions(actions: &[Action], i: usize) -> Result<()> {
 }
 
 impl Quest {
+    pub fn recovery_ap_cap(&self) -> u32 {
+        self.ap_cap.unwrap_or(142)
+    }
+
     pub fn battle_variant(&self, index: usize) -> Option<Self> {
         let route = self.support.routes.get(index)?;
         let mut q = self.clone();
