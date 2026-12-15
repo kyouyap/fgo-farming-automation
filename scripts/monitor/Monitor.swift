@@ -148,6 +148,7 @@ struct Dashboard: View {
     let quit: () -> Void
     static let labels = [
         "support":"通常のサポート選択",
+        "party":"初回の手動選択後・編成確認（出撃前に確認）",
         "repeat":"連続出撃のサポート選択（選択後すぐ出撃）",
         "results":"勝利後・連続出撃の確認",
         "battle":"戦闘中（1ターン目の開始時・全強化後）",

@@ -63,6 +63,7 @@ fn party(current: u8, party_ok: bool) -> Observation {
 }
 
 struct Sequence {
+    approved: Option<bool>,
     frames: VecDeque<Observation>,
     count: u64,
     sent: Vec<(Value, bool, u64)>,
@@ -71,6 +72,11 @@ struct Sequence {
 }
 
 impl Device for Sequence {
+    fn accept_departure(&mut self, _: &Quest, _: u64) -> Result<()> {
+        let accepted = self.approved.take().expect("unexpected approval request");
+        anyhow::ensure!(accepted, "approval refused");
+        Ok(())
+    }
     fn observe(&mut self) -> Result<Observation> {
         let mut o = self.frames.pop_front().context("missing test capture")?;
         self.count += 1;
@@ -116,6 +122,7 @@ fn changes_party_once_and_departs_only_after_full_match() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let (mut runner, mut journal) = setup(tmp.path())?;
     let mut device = Sequence {
+        approved: None,
         frames: [
             frame("support"),
             frame("support"),
@@ -363,4 +370,82 @@ fn configuration_requires_a_numbered_fixed_party_in_mirroring() {
     }
     let q: Quest = parse(QUEST).unwrap();
     assert_eq!(q.party_selection, Some(3));
+}
+
+#[test]
+fn initial_manual_support_returns_to_verified_party_and_requires_approval() -> Result<()> {
+    for approved in [false, true] {
+        let tmp = tempfile::tempdir()?;
+        let (mut initial, mut journal) = setup(tmp.path())?;
+        initial.q = parse(&QUEST.replace("support: {}", "support: {mode: manual}"))?;
+        assert!(initial.resume_manual_party(&party(3, true)).is_err());
+        assert_eq!(
+            step(&mut initial, &mut journal, frame("support"), 1),
+            Decision::Stop(fgo::runner::MANUAL_SUPPORT)
+        );
+        let run = journal.get(&initial.run.id)?;
+        let resume = || Runner::new(initial.q.clone(), run.clone(), None);
+        for incorrect in [
+            party(1, true),
+            party(3, false),
+            frame("battle"),
+            Observation {
+                screen_overlap: true,
+                ..party(3, true)
+            },
+        ] {
+            assert!(resume().resume_manual_party(&incorrect).is_err());
+        }
+        let mut repeat = resume();
+        repeat.run.repeat_support_pending = true;
+        assert!(repeat.resume_manual_party(&party(3, true)).is_err());
+        let mut changed = resume();
+        changed.resume_manual_party(&party(3, true))?;
+        let mut other = party(3, true);
+        if approved {
+            other.geometry.window += 1;
+        } else {
+            other.capture_origins.as_mut().unwrap().cards += 1;
+        }
+        assert!(matches!(
+            step(&mut changed, &mut journal, other, 1),
+            Decision::Stop(_)
+        ));
+        // Restore the manual stop through normal support selection.
+        let mut retry = resume();
+        assert!(matches!(
+            step(&mut retry, &mut journal, frame("support"), 1),
+            Decision::Stop(_)
+        ));
+        let mut r = Runner::new(initial.q.clone(), journal.get(&run.id)?, None);
+        r.resume_manual_party(&party(3, true))?;
+        assert!(r.needs_confirmation(&party(3, true)));
+        let mut device = Sequence {
+            approved: Some(approved),
+            frames: [
+                party(3, true),
+                party(3, true),
+                party(3, true),
+                party(3, true),
+                frame("win"),
+            ]
+            .into(),
+            count: 0,
+            sent: vec![],
+            db: rusqlite::Connection::open(tmp.path().join("runs.sqlite3"))?,
+            id: run.id.clone(),
+        };
+        let result = drive(&mut device, &mut r, &mut journal, &AtomicBool::new(false));
+        assert!(device.approved.is_none());
+        if approved {
+            result?;
+            assert_eq!(device.sent, [(json!({"x":760,"y":389}), false, 1)]);
+            assert_eq!(r.run.wins, 1);
+        } else {
+            assert!(result.unwrap_err().to_string().contains("approval refused"));
+            assert_eq!(journal.get(&run.id)?.departure, 0);
+            assert!(device.sent.is_empty());
+        }
+    }
+    Ok(())
 }

@@ -37,7 +37,17 @@ impl PartySwitch {
     }
 }
 
+pub const MANUAL_SUPPORT: &str = "サポートを手動で選択してください";
+
+pub fn manual_party_profile(q: &Quest) -> bool {
+    q.mirrored
+        && q.support.routes.is_empty()
+        && (q.support.mode == SupportMode::Manual
+            || q.support.fallback == Some(config::SupportFallback::Manual))
+}
+
 pub struct Runner {
+    manual_party: Option<Box<Observation>>,
     pub q: Quest,
     pub run: Run,
     phase: Phase,
@@ -80,6 +90,7 @@ impl Runner {
             q,
             run,
             phase: Phase::Search,
+            manual_party: None,
             party_switch: None,
             search: Search {
                 refreshes,
@@ -141,6 +152,40 @@ impl Runner {
         self.repeat = true;
         Ok(())
     }
+    // Only the initial selection can be handed back at the party screen.
+    // A repeat selection can launch immediately and needs a different receipt.
+    pub fn resume_manual_party(&mut self, o: &Observation) -> Result<()> {
+        let r = &self.run;
+        anyhow::ensure!(
+            self.phase == Phase::Search
+                && !self.repeat
+                && manual_party_profile(&self.q)
+                && r.reason == MANUAL_SUPPORT
+                && r.departure == 0
+                && r.wins == 0
+                && !r.finished
+                && !r.active
+                && !r.must_resume_repeat()
+                && !r.initial_support_pending
+                && !r.party_switch_reserved
+                && r.flow_reserved.is_empty()
+                && r.battle_route.is_none()
+                && r.spell_slot.is_none()
+                && r.usage.selection.is_none()
+                && r.usage.pending.is_none()
+                && !self.awaiting_loot()
+                && o.screen == "party"
+                && o.geometry.window != 0
+                && o.capture_origins.is_some()
+                && !o.screen_overlap
+                && self.party_ready(o),
+            "初回の手動選択後に設定どおりの編成と出撃ボタンを確認してください"
+        );
+        self.phase = Phase::Picked;
+        self.manual_party = Some(Box::new(o.clone()));
+        Ok(())
+    }
+
     pub fn resume_repeat_support(&mut self, o: &Observation) -> Result<()> {
         let r = &self.run;
         anyhow::ensure!(
@@ -425,7 +470,7 @@ impl Runner {
                         && self.last.is_none()
                         && self.q.confirm_departure));
         }
-        self.q.confirm_departure
+        (self.manual_party.is_some() || self.q.confirm_departure)
             && !self.run.finished
             && !self.awaiting_loot()
             && !self.target_met()
@@ -446,6 +491,9 @@ impl Runner {
         }
         if action == &Flow(FlowScreen::QuestOpen) {
             return Some(Kind::QuestOpen);
+        }
+        if self.manual_party.is_some() && action == &Start {
+            return Some(Kind::Start);
         }
         if !self.q.confirm_departure {
             return None;
@@ -722,6 +770,12 @@ impl Runner {
             return Ok(Stop(
                 "サポート選択後に直接出撃しました。クエストと編成を確認してください",
             ));
+        }
+        if self.phase == Phase::Picked
+            && let Some(view) = &self.manual_party
+            && crate::mirror::same_target(view, o).is_err()
+        {
+            return Ok(Stop("手動選択後の編成が変わりました"));
         }
         if self.initial_support_party(o) {
             self.record(j, Event::InitialSupportParty)?;
@@ -1184,7 +1238,7 @@ impl Runner {
                             Wait
                         }
                     }
-                    Choice::Manual => Stop("サポートを手動で選択してください"),
+                    Choice::Manual => Stop(MANUAL_SUPPORT),
                     Choice::Scroll => {
                         self.swipes = self.swipes.saturating_add(1);
                         self.scroll_from = o.scroll_position;
@@ -1258,6 +1312,7 @@ impl Runner {
             "repeat" if self.phase == Phase::Results => {
                 self.phase = Phase::Repeating;
                 self.gold_page = None;
+                self.manual_party = None;
                 self.gold_empty = false;
                 self.natural_wait = Default::default();
                 self.repeat = true;

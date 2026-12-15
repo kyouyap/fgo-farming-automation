@@ -115,6 +115,9 @@ pub enum Command {
         /// Resume on support selection after accepting the repeat dialog
         #[arg(long, conflicts_with_all = ["close","turn_one","results"])]
         repeat_support: bool,
+        /// Verify the party after a manual initial support selection and ask before starting.
+        #[arg(long, conflicts_with_all=["close","turn_one","results","repeat_support","repeat_refill"])]
+        manual_party: bool,
         #[arg(long, conflicts_with_all = ["close","turn_one","results","repeat_support"])]
         repeat_refill: bool,
     },
@@ -1385,6 +1388,13 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
     }
     let in_battle = matches!(&cmd, Command::Resume { turn_one: true, .. });
     let results = matches!(&cmd, Command::Resume { results: true, .. });
+    let manual_party = matches!(
+        &cmd,
+        Command::Resume {
+            manual_party: true,
+            ..
+        }
+    );
     let menu = matches!(cmd, Command::Run { .. })
         && !refill
         && first.screen == "quest_menu"
@@ -1395,7 +1405,7 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         crate::mirror::same_target(&first, &live.observe()?)?;
     }
     ensure!(
-        menu || refill || in_battle || results || first.screen == "support",
+        menu || refill || in_battle || results || manual_party || first.screen == "support",
         "同じクエストのサポート選択画面を開いてください"
     );
     let run = if let Command::Resume { id, .. } = cmd {
@@ -1407,7 +1417,7 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
                 .contains(&config::FlowScreen::QuestMenu),
             "クエスト選択が未確定です。画面と消費状況を確認し、実行を閉じてください"
         );
-        if refill || in_battle || results || repeat_support {
+        if refill || in_battle || results || repeat_support || manual_party {
             unchanged(&path, root, &digest)?;
             crate::mirror::same_target(&first, &live.observe()?)?;
             previous
@@ -1434,6 +1444,9 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
     }
     if in_battle {
         runner.recover_turn_one(&mut j, &first)?;
+    }
+    if manual_party {
+        runner.resume_manual_party(&first)?;
     }
     if repeat_support {
         runner.resume_repeat_support(&first)?;

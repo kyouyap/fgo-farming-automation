@@ -271,7 +271,13 @@ fn command_matches(command: &str, id: Option<&str>, selection: &Selection) -> bo
         command == resume
             || matches!(
                 command.strip_prefix(&resume),
-                Some(" --repeat-support" | " --turn-one" | " --results" | " --repeat-refill")
+                Some(
+                    " --manual-party"
+                        | " --repeat-support"
+                        | " --turn-one"
+                        | " --results"
+                        | " --repeat-refill"
+                )
             )
     });
     let command: String = command.nfc().collect();
@@ -746,8 +752,17 @@ fn read_snapshot(
                 config.mirrored && config.runs == Runs::Unlimited && !config.confirm_departure;
             let mirrored_resume =
                 config.mirrored && (config.confirm_departure || config.runs == Runs::Unlimited);
+            if modes.contains(&"support")
+                && run.departure == 0
+                && run.wins == 0
+                && run.reason == fgo::runner::MANUAL_SUPPORT
+                && run.flow_reserved.is_empty()
+                && fgo::runner::manual_party_profile(config)
+            {
+                modes.push("party");
+            }
             modes.retain(|mode| match *mode {
-                "support" => true,
+                "support" | "party" => true,
                 "repeat" => mirrored_resume,
                 "refill" => {
                     automatic_repeat
@@ -1018,6 +1033,7 @@ fn control(
         );
         let flag = match mode {
             "support" => None,
+            "party" => Some("--manual-party"),
             "repeat" => Some("--repeat-support"),
             "battle" => Some("--turn-one"),
             "results" => Some("--results"),
