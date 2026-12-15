@@ -7,6 +7,14 @@ pub enum Color {
     Buster,
     Quick,
 }
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Hash)]
+pub enum Chain {
+    Arts,
+    Buster,
+    Quick,
+    Mighty,
+    Avoid,
+}
 pub type Priority = [Color; 3];
 fn priority() -> Priority {
     [Color::Arts, Color::Buster, Color::Quick]
@@ -103,6 +111,9 @@ pub enum Action {
 #[serde(deny_unknown_fields)]
 pub struct Turn {
     pub wave: u8,
+    pub card_priority: Option<Priority>,
+    #[serde(default)]
+    pub chain_priority: Vec<Chain>,
     pub actions: Vec<Action>,
     pub if_enemies_remain: Option<Follow>,
 }
@@ -288,6 +299,16 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
             "turns[{i}].wave"
         );
         wave = t.wave;
+        ensure!(
+            t.card_priority.is_none_or(colors),
+            "turns[{i}].card_priority"
+        );
+        ensure!(
+            t.chain_priority.iter().collect::<HashSet<_>>().len() == t.chain_priority.len()
+                && (t.chain_priority.is_empty()
+                    || !t.actions.iter().any(|a| matches!(a, Action::Np { .. }))),
+            "turns[{i}].chain_priority は重複なし・通常カードのみ対応"
+        );
         if let Some(f) = &t.if_enemies_remain {
             ensure!(
                 f.max_turns > 0
@@ -300,6 +321,11 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
     }
     for (i, route) in s.routes.iter().enumerate() {
         if let Some(actions) = &route.actions {
+            ensure!(
+                q.turns.first().is_none_or(|t| t.chain_priority.is_empty())
+                    || !actions.iter().any(|a| matches!(a, Action::Np { .. })),
+                "routes[{i}] の宝具と初手の chain_priority は併用できません"
+            );
             validate_actions(actions, i)?;
         }
     }

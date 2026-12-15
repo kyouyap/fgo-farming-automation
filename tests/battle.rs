@@ -173,3 +173,50 @@ fn np_recheck_stops_on_missing_np_or_changed_context() {
         assert!(matches!(next(&q, &mut s, &o), Decision::Stop(_)));
     }
 }
+
+#[test]
+fn follows_wave_chain_order_without_replaying_the_opening_turn() {
+    let quest = parse(include_str!("../examples/multiwave.yaml")).unwrap();
+    let mut state = Battle::default();
+    for (turn, expected) in [(1, [1, 2, 3]), (2, [4, 1, 5]), (3, [5, 1, 2])] {
+        let mut obs = frame(turn * 10, turn as u8, turn as u32);
+        assert_eq!(
+            next(&quest, &mut state, &obs),
+            Decision::Act(Intent::Attack)
+        );
+        obs.screen = "cards".into();
+        use Color::*;
+        obs.cards = [Arts, Arts, Arts, Buster, Quick].map(Some);
+        for (index, card) in expected.into_iter().enumerate() {
+            obs.id += 1;
+            obs.picks = index as u8;
+            assert_eq!(
+                next(&quest, &mut state, &obs),
+                Decision::Act(Intent::Card(card))
+            );
+        }
+    }
+}
+
+#[test]
+fn chain_never_selects_an_unknown_card_or_substitutes_after_a_change() {
+    let quest = parse(include_str!("../examples/multiwave.yaml")).unwrap();
+    let mut state = Battle::default();
+    let mut obs = frame(1, 1, 1);
+    assert_eq!(
+        next(&quest, &mut state, &obs),
+        Decision::Act(Intent::Attack)
+    );
+    obs.screen = "cards".into();
+    obs.id += 1;
+    use Color::*;
+    obs.cards = [None, Some(Arts), Some(Quick), None, Some(Buster)];
+    assert_eq!(
+        next(&quest, &mut state, &obs),
+        Decision::Act(Intent::Card(2))
+    );
+    obs.picks = 1;
+    obs.id += 1;
+    obs.cards[4] = None;
+    assert!(matches!(next(&quest, &mut state, &obs), Decision::Stop(_)));
+}

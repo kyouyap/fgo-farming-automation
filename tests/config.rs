@@ -110,3 +110,15 @@ fn route_changes_only_the_opening_actions_and_keeps_later_waves() {
         [fgo::config::Action::Np { np: 2 }]
     ));
 }
+
+#[test]
+fn rejects_unknown_np_color_and_duplicate_chain_preferences() {
+    let input = include_str!("../examples/multiwave.yaml");
+    for yaml in [
+        input.replace("[Arts, Mighty]", "[Arts, Arts]"),
+        input.replace("actions: []", "actions: [{np: 1}]"),
+        input.replace("[Buster, Arts, Quick]", "[Arts, Arts, Quick]"),
+    ] {
+        assert!(parse(&yaml).is_err());
+    }
+}

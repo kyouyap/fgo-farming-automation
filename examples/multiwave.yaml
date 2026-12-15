@@ -1,0 +1,19 @@
+# 保存画面の検証用。実機での編成・火力は未確認。
+version: 1
+quest: 三波のカード選択
+party: 三波テスト
+support: {}
+runs: 1
+apples: []
+turns:
+  - wave: 1
+    actions: []
+    chain_priority: [Arts, Mighty]
+  - wave: 2
+    actions: []
+    card_priority: [Buster, Arts, Quick]
+    chain_priority: [Mighty]
+  - wave: 3
+    actions: []
+    card_priority: [Quick, Buster, Arts]
+    chain_priority: [Quick, Avoid]
