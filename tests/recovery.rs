@@ -310,6 +310,19 @@ fn configurable_cap_cost_and_batch_limit() {
     o.quantity = Some(5);
     o.quantity_max = Some(15);
     assert_eq!(next(&q, &used, &o), Decision::Act(Intent::IncreaseFruit(6)));
+    let inferred = parse(&profile.replace("ap_cap: 160", "")).unwrap();
+    assert_eq!(
+        next(&inferred, &used, &o),
+        Decision::Act(Intent::IncreaseFruit(6))
+    );
+    for cap in [None, Some(54), Some(1000)] {
+        let mut uncertain = o.clone();
+        uncertain.ap_cap = cap;
+        assert!(matches!(
+            next(&inferred, &used, &uncertain),
+            Decision::Stop(_)
+        ));
+    }
     used.counts.insert(Bronze, 195);
     assert_eq!(next(&q, &used, &o), Decision::Act(Intent::Confirm(Bronze)));
     used.counts.insert(Bronze, 196);

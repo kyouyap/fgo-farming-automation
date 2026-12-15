@@ -215,7 +215,7 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
         q.ap_cap.is_none_or(|cap| (1..=999).contains(&cap))
             && (!mirrored_recovery
                 || q.ap_cost
-                    .is_some_and(|cost| (1..=q.recovery_ap_cap()).contains(&cost))),
+                    .is_some_and(|cost| (1..=q.ap_cap.unwrap_or(999)).contains(&cost))),
         "ap_cost must be positive and at most ap_cap for mirrored recovery"
     );
     ensure!(
@@ -436,10 +436,6 @@ impl Quest {
                 .or(wave_cards.map(|w| w.chain_priority.as_slice()))
                 .unwrap_or_default(),
         )
-    }
-
-    pub fn recovery_ap_cap(&self) -> u32 {
-        self.ap_cap.unwrap_or(142)
     }
 
     pub fn battle_variant(&self, index: usize) -> Option<Self> {

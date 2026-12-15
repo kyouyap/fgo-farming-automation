@@ -661,7 +661,9 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
                 quest.quest,
                 quest.party,
                 quest.turns.len(),
-                quest.recovery_ap_cap()
+                quest
+                    .ap_cap
+                    .map_or_else(|| "回復画面で照合".to_owned(), |cap| cap.to_string())
             );
             return Ok(ExitCode::SUCCESS);
         }

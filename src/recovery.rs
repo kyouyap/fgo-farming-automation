@@ -96,7 +96,8 @@ pub fn next(q: &Quest, used: &Usage, o: &Observation) -> Decision {
                 Stop("回復確認不一致")
             };
         }
-        if o.ap_cap != Some(q.recovery_ap_cap())
+        if !matches!(o.ap_cap, Some(1..=999))
+            || q.ap_cap.is_some_and(|cap| o.ap_cap != Some(cap))
             || used.before_stock.is_none()
             || o.stock.get(&kind).copied() != used.before_stock
         {
