@@ -243,21 +243,18 @@ pub fn live_support_preview(
 ) -> Result<(config::GameServer, Vec<Vec<super::support::CropMatch>>)> {
     let yaml = fs::read_to_string(path)?;
     let quest = config::parse(&yaml)?;
+    let catalog = catalog::for_registration(&quest, Path::new(".local"))?;
     let rows = stable_live(quest.server, |frame, root| {
-        let suggestion = classify(
-            frame.png.clone(),
-            &[path.to_owned()],
-            &[],
-            root,
-            true,
-            Some(frame.geometry.pixels),
-        )?;
+        let mut vision = Vision::for_snapshot(Default::default())?;
+        let observation = vision.observe(&frame, &catalog)?;
         ensure!(
-            suggestion.mode == Mode::SupportImageMaker,
+            observation.screen == "support"
+                && !observation.screen_overlap
+                && !observation.support_empty,
             "サポート一覧を確認できません"
         );
         ensure!(fs::read_to_string(path)? == yaml, "周回設定が変わりました");
-        super::support::preview_frame(&frame.png, root, &quest)
+        super::support::preview_frame(&frame.png, root, &catalog)
     })?;
     Ok((quest.server, rows))
 }

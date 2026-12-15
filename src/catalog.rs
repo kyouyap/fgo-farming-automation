@@ -103,6 +103,49 @@ pub struct Catalog {
 pub fn resolve(q: &Quest, root: &Path) -> Result<Catalog> {
     resolve_in(q, &q.server.registration(root), None, false)
 }
+fn template_dir(q: &Quest, root: &Path, mapping: &HashMap<String, String>) -> Result<PathBuf> {
+    Ok(if let Some(folder) = mapping.get(&q.party) {
+        ensure!(
+            Path::new(folder)
+                .file_name()
+                .is_some_and(|n| n == folder.as_str()),
+            "編成手本は直下のディレクトリ名を指定してください"
+        );
+        root.join(folder)
+    } else {
+        root.join("templates")
+    })
+}
+
+/// A registration preview may be the user's first step, before any party,
+/// friend, CE, or servant identity has been registered. Never use for inputs.
+pub(crate) fn for_registration(q: &Quest, root: &Path) -> Result<Catalog> {
+    #[derive(Default, Deserialize)]
+    struct Folders {
+        #[serde(default)]
+        party_templates: HashMap<String, String>,
+    }
+    let root = q.server.registration(root);
+    let folders: Folders = match fs::read(root.join("catalog.json")) {
+        Ok(raw) => serde_json::from_slice(&raw)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Folders::default(),
+        Err(e) => return Err(e.into()),
+    };
+    let templates = template_dir(q, &root, &folders.party_templates)?;
+    let flow = std::sync::Arc::new(crate::native_vision::flow::Reader::open(
+        &templates, &q.flow,
+    )?);
+    Ok(Catalog {
+        server: q.server,
+        mirrored: q.mirrored,
+        mirror_canvas: q.mirror_canvas,
+        similarity: q.similarity,
+        templates,
+        flow,
+        ..Default::default()
+    })
+}
+
 fn resolve_in(
     q: &Quest,
     root: &Path,
@@ -202,17 +245,7 @@ fn resolve_in(
         !equipped_ces.contains(&0),
         "equipped_ces の礼装IDは正の整数です"
     );
-    let templates = if let Some(folder) = idx.party_templates.get(&q.party) {
-        ensure!(
-            Path::new(folder)
-                .file_name()
-                .is_some_and(|n| n == folder.as_str()),
-            "編成手本は直下のディレクトリ名を指定してください"
-        );
-        root.join(folder)
-    } else {
-        root.join("templates")
-    };
+    let templates = template_dir(q, root, &idx.party_templates)?;
     let automatic_target = q
         .automatic_casts()
         .flat_map(|casts| &casts.skills)

@@ -15,6 +15,7 @@ def server(case):
     testing_recovery = case.startswith("gui-") or case in {"recovered", "moved", "changed-dialog"}
     party = cv2.imread(".local/p.png")
     image = cv2.imread(".local/support.png") if testing_recovery else party
+    size = "868x440" if case == "crops-iphone" else "1280x720"
     captures = statuses = taps = 0
     for line in sys.stdin:
         msg = json.loads(line)
@@ -34,7 +35,7 @@ def server(case):
             moved = ((case == "moved" and statuses >= 7)
                      or (case == "gui-geometry" and Path("changed").exists()))
             x = 100 if moved else 20
-            status = f"Connected — mirroring active (window: 1280x720 pt, pos=({x},40), landscape)"
+            status = f"Connected — mirroring active (window: {size} pt, pos=({x},40), landscape)"
             if testing_recovery and taps == 2:
                 status = "Disconnected"
             result = {"content": [{"text": status}]}
@@ -49,7 +50,8 @@ def server(case):
                 image = cv2.resize(image, (1280, 720))
             h, w = image.shape[:2]
             b64 = base64.b64encode(cv2.imencode(".png", image)[1]).decode()
-            summary = f"Screenshot: {w}x{h} px showing the whole 1280x720 pt window ({w//1280} px per point)."
+            scale = w // int(size.split("x")[0])
+            summary = f"Screenshot: {w}x{h} px showing the whole {size} pt window ({scale} px per point)."
             result = {"content": [{"text": summary}, {"mimeType": "image/png", "data": b64}]}
         elif name == "tap" and testing_recovery:
             taps += 1
@@ -106,6 +108,41 @@ echo 1
             (prefix / "p.png").symlink_to(fixture)
         stub.write_text('#!/bin/sh\nexec "' + sys.executable + '" "' + str(Path(__file__).resolve()) + '" server ' + case + '\n')
         stub.chmod(0o755)
+        if case == "crops-iphone":
+            # Use the JP button as a stand-in for a locally registered English
+            # anchor. Only the party folder has it; there is no default library.
+            region = prefix / "servers/en"
+            folder = region / "team"
+            folder.mkdir(parents=True)
+            (region / "catalog.json").write_text('{"party_templates":{"p":"team"}}')
+            (folder / "preview.json").write_text(
+                '{"size":[868,440],"viewport":[98,39,697,392],"battle":{"skills":43,"master":117,"cards":86}}')
+            yaml = yaml.replace("support: {}", "server: en\nmirrored: true\nsupport: {images: {portrait: new}}")
+            (root / "q.yaml").write_text(yaml)
+            anchor = prefix / "upstream/mash/src-tauri/resources/servers/jp/templates/screen_support/button_support_form_confirm.png"
+            (folder / "server-en-button_support_form_confirm.png").symlink_to(anchor)
+            image = cv2.resize(cv2.imread(str(fixture), 0), (868, 440))
+            marker = image[52:72, 650:670].copy()
+            assert cv2.imwrite(str(folder / "preview-support.png"), marker)
+            image[:, :] = 24
+            image[52:72, 650:670] = marker
+            image[160:184, 695:744] = cv2.resize(cv2.imread(str(anchor), 0), (49, 24), interpolation=cv2.INTER_AREA)
+            image[135:166, 785:789] = 230
+            (prefix / "p.png").unlink()
+            assert cv2.imwrite(str(prefix / "p.png"), image)
+            cropper = Path(binary).with_name("support-crops")
+            run = subprocess.run([cropper, "--live", "--profile-library", "--quest", "q.yaml"],
+                                 cwd=root, timeout=30, env={**os.environ, "HOME": directory},
+                                 capture_output=True, text=True)
+            assert run.returncode == 0, run.stderr
+            result = json.loads(run.stdout)
+            assert result["server"] == "en" and len(result["rows"]) == 1
+            assert all(item.get("png") and item["status"] == "unmatched" for item in result["rows"][0])
+            assert not (region / "support-library").exists()
+            events = (root / "events").read_text().splitlines()
+            assert events.count("screenshot") == 2
+            assert set(events) <= {"initialize", "notifications/initialized", "status", "screenshot"}
+            return
         if case == "crops-ui":
             helper = root / "target/debug/support-crops"
             helper.parent.mkdir(parents=True)
@@ -120,6 +157,7 @@ echo 1
             assert len(saved) == 1 and saved[0].name.startswith("portrait-")
             return
         if case == "crops":
+            (prefix / "catalog.json").unlink()
             cropper = Path(binary).with_name("support-crops")
             initial = set(prefix.rglob("*"))
             for variant in ["crops", "crops-changed"]:

@@ -319,16 +319,19 @@ fn preview_templates(root: &Path, server: crate::config::GameServer) -> Result<L
 pub(super) fn preview_frame(
     png: &[u8],
     root: &Path,
-    quest: &crate::config::Quest,
+    catalog: &crate::catalog::Catalog,
 ) -> Result<Vec<Vec<CropMatch>>> {
-    let library = preview_templates(root, quest.server)?;
+    let library = preview_templates(root, catalog.server)?;
     let saved = SavedRows::from_pixels(
         Pixels::read(std::io::Cursor::new(png))?,
-        &quest.server.support_anchor(),
-        quest.mirror_canvas,
+        &catalog.server.localized(
+            &catalog.templates,
+            "screen_support/button_support_form_confirm.png",
+        ),
+        catalog.mirror_canvas,
     )?;
     ensure!(!saved.rows.is_empty(), "全体が写ったサポート行がありません");
-    match_rows(&saved, &library, true, quest.similarity)
+    match_rows(&saved, &library, true, catalog.similarity)
 }
 
 fn matched_rows(
