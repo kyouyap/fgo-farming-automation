@@ -49,7 +49,7 @@ issue	source	key
 10	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	hideSQInAPResources
 11	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	shouldLimitFP
 11	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	limitFP
-11	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	receiveEmbersWhenGiftBoxFull
+12	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	receiveEmbersWhenGiftBoxFull
 7	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	supportSwipesPerUpdate
 7	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	supportMaxUpdates
 5	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	minSimilarity
