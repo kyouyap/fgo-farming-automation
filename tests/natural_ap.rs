@@ -194,6 +194,15 @@ fn natural_ap_wait_retries_only_after_fresh_ap_and_departure_confirmation() {
 
 #[test]
 fn timed_out_natural_ap_wait_respects_fruit_budget_and_positive_evidence() {
+    for delay in [2, 3] {
+        let mut device = SavedSequence::start();
+        device.push(repeat(40), 3, delay);
+        let (result, state) = run(&mut device, &profile(2, true), &AtomicBool::new(false));
+        assert_eq!(result.unwrap_err().to_string(), "AP自然回復の待機上限");
+        assert_eq!(device.taps.len(), 2);
+        assert!(state.usage.counts.is_empty());
+    }
+
     let mut device = SavedSequence::start();
     device.push(repeat(20), 1, 3);
     let (result, run_state) = run(&mut device, &profile(2, false), &AtomicBool::new(false));

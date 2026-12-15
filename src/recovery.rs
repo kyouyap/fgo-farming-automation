@@ -91,7 +91,9 @@ impl NaturalWait {
                     return Some(Stop("連続出撃画面のAP消費量・上限が不一致"));
                 }
                 *cap = Some(ap.cap);
-                if ap.current >= ap.cost {
+                if ap.current >= ap.cost && elapsed >= timeout {
+                    Some(Stop(NATURAL_AP_TIMEOUT))
+                } else if ap.current >= ap.cost {
                     *self = Self::Recovered;
                     Some(Act(Intent::RetryRepeat))
                 } else if elapsed < timeout {
