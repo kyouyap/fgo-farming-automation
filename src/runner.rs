@@ -734,17 +734,20 @@ impl Runner {
             });
         }
         if let Some(f) = u.pending {
-            let changed = matches!((u.before_ap,o.ap),(Some(a),Some(b)) if b>a)
-                || matches!((u.before_stock,o.stock.get(&f)),(Some(a),Some(b)) if a.checked_sub(u.pending_quantity.unwrap_or(1))==Some(*b));
-            // A repeat cannot open the support list while AP is insufficient.
-            // Retain the full debit even if natural recovery occurred meanwhile.
-            let advanced = self.q.mirrored
-                && self.phase == Phase::Repeating
+            let debited = o.screen == "refill"
+                && u.before_stock
+                    .and_then(|stock| stock.checked_sub(u.pending_quantity.unwrap_or(1)))
+                    .zip(o.stock.get(&f).copied())
+                    .is_some_and(|(expected, stock)| expected == stock);
+            let advanced = self.phase == Phase::Repeating
                 && self.last.as_deref() == Some("confirm")
                 && o.screen == "support"
-                && o.capture_origins.is_some()
-                && o.scroll_position.is_some();
-            if !changed && !advanced {
+                && if self.q.mirrored {
+                    o.capture_origins.is_some() && o.scroll_position.is_some()
+                } else {
+                    matches!((u.before_ap, o.ap), (Some(before), Some(after)) if after > before)
+                };
+            if o.screen_overlap || !(debited || advanced) {
                 return Ok(
                     if matches!(o.screen.as_str(), "confirm" | "refill" | "support") {
                         Wait

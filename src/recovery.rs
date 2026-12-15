@@ -240,14 +240,40 @@ pub fn next(q: &Quest, used: &Usage, o: &Observation) -> Decision {
     if used.selection.is_some() {
         return Wait;
     }
+    let refill_need = if q.mirrored {
+        let Some((bronze, cost)) = o
+            .bronze_required
+            .zip(q.ap_cost)
+            .filter(|&(n, cost)| (1..=cost.div_ceil(10)).contains(&n))
+        else {
+            return Stop("赤銅の必要数不明");
+        };
+        let shortage = if let Some(ap) = o.ap {
+            let Some(shortage) = cost.checked_sub(ap).filter(|ap| ap.div_ceil(10) == bronze) else {
+                return Stop("不足APと赤銅の必要数が不一致");
+            };
+            shortage
+        } else {
+            // The displayed bronze quantity rounds the shortage up to multiples of ten AP.
+            (bronze - 1) * 10 + 1
+        };
+        let cap = o.ap_cap.or(q.ap_cap);
+        if cap.is_some_and(|n| !(cost..=999).contains(&n) || q.ap_cap.is_some_and(|c| c != n)) {
+            return Stop("AP上限が不一致");
+        }
+        Some((bronze, shortage, cap))
+    } else {
+        None
+    };
     for a in q.apples.iter().filter(|a| remaining(a, used) > 0) {
-        if q.mirrored {
+        if let Some((bronze, shortage, cap)) = refill_need {
             let required = match a.kind {
-                Fruit::Bronze => match (o.bronze_required, q.ap_cost) {
-                    (Some(n), Some(cost)) if (1..=cost.div_ceil(10)).contains(&n) => n,
-                    _ => return Stop("赤銅の必要数不明"),
+                Fruit::Bronze => bronze,
+                Fruit::Silver => match cap.map(|cap| cap / 2) {
+                    Some(0) => continue,
+                    Some(gain) => shortage.div_ceil(gain),
+                    None => 1,
                 },
-                Fruit::Silver => 1,
                 _ => return Stop("未対応の回復対象"),
             };
             let Some(&stock) = o.stock.get(&a.kind) else {

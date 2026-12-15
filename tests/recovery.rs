@@ -339,3 +339,107 @@ fn configurable_cap_cost_and_batch_limit() {
     assert!(parse(&profile.replace("ap_cap: 160", "ap_cap: 54")).is_err());
     assert!(parse(&profile.replace("batch_max: 6", "batch_max: 0")).is_err());
 }
+
+#[test]
+fn insufficient_silver_falls_through_to_bronze_at_the_list() {
+    let q = parse(
+        "version: 1\nquest: q\nparty: p\nruns: unlimited\nmirrored: true\nap_cost: 120\nap_cap: 160\n\
+         apples: [{type: silver, limit: 2}, {type: bronze, limit: 12}]\n\
+         support: {}\nturns: [{wave: 1, actions: []}]",
+    )
+    .unwrap();
+    let (_, mut o) = input();
+    o.bronze_required = Some(12);
+    o.stock.insert(Bronze, 12);
+    o.stock.insert(Silver, 1);
+    let mut u = Usage::default();
+    assert_eq!(next(&q, &u, &o), Decision::Act(Intent::Apple(Bronze)));
+
+    o.stock.insert(Silver, 2);
+    assert_eq!(next(&q, &u, &o), Decision::Act(Intent::Apple(Silver)));
+    u.counts.insert(Silver, 1);
+    assert_eq!(next(&q, &u, &o), Decision::Act(Intent::Apple(Bronze)));
+
+    o.ap_cap = Some(160);
+    o.bronze_required = Some(9);
+    o.ap = Some(39);
+    assert_eq!(next(&q, &u, &o), Decision::Act(Intent::Apple(Bronze)));
+    o.bronze_required = Some(8);
+    o.ap = Some(40);
+    assert_eq!(next(&q, &u, &o), Decision::Act(Intent::Apple(Silver)));
+}
+
+#[test]
+fn natural_ap_never_confirms_a_pending_apple() -> anyhow::Result<()> {
+    use fgo::{
+        journal::{Event, Journal},
+        runner::Runner,
+        vision::CaptureOrigins,
+    };
+    use std::{path::Path, time::Duration};
+
+    let q = parse(&include_str!("../examples/lancer-vi.yaml").replace("batch_refill: true", ""))?;
+    let dir = tempfile::tempdir()?;
+    let mut j = Journal::open(dir.path())?;
+    let id = j.start(Path::new("q"), "digest")?.id;
+    j.apply(&id, Event::Depart)?;
+    let run = j.apply(&id, Event::Victory)?;
+    let mut r = Runner::new(q, run, None);
+    let mut o = Observation {
+        id: 1,
+        screen: "support".into(),
+        capture_origins: Some(CaptureOrigins {
+            skills: 43,
+            master: 117,
+            cards: 86,
+        }),
+        ..Default::default()
+    };
+    r.resume_repeat_support(&o)?;
+    r.record(&mut j, Event::Select(Bronze, None, 20))?;
+    o.screen = "confirm".into();
+    o.selected = Some(Bronze);
+    o.confirm_at = Some([0.64, 0.81]);
+    o.ap = Some(30);
+    o.ap_cap = Some(142);
+    o.after_ap = Some(40);
+    o.quantity = Some(1);
+    o.quantity_max = Some(12);
+    o.stock.insert(Bronze, 20);
+    assert_eq!(
+        r.step(&o, Duration::ZERO, &mut j)?,
+        Decision::Act(Intent::Confirm(Bronze))
+    );
+    r.record(
+        &mut j,
+        Event::ReserveBatch(
+            Bronze,
+            1,
+            RefillAp {
+                current: 30,
+                cap: 142,
+            },
+            40,
+        ),
+    )?;
+
+    o.id += 1;
+    o.ap = Some(31);
+    o.after_ap = Some(41);
+    assert_eq!(r.step(&o, Duration::ZERO, &mut j)?, Decision::Wait);
+    assert_eq!(j.get(&id)?.usage.pending, Some(Bronze));
+
+    o.id += 1;
+    o.screen = "refill".into();
+    o.bronze_required = Some(1);
+    assert_eq!(r.step(&o, Duration::ZERO, &mut j)?, Decision::Wait);
+    assert_eq!(j.get(&id)?.usage.pending, Some(Bronze));
+
+    o.id += 1;
+    o.stock.insert(Bronze, 19);
+    let _ = r.step(&o, Duration::ZERO, &mut j)?;
+    let usage = j.get(&id)?.usage;
+    assert_eq!(usage.pending, None);
+    assert_eq!(usage.counts[&Bronze], 1);
+    Ok(())
+}

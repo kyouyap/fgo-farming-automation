@@ -364,7 +364,16 @@ impl Recognizer {
             ocr::count(first).filter(|value| (1..=100).contains(value))
         });
         result.bronze_required?;
+        if let Some((ap, cap)) = self.read_current_ap(frame) {
+            result.ap = Some(ap);
+            result.ap_cap = Some(cap);
+        }
         Some(result)
+    }
+
+    fn read_current_ap(&self, frame: &Pixels) -> Option<(u32, u32)> {
+        let Rect(left, top, width, height) = count_rect(self.count_regions.as_ref()?.ap?)?;
+        ocr::ap(&frame.patch(Rect(left.checked_sub(20)?, top, width + 35, height))?)
     }
 
     fn read_confirmation(&self, frame: &Pixels) -> Option<Recognition> {
@@ -378,9 +387,7 @@ impl Recognizer {
             (false, true) => (Fruit::Silver, "白銀"),
             _ => return None,
         };
-        let Rect(left, top, width, height) = count_rect(self.count_regions.as_ref()?.ap?)?;
-        let current_ap = frame.patch(Rect(left.checked_sub(20)?, top, width + 35, height))?;
-        let (ap, cap) = ocr::ap(&current_ap)?;
+        let (ap, cap) = self.read_current_ap(frame)?;
         let (after_ap, after_cap) = ocr::ap(&frame.patch(Rect(330, 244, 107, 20))?)?;
         let prefix = format!("{name}の果実の消費数:");
         let quantity = ocr::japanese_at_scales(
