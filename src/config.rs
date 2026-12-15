@@ -420,9 +420,19 @@ pub enum FlowScreen {
     BondReward,
     CeDetails,
     Defeat,
+    WithdrawConfirm,
+    WithdrawResult,
+    WithdrawEnd,
 }
 
 impl FlowScreen {
+    const WITHDRAWAL: [Self; 4] = [
+        Self::Defeat,
+        Self::WithdrawConfirm,
+        Self::WithdrawResult,
+        Self::WithdrawEnd,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::StorySkip => "story_skip",
@@ -432,6 +442,9 @@ impl FlowScreen {
             Self::BondReward => "bond_reward",
             Self::CeDetails => "ce_details",
             Self::Defeat => "defeat",
+            Self::WithdrawConfirm => "withdraw_confirm",
+            Self::WithdrawResult => "withdraw_result",
+            Self::WithdrawEnd => "withdraw_end",
         }
     }
 }
@@ -542,6 +555,8 @@ pub struct Quest {
     pub loot: Option<LootPolicy>,
     #[serde(default)]
     pub flow: BTreeMap<FlowScreen, FlowPanel>,
+    #[serde(default)]
+    pub withdraw_on_defeat: bool,
     #[serde(default = "priority")]
     pub card_priority: Priority,
     #[serde(default)]
@@ -629,6 +644,21 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
             == q.flow.contains_key(&FlowScreen::StoryConfirm),
         "flow の story_skip と story_confirm は両方登録してください"
     );
+    for screen in FlowScreen::WITHDRAWAL {
+        let panel = q.flow.get(&screen);
+        if q.withdraw_on_defeat {
+            ensure!(
+                panel.is_some_and(|p| p.button.is_some() == (screen != FlowScreen::WithdrawEnd)),
+                "撤退には flow {} の画面と所定のボタン設定が必要です",
+                screen.label()
+            );
+        } else {
+            ensure!(
+                panel.is_none_or(|p| screen == FlowScreen::Defeat && p.button.is_none()),
+                "撤退には withdraw_on_defeat の有効化が必要です"
+            );
+        }
+    }
     for (&screen, panel) in &q.flow {
         let valid = |[x, y, w, h]: [usize; 4]| {
             (8..=FLOW_SIZE[0]).contains(&w)
@@ -639,15 +669,10 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
         let [ax, ay, aw, ah] = panel.anchor;
         ensure!(
             valid(panel.anchor)
-                && if screen == FlowScreen::Defeat {
-                    panel.button.is_none()
-                } else {
-                    panel.button.is_none_or(|button| {
-                        let [x, y, w, h] = button;
-                        valid(button)
-                            && (ax + aw <= x || x + w <= ax || ay + ah <= y || y + h <= ay)
-                    })
-                },
+                && panel.button.is_none_or(|button| {
+                    let [x, y, w, h] = button;
+                    valid(button) && (ax + aw <= x || x + w <= ax || ay + ah <= y || y + h <= ay)
+                }),
             "flow {} の画面・ボタンの位置が不正です",
             screen.label()
         );
@@ -936,6 +961,7 @@ impl Quest {
         q.apples.clear();
         q.loot = None;
         q.flow.clear();
+        q.withdraw_on_defeat = false;
         q.batch_refill = false;
         q.natural_ap_wait_secs = None;
         Some(q)

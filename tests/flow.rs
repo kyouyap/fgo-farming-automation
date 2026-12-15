@@ -57,6 +57,11 @@ fn marker(screen: FlowScreen, button: bool) -> Vec<u8> {
 }
 
 fn setup(root: &Path, mirrored: bool) -> (Quest, Catalog) {
+    setup_flow(root, mirrored, false)
+}
+
+fn setup_flow(root: &Path, mirrored: bool, withdraw: bool) -> (Quest, Catalog) {
+    use FlowScreen::*;
     let templates = root.join("templates");
     fs::create_dir(&templates).unwrap();
     fs::write(
@@ -73,8 +78,12 @@ fn setup(root: &Path, mirrored: bool) -> (Quest, Catalog) {
         templates.join("preview.json"),
         r#"{"size":[868,440],"viewport":[98,39,697,392],"battle":{"skills":98,"master":98,"cards":86}}"#,
     ).unwrap();
-    let mut yaml = format!("{BASE}mirrored: {mirrored}\nflow:\n");
-    for (i, screen) in SCREENS.into_iter().enumerate() {
+    let mut yaml = format!("{BASE}mirrored: {mirrored}\nwithdraw_on_defeat: {withdraw}\nflow:\n");
+    let withdrawal = [WithdrawConfirm, WithdrawResult, WithdrawEnd];
+    let screens = SCREENS
+        .into_iter()
+        .chain(withdrawal.into_iter().filter(|_| withdraw));
+    for (i, screen) in screens.enumerate() {
         let label = screen.label();
         yaml += &format!(
             "  {label}:\n    anchor: [{}, 110, {W}, {H}]\n",
@@ -85,7 +94,7 @@ fn setup(root: &Path, mirrored: bool) -> (Quest, Catalog) {
             png(&marker(screen, false), [W, H]),
         )
         .unwrap();
-        if screen != FlowScreen::Defeat {
+        if screen != WithdrawEnd && (screen != Defeat || withdraw) {
             yaml += &format!("    button: [501, {}, {W}, {H}]\n", 275 + i * 9);
             fs::write(
                 templates.join(format!("flow-{label}-button.png")),
@@ -147,7 +156,7 @@ fn flow_requires_both_marks_and_taps_the_verified_button_at_both_scales() {
     use FlowScreen::{Defeat, NetworkRetry, QuestReward};
     for mirrored in [false, true] {
         let temp = tempfile::tempdir().unwrap();
-        let (_, catalog) = setup(temp.path(), mirrored);
+        let (_, catalog) = setup_flow(temp.path(), mirrored, true);
         let mut reader = Vision::open().unwrap();
         for scale in [1, 2] {
             let mut read = |marks| {
@@ -181,11 +190,18 @@ fn flow_requires_both_marks_and_taps_the_verified_button_at_both_scales() {
                 assert_eq!(changed.flow_button, None);
                 assert!(checked.verify_latest(&changed).is_err());
             }
-            let mut defeat = both.to_vec();
-            defeat.push((Defeat, false));
-            let read_defeat = read(&defeat);
-            assert_eq!(read_defeat.screen, "defeat");
-            assert_eq!(read_defeat.flow_button, None);
+            let defeat = [(Defeat, false), (Defeat, true)];
+            let before = read(&defeat);
+            let mut later = read(&defeat);
+            later.id = 2;
+            let checked = guard(&before, &later, Intent::Flow(Defeat)).unwrap();
+            assert_eq!(checked.arguments(), &json!({"x": x, "y": y + 36}));
+
+            let mut overlap = both.to_vec();
+            overlap.extend(defeat);
+            let ambiguous = read(&overlap);
+            assert_eq!(ambiguous.screen, "defeat");
+            assert_eq!(ambiguous.flow_button, None);
         }
     }
 }
@@ -459,4 +475,154 @@ fn failure_changes_no_win_or_usage_and_dispatches_no_recovery() {
             assert_eq!(journal.get(&runner.run.id).unwrap().wins, 0);
         }
     }
+}
+
+#[test]
+fn withdrawal_requires_opt_in_and_all_four_registered_panels() {
+    assert!(parse(&format!("{BASE}withdraw_on_defeat: true\n")).is_err());
+    let flow = "flow:
+  defeat:
+    anchor: [100, 110, 16, 12]
+    button: [501, 281, 16, 12]
+  withdraw_confirm:
+    anchor: [140, 110, 16, 12]
+    button: [501, 290, 16, 12]
+  withdraw_result:
+    anchor: [180, 110, 16, 12]
+    button: [501, 299, 16, 12]
+  withdraw_end:
+    anchor: [220, 110, 16, 12]
+";
+    assert!(parse(&format!("{BASE}{flow}")).is_err());
+    assert!(parse(&format!("{BASE}withdraw_on_defeat: true\n{flow}")).is_ok());
+}
+
+#[test]
+fn verified_withdrawal_settles_one_loss_and_stops_before_redeparture() {
+    use FlowScreen::*;
+    let tmp = tempfile::tempdir().unwrap();
+    let (q, catalog) = setup_flow(tmp.path(), false, true);
+    let (mut journal, mut runner) = runner(tmp.path(), q);
+    let mut reader = Vision::open().unwrap();
+    let mut mock = Mock::new();
+    mock.push(&ordinary("support"), 3);
+    mock.push(&ordinary("party"), 3);
+    for screen in [Defeat, WithdrawConfirm, WithdrawResult] {
+        mock.push(&flow_frame(&mut reader, &catalog, screen), 4);
+    }
+    let end = reader
+        .observe(&frame(&catalog, 1, &[(WithdrawEnd, false)]), &catalog)
+        .unwrap();
+    mock.push(&end, 2);
+    mock.push(&ordinary("support"), 3);
+    let error = drive(
+        &mut mock,
+        &mut runner,
+        &mut journal,
+        &AtomicBool::new(false),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("撤退を確認しました"), "{error}");
+    assert_eq!(mock.taps.len(), 5);
+    assert_eq!(
+        mock.taps[2..],
+        [335, 344, 353].map(|y| json!({"x": 509, "y": y}))
+    );
+    assert_eq!(mock.frames.len(), 3);
+    let run = journal.get(&runner.run.id).unwrap();
+    assert_eq!((run.departure, run.wins, run.active), (1, 0, false));
+    assert!(run.usage.counts.is_empty());
+}
+
+#[test]
+fn withdrawal_without_positive_stages_stops_with_unresolved_departure() {
+    use FlowScreen::*;
+    for (commands, captures, tap_count) in [
+        (vec![], vec![vec![(Defeat, false)]], 0),
+        (
+            vec![],
+            vec![vec![
+                (Defeat, false),
+                (Defeat, true),
+                (WithdrawConfirm, false),
+            ]],
+            0,
+        ),
+        (
+            vec![Defeat],
+            vec![vec![(WithdrawResult, false), (WithdrawResult, true)]],
+            1,
+        ),
+        (
+            vec![Defeat, WithdrawConfirm, WithdrawResult],
+            vec![vec![(WithdrawEnd, false)], vec![]],
+            3,
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (q, catalog) = setup_flow(tmp.path(), false, true);
+        let (mut journal, mut runner) = runner(tmp.path(), q);
+        let mut reader = Vision::open().unwrap();
+        let mut mock = Mock::new();
+        mock.push(&ordinary("support"), 3);
+        mock.push(&ordinary("party"), 3);
+        for screen in commands {
+            mock.push(&flow_frame(&mut reader, &catalog, screen), 3);
+        }
+        for markers in captures {
+            let observed = reader
+                .observe(&frame(&catalog, 1, &markers), &catalog)
+                .unwrap();
+            mock.push(&observed, 1);
+        }
+        assert!(
+            drive(
+                &mut mock,
+                &mut runner,
+                &mut journal,
+                &AtomicBool::new(false)
+            )
+            .is_err()
+        );
+        assert_eq!(mock.taps.len(), 2 + tap_count);
+        let run = journal.get(&runner.run.id).unwrap();
+        assert_eq!((run.departure, run.wins, run.active), (1, 0, true));
+        assert!(run.usage.counts.is_empty());
+    }
+}
+
+#[test]
+fn stopped_withdrawal_cannot_dispatch_again_or_recover_as_a_win() {
+    use FlowScreen::*;
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut q, catalog) = setup_flow(tmp.path(), false, true);
+    q.loot = parse(&format!("{BASE}loot: {{save_png: true}}\n"))
+        .unwrap()
+        .loot;
+    let (mut journal, mut runner) = runner(tmp.path(), q.clone());
+    let id = runner.run.id.clone();
+    let mut reader = Vision::open().unwrap();
+    let defeat = flow_frame(&mut reader, &catalog, Defeat);
+    let win = ordinary("win");
+    let cancel = AtomicBool::new(false);
+
+    let mut mock = Mock::new();
+    mock.push(&ordinary("support"), 3);
+    mock.push(&ordinary("party"), 3);
+    mock.push(&defeat, 3);
+    mock.push(&win, 1);
+    assert!(drive(&mut mock, &mut runner, &mut journal, &cancel).is_err());
+    assert_eq!(mock.taps.len(), 3);
+    drop(journal);
+
+    let mut journal = Journal::open(tmp.path()).unwrap();
+    let mut resumed = Runner::new(q, journal.get(&id).unwrap(), None);
+    assert!(resumed.recover_results(&mut journal, &win).is_err());
+    let mut mock = Mock::new();
+    mock.push(&defeat, 3);
+    assert!(drive(&mut mock, &mut resumed, &mut journal, &cancel).is_err());
+    assert!(mock.taps.is_empty());
+    let run = journal.get(&id).unwrap();
+    assert_eq!((run.departure, run.wins, run.active), (1, 0, true));
+    assert!(run.usage.counts.is_empty());
 }

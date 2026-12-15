@@ -73,6 +73,10 @@ pub struct Run {
     pub reason: String,
 }
 impl Run {
+    pub(crate) fn withdrawing(&self) -> bool {
+        self.active && self.flow_reserved.contains(&FlowScreen::Defeat)
+    }
+
     pub fn just_won(&self) -> bool {
         !self.active
             && self.wins > 0

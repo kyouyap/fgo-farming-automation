@@ -225,7 +225,7 @@ impl Recognizer {
             .battle_templates
             .as_ref()
             .unwrap_or(&catalog.templates);
-        let mut ordinary_mark = hits > 0;
+        let mut ordinary_mark = hits > 0 && !defeat;
         if support {
             rows::observe(frame, rgb, catalog, out)?;
         } else if party {

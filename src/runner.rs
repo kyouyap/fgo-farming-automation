@@ -115,7 +115,9 @@ impl Runner {
     pub fn recover_results(&mut self, j: &mut Journal, o: &Observation) -> Result<()> {
         if self.run.active {
             anyhow::ensure!(
-                self.phase == Phase::Search && self.valid_results_resume(o),
+                self.phase == Phase::Search
+                    && !self.run.withdrawing()
+                    && self.valid_results_resume(o),
                 "勝敗未確定。勝利後の絆・経験値・報酬・連続出撃確認で再開してください"
             );
             self.run = j.resolve_battle(&self.run.id, self.run.departure, true)?;
@@ -167,6 +169,7 @@ impl Runner {
         let r = &self.run;
         anyhow::ensure!(
             r.active
+                && !r.withdrawing()
                 && !r.finished
                 && r.usage.pending.is_none()
                 && r.usage.selection.is_none()
@@ -379,8 +382,24 @@ impl Runner {
         Ok(d)
     }
     fn decide(&mut self, o: &Observation, j: &mut Journal, elapsed: Duration) -> Result<Decision> {
+        if self.run.withdrawing() {
+            return self.withdrawal(o, j);
+        }
         if o.screen == "defeat" {
-            return Ok(Stop("敗北。出撃結果を照合してください"));
+            return Ok(
+                if self.q.withdraw_on_defeat
+                    && self.phase == Phase::Playing
+                    && self.run.active
+                    && self.run.usage.pending.is_none()
+                    && self.run.usage.selection.is_none()
+                    && self.adjusting_from.is_none()
+                    && o.flow_button.is_some()
+                {
+                    Act(Flow(FlowScreen::Defeat))
+                } else {
+                    Stop("敗北。出撃結果を照合してください")
+                },
+            );
         }
         if o.screen == "flow_uncertain" {
             return Ok(Stop("中断画面とボタンを照合できません"));
@@ -705,6 +724,36 @@ impl Runner {
         })
     }
 
+    fn withdrawal(&mut self, o: &Observation, j: &mut Journal) -> Result<Decision> {
+        use FlowScreen::*;
+        let unresolved = Stop("撤退結果を確認できません。出撃結果を照合してください");
+        if self.phase != Phase::Playing {
+            return Ok(unresolved);
+        }
+        let last = self.last.as_deref();
+        let next = match last {
+            Some("defeat") => WithdrawConfirm,
+            Some("withdraw_confirm") => WithdrawResult,
+            Some("withdraw_result") => WithdrawEnd,
+            _ => return Ok(unresolved),
+        };
+        if matches!(o.screen.as_str(), "unknown" | "loading") || last == Some(&o.screen) {
+            return Ok(Wait);
+        }
+        if o.screen != next.label() {
+            return Ok(unresolved);
+        }
+        if next == WithdrawEnd {
+            self.record(j, Event::Abort)?;
+            return Ok(Stop("敗北。撤退を確認しました"));
+        }
+        Ok(if o.flow_button.is_some() {
+            Act(Flow(next))
+        } else {
+            unresolved
+        })
+    }
+
     fn interruption(&self, screen: FlowScreen, o: &Observation) -> Decision {
         use FlowScreen::*;
         let last = self.last.as_deref();
@@ -740,7 +789,7 @@ impl Runner {
                     )
             }
             QuestReward | BondReward | CeDetails => results,
-            Defeat => false,
+            Defeat | WithdrawConfirm | WithdrawResult | WithdrawEnd => false,
         };
         if self.run.usage.pending.is_some()
             || self.run.usage.selection.is_some()

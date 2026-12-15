@@ -462,6 +462,9 @@ pub fn drive(
         } else {
             None
         };
+        if before.screen == config::FlowScreen::WithdrawEnd.label() && r.run.withdrawing() {
+            crate::mirror::same_target(&before, &d.observe()?)?;
+        }
         let verified_loot = if before.screen == "loot" && r.awaiting_loot() {
             let check = d.observe()?;
             crate::mirror::same_target(&before, &check)?;

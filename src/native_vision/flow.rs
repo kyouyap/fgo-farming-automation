@@ -69,9 +69,10 @@ impl Reader {
     }
 
     pub(super) fn observe(&self, image: &Pixels, out: &mut Observation, ordinary_mark: bool) {
-        if self.0.is_empty() || out.screen == "defeat" {
+        if self.0.is_empty() {
             return;
         }
+        let built_in_defeat = out.screen == "defeat";
         let [width, height] = FLOW_SIZE;
         let normalized;
         let image = if [image.width, image.height] == FLOW_SIZE {
@@ -82,21 +83,22 @@ impl Reader {
         };
         let mut panels = self.0.iter().filter(|p| p.anchor.hit(image).is_some());
         let Some(panel) = panels.next() else {
-            if self
-                .0
-                .iter()
-                .filter_map(|p| p.button.as_ref())
-                .any(|mark| mark.hit(image).is_some())
+            if !built_in_defeat
+                && self
+                    .0
+                    .iter()
+                    .filter_map(|p| p.button.as_ref())
+                    .any(|mark| mark.hit(image).is_some())
             {
                 out.screen = "flow_uncertain".into();
             }
             return;
         };
-        if panel.screen == FlowScreen::Defeat {
-            out.screen = "defeat".into();
-        } else if let Some(overlap) = panels.next() {
-            // Any registered defeat anchor stops the run, even if another screen overlaps.
-            out.screen = if overlap.screen == FlowScreen::Defeat
+        let defeat = panel.screen == FlowScreen::Defeat;
+        if let Some(overlap) = panels.next() {
+            out.screen = if built_in_defeat
+                || defeat
+                || overlap.screen == FlowScreen::Defeat
                 || panels.any(|p| p.screen == FlowScreen::Defeat)
             {
                 "defeat"
@@ -104,18 +106,22 @@ impl Reader {
                 "flow_uncertain"
             }
             .into();
-        } else if panel.button.is_none() {
-            out.screen = panel.screen.label().into();
-        } else if !ordinary_mark
-            && out.screen == "unknown"
-            && let Some(button) = &panel.button
-            && let Some(hit) = button.hit(image)
-        {
+            return;
+        }
+        if built_in_defeat && !defeat {
+            return;
+        }
+        let clear = !ordinary_mark && (built_in_defeat || out.screen == "unknown");
+        if clear && let Some(hit) = panel.button.as_ref().and_then(|button| button.hit(image)) {
             out.screen = panel.screen.label().into();
             out.flow_button = Some([
                 hit.point[0] as f64 / width as f64,
                 hit.point[1] as f64 / height as f64,
             ]);
+        } else if defeat
+            || (panel.button.is_none() && (panel.screen != FlowScreen::WithdrawEnd || clear))
+        {
+            out.screen = panel.screen.label().into();
         } else {
             out.screen = "flow_uncertain".into();
         }

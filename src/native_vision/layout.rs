@@ -58,7 +58,16 @@ pub(super) fn observe(
         .is_some()
     };
     if around("defeat", 0.5, 0.5) {
+        let ordinary_mark = local("loading")
+            || local("animation")
+            || local("target")
+            || FRUITS
+                .iter()
+                .any(|(key, _)| local(&format!("confirm-{key}-one")))
+            || order_change::observe(game, out)
+            || classic::classify(game, catalog, out, false);
         out.screen = "defeat".into();
+        catalog.flow.observe(game, out, ordinary_mark);
         return Ok(());
     }
     if local("loading") || local("animation") {
