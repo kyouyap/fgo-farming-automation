@@ -721,7 +721,9 @@ enum QuestFile {
         runs: 1
         confirm_departure: true
         support: {}
-        turns: [{wave: 1, actions: []}]
+        turns:
+          - wave: 1
+            actions: []
 
         """
     }
@@ -824,6 +826,7 @@ struct QuestEditor: View {
     @AppStorage(VisibleQuestServers.key) private var visibleServers = VisibleQuestServers.initial
     @State private var message = "新しいファイルとして保存します。"
     @State private var failed = false
+    @State private var turnHistory: QuestTurnHistory?
     @State private var showNotes = false
     @State private var notePreview = ""
     @State private var showRecording = false
@@ -874,6 +877,10 @@ struct QuestEditor: View {
                     }
                 }.fixedSize()
             }
+            Button("ターン履歴…") {
+                do { turnHistory = try QuestTurnHistory.open(text, root: root) }
+                catch { report(error) }
+            }
             TextEditor(text: $text).font(.system(.body, design: .monospaced))
                 .autocorrectionDisabled()
                 .onChange(of: text) {
@@ -923,6 +930,9 @@ struct QuestEditor: View {
         }
         .padding()
         .frame(minWidth: 680, minHeight: 420)
+        .sheet(item: $turnHistory) { history in
+            QuestTurnEditor(root: root, history: history) { text = $0 }
+        }
         .sheet(isPresented: $showAppleBudgets) { appleBudgetSheet }
         .sheet(isPresented: $showRecording) {
             VStack(alignment: .leading, spacing: 12) {

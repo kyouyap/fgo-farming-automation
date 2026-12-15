@@ -33,7 +33,7 @@ compile_test PanelMaterials scripts/monitor/{PanelRegions,PanelMaterials}.swift
 "$scratch/PanelMaterials"
 compile_test PanelTaskEditor scripts/monitor/PanelTaskEditor.swift
 "$scratch/PanelTaskEditor" "$bin/panel-action"
-compile_test QuestFile scripts/monitor/QuestEditor.swift
+compile_test QuestFile scripts/monitor/{QuestEditor,QuestTurnHistory}.swift
 "$scratch/QuestFile" "$bin/fgo"
 compile_test SupportImages scripts/monitor/SupportImages.swift
 "$scratch/SupportImages" --mock-only

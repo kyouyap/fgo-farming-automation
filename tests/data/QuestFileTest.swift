@@ -12,6 +12,10 @@ enum QuestFileTest {
                                   withDestinationURL: URL(fileURLWithPath: CommandLine.arguments[1]))
         let dest = dir.appendingPathComponent("copy.yaml")
         let text = try String(contentsOfFile: "examples/lancer-vi.yaml", encoding: .utf8)
+        if CommandLine.arguments.dropFirst(2).first == "--turns-only" {
+            try turns(root: dir, anchored: text)
+            return
+        }
         if CommandLine.arguments.dropFirst(2).first == "--recording-only" {
             try recording(root: dir, existing: text)
             return
@@ -64,8 +68,121 @@ enum QuestFileTest {
         try servers(root: dir, existing: retained)
         try similarity(root: dir, existing: retained)
         try recording(root: dir, existing: retained)
+        try turns(root: dir, anchored: retained)
         try apples(root: dir)
         try rememberedApples(root: dir)
+    }
+
+    private static func turns(root: URL, anchored: String) throws {
+        let original = QuestFile.newDraft(server: .jp)
+        let prefix = String(original[..<original.range(of: "turns:")!.lowerBound]) + "mirrored: true\n"
+        let section = """
+        turns: # 履歴の注記
+          - wave: 1 # 初手
+            actions:
+              - enemy_target: 2
+            rearrange_cards: true
+          # 次の手順
+          - wave: 1
+            actions: [{np: 1}]
+          - wave: 2
+            actions: []
+            if_enemies_remain: {max_turns: 1}
+        notes: |-
+          ここは維持する
+        """ + "\n"
+        let markdown = (prefix + section).replacingOccurrences(of: "\n", with: "\r\n")
+        let parsed = try QuestTurnHistory.open(markdown, root: root)
+        let originalTitles = ["Wave 1 · ターン 1", "Wave 1 · ターン 2", "Wave 2 · ターン 1"]
+        precondition(parsed.turns.map(\.title) == originalTitles)
+        var draft = QuestTurnDraft(parsed)
+
+        try draft.apply(.insert, root: root)
+        precondition(draft.history.turns.map(\.wave) == [1, 1, 1, 2] && draft.selected == 0)
+        precondition(draft.history.body(at: 0) == "    actions: []\r\n")
+        precondition(draft.history.body(at: 1) == parsed.body(at: 0))
+        draft.undo()
+        precondition(draft.history.yaml.utf8.elementsEqual(markdown.utf8))
+
+        try draft.apply(.duplicate, root: root)
+        precondition(draft.history.body(at: 0) == parsed.body(at: 0)
+                     && draft.history.body(at: 1) == parsed.body(at: 0))
+        precondition(draft.history.yaml.components(separatedBy: "# 次の手順").count == 2)
+        try draft.apply(.delete, root: root)
+        precondition(draft.history.yaml.utf8.elementsEqual(markdown.utf8))
+        draft.undo()
+        draft.undo()
+        precondition(!draft.canUndo && draft.selected == 0)
+
+        draft.select(1)
+        let body = draft.history.body(at: 1) + "    brave_chain: with_np\r\n"
+        try draft.apply(.replace(wave: 1, body: body), root: root)
+        precondition(draft.history.body(at: 1) == body)
+        precondition(draft.history.yaml.contains("notes: |-\r\n  ここは維持する\r\n"))
+        let edited = draft.history.yaml
+        for change: QuestTurnHistory.Edit in [
+            .replace(wave: 3, body: body),
+            .replace(wave: 1, body: "actions: []\r\n"),
+            .replace(wave: 1, body: "    actions: &reuse []\r\n"),
+        ] {
+            do {
+                try draft.apply(change, root: root)
+                fatalError("Accepted movement outside the selected turn or an invalid Wave sequence")
+            } catch {}
+            precondition(draft.history.yaml.utf8.elementsEqual(edited.utf8))
+        }
+        draft.undo()
+        precondition(draft.history.yaml.utf8.elementsEqual(markdown.utf8) && draft.selected == 1)
+
+        draft.select(2)
+        do {
+            try draft.apply(.duplicate, root: root)
+            fatalError("Copied a follow-up into two turns of the same Wave")
+        } catch {}
+        try draft.apply(.duplicateAsWave, root: root)
+        precondition(draft.history.turns.map(\.wave) == [1, 1, 2, 3])
+        precondition(draft.history.body(at: 3) == parsed.body(at: 2))
+        draft.undo()
+        try draft.apply(.appendWave, root: root)
+        precondition(draft.selected == 3 && draft.history.turns[3].wave == 3)
+        let savedFile = root.appendingPathComponent("structured-turns.yaml")
+        try QuestFile.saveCopy(draft.history.yaml, to: savedFile, root: root)
+        let saved = try String(contentsOf: savedFile, encoding: .utf8)
+        let reopened = try QuestTurnHistory.open(saved, root: root)
+        precondition(reopened.turns.map(\.wave) == [1, 1, 2, 3] && reopened.body(at: 2) == parsed.body(at: 2))
+
+        let imported = try QuestFile.importTurns("t2a3n14,0,#,x236", root: root)
+        let indentationless = try QuestTurnHistory.open(prefix + imported, root: root)
+        precondition(indentationless.turns.map(\.title) == originalTitles)
+        var normal = QuestTurnDraft(indentationless)
+        try normal.apply(.insert, root: root)
+        precondition(normal.history.yaml.contains("turns:\n- wave: 1\n  actions: []\n- wave: 1\n"))
+
+        let dependencies = try QuestTurnHistory.open(anchored, root: root)
+        var guarded = QuestTurnDraft(dependencies)
+        precondition(dependencies.turns.first?.hasAnchor == true)
+        for change: QuestTurnHistory.Edit in [.duplicate, .duplicateAsWave, .replace(wave: 1, body: "    actions: []\n")] {
+            do {
+                try guarded.apply(change, root: root)
+                fatalError("An edit modified shared anchor definitions")
+            } catch QuestTurnHistory.Failure.anchor {}
+        }
+        try guarded.apply(.insert, root: root)
+        precondition(guarded.history.yaml.contains("actions: &melu") && guarded.history.yaml.contains("actions: *melu"))
+        guarded.undo()
+        precondition(guarded.history.yaml.utf8.elementsEqual(anchored.utf8))
+
+        let flow = prefix + "turns: [{wave: 1, actions: []}]\n"
+        let lookalike = flow.replacingOccurrences(of: "quest: クエスト名",
+                                                  with: "quest: \"item\nturns:\n- wave: 1\n  actions: []\nend\"")
+        for unsupported in [flow, lookalike] {
+            _ = try QuestFile.validate(unsupported, root: root)
+            do {
+                _ = try QuestTurnHistory.open(unsupported, root: root)
+                fatalError("A lookalike block or a flow sequence was editable")
+            } catch QuestTurnHistory.Failure.layout {}
+        }
+        print("Turn history preserves YAML, supports undo and both block layouts, and rejects alias and Wave errors")
     }
 
     private static func rememberedApples(root: URL) throws {

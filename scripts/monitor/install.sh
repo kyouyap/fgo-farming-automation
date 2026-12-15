@@ -26,7 +26,7 @@ else
 fi
 contents="$app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources"
-swiftc -swift-version 5 -warnings-as-errors scripts/monitor/Monitor.swift scripts/monitor/MonitorStart.swift scripts/monitor/QuestEditor.swift scripts/monitor/SupportImages.swift scripts/monitor/Panel*.swift scripts/monitor/TemplateEditor.swift scripts/monitor/ModeDetector.swift scripts/monitor/UpdateNotice.swift scripts/monitor/DiagnosticMovie.swift -o "$contents/MacOS/FarmMonitor"
+swiftc -swift-version 5 -warnings-as-errors scripts/monitor/Monitor.swift scripts/monitor/MonitorStart.swift scripts/monitor/QuestEditor.swift scripts/monitor/QuestTurnHistory.swift scripts/monitor/SupportImages.swift scripts/monitor/Panel*.swift scripts/monitor/TemplateEditor.swift scripts/monitor/ModeDetector.swift scripts/monitor/UpdateNotice.swift scripts/monitor/DiagnosticMovie.swift -o "$contents/MacOS/FarmMonitor"
 if [ -L "$contents/Resources/root" ]; then unlink "$contents/Resources/root"; fi
 cat > "$contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
