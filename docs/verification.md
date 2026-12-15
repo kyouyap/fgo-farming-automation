@@ -23,6 +23,14 @@ cargo clippy --all-targets -- -D warnings
 git diff --check
 ```
 
+## Epic #2 のオフライン統合検査
+
+開発用の `.venv` に旧版の回帰テストと模擬ミラーの依存を入れ、固定版MashとCargoの依存を取得済みのMacで `tests/epic2_offline.sh` を実行します。アプリ本体の利用にPythonは不要です。ビルド先の既定値は `.local/epic2-target` です。実行中は同じ出力先へのビルドと作業ブランチの変更を避けてください。
+
+- 比較元の4モジュールを展開したパスを `FGA_SOURCE` で渡すと固定コミットのKotlinファイルも照合します。省略時に行うのは対応表の整合性検査です。
+- `--archives` で非公開の保存画像12テストも実行できます。顔と手札の登録元を `FGO_FACE_FRAMES`、旧版の比較用JSONLを `FGO_REFERENCE_FRAMES`、研鑽戦Ⅵの連続画像を `FGO_VI_FRAMES` で指定します。自然回復と果実一覧には `FGO_NATURAL_AP_REFERENCE_DIR`、`FGO_NATURAL_AP_TEMPLATES`、`FGO_FRUIT_FRAMES`、`FGO_FRUIT_TEMPLATES` が必要です。ログはローカルで管理してください。
+- 実機操作は含めません。別展開先からのビルドは `tests/clean_checkout.sh` で別に検証します。
+
 ## 保存画像の連続再生と入力保留
 
 - 保存画像の再生は、固定版Mashの日本版PNGからサポート選択、編成確認、攻撃、絆、EXP、戦利品、連続出撃、次のサポート選択の順に8操作を出力しました。1280×720 ptの同じサポート画面を等倍とRetinaで再生し、どちらも先頭の候補に対して x=512、y=297 pt を出力しました。最後の照合でウインドウ位置が変わった場合と、確認PNGが欠けた場合は操作を出力しませんでした。
