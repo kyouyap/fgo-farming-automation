@@ -29,3 +29,7 @@ test_dir=$(mktemp -d)
 swiftc -swift-version 5 -warnings-as-errors scripts/monitor/TemplateEditor.swift tests/data/TemplateEditorTest.swift -o "$test_dir/TemplateEditorTest"
 "$test_dir/TemplateEditorTest"
 ```
+
+### AP・在庫の範囲を小さなミラー画像で指定する
+
+「AP・在庫」でミラー全体のPNGを開き、「PNG全体を表示領域にする」を押します。周囲に余白がある場合は、ミラーの部分をドラッグして「選択範囲を表示領域にする」を押します。実際の認識と同じ順でミラーを868×440に換算し、そこから697×392の領域を表示します。手作業でゲームの境界を丸める必要はありません。表示はmacOSの補間を使い、保存するのは数字を囲んだ座標です。認識時はRustが元の画面から画像を作ります。

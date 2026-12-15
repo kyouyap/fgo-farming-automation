@@ -373,8 +373,19 @@ struct TemplatePNG {
     func normalized(to coordinates: TemplateCoordinates, viewport: TemplateRect) throws -> TemplatePNG {
         guard let dimensions = coordinates.dimensions else { return self }
         let cropped = try crop(viewport)
+        // Project the complete mirror first. Cropping a rounded game area
+        // before scaling shifts the digit boxes on small windows.
+        let mirrorError = abs(viewport.width * 440 - viewport.height * 868)
+        let retina = viewport.width.isMultiple(of: 2) && viewport.height.isMultiple(of: 2)
+            && viewport.height >= 660 && mirrorError <= 1736
+        let mirror = (330...1320).contains(viewport.height) && (mirrorError <= 868 || retina)
+        if coordinates == .counts && mirror {
+            let calibrated = try normalized(to: .mirror, viewport: viewport)
+            guard let game = calibrated.calibratedCountViewport else { throw Failure.invalidArea }
+            return TemplatePNG(image: try calibrated.crop(game))
+        }
         let mismatch = abs(viewport.width * dimensions.height - viewport.height * dimensions.width)
-        guard mismatch <= max(dimensions.width, dimensions.height) else { throw Failure.invalidAspect }
+        guard mismatch <= max(dimensions.width, dimensions.height) || (coordinates == .mirror && mirror) else { throw Failure.invalidAspect }
         if cropped.width == dimensions.width, cropped.height == dimensions.height {
             return TemplatePNG(image: cropped)
         }
@@ -503,6 +514,9 @@ struct TemplateEditor: View {
     }
 
     private func instruction(choosingViewport: Bool) -> String {
+        if choosingViewport && coordinates == .counts {
+            return "ミラー全体かゲーム領域を指定してください。余白があればドラッグで除きます。"
+        }
         if choosingViewport { return "ゲームだけが写る表示領域をドラッグで指定してください。" }
         guard coordinates == .counts else { return "テンプレートにする範囲をドラッグで指定してください。" }
         switch countField {

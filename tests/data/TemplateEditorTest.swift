@@ -110,6 +110,23 @@ enum TemplateEditorTest {
         let doubled = try image(width: 1736, height: 880) { _, _ in [0, 0, 0, 255] }
         precondition(doubled.calibratedCountViewport == TemplateRect(x: 196, y: 78, width: 1394, height: 784))
 
+        for scale in [1,2] {
+            let small = try image(width: 712*scale, height: 366*scale) { x, y in
+                let inside = (108*scale..<620*scale).contains(x) && (50*scale..<325*scale).contains(y)
+                return inside ? [255,0,0,255] : [0,0,0,255]
+            }
+            let crop = TemplateRect(x: 31*scale, y: 18*scale, width:650*scale, height:330*scale)
+            let projected = try small.normalized(to:.counts, viewport:crop)
+            precondition(projected.bounds == game.bounds)
+            precondition(pixel(projected.image,x:348,y:196) == [255,0,0,255])
+            precondition(pixel(projected.image,x:0,y:0) == [0,0,0,255])
+            let drift = TemplateRect(x:crop.x,y:crop.y,width:crop.width-3,height:crop.height)
+            do {
+                _ = try small.normalized(to:.counts, viewport:drift)
+                preconditionFailure("Invalid mirror crop")
+            } catch TemplatePNG.Failure.invalidAspect {}
+        }
+
         let calibration = Data(#"{"size":[868,440],"viewport":[98,39,697,392],"battle":{"skills":98}}"#.utf8)
         func templates(_ name: String) throws -> URL {
             let folder = root.appendingPathComponent(name)
