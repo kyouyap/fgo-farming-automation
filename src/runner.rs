@@ -44,7 +44,7 @@ pub struct Runner {
     party_switch: Option<PartySwitch>,
     search: Search,
     battle: Battle,
-    awaiting_spell_np: bool,
+    awaiting_spell_np: Option<crate::command_spell::TurnView>,
     last: Option<String>,
     last_id: Option<u64>,
     bond_retry: Option<u64>,
@@ -85,7 +85,7 @@ impl Runner {
                 ..Default::default()
             },
             battle: Battle::default(),
-            awaiting_spell_np: false,
+            awaiting_spell_np: None,
             last: None,
             last_id: None,
             bond_retry: None,
@@ -741,27 +741,34 @@ impl Runner {
                 _ => return Ok(Stop("切り替え後の編成画面を確認できません")),
             }
         }
-        if self.battle.spell.is_some() {
+        if let Some(spell) = &self.battle.spell {
+            let view = spell.view.clone();
             let d = battle::next(&self.q, &mut self.battle, o);
-            self.awaiting_spell_np = self.battle.spell.is_none();
-            if self.awaiting_spell_np && d != Act(Attack) {
-                return Ok(Stop("令呪使用後に宝具選択へ進めません"));
+            if self.battle.spell.is_none() {
+                if d != Act(Attack) {
+                    return Ok(Stop("令呪使用後に宝具選択へ進めません"));
+                }
+                self.awaiting_spell_np = Some(view);
             }
             return Ok(d);
         }
         if let Some(slot) = self.run.spell_slot
             && !self.run.spell_verified
         {
-            if self.phase == Phase::Playing && self.awaiting_spell_np {
+            if self.phase == Phase::Playing
+                && let Some(view) = &self.awaiting_spell_np
+            {
+                if !view.continues(o) {
+                    return Ok(Stop("令呪使用後の宝具確認中に表示が変わりました"));
+                }
                 if matches!(o.screen.as_str(), "battle" | "loading" | "unknown") {
                     return Ok(Wait);
                 }
-                if o.screen == "cards" && !o.screen_overlap && o.picks == 0 && o.nps.contains(&slot)
-                {
+                if o.screen == "cards" && o.picks == 0 && o.nps.contains(&slot) {
                     let decision = battle::next(&self.q, &mut self.battle, o);
                     if decision == Act(Np(slot)) {
                         self.record(j, Event::SpellVerified)?;
-                        self.awaiting_spell_np = false;
+                        self.awaiting_spell_np = None;
                         return Ok(decision);
                     }
                     if decision == Wait {

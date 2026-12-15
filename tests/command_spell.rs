@@ -257,7 +257,7 @@ fn registered_confirmation_requires_separate_marks_pinned_to_the_same_slot() {
 }
 
 #[test]
-fn drive_rechecks_approval_target_and_stop_before_confirm_or_target() {
+fn drive_rechecks_approval_and_capture_through_np_selection() {
     use fgo::{
         config::Quest,
         journal::Run,
@@ -275,6 +275,7 @@ fn drive_rechecks_approval_target_and_stop_before_confirm_or_target() {
         id: u64,
         sent: usize,
         prompts: usize,
+        after_attack: usize,
     }
     impl Device for Sim {
         fn observe(&mut self) -> anyhow::Result<Observation> {
@@ -288,8 +289,23 @@ fn drive_rechecks_approval_target_and_stop_before_confirm_or_target() {
                 o.geometry.window = 88;
             }
             if self.sent == 5 {
+                self.after_attack += 1;
                 o.screen = "cards".into();
                 o.spell = None;
+                o.wave = None;
+                o.turn = None;
+                match self.mode {
+                    "np_new_window" => o.geometry.window = 88,
+                    "np_moved_window" => o.geometry.origin = [40, 20],
+                    "np_new_calibration" => o.capture_origins.as_mut().unwrap().cards += 1,
+                    "np_new_canvas" => o.mirror_canvas = Some([0, 0, 868, 440]),
+                    "np_new_turn" if self.after_attack == 1 => {
+                        o.screen = "battle".into();
+                        o.wave = Some(1);
+                        o.turn = Some(2);
+                    }
+                    _ => {}
+                }
                 o.nps = if self.mode == "wrong_np" {
                     vec![1]
                 } else {
@@ -337,6 +353,11 @@ fn drive_rechecks_approval_target_and_stop_before_confirm_or_target() {
         ("stop_target", 3),
         ("lost", 3),
         ("wrong_np", 5),
+        ("np_new_window", 5),
+        ("np_moved_window", 5),
+        ("np_new_calibration", 5),
+        ("np_new_canvas", 5),
+        ("np_new_turn", 5),
         ("ok", 6),
     ] {
         let dir = tempfile::tempdir().unwrap();
@@ -346,6 +367,7 @@ fn drive_rechecks_approval_target_and_stop_before_confirm_or_target() {
             id: 1,
             sent: 0,
             prompts: 0,
+            after_attack: 0,
         };
         let result = drive(&mut sim, &mut runner, &mut journal, &AtomicBool::new(false));
         assert_eq!(sim.sent, sent, "{mode} {result:?}");
