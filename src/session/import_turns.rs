@@ -21,11 +21,18 @@ struct ImportedTurn {
 pub(super) fn yaml(command: &str) -> Result<String> {
     let mut turns = Vec::new();
     let mut wave_start = 1;
+    let mut spell_seen = false;
     for (wave, commands) in command.split(",#,").enumerate() {
         let wave = u8::try_from(wave + 1).map_err(|_| error(wave_start, "more than 255 waves"))?;
         let mut turn_start = wave_start;
         for (turn, commands) in commands.split(',').enumerate() {
-            turns.push(parse_turn(wave, turn + 1, commands, turn_start)?);
+            turns.push(parse_turn(
+                wave,
+                turn + 1,
+                commands,
+                turn_start,
+                &mut spell_seen,
+            )?);
             turn_start += commands.len() + 1;
         }
         wave_start += commands.len() + ",#,".len();
@@ -33,19 +40,26 @@ pub(super) fn yaml(command: &str) -> Result<String> {
     Ok(serde_yaml_ng::to_string(&Fragment { turns })?)
 }
 
-fn parse_turn(wave: u8, turn: usize, text: &str, start: usize) -> Result<ImportedTurn> {
+fn parse_turn(
+    wave: u8,
+    turn: usize,
+    text: &str,
+    start: usize,
+    spell_seen: &mut bool,
+) -> Result<ImportedTurn> {
     let mut input = text.char_indices().peekable();
     let mut actions = Vec::new();
     let mut cards = None;
     let mut nps = Vec::new();
     let mut attack_started = false;
+    let mut charge = None;
     while let Some((offset, code)) = input.next() {
         let pos = start + offset;
         ensure!(
-            !attack_started || !matches!(code, 'a'..='l' | 't' | 'x'),
+            !attack_started || !matches!(code, 'a'..='l' | 't' | 'x' | 'o'),
             error(
                 pos,
-                "skills, enemy targets and swaps must precede the attack commands"
+                "skills, enemy targets and swaps as well as command spells must precede the attack commands"
             )
         );
         let action = match code {
@@ -206,15 +220,24 @@ fn parse_turn(wave: u8, turn: usize, text: &str, start: usize) -> Result<Importe
                     },
                 }
             }
-            'o' => Action::CommandSpell {
-                command_spell_np: read_digit(
+            'o' => {
+                let slot = read_digit(
                     input.next(),
                     start,
                     text.len(),
                     1..=3,
                     "command spell target",
-                )?,
-            },
+                )?;
+                ensure!(
+                    !*spell_seen,
+                    error(pos, "only one command spell per quest is supported")
+                );
+                *spell_seen = true;
+                charge = Some((pos, actions.len(), slot));
+                Action::CommandSpell {
+                    command_spell_np: slot,
+                }
+            }
             '(' | ')' => bail!(error(pos, "a target sequence must follow a servant skill")),
             '[' | ']' | 'K' | 'U' | '7' | '8' | 'M' => {
                 bail!(error(
@@ -232,6 +255,16 @@ fn parse_turn(wave: u8, turn: usize, text: &str, start: usize) -> Result<Importe
             error(
                 pos,
                 "cards before NP require an NP and a total of at most three cards"
+            )
+        );
+    }
+    if let Some((pos, index, slot)) = charge {
+        ensure!(
+            matches!(actions.get(index+1),Some(Action::Np{np}) if *np==slot)
+                && cards.is_none_or(|(count, _)| count == 0),
+            error(
+                pos,
+                "command spell requires the same slot's NP immediately afterward"
             )
         );
     }
