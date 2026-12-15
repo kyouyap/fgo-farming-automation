@@ -26,7 +26,8 @@ enum PanelSessionTest {
                         "checkbox-pick", "checkbox-receive", "checkbox-wrong-row", "checkbox-wrong-total",
                         "checkbox-disabled", "checkbox-wrong-projection",
                         "inventory-add", "inventory-review", "inventory-enhance", "inventory-wrong", "inventory-duplicate",
-                        "ce-base-pick", "ce-base-open", "ce-base-duplicate", "ce-base-wrong-slot", "ce-base-bad-result"]
+                        "ce-base-pick", "ce-base-open", "ce-base-duplicate", "ce-base-wrong-slot", "ce-base-bad-result",
+                        "ce-base-confirm", "ce-base-copy-missing", "ce-base-copy-slot", "ce-base-copy-level", "ce-base-copy-rarity"]
         for name in fixtures {
             try "fixture: true\n".write(to: root.appendingPathComponent(name + ".yaml"), atomically: true, encoding: .utf8)
         }
@@ -183,7 +184,19 @@ enum PanelSessionTest {
             guard case .completed(_, let summary) = session.phase else { fatalError("CE base action not confirmed") }
             precondition(summary.usage.ceBase == stage)
         }
-        for name in ["ce-base-duplicate", "ce-base-wrong-slot"] {
+        session.choose(root.appendingPathComponent("ce-base-confirm.yaml"))
+        session.preview()
+        try await finish(session)
+        let confirmation = previewOf(session)
+        let material = confirmation.offer.confirmation.materials[0]
+        precondition(material.copy?.slotId == "duplicate-row" && material.copy?.level == 1 && material.copy?.rarity == 2)
+        session.requestApproval(confirmation.id)
+        session.approve(confirmation.id, reviewed: true)
+        try await finish(session)
+        guard case .completed(_, let summary) = session.phase else { fatalError("CE enhancement did not complete") }
+        precondition(summary.usage.spent == 90 && summary.usage.ceBase == nil)
+        for name in ["ce-base-duplicate", "ce-base-wrong-slot", "ce-base-copy-missing",
+                     "ce-base-copy-slot", "ce-base-copy-level", "ce-base-copy-rarity"] {
             session.choose(root.appendingPathComponent(name + ".yaml"))
             session.preview()
             try await finish(session)
@@ -760,6 +773,28 @@ enum PanelSessionTest {
                 confirmation = dict(screen="open_ce_materials", base_slot="wrong" if name == "ce-base-wrong-slot" else "base-row",
                                     target=target, level=1, rarity=2, selected_total=0)
                 projected = dict(usage, ce_base=dict(stage, materials_open=True))
+            elif name == "ce-base-confirm" or name.startswith("ce-base-copy-"):
+                copy = dict(slot_id="duplicate-row", level=1, rarity=2)
+                material = dict(item="fixture", stock=3, quantity=1, equipped=False, protected=False,
+                                copy=copy)
+                inventory = dict(base_slot="base-row", target=target, current=1, level_cap=10,
+                                 selected={"duplicate-row": material})
+                usage = dict(usage, count=0, ce_base=dict(stage, materials_open=True), material_inventory=inventory)
+                candidate = dict(material, copy=dict(copy))
+                if name == "ce-base-copy-missing":
+                    del candidate["copy"]
+                elif name == "ce-base-copy-slot":
+                    candidate["copy"]["slot_id"] = "another-copy"
+                elif name == "ce-base-copy-level":
+                    candidate["copy"]["level"] = 3
+                elif name == "ce-base-copy-rarity":
+                    candidate["copy"]["rarity"] = 1
+                confirmation = dict(screen="enhance", target=target, current=1, after=9, level_cap=10,
+                                    qp=100, cost=90, selected_total=1, selected=[candidate],
+                                    ce_bomb=dict(base_slot="base-row", base_rarity=2, duplicate_id="fixture",
+                                                 duplicate_level=1, duplicate_rarity=2))
+                projected = dict(usage, spent=90, materials={"fixture": 1}, count=1, level=9)
+                del projected["ce_base"], projected["material_inventory"]
             else:
                 confirmation = dict(screen="select_ce_base", base=base)
                 projected = dict(usage, ce_base=stage)

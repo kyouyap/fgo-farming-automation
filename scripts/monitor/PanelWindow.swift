@@ -356,7 +356,12 @@ private struct PanelMaterialDetails: View {
 
     var body: some View {
         LabeledContent("素材 \(material.item)") {
-            Text("\(quantityLabel) \(material.quantity) / 在庫 \(material.stock)　保護 \(material.protected ? "あり" : "なし")　装備 \(material.equipped ? "あり" : "なし")")
+            VStack(alignment: .trailing, spacing: 3) {
+                Text("\(quantityLabel) \(material.quantity) / 在庫 \(material.stock)　保護 \(material.protected ? "あり" : "なし")　装備 \(material.equipped ? "あり" : "なし")")
+                if let copy = material.copy {
+                    Text("個体 \(copy.slotId) / Lv.\(copy.level) / ★\(copy.rarity)").font(.caption)
+                }
+            }
         }
     }
 }

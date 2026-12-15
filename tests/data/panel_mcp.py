@@ -545,9 +545,15 @@ def exercise_material_inventory(root, run, *, ce_base=False):
     frame("inventory-two", first, second, two, enabled)
     frame("inventory-wrong", second, one, enabled)
     frame("inventory-count", first, two, enabled)
+    wrong_copies = {"slot_id": "different-copy", "level": 3, "rarity": 1}
+    copy_regions = [[176, 148, 20, 20], [204, 148, 20, 20], [232, 148, 20, 20]]
     if ce_base:
-        # The ready screen has its own title; the material list remains separately recognizable.
+        # Only the selected row’s copy evidence differs between the confirmation frames.
         frame("inventory-base-ready", patch([0, 0, 40, 32]))
+        marker = patch([0, 0, 40, 32])
+        frame("ce-confirm", marker)
+        for name, rect in zip(wrong_copies, copy_regions):
+            frame(f"ce-wrong-{name}", marker, patch(rect))
 
     target = dict(kind="craft_essence" if ce_base else "servant", id="base")
     current = 1 if ce_base else 8
@@ -589,12 +595,23 @@ def exercise_material_inventory(root, run, *, ce_base=False):
     confirm = panel("enhance", "other", confirmation)
     selected = []
     first_slot_y = 94 if ce_base else 70
-    for candidate, y in [(material, first_slot_y), (other, 148)]:
+    for (slot, candidate), y in zip(selections.items(), [first_slot_y, 148]):
         marks = [f"{key}: !choices " + json.dumps([dict(image="other", rect=[12 + index * 32, y, 20, 20], value=value)])
                  for index, (key, value) in enumerate(candidate.items())]
+        if ce_base:
+            copy = []
+            for (name, value), (x, _, width, height) in zip(
+                    dict(slot_id=slot, level=1, rarity=2).items(), copy_regions):
+                rect = [x, y, width, height]
+                options = [dict(image="other", rect=rect, value=value)]
+                if slot == duplicate_slot:
+                    options.append(dict(image=f"ce-wrong-{name}", rect=rect, value=wrong_copies[name]))
+                copy.append(f"{name}: !choices " + json.dumps(options))
+            marks.append("copy: !group {" + ", ".join(copy) + "}")
         selected.append("{" + ", ".join(marks) + "}")
     confirm = confirm.rstrip()[:-1] + ", selected: !rows [" + ", ".join(selected) + "]}\n"
-    confirm += f"      material_slots: [[5,{first_slot_y},210,24],[5,148,210,24]]\n"
+    width = 260 if ce_base else 210
+    confirm += f"      material_slots: [[5,{first_slot_y},{width},24],[5,148,{width},24]]\n"
     outcome = dict(target=target, level=9, qp=10)
     if ce_base:
         outcome.update(base_slot="base-row", base_rarity=2)
@@ -622,9 +639,10 @@ def exercise_material_inventory(root, run, *, ce_base=False):
         (local / "window-id").symlink_to(root / ".local/window-id")
         for image in ["inventory-empty", "inventory-one", "inventory-two", "inventory-wrong", "inventory-count",
                       "other", "success", "upstream.lock.json"]:
-            (cwd / image).symlink_to(root / image)
+            source = "ce-confirm" if ce_base and image == "other" else image
+            (cwd / image).symlink_to(root / source)
         if ce_base:
-            for image in ["before", "last", "inventory-base-ready"]:
+            for image in ["before", "last", "inventory-base-ready", *(f"ce-wrong-{name}" for name in wrong_copies)]:
                 (cwd / image).symlink_to(root / image)
         (cwd / "screen").write_text("before" if ce_base else "inventory-empty")
         (cwd / "touches").touch()
@@ -663,13 +681,42 @@ def exercise_material_inventory(root, run, *, ce_base=False):
         assert recovered["confirmed"] and not recovered["sent"] and recovered["usage"]["ce_base"]["base"] == base
         run("inventory-normal", stale, ok=False, cwd=cwd)
         assert touches(cwd) == [first_click]
-        approval = run("preview", limit=5, cwd=cwd)
+        approval = run("preview", limit=4, cwd=cwd)
         assert approval["confirmation"]["screen"] == "open_ce_materials"
-        done = run("inventory-normal", approval["approve_batch"], limit=5, cwd=cwd)
-        assert done["completed"] == 5 and done["usage"]["count"] == 1 and done["usage"]["spent"] == 90
+        staged = run("inventory-normal", approval["approve_batch"], limit=4, cwd=cwd)
+        assert staged["completed"] == 4 and staged["usage"]["spent"] == 0
+        previous_touches = touches(cwd)
+        approval = run("preview", cwd=cwd)
+        duplicate = approval["confirmation"]["selected"][1]
+        assert duplicate["copy"] == dict(slot_id=duplicate_slot, level=1, rarity=2)
+        for name in wrong_copies:
+            (cwd / "screen").write_text(f"ce-wrong-{name}")
+            run("preview", ok=False, cwd=cwd)
+            run("inventory-normal", approval["approve_once"], ok=False, cwd=cwd)
+            assert touches(cwd) == previous_touches
+            assert run("normal", check=True, cwd=cwd)["usage"]["spent"] == 0
+        (cwd / "screen").write_text("other")
+        done = run("inventory-normal", approval["approve_once"], cwd=cwd)
+        assert done["completed"] == 1 and done["usage"]["count"] == 1 and done["usage"]["spent"] == 90
         assert done["usage"]["materials"] == {"base": 1, "ember": 1} and "ce_base" not in done["usage"]
         assert touches(cwd) == [first_click, enhance_click, first_click, second_click, finish_click, enhance_click]
-        print("CE base choice is bound to distinct copies, recovered without repeat input and authenticated through the result")
+        # Recreate a pre-fix pending receipt in this isolated fixture, without altering its debit.
+        path = cwd / ".local/actions/ce-base-lost.sqlite3"
+        with sqlite3.connect(path) as db:
+            receipt, screen = db.execute(
+                "SELECT receipt, screen FROM action_receipts ORDER BY rowid DESC LIMIT 1"
+            ).fetchone()
+            legacy = json.loads(screen)
+            for material in legacy["selected"]:
+                material.pop("copy")
+            db.execute("UPDATE action_receipts SET screen=?, confirmed=0 WHERE receipt=?",
+                       (json.dumps(legacy), receipt))
+            db.execute("DELETE FROM action_proofs WHERE receipt=?", (receipt,))
+        before = path.read_bytes()
+        run("normal", check=True, ok=False, cwd=cwd, error="予約した同名素材の実物を照合できません")
+        assert path.read_bytes() == before
+        assert touches(cwd) == previous_touches + [enhance_click]
+        print("CE base, bound copy details and legacy pending receipt guard verified without sending stale input")
         return
 
     cwd = workspace("inventory-batch")

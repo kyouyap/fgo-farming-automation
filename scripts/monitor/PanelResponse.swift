@@ -69,10 +69,17 @@ struct PanelTarget: Decodable, Equatable {
     }
 }
 
+struct PanelMaterialCopy: Decodable, Equatable {
+    let slotId: String
+    let level: UInt32
+    let rarity: UInt8
+}
+
 struct PanelMaterial: Decodable, Equatable {
     let item: String
     let quantity, stock: UInt32
     let protected, equipped: Bool
+    let copy: PanelMaterialCopy?
 
     var canSelect: Bool { quantity == 1 && stock >= quantity && !protected && !equipped }
 }
@@ -605,11 +612,16 @@ struct PanelPolicy: Decodable {
         }
         if selectsCEBase {
             guard let stage = usage.ceBase, stage.materialsOpen else { return false }
-            if let inventory = action.plannedInventory {
-                guard inventory.baseSlot == stage.base.slot && inventory.selected[stage.base.slot] == nil
-                    && inventory.selected.allSatisfy({ ($0.key == stage.base.duplicateSlot) == ($0.value.item == stage.base.item) })
-                else { return false }
-            } else if !action.isEnhancement { return false }
+            guard let inventory = action.plannedInventory ?? usage.materialInventory,
+                  inventory.baseSlot == stage.base.slot && inventory.selected[stage.base.slot] == nil,
+                  inventory.selected.allSatisfy({ slot, material in
+                      let duplicate = slot == stage.base.duplicateSlot
+                      return duplicate == (material.item == stage.base.item) && material.copy?.slotId == slot
+                          && (!duplicate || (material.copy?.level == stage.base.level && material.copy?.rarity == stage.base.rarity))
+                  }) else { return false }
+            if action.isEnhancement {
+                guard inventory.selected[stage.base.duplicateSlot] != nil, action.matchesInventory(inventory) else { return false }
+            } else if action.plannedInventory == nil { return false }
         }
         if let maxSummons, usage.summonCount >= maxSummons { return false }
         if let gift = action.checkboxGift {

@@ -218,6 +218,7 @@ fn rejected_batches_leave_usage_available_and_cannot_change_the_policy() {
                 stock: 2,
                 protected: false,
                 equipped: false,
+                copy: None,
             },
             Material {
                 item: "y".into(),
@@ -225,6 +226,7 @@ fn rejected_batches_leave_usage_available_and_cannot_change_the_policy() {
                 stock: 1,
                 protected: false,
                 equipped: false,
+                copy: None,
             },
         ],
     };
@@ -620,6 +622,7 @@ materials: {base: 1, other: 1, extra: 1}",
         stock: 1,
         protected: false,
         equipped: false,
+        copy: None,
     };
     let duplicate = Material {
         item: "base".into(),
@@ -790,6 +793,11 @@ materials: {base: 1, filler: 1}",
         stock: 2,
         protected: false,
         equipped: false,
+        copy: Some(MaterialCopy {
+            slot_id: base.duplicate_slot.clone(),
+            level: base.level,
+            rarity: base.rarity,
+        }),
     };
     for slot in [&base.slot, &"wrong-duplicate".to_owned()] {
         assert!(
@@ -815,7 +823,37 @@ materials: {base: 1, filler: 1}",
             &mut usage,
         )
         .unwrap();
-    for (slot, allowed) in [(base.duplicate_slot, false), (base.slot, true)] {
+    let copy = duplicate.copy.clone().unwrap();
+    for (base_slot, material_copy, allowed) in [
+        (base.duplicate_slot.clone(), Some(copy.clone()), false),
+        (base.slot.clone(), None, false),
+        (
+            base.slot.clone(),
+            Some(MaterialCopy {
+                slot_id: "different-copy".into(),
+                ..copy.clone()
+            }),
+            false,
+        ),
+        (
+            base.slot.clone(),
+            Some(MaterialCopy {
+                level: 3,
+                ..copy.clone()
+            }),
+            false,
+        ),
+        (
+            base.slot.clone(),
+            Some(MaterialCopy {
+                rarity: 1,
+                ..copy.clone()
+            }),
+            false,
+        ),
+        (base.slot, Some(copy), true),
+    ] {
+        let before = usage.clone();
         let action = Screen::Enhance {
             target: target.clone(),
             current: 1,
@@ -824,17 +862,23 @@ materials: {base: 1, filler: 1}",
             qp: 100,
             cost: 90,
             ce_bomb: Some(BombProof {
-                base_slot: Some(slot),
+                base_slot: Some(base_slot),
                 base_rarity: 2,
                 duplicate_rarity: 2,
                 duplicate_level: 1,
                 duplicate_id: "base".into(),
             }),
             selected_total: 1,
-            selected: vec![duplicate.clone()],
+            selected: vec![Material {
+                copy: material_copy,
+                ..duplicate.clone()
+            }],
             exp: None,
         };
         assert_eq!(policy.review(&action, &mut usage).is_ok(), allowed);
+        if !allowed {
+            assert_eq!(usage, before);
+        }
     }
     assert!(usage.ce_base.is_none() && usage.material_inventory.is_none());
     assert_eq!((usage.count, usage.spent), (1, 90));

@@ -332,6 +332,14 @@ impl Reader<'_> {
                     .remove("rarity")
                     .and_then(|value| value.as_u64())
                     .context("素材のレアリティが不明です")?;
+                evidence.insert(
+                    "copy".into(),
+                    serde_json::to_value(crate::actions::MaterialCopy {
+                        slot_id: slot.clone(),
+                        level: u32::try_from(level)?,
+                        rarity: u8::try_from(rarity)?,
+                    })?,
+                );
                 if *slot == base.duplicate_slot
                     && (level != u64::from(base.level) || rarity != u64::from(base.rarity))
                 {

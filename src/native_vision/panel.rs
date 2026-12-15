@@ -790,6 +790,18 @@ impl Reader<'_> {
         before: &crate::actions::Screen,
         panel: &Reading,
     ) -> Result<()> {
+        if policy.selects_ce_base()
+            && let crate::actions::Screen::Enhance {
+                ce_bomb, selected, ..
+            } = before
+        {
+            ensure!(
+                ce_bomb
+                    .as_ref()
+                    .is_some_and(|proof| selected.iter().any(|m| proof.matches_duplicate(m))),
+                "予約した同名素材の実物を照合できません"
+            );
+        }
         if matches!(before, crate::actions::Screen::ScrollGifts { .. })
             && (panel.fields["screen"] == "gift_end" || panel.fields["screen"] == "scroll_gifts")
         {

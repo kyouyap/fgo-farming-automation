@@ -131,6 +131,16 @@ pub struct Material {
     pub stock: u32,
     pub protected: bool,
     pub equipped: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<MaterialCopy>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MaterialCopy {
+    pub slot_id: String,
+    pub level: u32,
+    pub rarity: u8,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
@@ -151,6 +161,21 @@ pub struct BombProof {
     duplicate_rarity: u8,
     duplicate_level: u32,
     duplicate_id: String,
+}
+
+impl BombProof {
+    pub(crate) fn matches_duplicate(&self, material: &Material) -> bool {
+        material.item == self.duplicate_id
+            && material.copy.as_ref().is_some_and(|copy| {
+                !copy.slot_id.trim().is_empty()
+                    && self
+                        .base_slot
+                        .as_ref()
+                        .is_some_and(|base| base != &copy.slot_id)
+                    && copy.level == self.duplicate_level
+                    && copy.rarity == self.duplicate_rarity
+            })
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
@@ -641,30 +666,37 @@ impl Policy {
                     .map_or(selection.selected.is_empty(), |saved| saved == selection),
             "素材一覧の選択内容・対象・上限が一致しません"
         );
-        if self.selects_ce_base() {
-            let stage = state
-                .ce_base
-                .as_ref()
-                .context("ベース礼装が選択されていません")?;
-            ensure!(
-                stage.materials_open && selection.base_slot.as_ref() == Some(&stage.base.slot),
-                "素材一覧のベース礼装が一致しません"
-            );
-            if let Some((slot, material)) = candidate {
-                ensure!(
-                    *slot != stage.base.slot
-                        && (*slot == stage.base.duplicate_slot) == (material.item == *id),
-                    "選択したベース礼装と同名素材の枠が一致しません"
-                );
-            }
-        } else {
-            ensure!(selection.base_slot.is_none(), "未登録のベース礼装です");
-        }
         let next = if let Some((slot, material)) = candidate {
             selection.adding(slot, material)?
         } else {
             selection.clone()
         };
+        if self.selects_ce_base() {
+            let stage = state
+                .ce_base
+                .as_ref()
+                .context("ベース礼装が選択されていません")?;
+            let base = &stage.base;
+            ensure!(
+                stage.materials_open && selection.base_slot.as_ref() == Some(&base.slot),
+                "素材一覧のベース礼装が一致しません"
+            );
+            ensure!(
+                next.selected.iter().all(|(slot, material)| {
+                    let duplicate = *slot == base.duplicate_slot;
+                    *slot != base.slot
+                        && duplicate == (material.item == *id)
+                        && material.copy.as_ref().is_some_and(|copy| {
+                            copy.slot_id == *slot
+                                && (!duplicate
+                                    || (copy.level == base.level && copy.rarity == base.rarity))
+                        })
+                }),
+                "素材枠・同名素材のレベル・レアリティが一致しません"
+            );
+        } else {
+            ensure!(selection.base_slot.is_none(), "未登録のベース礼装です");
+        }
         ensure!(
             next.selected.len() <= *maximum as usize
                 && next
@@ -1274,13 +1306,22 @@ impl Policy {
                         .ce_base
                         .as_ref()
                         .context("ベース礼装が選択されていません")?;
+                    let base = &stage.base;
+                    let proof = observed_bomb
+                        .as_ref()
+                        .context("同名素材の証拠がありません")?;
                     ensure!(
                         stage.materials_open
-                            && observed_bomb
-                                .as_ref()
-                                .and_then(|proof| proof.base_slot.as_ref())
-                                == Some(&stage.base.slot),
-                        "強化前に選択したベース礼装が一致しません"
+                            && proof.base_slot.as_ref() == Some(&base.slot)
+                            && selected.iter().any(|material| {
+                                proof.matches_duplicate(material)
+                                    && material.copy.as_ref().is_some_and(|copy| {
+                                        copy.slot_id == base.duplicate_slot
+                                            && copy.level == base.level
+                                            && copy.rarity == base.rarity
+                                    })
+                            }),
+                        "強化前に選んだベース礼装と同名素材の実物が一致しません"
                     );
                 }
                 state.staged = None;

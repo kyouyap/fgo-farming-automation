@@ -53,14 +53,43 @@ impl Panel {
         let title = rect(self.title.rect);
         let button = rect(self.button.rect);
         for (index, row) in rows.iter().enumerate() {
-            ensure!(row.len() == MATERIAL_FIELDS.len(), "素材の項目数が不正です");
             let slot = slots.get(index).copied();
+            let copy = row.get("copy");
+            ensure!(
+                row.len() == MATERIAL_FIELDS.len() + usize::from(copy.is_some()),
+                "素材の項目数が不正です"
+            );
+            let mut fields = MATERIAL_FIELDS
+                .iter()
+                .map(|&name| {
+                    Ok((
+                        name,
+                        row.get(name)
+                            .with_context(|| format!("素材の {name} が未登録です"))?,
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            if let Some(copy) = copy {
+                let Field::Group(copy) = copy else {
+                    bail!("素材個体の照合は !group で登録してください");
+                };
+                ensure!(
+                    slot.is_some()
+                        && matches!(self.screen.as_str(), "enhance" | "enhance_ready")
+                        && copy.len() == 3,
+                    "素材個体には強化の素材枠と識別子・レベル・レアリティが必要です"
+                );
+                for name in ["slot_id", "level", "rarity"] {
+                    fields.push((
+                        name,
+                        copy.get(name)
+                            .with_context(|| format!("素材個体の {name} が未登録です"))?,
+                    ));
+                }
+            }
             let mut used = totals.clone();
             used.extend([title, button]);
-            for name in MATERIAL_FIELDS {
-                let field = row
-                    .get(name)
-                    .with_context(|| format!("素材の {name} が未登録です"))?;
+            for (name, field) in fields {
                 let evidence = scalar_rects(field)?;
                 for &area in &evidence {
                     ensure!(
