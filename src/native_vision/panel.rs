@@ -112,7 +112,17 @@ impl Field {
                         .iter()
                         .all(|(name, v)| fields.get(name).is_some_and(|f| f.accepts(v)))
             }),
-            Self::Rows(_) => false,
+            Self::Rows(rows) => expected.as_array().is_some_and(|items| {
+                rows.len() == items.len()
+                    && rows.iter().zip(items).all(|(row, item)| {
+                        item.as_object().is_some_and(|obj| {
+                            obj.len() == row.len()
+                                && obj
+                                    .iter()
+                                    .all(|(k, v)| row.get(k).is_some_and(|field| field.accepts(v)))
+                        })
+                    })
+            }),
         }
     }
 }
@@ -300,6 +310,20 @@ impl Reader<'_> {
         Ok(format!("{:x}", hash.finalize()))
     }
     pub(crate) fn require_dialog(&self, before: &crate::actions::Screen) -> Result<()> {
+        if let Some(tag) = exact_dialog(before) {
+            let mut expected = serde_json::to_value(before)?;
+            let fields = expected.as_object_mut().context("invalid screen")?;
+            fields.remove("screen");
+            ensure!(
+                self.profile.panels.iter().any(|p| p.screen == tag
+                    && p.fields.len() == fields.len()
+                    && fields
+                        .iter()
+                        .all(|(name, v)| p.fields.get(name).is_some_and(|f| f.accepts(v)))),
+                "確認画面で同じ対象と消費条件を照合できません"
+            );
+            return Ok(());
+        }
         let expected = dialog_values(before).context("確認画面への遷移対象が不正です")?;
         ensure!(
             self.profile.panels.iter().any(|p| {
@@ -409,6 +433,17 @@ struct Images {
     result: Option<PathBuf>,
 }
 
+// Unlike FP, these dialogs must independently prove every field again.
+fn exact_dialog(before: &crate::actions::Screen) -> Option<&'static str> {
+    use crate::actions::Screen;
+    match before {
+        Screen::Enhance { .. } => Some("enhance"),
+        Screen::Reset { .. } => Some("reset"),
+        Screen::Lottery { .. } => Some("lottery"),
+        _ => None,
+    }
+}
+
 // The FP dialog may hide capacity and number of draws. Only these two
 // fields may be carried forward from the just-observed home screen.
 fn dialog_values(before: &crate::actions::Screen) -> Option<Map<String, Value>> {
@@ -423,9 +458,19 @@ fn dialog_values(before: &crate::actions::Screen) -> Option<Map<String, Value>> 
 
 impl Reading {
     pub(crate) fn opens_dialog(&self) -> bool {
-        self.fields["screen"] == "friend_points_home"
+        matches!(
+            self.fields["screen"].as_str(),
+            Some("friend_points_home" | "enhance_ready" | "reset_ready" | "lottery_ready")
+        )
     }
     pub(crate) fn confirm_dialog(&self, before: &crate::actions::Screen) -> Result<()> {
+        if let Some(tag) = exact_dialog(before) {
+            ensure!(
+                self.fields["screen"] == tag && self.fields == serde_json::to_value(before)?,
+                "確認画面で対象または消費条件が変わりました"
+            );
+            return Ok(());
+        }
         let expected = dialog_values(before).context("想定外の確認画面")?;
         ensure!(
             self.fields["screen"] == "friend_points"
@@ -464,7 +509,14 @@ impl Reading {
                 projected.is_none(),
                 "召喚後残高は確認画面に指定してください"
             );
-            fields["screen"] = "friend_points".into();
+            fields["screen"] = match fields["screen"].as_str() {
+                Some("friend_points_home") => "friend_points",
+                Some("enhance_ready") => "enhance",
+                Some("reset_ready") => "reset",
+                Some("lottery_ready") => "lottery",
+                _ => anyhow::bail!("未対応の確認画面"),
+            }
+            .into();
             return Ok(serde_json::from_value(fields)?);
         }
         let screen = serde_json::from_value(fields).context("操作条件をすべて読み取れません")?;

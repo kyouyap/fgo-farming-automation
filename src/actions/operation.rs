@@ -239,7 +239,7 @@ fn step(
             let dialog = Sample::read(input.next()?, reader)?;
             ensure!(
                 dispatch.mapping == dialog.mapping && dispatch.id < dialog.id,
-                "召喚確認中に画面位置が変わりました"
+                "操作確認中に画面位置が変わりました"
             );
             dialog.panel.confirm_dialog(&before)?;
             let checked = Sample::read(input.next()?, reader)?;

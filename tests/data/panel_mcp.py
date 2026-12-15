@@ -144,12 +144,29 @@ def exercise_lottery_and_enhancement(root, run):
         run("normal", token, ok=False, cwd=cwd)
         assert touches(cwd) == points * (prior + 1), cwd.name
 
+    def double_check(tag, policy, original, changed, proof):
+        for valid in [True, False]:
+            cwd = workspace(tag + ("-ok" if valid else "-reject"))
+            task(cwd, policy, panel(tag+"_ready", "before", original),
+                 panel(tag, "success", original), panel(tag, "last", changed),
+                 panel(tag+"_result", "other", proof))
+            (cwd / "screen").write_text("before")
+            offer = run("preview", cwd=cwd)
+            assert offer["opens_dialog"] and not touches(cwd)
+            response = run("dialog-ok" if valid else "dialog-change", offer["approve_once"],
+                           ok=valid, cwd=cwd, error=None if valid else "対象または消費条件")
+            assert len(touches(cwd)) == (2 if valid else 1)
+            if valid:
+                assert response["confirmed"] and response["usage"] == offer["projected"]
+
     usage = dict(daily_free=False, count=0, spent=0, resets=0, level=None, materials={})
     cwd = workspace("lottery")
     policy = dict(mode="lottery", event="winter", first_box=1, max_boxes=2, max_draws=20, max_currency=40)
     box = dict(event="winter", box_number=1)
     draw = dict(box, draws=10, currency=30, cost=20, gift_slots=10)
     reset = dict(box, remaining=0, reset_available=True)
+    double_check("lottery", policy, draw, dict(draw, cost=30), dict(box, currency=10))
+    double_check("reset", policy, reset, dict(reset, remaining=1), dict(box, box_number=2))
     draw_result = panel("lottery_result", "success", dict(box, currency=10))
     reset_result = panel("reset_result", "last", dict(box, box_number=2))
     for fields, reason in [
@@ -200,6 +217,7 @@ def exercise_lottery_and_enhancement(root, run):
                 wrong_result="other", wrong_target="last")
 
         if kind == "craft_essence":
+            double_check("enhance", policy, before, dict(before, selected=[dict(material, protected=True)]), result)
             # Normal success can consume CE fodder without crossing a level.
             cwd = workspace("progress")
             same = dict(before, after=8, exp=dict(remaining=24400, gain=1000))

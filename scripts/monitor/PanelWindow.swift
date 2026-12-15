@@ -196,7 +196,7 @@ private struct PanelOfferDetails: View {
                 Text("初回の確認内容").font(.headline)
             }
             if offer.opensDialog {
-                Text("召喚の確認画面を開き、召喚先と残高を再照合してから決定します。1回の召喚につき2回タップします。").foregroundStyle(.orange)
+                Text("確認画面を開き、対象と消費条件を再照合してから決定します。1回の処理につき2回タップします。").foregroundStyle(.orange)
             }
             Text(offer.confirmation.title).font(.headline)
             PanelFields(fields: offer.confirmation.fields)
