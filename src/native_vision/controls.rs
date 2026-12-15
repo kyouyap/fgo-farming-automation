@@ -62,19 +62,19 @@ pub(super) fn observe(
 ) -> Result<()> {
     if classic::probe(
         game,
-        cat.server,
+        Some(cat),
         "shared/battle/battle_close_button.png",
         [0.918, 0.138, 0.074, 0.1],
         0.8,
     ) || classic::probe(
         game,
-        cat.server,
+        Some(cat),
         "shared/battle/battle_close_button.png",
         [0.822, 0.161, 0.074, 0.1],
         0.8,
     ) || !classic::probe(
         game,
-        cat.server,
+        Some(cat),
         "shared/battle/button_attack.png",
         [0.875, 0.875, 0.091, 0.093],
         0.75,

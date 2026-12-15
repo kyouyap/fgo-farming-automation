@@ -129,7 +129,13 @@ pub(crate) fn observe(
         .then(|| bond_effect_template(&catalog.templates))
         .transpose()?;
 
-    let tops = button_tops(source, &catalog.server.support_anchor())?;
+    let tops = button_tops(
+        source,
+        &catalog.server.localized(
+            &catalog.templates,
+            "screen_support/button_support_form_confirm.png",
+        ),
+    )?;
     if tops.is_empty() {
         out.screen = "unknown".into();
         return Ok(());

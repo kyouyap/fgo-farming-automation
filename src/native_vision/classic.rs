@@ -6,7 +6,7 @@
 //! therefore remains `unknown` and cannot cause an input.
 
 use super::{Pixels, Rect, Template};
-use crate::{catalog::Catalog, config::GameServer, vision::Observation};
+use crate::{catalog::Catalog, vision::Observation};
 use std::fs::File;
 #[cfg(test)]
 use std::path::Path;
@@ -42,13 +42,13 @@ pub(super) fn classify(
 ) -> bool {
     let mut scenes = PROBES
         .iter()
-        .filter_map(|probe| matches(game, catalog.server, probe).then_some(probe.scene))
+        .filter_map(|probe| matches(game, Some(catalog), probe).then_some(probe.scene))
         .collect::<Vec<_>>();
 
     scenes.dedup();
     if !results_only
         && (scenes.is_empty() || scenes == [Scene::Battle])
-        && command_cards(game, catalog.server)
+        && command_cards(game, catalog)
     {
         out.screen = "cards".into();
         return true;
@@ -171,13 +171,31 @@ const PROBES: &[Probe] = &[
     },
 ];
 
-fn matches(game: &Pixels, server: GameServer, probe: &Probe) -> bool {
+pub(crate) fn local_assets() -> impl Iterator<Item = &'static str> {
+    PROBES
+        .iter()
+        .map(|p| p.path)
+        .filter(|s| !s.starts_with("shared/"))
+        .chain([
+            "screen_support/button_support_form_confirm.png",
+            "screen_support/dialog_refresh_support.png",
+            "battle/button_battle_speed_1.png",
+            "battle/button_battle_speed_2.png",
+        ])
+}
+
+fn matches(game: &Pixels, catalog: Option<&Catalog>, probe: &Probe) -> bool {
     let path = match probe.path.strip_prefix("shared/") {
         Some(name) => std::path::Path::new(
             ".local/upstream/mash/src-tauri/resources/servers/shared/templates",
         )
         .join(name),
-        None => server.templates().join(probe.path),
+        None => {
+            let Some(cat) = catalog else {
+                return false;
+            };
+            cat.server.localized(&cat.templates, probe.path)
+        }
     };
     let Ok(file) = File::open(path) else {
         return false;
@@ -243,7 +261,7 @@ fn party_matches(game: &Pixels, catalog: &Catalog) -> bool {
         threshold: 0.75,
         reference_width: 2560,
     };
-    if !matches(game, catalog.server, &header) || catalog.party.as_os_str().is_empty() {
+    if !matches(game, Some(catalog), &header) || catalog.party.as_os_str().is_empty() {
         return false;
     }
     let Ok(file) = File::open(&catalog.party) else {
@@ -262,14 +280,14 @@ fn party_matches(game: &Pixels, catalog: &Catalog) -> bool {
 
 pub(super) fn probe(
     game: &Pixels,
-    server: GameServer,
+    catalog: Option<&Catalog>,
     path: &'static str,
     region: [f64; 4],
     threshold: f64,
 ) -> bool {
     matches(
         game,
-        server,
+        catalog,
         &Probe {
             scene: Scene::Support,
             path,
@@ -280,7 +298,7 @@ pub(super) fn probe(
     )
 }
 
-fn command_cards(game: &Pixels, server: GameServer) -> bool {
+fn command_cards(game: &Pixels, cat: &Catalog) -> bool {
     let area = Rect(
         game.width * 85 / 100,
         game.height * 4 / 100,
@@ -288,9 +306,10 @@ fn command_cards(game: &Pixels, server: GameServer) -> bool {
         game.height * 9 / 100,
     );
     [1, 2].into_iter().any(|key| {
-        let file = server
-            .templates()
-            .join(format!("battle/button_battle_speed_{key}.png"));
+        let file = cat.server.localized(
+            &cat.templates,
+            &format!("battle/button_battle_speed_{key}.png"),
+        );
         let Some(img) = File::open(file)
             .ok()
             .and_then(|file| Pixels::read(file).ok())
@@ -325,7 +344,7 @@ mod tests {
     fn one_result_template_selects_its_observable_screen() {
         let template = Pixels::read(
             File::open(
-                GameServer::Jp
+                crate::config::GameServer::Jp
                     .templates()
                     .join("battle-result/text_battle_result_bond.png"),
             )
@@ -342,6 +361,26 @@ mod tests {
         let mut observation = Observation::default();
         assert!(observe(&image, &Catalog::default(), &mut observation));
         assert_eq!(observation.screen, "win");
+
+        // A controlled template substitute proves isolation, not translation.
+        let folder = tempfile::tempdir().unwrap();
+        let mut custom = Catalog {
+            server: crate::config::GameServer::En,
+            templates: folder.path().to_owned(),
+            ..Default::default()
+        };
+        assert!(!observe(&image, &custom, &mut Observation::default()));
+        let bond = "battle-result/text_battle_result_bond.png";
+        std::fs::copy(
+            crate::config::GameServer::Jp.templates().join(bond),
+            folder.path().join("server-en-text_battle_result_bond.png"),
+        )
+        .unwrap();
+        let mut result = Observation::default();
+        assert!(observe(&image, &custom, &mut result));
+        assert_eq!(result.screen, "win");
+        custom.server = crate::config::GameServer::Kr;
+        assert!(!observe(&image, &custom, &mut Observation::default()));
     }
 
     #[test]
@@ -356,7 +395,7 @@ mod tests {
             let image = Pixels::read(File::open(root.join(file)).unwrap()).unwrap();
             let mut out = Observation::default();
             let cn = Catalog {
-                server: GameServer::Cn,
+                server: crate::config::GameServer::Cn,
                 ..Default::default()
             };
             classify(&image, &cn, &mut out, true);

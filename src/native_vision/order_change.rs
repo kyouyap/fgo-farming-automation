@@ -20,7 +20,7 @@ pub(super) fn read(game: &Pixels) -> Option<Option<OrderChangeSelection>> {
     }
     classic::probe(
         game,
-        crate::config::GameServer::default(),
+        None,
         "shared/battle/battle_close_button.png",
         [0.918, 0.138, 0.074, 0.1],
         0.8,

@@ -8,6 +8,8 @@ pub enum GameServer {
     Jp,
     Cn,
     Tw,
+    En,
+    Kr,
 }
 
 impl GameServer {
@@ -16,16 +18,37 @@ impl GameServer {
             Self::Jp => "jp",
             Self::Cn => "cn",
             Self::Tw => "tw",
+            Self::En => "en",
+            Self::Kr => "kr",
+        }
+    }
+    pub(crate) fn local_language(self) -> bool {
+        matches!(self, Self::En | Self::Kr)
+    }
+    pub(crate) fn localized(self, folder: &std::path::Path, name: &str) -> std::path::PathBuf {
+        if self.local_language() {
+            // Flat files are part of the party template digest and session copy.
+            let leaf = name.rsplit('/').next().unwrap_or(name);
+            folder.join(format!("server-{}-{leaf}", self.code()))
+        } else {
+            self.templates().join(name)
         }
     }
     pub fn templates(self) -> std::path::PathBuf {
+        if self.local_language() {
+            return self
+                .registration(std::path::Path::new(".local"))
+                .join("templates");
+        }
         std::path::Path::new(".local/upstream/mash/src-tauri/resources/servers")
             .join(self.code())
             .join("templates")
     }
     pub fn support_anchor(self) -> std::path::PathBuf {
-        self.templates()
-            .join("screen_support/button_support_form_confirm.png")
+        self.localized(
+            &self.templates(),
+            "screen_support/button_support_form_confirm.png",
+        )
     }
     pub(crate) fn registration(self, root: &std::path::Path) -> std::path::PathBuf {
         if self == Self::Jp {

@@ -510,6 +510,11 @@ impl Catalog {
         if !self.party.as_os_str().is_empty() {
             files.insert(self.party.clone());
         }
+        if q.server.local_language() {
+            for asset in crate::native_vision::classic::local_assets() {
+                files.insert(q.server.localized(&self.templates, asset));
+            }
+        }
         let mut add = |name: &str| {
             files.insert(self.templates.join(format!("{name}.png")));
         };

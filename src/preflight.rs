@@ -38,7 +38,9 @@ pub(crate) fn dependencies(root: &Path, server: crate::config::GameServer) -> Re
         verify_git(&path, &pin).with_context(|| path.display().to_string())?;
     }
     let mash = upstream.join("mash");
-    for server in [server.code(), "shared"] {
+    for server in
+        std::iter::once("shared").chain((!server.local_language()).then_some(server.code()))
+    {
         let folder = mash
             .join("src-tauri/resources/servers")
             .join(server)

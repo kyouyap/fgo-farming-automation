@@ -269,7 +269,13 @@ fn server_catalog_is_explicit_and_never_borrows_japanese_assets() {
         "version: 1\nquest: q\nparty: p\nsupport: {}\nruns: 1\nturns: [{wave: 1, actions: []}]";
     assert_eq!(parse(base).unwrap().server, GameServer::Jp);
     assert!(parse(&format!("{base}\nserver: ../jp")).is_err());
-    for server in [GameServer::Jp, GameServer::Cn, GameServer::Tw] {
+    for server in [
+        GameServer::Jp,
+        GameServer::Cn,
+        GameServer::Tw,
+        GameServer::En,
+        GameServer::Kr,
+    ] {
         let root = tmp.path();
         let folder = if server == GameServer::Jp {
             root.to_owned()
@@ -293,4 +299,43 @@ fn server_catalog_is_explicit_and_never_borrows_japanese_assets() {
             server.code()
         );
     }
+}
+
+#[test]
+fn private_server_assets_are_preflighted_hashed_and_frozen() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let folder = root.join("servers/kr");
+    let assets = folder.join("templates");
+    std::fs::create_dir_all(&assets).unwrap();
+    std::fs::write(
+        folder.join("catalog.json"),
+        r#"{"parties":{"p":"party.png"}}"#,
+    )
+    .unwrap();
+    std::fs::write(folder.join("party.png"), b"test").unwrap();
+    let q=parse("version: 1\nquest: q\nparty: p\nsupport: {}\nserver: kr\nruns: 1\nturns: [{wave: 1, actions: []}]").unwrap();
+    let cat = resolve(&q, root).unwrap();
+    let missing = cat.preflight(&q).unwrap_err().to_string();
+    for name in [
+        "button_support_form_confirm",
+        "button_battle_speed_1",
+        "text_battle_result_bond",
+        "dialog_refresh_support",
+    ] {
+        assert!(
+            missing.contains(&format!("server-kr-{name}.png")),
+            "{missing}"
+        );
+    }
+    let test = "server-kr-text_battle_result_bond.png";
+    std::fs::write(assets.join(test), b"first").unwrap();
+    assert!(cat.pin(&q, root).is_err());
+    let cat = resolve(&q, root).unwrap();
+    let (frozen, _dir) = cat.pin(&q, root).unwrap();
+    std::fs::write(assets.join(test), b"after").unwrap();
+    assert_eq!(
+        std::fs::read(frozen.templates.join(test)).unwrap(),
+        b"first"
+    );
 }

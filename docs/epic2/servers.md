@@ -2,8 +2,8 @@
 
 ## モニターで周回YAMLのサーバーを選ぶ
 
-1. モニターの **設定** → **表示するゲームサーバー** で、周回YAMLのサーバー候補に出す地域を選ぶ。日本版（JP）、中国大陸版（CN）、繁体字版（TW）から選べる。初回は日本版だけが表示される。
-2. 新規作成では **設定** → **周回YAMLを新規作成** から地域を選ぶ。既存の設定では **周回YAMLを編集…** でファイルを開き、**サーバーを指定** を使う。地域はYAMLの `server` に `jp`、`cn`、または `tw` として入る。
+1. モニターの **設定** → **表示するゲームサーバー** で、周回YAMLのサーバー候補に出す地域を選ぶ。日本版（JP）、中国大陸版（CN）、繁体字版（TW）、英語版（EN）、韓国版（KR）から選べる。初回は日本版だけが表示される。
+2. 新規作成では **設定** → **周回YAMLを新規作成** から地域を選ぶ。既存の設定では **周回YAMLを編集…** でファイルを開き、**サーバーを指定** を使う。地域はYAMLの `server` に `jp`、`cn`、`tw`、`en`、`kr` のいずれか として入る。
 3. `quest`、`party`、戦闘手順を確認し、**設定を検証** を押す。**保存…** または **別名で保存…** で新しいファイルに保存する。周回に使うときは、モニターの **YAMLを選ぶ…** で保存先を選ぶ。
 
 FGAの `showGameServer` と同じく、表示する地域の設定は周回設定と別に保存する。モニターで表示する地域を変更しても、選択済みの周回YAMLは引き続きそのYAMLに記載した地域を使う。
@@ -12,7 +12,7 @@ FGAの `showGameServer` と同じく、表示する地域の設定は周回設�
 
 ## テンプレートと登録先
 
-周回YAMLの直下に `server: jp`、`server: cn`、`server: tw` のいずれかを指定する。
+周回YAMLの直下に `server: jp`、`server: cn`、`server: tw`、`server: en`、`server: kr` のいずれかを指定する。
 省略時は従来の日本版。値はログイン中のアカウントや実際のアプリを検出・変更しない。
 画面の言語を確認して使う。中国版と台湾版の一連の周回や回復操作は未検証。
 
@@ -21,6 +21,8 @@ FGAの `showGameServer` と同じく、表示する地域の設定は周回設�
 | jp | servers/jp/templates | .local |
 | cn | servers/cn/templates | .local/servers/cn |
 | tw | servers/tw/templates | .local/servers/tw |
+| en | なし | .local/servers/en |
+| kr | なし | .local/servers/kr |
 
 各登録先に `catalog.json`、`templates`、`support-library` を置く。言語固有の手本を
 読み込めない場合は別の言語を探索しない。共通アイコンにはMashの `shared` を使う。
@@ -34,3 +36,28 @@ FGAの `showGameServer` と同じく、表示する地域の設定は周回設�
   言語の絆リザルトを使う。クエストの保存画像判定は `fgo inspect QUEST.yaml --image IMAGE.png`。
 - 周回外の操作では各タスクに登録した手本で判定する。Androidのパッケージ検出、
   英語版・韓国版の組み込み手本、実行時の自動切り替えには対応していない。
+
+## 英語版・韓国版の手本を登録する
+
+固定版Mashにはこの2言語の手本がない。自分で用意した画面から、固定版Mashの同じ役割の画像と同じ倍率と範囲で切り出す。日本版など他の言語の手本は代用しない。英語版なら `.local/servers/en/templates/` 直下に `server-en-`、韓国版なら `.local/servers/kr/templates/` 直下に `server-kr-` を付け、次の名前で配置する。
+
+```text
+button_support_form_confirm.png
+dialog_refresh_support.png
+button_mission_start.png
+screen_battle.png
+button_battle_speed_1.png
+button_battle_speed_2.png
+text_battle_result_equip_level_up.png
+text_battle_result_loot_event.png
+text_battle_result_loot.png
+text_battle_result_bond.png
+text_battle_result_exp.png
+text_battle_result_bond_level_up.png
+text_battle_result_master_level_up.png
+text_battle_result_continue.png
+text_battle_result_friend_request.png
+dialog_ap_recovery.png
+```
+
+例として、英語版のサポート行の基準は `.local/servers/en/templates/server-en-button_support_form_confirm.png` になる。編成専用の手本ディレクトリを指定する場合はそちらにも同じ一式を置く。周回前の検査で不足を拒否する。周回中は台帳に紐づく手本のコピーを使う。画面上の位置や語句が異なる実際の英語版と韓国版は未検証。別言語の登録を参照しないことを代替画像で検査した。

@@ -1,5 +1,5 @@
 mod animation;
-mod classic;
+pub(crate) mod classic;
 mod combat;
 mod controls;
 pub mod flow;
@@ -178,9 +178,7 @@ impl Recognizer {
                 templates.insert(name.to_owned(), template);
             }
         }
-        let path = server
-            .templates()
-            .join("battle-result/text_battle_result_bond.png");
+        let path = server.localized(root, "battle-result/text_battle_result_bond.png");
         if path.is_file() {
             let bond = Pixels::read(File::open(path)?)?;
             let bond = bond.resize_area(
