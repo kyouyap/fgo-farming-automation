@@ -34,6 +34,7 @@ def server():
             if case == "ledger":
                 raise AssertionError("settled query must not access the device")
             moved = case == "relocated" or (case == "move" and statuses >= 4)
+            moved |= case == "mode-move" and statuses >= 2
             moved |= case == "after-move" and Path("screen").read_text() == "success"
             x = 26 if moved else 20
             status = f"Connected — mirroring active (window: 320x180 pt, pos=({x},40), landscape)"
@@ -41,6 +42,11 @@ def server():
         elif name == "screenshot":
             captures += 1
             file = Path("screen").read_text()
+            if case.startswith("mode-"):
+                with open("reads","a") as log:
+                    print("read", file=log)
+                if captures == 2 and case == "mode-change":
+                    file = "success"
             if case in {"dialog-late", "dialog-stuck"} and file == "success":
                 if case == "dialog-stuck" or captures <= 7:
                     file = "before"
@@ -1729,6 +1735,38 @@ def fp_panel(image, points, result=False, advance=False):
     return panel("friend_points_result" if result else "friend_points", image, fields, advance=advance)
 
 
+def exercise_live_suggestion(env):
+    mode = os.environ["FGO_TEST_MODE_CLI"]
+    home = dict(pool="regular", draws=10, free_slots=20, free=True)
+    Path("task.yaml").write_text(
+        "policy: {mode: friend_points, pool: regular, max_draws: 10, max_points: 0, allow_daily_free: true}\n"
+        "profile:\n  size: [320,180]\n  panels:\n"
+        + panel("daily_free_home", "before", home) + panel("daily_free", "success", home))
+    Path("screen").write_text("before")
+    previous = set(Path(".local").iterdir())
+    def probe(*args):
+        return subprocess.run([mode, *args, "--panel", "task.yaml"], env=env, capture_output=True,
+                              text=True, timeout=15)
+    Path("case").write_text("mode-stable")
+    saved = probe("before")
+    assert saved.returncode == 0, saved.stderr
+    assert probe("before", "--live").returncode != 0
+    assert probe("--root", "other", "--live").returncode != 0
+    assert probe().returncode != 0
+    assert not Path("reads").exists()
+    current = probe("--live")
+    assert current.returncode == 0 and current.stdout == saved.stdout, current.stderr
+    assert json.loads(current.stdout)["screen"] == "daily_free_home"
+    assert Path("reads").read_text().splitlines() == ["read", "read"]
+    for case, reason in (("mode-change", "画面または設定"), ("mode-move", "位置や倍率")):
+        Path("case").write_text(case)
+        stopped = probe("--live")
+        assert stopped.returncode != 0 and not stopped.stdout and reason in stopped.stderr, (case, stopped.stderr)
+    assert not Path("touches").read_text()
+    assert previous == set(Path(".local").iterdir())
+    Path("reads").unlink()
+
+
 def exercise_daily_home(run):
     free = dict(pool="regular", draws=10, free_slots=20, free=True)
     def configure(name, dialog):
@@ -1868,6 +1906,10 @@ def exercise(binary, root, *, only=None):
         if ok:
             return json.loads(out.stdout)
 
+    if only in (None, "mode") and os.environ.get("FGO_TEST_MODE_CLI"):
+        exercise_live_suggestion(env)
+        if only == "mode":
+            return
     if only == "dialogs":
         exercise_dialogs(run, binary, env)
         return

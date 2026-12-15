@@ -16,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Serialize)]
+#[derive(Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum Mode {
     Battle,
@@ -29,7 +29,7 @@ enum Mode {
     CraftEssenceEnhance,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, PartialEq, Eq)]
 pub struct Suggestion {
     mode: Mode,
     screen: String,
@@ -176,6 +176,45 @@ fn panel_mode(reading: &Reading, policy: &Policy) -> Result<Mode> {
     })
 }
 
+/// A suggestion is never an authorization. Keep captures in memory and do
+/// not open a journal, even if a registered panel normally reserves a debit.
+pub fn detect_live(
+    quests: &[PathBuf],
+    panels: &[PathBuf],
+    support_images: bool,
+) -> Result<Suggestion> {
+    let root = Path::new(".local");
+    crate::preflight::dependencies(root, Default::default())?;
+    let mut mirror = crate::mirror::Mirror::open(false)?;
+    let first = mirror.capture()?;
+    let mode = classify(
+        first.png,
+        quests,
+        panels,
+        root,
+        support_images,
+        Some(first.geometry.pixels),
+    )?;
+    let fresh = mirror.capture()?;
+    ensure!(
+        first.id < fresh.id && first.geometry == fresh.geometry,
+        "読み取り中にミラーリングの位置や倍率が変わりました"
+    );
+    let again = classify(
+        fresh.png,
+        quests,
+        panels,
+        root,
+        support_images,
+        Some(fresh.geometry.pixels),
+    )?;
+    ensure!(
+        mode == again,
+        "読み取り中に画面または設定の候補が変わりました"
+    );
+    Ok(again)
+}
+
 pub fn detect(
     png: Vec<u8>,
     quests: &[PathBuf],
@@ -183,7 +222,22 @@ pub fn detect(
     root: &Path,
     support_images: bool,
 ) -> Result<Suggestion> {
+    classify(png, quests, panels, root, support_images, None)
+}
+
+fn classify(
+    png: Vec<u8>,
+    quests: &[PathBuf],
+    panels: &[PathBuf],
+    root: &Path,
+    support_images: bool,
+    expected_size: Option<[u32; 2]>,
+) -> Result<Suggestion> {
     let image = Pixels::read(Cursor::new(&png)).context("画像を読み取れません")?;
+    ensure!(
+        expected_size.is_none_or(|s| s.map(|n| n as usize) == [image.width, image.height]),
+        "取得画像とウィンドウの寸法が一致しません"
+    );
     ensure!(
         image.width > image.height,
         "横向きの画面画像を指定してください"
