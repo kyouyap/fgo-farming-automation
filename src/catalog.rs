@@ -60,7 +60,7 @@ pub struct Catalog {
     #[serde(skip)]
     pub use_card_owner_templates: bool,
     #[serde(skip)]
-    pub use_flexible_owner_templates: bool,
+    pub track_servant_priority: bool,
     #[serde(skip)]
     pub track_card_affinities: bool,
     #[serde(skip)]
@@ -355,7 +355,7 @@ fn resolve_in(
             || q.requires_card_owner_templates()
             || chains.clone().any(|chain| *chain == Chain::Brave),
         use_card_owner_templates: q.servant_details.is_none() && q.requires_card_owner_templates(),
-        use_flexible_owner_templates: q.servant_details.is_none() && q.uses_servant_priority(),
+        track_servant_priority: q.uses_servant_priority(),
         track_card_affinities,
         track_np_colors: chains.any(|chain| *chain != Chain::Brave),
         loot: q.loot.clone(),

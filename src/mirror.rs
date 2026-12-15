@@ -326,8 +326,10 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
         picks,
         card_back,
         cards,
+        disabled_cards,
         card_affinities,
         card_owners,
+        card_owner_roster_verified,
         party_ok,
         party_selection,
         caster_tab,
@@ -596,7 +598,9 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
             Point(x as f64 / 697., y as f64 / 392.)
         }
         ("battle", Attack) if now.master_open != Some(true) => ATTACK_BUTTON,
-        ("cards", Card(n @ 1..=5)) => COMMAND_CARDS[n as usize - 1],
+        ("cards", Card(n @ 1..=5)) if !now.disabled_cards[usize::from(n - 1)] => {
+            COMMAND_CARDS[usize::from(n - 1)]
+        }
         ("cards", Np(n @ 1..=3)) if now.nps.contains(&n) => NOBLE_PHANTASMS[n as usize - 1],
         ("win" | "bond_up", Bond) => BATTLE_RESULT_BOND_NEXT,
         ("exp" | "master_up" | "exp_up", Exp) => BATTLE_RESULT_EXP_NEXT,

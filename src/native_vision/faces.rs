@@ -242,6 +242,8 @@ impl Faces {
             });
         }
 
+        out.card_owner_roster_verified = !matches!(hand.portraits, Portraits::ReadyNp(_))
+            && unique.into_iter().all(|has_unique_name| has_unique_name);
         out.card_owners = std::array::from_fn(|index| {
             out.cards[index]?;
             let area = Rect(cards + index * 697 / 5 + 24, 240, 90, 70);
@@ -651,7 +653,7 @@ turns: [{wave: 1, actions: [{np: 1}]}]",
 #[test]
 fn registered_reserve_priority_follows_actor_across_front_positions() {
     use crate::{
-        Decision::Act,
+        Decision::{Act, Stop},
         Intent::{Attack, Card},
         battle::{Battle, next},
         config::{Color::Buster, parse},
@@ -717,6 +719,7 @@ fn registered_reserve_priority_follows_actor_across_front_positions() {
             paste(98 + FIELD_CENTERS[slot] - 17, 407, 82, &name);
         }
         if let Some(dealt) = dealt {
+            paste(98 + NP_CENTERS[0] - 12, 100, 23, &portraits[roster[0] - 1]);
             for (i, actor) in dealt.into_iter().enumerate() {
                 paste(98 + i * 697 / 5 + 48, 265, 23, &portraits[actor - 1]);
             }
@@ -764,6 +767,52 @@ fn registered_reserve_priority_follows_actor_across_front_positions() {
         assert_eq!(next(&q, &mut battle, &hud), Act(Attack));
         assert_eq!(next(&q, &mut battle, &hand), Act(Card(expected_card)));
     }
+    // Two registrations now claim the same visible reserve name. One ready
+    // NP still supplies a usable portrait for legacy selection.
+    png(
+        File::create(root.join("card-owner-5-name.png")).unwrap(),
+        [82, 12],
+        &names[3],
+    );
+    png(
+        File::create(root.join("card-owner-5-face.png")).unwrap(),
+        [23, 25],
+        &portraits[0],
+    );
+    let roster = [4, 2, 3];
+    let mut hud = Observation {
+        id: 1,
+        screen: "battle".into(),
+        wave: Some(1),
+        turn: Some(1),
+        master_open: Some(false),
+        capture_origins: Some(origins.clone()),
+        ..Default::default()
+    };
+    let faces = Faces::observe(None, &frame(roster, None), root, false, true, &mut hud);
+    let mut hand = Observation {
+        id: 2,
+        screen: "cards".into(),
+        nps: vec![1],
+        cards: [Some(Buster); 5],
+        capture_origins: Some(origins),
+        ..Default::default()
+    };
+    let image = frame(roster, Some([4; 5]));
+    observe_cast_actors(&image, root, &BTreeSet::from(["reserve".into()]), &mut hand).unwrap();
+    Faces::observe(faces, &image, root, false, true, &mut hand).unwrap();
+    assert_eq!(hand.card_owners, [Some(1); 5]);
+    let mut battle = Battle::default();
+    assert_eq!(next(&q, &mut battle, &hud), Act(Attack));
+    assert!(matches!(next(&q, &mut battle, &hand), Stop(_)));
+
+    let legacy = parse(
+        "version: 1\nquest: q\nparty: p\nruns: 1\nmirrored: true\nsupport: {}\ncard_owner_priority: [1]\nturns: [{wave: 1, actions: []}]",
+    ).unwrap();
+    let mut battle = Battle::default();
+    assert_eq!(next(&legacy, &mut battle, &hud), Act(Attack));
+    assert_eq!(next(&legacy, &mut battle, &hand), Act(Card(1)));
+
     std::fs::remove_file(root.join("card-owner-4-face.png")).unwrap();
     assert!(OwnerTemplates::open(root, true).is_err());
     assert!(OwnerTemplates::open(root, false).is_ok());

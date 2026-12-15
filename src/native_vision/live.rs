@@ -103,9 +103,12 @@ impl LiveReader {
                     &frame,
                     root,
                     catalog.use_card_owner_templates,
-                    catalog.use_flexible_owner_templates,
+                    catalog.servant_details.is_none() && catalog.track_servant_priority,
                     &mut out,
                 );
+                if !catalog.track_servant_priority {
+                    out.card_owner_roster_verified = false;
+                }
                 if let (Some(faces), Some(portraits)) = (&mut self.faces, portraits) {
                     faces.set_details(portraits);
                 }
@@ -292,7 +295,10 @@ impl Recognizer {
                     out.np_colors = cards::np_colors(&centered, rgb, left, root, &out.nps);
                 }
                 out.cards = cards::read_suits(868, 440, 3, rgb, left)?;
-                cards::exclude_disabled(&centered, &mut out.cards)?;
+                let disabled = cards::exclude_disabled(&centered, &mut out.cards)?;
+                if catalog.track_servant_priority {
+                    out.disabled_cards = disabled;
+                }
                 if catalog.track_card_affinities {
                     let reduced =
                         Pixels::resize_rgb(rgb, 868, Rect(left, 39, 697, 392), [697, 392]);

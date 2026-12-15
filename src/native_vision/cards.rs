@@ -279,8 +279,9 @@ fn has_hue(pixel: &[u8], color: Color) -> bool {
             .all(|(i, &other)| i == channel || dominant.saturating_sub(other) >= 36)
 }
 
-pub(super) fn exclude_disabled(game: &Pixels, cards: &mut [Option<Color>; 5]) -> Result<()> {
+pub(super) fn exclude_disabled(game: &Pixels, cards: &mut [Option<Color>; 5]) -> Result<[bool; 5]> {
     let game = game.resize_area(697, 392);
+    let mut disabled = [false; 5];
     for kind in ["seal_a", "seal_b", "seal_q", "sleep", "stun"] {
         let original = Pixels::read(File::open(
             Path::new(ASSETS).join(format!("command_{kind}.png")),
@@ -292,16 +293,17 @@ pub(super) fn exclude_disabled(game: &Pixels, cards: &mut [Option<Color>; 5]) ->
             anyhow::bail!("invalid card restriction template")
         };
         for (slot, card) in cards.iter_mut().enumerate() {
-            if card.is_some()
+            if !disabled[slot]
                 && mark
                     .locate(&game, Rect(slot * 697 / 5, 241, 72, 78), 0.70)
                     .is_some()
             {
+                disabled[slot] = true;
                 *card = None;
             }
         }
     }
-    Ok(())
+    Ok(disabled)
 }
 
 #[cfg(test)]
@@ -319,6 +321,40 @@ mod tests {
         assert_eq!(classify([45.; 3], &icons), None);
         assert_eq!(classify([0., 80., 80.], &icons), None);
         assert_eq!(classify([100., 0., 10.], &icons), Some(Color::Buster));
+    }
+
+    #[test]
+    fn restriction_markers_prove_disabled_even_without_suits() {
+        const WIDTH: usize = 697;
+        const HEIGHT: usize = 392;
+        let mut rgb = vec![70; WIDTH * HEIGHT * 3];
+        for (slot, name) in [(1, "seal_a"), (3, "sleep")] {
+            let path = Path::new(ASSETS).join(format!("command_{name}.png"));
+            let image = Pixels::read(File::open(path).unwrap()).unwrap();
+            let marker = image.resize_area(
+                (image.width * WIDTH + 1280) / 2560,
+                (image.height * WIDTH + 1280) / 2560,
+            );
+            let gray_rgb: Vec<_> = marker
+                .bytes()
+                .iter()
+                .flat_map(|&pixel| [pixel; 3])
+                .collect();
+            paint(
+                &mut rgb,
+                WIDTH,
+                [slot * WIDTH / 5 + 15, 260],
+                marker.width,
+                &gray_rgb,
+            );
+        }
+        let game = Pixels::read(std::io::Cursor::new(rgb_png(&rgb, WIDTH, HEIGHT))).unwrap();
+        let mut cards = [None, None, Some(Color::Buster), Some(Color::Arts), None];
+        assert_eq!(
+            exclude_disabled(&game, &mut cards).unwrap(),
+            [false, true, false, true, false]
+        );
+        assert_eq!(cards, [None, None, Some(Color::Buster), None, None]);
     }
 
     fn rgb_png(rgb: &[u8], w: usize, h: usize) -> Vec<u8> {

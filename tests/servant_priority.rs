@@ -32,6 +32,7 @@ fn hand(id: u64) -> Observation {
     frame.id = id;
     frame.cards = [Quick, Arts, Buster, Buster, Arts].map(Some);
     frame.card_owners = [3, 2, 1, 2, 1].map(Some);
+    frame.card_owner_roster_verified = true;
     frame
 }
 
@@ -132,6 +133,52 @@ fn incomplete_owner_evidence_and_duplicate_resolutions_stop_before_picking() {
     let mut state = Battle::default();
     assert_eq!(next(&q, &mut state, &hud(1, 1, 1)), Act(Attack));
     select(&q, &mut state, frame, [3, 5, 1]);
+}
+
+#[test]
+fn only_a_positively_disabled_face_may_be_excluded_from_ranking() {
+    let q = quest("servant_priority: [1]", "[{wave: 1, actions: []}]");
+    let mut frame = hand(2);
+    frame.cards[2] = None;
+    frame.card_owners[2] = None;
+    let mut state = Battle::default();
+    assert_eq!(next(&q, &mut state, &hud(1, 1, 1)), Act(Attack));
+    let decision = next(&q, &mut state, &frame);
+    assert!(matches!(decision, Stop(_)), "{decision:?}");
+
+    frame.disabled_cards[2] = true;
+    let mut state = Battle::default();
+    assert_eq!(next(&q, &mut state, &hud(1, 1, 1)), Act(Attack));
+    select(&q, &mut state, frame.clone(), [5, 1, 2]);
+
+    let mut check = frame.clone();
+    check.id += 1;
+    assert!(guard(&frame, &check, Card(3)).is_err());
+
+    frame.disabled_cards[2] = false;
+    let legacy = quest("", "[{wave: 1, actions: []}]");
+    let mut state = Battle::default();
+    assert_eq!(next(&legacy, &mut state, &hud(1, 1, 1)), Act(Attack));
+    select(&legacy, &mut state, frame, [4, 2, 5]);
+}
+
+#[test]
+fn priority_cannot_use_a_hand_with_only_partial_roster_proof() {
+    let q = quest("servant_priority: [1]", "[{wave: 1, actions: []}]");
+    let mut frame = hand(2);
+    frame.card_owner_roster_verified = false;
+    let mut state = Battle::default();
+    assert_eq!(next(&q, &mut state, &hud(1, 1, 1)), Act(Attack));
+    assert!(matches!(next(&q, &mut state, &frame), Stop(_)));
+
+    let mut state = Battle::default();
+    assert_eq!(next(&q, &mut state, &hud(1, 1, 1)), Act(Attack));
+    frame.card_owner_roster_verified = true;
+    assert_eq!(next(&q, &mut state, &frame), Act(Card(3)));
+    frame.id += 1;
+    frame.picks = 1;
+    frame.card_owner_roster_verified = false;
+    assert!(matches!(next(&q, &mut state, &frame), Stop(_)));
 }
 
 #[test]

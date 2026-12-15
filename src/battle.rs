@@ -384,6 +384,12 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
     }
     let remaining = &planned[nps_picked..];
     let faces_picked = s.picks - nps_picked;
+    let servant_priority = policy.servants.unwrap_or_default();
+    let ranked = !servant_priority.is_empty();
+    let needed = 3 - planned.len();
+    if ranked && needed > 0 && !o.card_owner_roster_verified {
+        return Stop("通常カードの前衛3人を一意に照合できません");
+    }
     if let Some(plan) = &s.card_plan {
         if plan
             .roster
@@ -412,12 +418,9 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
         }
     }
     let next_np = remaining.first().filter(|_| s.picks >= cards_before_np);
-    let servant_priority = policy.servants.unwrap_or_default();
-    let ranked = !servant_priority.is_empty();
     let only_listed_owners = policy.servants.is_none() && !q.card_owner_priority.is_empty();
     let need_owner = ranked || only_listed_owners;
     let need_affinity = policy.priority.uses_affinity();
-    let needed = 3 - planned.len();
     let rearrange = policy.rearrange && planned.len() <= 1 && cards_before_np <= 1;
     policy.brave = policy.brave.for_np_count(planned.len());
     if s.card_plan.is_none()
@@ -429,6 +432,14 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
             || rearrange
             || next_np.is_none())
     {
+        if ranked
+            && o.cards
+                .iter()
+                .zip(o.disabled_cards)
+                .any(|(color, disabled)| color.is_none() && !disabled)
+        {
+            return Stop("使用可能な通常カードの色を確認できません");
+        }
         let Some(resolved_slots) = cards::servant_slots(servant_priority, &o.front_actors) else {
             return Stop("優先する前衛の本人または枠を一意に確認できません");
         };
