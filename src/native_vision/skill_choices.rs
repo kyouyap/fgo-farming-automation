@@ -92,16 +92,21 @@ impl Reader {
         root: &Path,
         config: &BTreeMap<String, SkillChoiceDialog>,
         actions: impl Iterator<Item = &'a Action>,
+        automatic_target: bool,
     ) -> Result<Self> {
-        let ids: BTreeSet<_> = actions
-            .flat_map(Action::skill_choices)
-            .map(|choice| choice.dialog())
-            .chain(
-                config
-                    .contains_key("single-target")
-                    .then_some("single-target"),
-            )
-            .collect();
+        let mut ids = BTreeSet::new();
+        let mut single = automatic_target;
+        for action in actions {
+            ids.extend(action.skill_choices().iter().map(|choice| choice.dialog()));
+            single |= match action {
+                Action::Skill { skill } => skill.target.is_some(),
+                Action::MasterSkill { master_skill } => master_skill.target.is_some(),
+                _ => false,
+            };
+        }
+        if single && config.contains_key("single-target") {
+            ids.insert("single-target");
+        }
         let dialogs: Vec<_> = ids
             .into_iter()
             .map(|id| {

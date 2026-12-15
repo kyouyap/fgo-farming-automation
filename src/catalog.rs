@@ -205,10 +205,15 @@ fn resolve_in(
     } else {
         root.join("templates")
     };
+    let automatic_target = q
+        .automatic_casts()
+        .flat_map(|casts| &casts.skills)
+        .any(|rule| rule.skill.target.is_some());
     let skill_choice_dialogs = std::sync::Arc::new(skill_choices::Reader::open(
         &templates,
         &q.skill_choice_dialogs,
         q.turns.iter().flat_map(|t| &t.actions),
+        automatic_target,
     )?);
     let mut hash = Sha256::new();
     hash.update(raw);
@@ -307,6 +312,7 @@ fn resolve_in(
                 &sub.templates,
                 &q.skill_choice_dialogs,
                 all_actions(),
+                automatic_target,
             )?);
             sub.planned_skills = all_actions()
                 .filter_map(Action::servant_skill_key)

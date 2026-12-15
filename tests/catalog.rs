@@ -177,6 +177,8 @@ party: p
 runs: 1
 mirrored: true
 support: {}
+skill_choice_dialogs:
+  single-target: {title: [100,100,32,12], targets: {1: [140,205,32,12]}}
 turns:
   - wave: 1
     actions: []
@@ -196,7 +198,6 @@ turns:
     for file in [
         "ready-6.png",
         "spent-6.png",
-        "/target.png",
         "np-2.png",
         "preview-enemy-1.png",
         "preview-target-1.png",

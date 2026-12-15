@@ -517,3 +517,42 @@ fn registered_single_ally_target_works_for_servant_and_master_and_refuses_a_move
         ));
     }
 }
+
+#[test]
+fn single_target_templates_are_loaded_only_for_active_party_actions() {
+    let tmp = fixture();
+    let root = tmp.path();
+    fs::create_dir(root.join("picked")).unwrap();
+    fs::write(root.join("catalog.json"),r#"{"parties":{"p":"party.png","a":"party.png","b":"party.png"},"servants":{"one":["x"],"two":["y"]},"party_templates":{"a":"picked"}}"#).unwrap();
+    let yaml=HEAD.replace("support: {}",r#"confirm_departure: true
+support:
+  routes:
+    - {label: one, servant: one, party: a, min_level: 90, min_np_level: 1, actions: [{skill: {servant: 1, slot: 2, target: 2}}]}
+    - {label: two, servant: two, party: b, min_level: 90, min_np_level: 1, actions: [{np: 1}]}"#);
+    let q=parse(&format!("{yaml}  single-target: {{title: [200,110,32,12], targets: {{2: [220,205,32,12]}}}}\nturns: [{{wave: 1, actions: []}}]")).unwrap();
+    let error = resolve(&q, root).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("picked/skill-choice-single-target-title.png"),
+        "{error:#}"
+    );
+    for (kind, mark) in [("title", noise(60)), ("target-2", noise(61))] {
+        fs::write(
+            root.join(format!("picked/skill-choice-single-target-{kind}.png")),
+            png([32, 12], &mark),
+        )
+        .unwrap();
+    }
+    let catalog = resolve(&q, root).unwrap();
+    catalog.pin(&q, root).unwrap();
+}
+
+#[test]
+fn automatic_targets_need_a_registered_dialog_even_without_manual_actions() {
+    let tmp = fixture();
+    let q = parse(&format!("{HEAD}  single-target: {{title: [200,110,32,12], targets: {{1: [220,205,32,12]}}}}\nturns: [{{wave: 1, actions: [], if_enemies_remain: {{max_turns: 1, auto_casts: {{skills: [{{skill: {{servant: 2, slot: 3, target: 1}}}}]}}}}}}]")).unwrap();
+    let error = resolve(&q, tmp.path()).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("skill-choice-single-target-title.png"),
+        "{error:#}"
+    );
+}
