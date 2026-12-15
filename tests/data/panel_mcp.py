@@ -144,6 +144,14 @@ def server():
         print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": data}), flush=True)
 
 
+def write_png(path, rows):
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", 320, 180, 8, 0, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
 def panel(screen, image, fields, *, advance=False):
     regions = count()
 
@@ -443,12 +451,8 @@ def exercise_skill_upgrades(workspace, task, run, reject, touches):
 
     def configure(cwd, plan=policy, *, missing=None):
         rng = random.Random(51)
-        def chunk(tag, data):
-            return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
         def png(name, rows):
-            (cwd / name).write_bytes(b"\x89PNG\r\n\x1a\n"
-                + chunk(b"IHDR", struct.pack(">IIBBBBB", 320, 180, 8, 0, 0, 0, 0))
-                + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+            write_png(cwd / name, rows)
         for name in profiles:
             rows = b"".join(b"\0" + rng.randbytes(320) for _ in range(180))
             png(name, rows)
@@ -1529,6 +1533,11 @@ def exercise_enhancement_outcomes(root, run):
         if job == "great-and-refund":
             next_step = panel("enhance", "last", dict(before, current=10, after=10, qp=25, cost=10,
                                                      exp=dict(remaining=2400, gain=100)))
+        if job == "legacy-refund-advance":
+            rng = random.Random(431)
+            write_png(cwd / "second", b"".join(b"\0" + rng.randbytes(320) for _ in range(180)))
+            next_step = (panel("enhance", "last", dict(before, current=9, after=10, qp=25, cost=10, exp=dict(remaining=2400, gain=2500)))
+                         + panel("enhance_result", "second", dict(target=target, level=10, qp=15)))
         before_panel = panel("enhance", "before", before)
         result_panel = panel("enhance_result", "success", result)
         common = f"policy: {json.dumps(policy)}\nprofile:\n  size: [320,180]\n  panels:\n"
@@ -1586,7 +1595,7 @@ def exercise_enhancement_outcomes(root, run):
             legacy = config.replace(result_panel, panel("enhance_result", "success", result, advance=True))
             task.write_text(legacy)
             # Emulate a pending reservation written by a CLI that accepted this exact profile.
-            inputs = [task, *(cwd / name for name in ("before", "success", "other"))]
+            inputs = [task, *(cwd / name for name in ("before", "success", "other", "last", "second"))]
             pin = hashlib.sha256(b"".join(hashlib.sha256(path.read_bytes()).digest() for path in inputs)).hexdigest()
             with sqlite3.connect(cwd / ".local/actions" / f"{job}.sqlite3") as db:
                 db.execute("UPDATE live_profile SET digest=?", (pin,))
@@ -1608,6 +1617,11 @@ def exercise_enhancement_outcomes(root, run):
             assert actual["materials"] == approval["projected"]["materials"]
             assert run("ledger", cwd=cwd)["usage"] == actual
         assert len((cwd / "touches").read_text().splitlines()) == 1
+        if job == "legacy-refund-advance":
+            (cwd / "screen").write_text("last")
+            resumed = run("preview", cwd=cwd)
+            assert resumed["projected"]["spent"] == 100 and resumed["usage"]["spent"] == 90
+            assert len((cwd / "touches").read_text().splitlines()) == 1
         if job == "great-and-refund":
             (cwd / "screen").write_text("last")
             resumed = run("preview", cwd=cwd)

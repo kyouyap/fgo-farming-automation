@@ -649,7 +649,9 @@ pub fn run(
         Journal::live(&path, &task.policy, &pin)?
     };
     let prior_pending = journal.pending()?.is_some();
-    if !check_result && !prior_pending {
+    // Old jobs cannot edit a pinned profile without losing their ledger binding.
+    // Reading always disables advance on refund panels, even for these jobs.
+    if !check_result && !prior_pending && journal.sequence()? == 0 {
         reader.validate_result_advances()?;
     }
     if check_result && !prior_pending {
