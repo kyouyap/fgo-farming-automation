@@ -1,0 +1,123 @@
+use super::{Field, Panel, Reading, materials};
+use crate::actions::{Screen, Target, enhancement::EnhancementResult};
+use anyhow::{Context, Result, ensure};
+use serde_json::Value;
+
+impl Panel {
+    pub(super) fn validate_enhancement_result(&self) -> Result<()> {
+        if !self.has_enhancement_evidence() {
+            return Ok(());
+        }
+        ensure!(
+            self.screen == "enhance_result",
+            "強化結果の証拠は enhance_result に指定してください"
+        );
+        ensure!(
+            self.fields.contains_key("target")
+                && self.fields.contains_key("level")
+                && self.fields.contains_key("qp")
+                && self.fields.keys().all(|name| matches!(
+                    name.as_str(),
+                    "target"
+                        | "level"
+                        | "qp"
+                        | "remaining_exp"
+                        | "base_slot"
+                        | "base_rarity"
+                        | "success"
+                        | "refund"
+                )),
+            "強化結果の証拠項目が不正です"
+        );
+        if let Some(success) = self.fields.get("success") {
+            ensure!(
+                matches!(success, Field::Choices(choices) if choices.iter().all(|choice| {
+                    matches!(choice.value.as_str(), Some("normal" | "great" | "super"))
+                })),
+                "強化の成功表示には normal、great、super のいずれかが必要です"
+            );
+        }
+        if let Some(refund) = self.fields.get("refund") {
+            ensure!(
+                matches!(refund, Field::Group(group) if group.len() == 2
+                    && matches!(group.get("shown"), Some(Field::Choices(choices)) if choices.iter().all(|choice| choice.value == true))
+                    && group.contains_key("qp")),
+                "返還表示と返還QPを別々に登録してください"
+            );
+        }
+
+        let mut occupied = vec![
+            materials::rect(self.title.rect),
+            materials::rect(self.button.rect),
+        ];
+        for field in self.fields.values() {
+            occupy(field, &mut occupied)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn has_enhancement_evidence(&self) -> bool {
+        self.fields.contains_key("success") || self.fields.contains_key("refund")
+    }
+
+    pub(super) fn can_prove_enhancement(&self, before: &Screen, expected: &Value) -> bool {
+        matches!(
+            before,
+            Screen::Enhance {
+                target: Target::Servant { .. } | Target::CraftEssence { .. },
+                ..
+            }
+        ) && self.screen == "enhance_result"
+            && self.has_enhancement_evidence()
+            && ["target", "base_slot", "base_rarity"].iter().all(|key| {
+                match (expected.get(key), self.fields.get(*key)) {
+                    (Some(value), Some(field)) => field.accepts(value),
+                    (None, None) => true,
+                    _ => false,
+                }
+            })
+    }
+}
+
+fn occupy(field: &Field, occupied: &mut Vec<super::Rect>) -> Result<()> {
+    if let Field::Group(group) = field {
+        for child in group.values() {
+            occupy(child, occupied)?;
+        }
+    } else {
+        occupied.extend(materials::independent_count(
+            field,
+            occupied,
+            "強化結果の各項目は別々の画面範囲に登録してください",
+        )?);
+    }
+    Ok(())
+}
+
+impl Reading {
+    pub(super) fn has_enhancement_evidence(&self) -> bool {
+        self.fields["screen"] == "enhance_result"
+            && (self.fields.get("success").is_some() || self.fields.get("refund").is_some())
+    }
+
+    pub(crate) fn enhancement_result(&self, before: &Screen) -> Result<Option<EnhancementResult>> {
+        if !self.has_enhancement_evidence() {
+            return Ok(None);
+        }
+        ensure!(
+            ["success", "refund", "remaining_exp"]
+                .iter()
+                .all(|key| self.fields.get(key).is_none_or(|value| !value.is_null())),
+            "強化結果の登録済み項目を読めません"
+        );
+        let mut fields = self
+            .fields
+            .as_object()
+            .context("強化結果が不明です")?
+            .clone();
+        fields.remove("screen");
+        let result: EnhancementResult = serde_json::from_value(Value::Object(fields))?;
+        result.verify(before)?;
+        Ok(Some(result))
+    }
+}

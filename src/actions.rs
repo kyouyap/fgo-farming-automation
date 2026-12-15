@@ -2,6 +2,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub(crate) mod enhancement;
 mod journal;
 pub mod operation;
 pub use journal::{Journal, Reservation};
@@ -162,6 +163,8 @@ pub struct Pair {
     /// Computed from decoded result pixels only. Never supplied by YAML.
     #[serde(skip)]
     pub(crate) proof: Option<[u8; 32]>,
+    #[serde(skip)]
+    pub(crate) enhancement: Option<enhancement::EnhancementResult>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]

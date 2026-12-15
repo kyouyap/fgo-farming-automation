@@ -1206,6 +1206,122 @@ def exercise_material_inventory(root, run, *, ce_base=False, pages_only=False):
     print("Multiple material previews honor level and QP; exact blocked reviews reconcile without spending")
 
 
+def exercise_enhancement_outcomes(root, run):
+    material = dict(item="ember", quantity=2, stock=3, protected=False, equipped=False)
+    servant = dict(kind="servant", id="servant")
+    essence = dict(kind="craft_essence", id="essence")
+    for job, target in [
+        ("great-and-refund", servant),
+        ("refund-only", servant),
+        ("great-same-level", servant),
+        ("super-ce-bomb", essence),
+        ("wrong-ce-base", essence),
+        ("missing-bonus", servant),
+        ("unexpected-qp", servant),
+        ("excessive-refund", servant),
+        ("wrong-exp", servant),
+    ]:
+        cwd = root / job
+        (cwd / ".local").mkdir(parents=True)
+        for name in ["upstream", "window-id"]:
+            (cwd / ".local" / name).symlink_to(root / ".local" / name)
+        for name in (*FRAMES, "upstream.lock.json"):
+            (cwd / name).symlink_to(root / name)
+        (cwd / "touches").touch()
+        is_ce = target == essence
+        policy = dict(mode="enhance", target=target, goal=9 if is_ce else 12,
+                      max_qp=100, materials={"essence": 1} if is_ce else {"ember": 4})
+        before = dict(target=target, current=8, after=9, level_cap=12, qp=100, cost=90,
+                      selected_total=2, selected=[material])
+        next_step = ""
+        result = dict(target=target, level=10, qp=25, remaining_exp=2400, success="great",
+                      refund=dict(shown=True, qp=15))
+        if is_ce:
+            policy["ce_bomb"] = dict(rarity=2, max_bases=1)
+            before.update(current=1, level_cap=10, selected_total=1,
+                          selected=[dict(material, item="essence", quantity=1)])
+            before["ce_bomb"] = dict(base_slot="alpha", base_rarity=2,
+                                     duplicate_id="essence", duplicate_level=1, duplicate_rarity=2)
+            result = dict(target=target, level=10, qp=10, success="super", base_slot="alpha", base_rarity=2)
+        if job == "wrong-ce-base":
+            result["base_slot"] = "beta"
+        if job == "refund-only":
+            result.update(level=9)
+            result.pop("success")
+        if job in ("great-same-level", "wrong-exp"):
+            before.update(after=8, exp=dict(remaining=500, gain=100))
+            result.update(level=8, remaining_exp=400 if job == "wrong-exp" else 300)
+        if job == "missing-bonus":
+            result.pop("success")
+        if job == "unexpected-qp":
+            result["qp"] = 23
+        if job == "excessive-refund":
+            result.update(qp=101, refund=dict(shown=True, qp=91))
+        if job == "great-and-refund":
+            next_step = panel("enhance", "last", dict(before, current=10, after=10, qp=25, cost=10,
+                                                     exp=dict(remaining=2400, gain=100)))
+        before_panel = panel("enhance", "before", before)
+        result_panel = panel("enhance_result", "success", result)
+        common = f"policy: {json.dumps(policy)}\nprofile:\n  size: [320,180]\n  panels:\n"
+        task = cwd / "task.yaml"
+        # The exact result is available for preflight even if the alternate receipt has bad values.
+        exact = dict(target=target, level=before["after"], qp=10)
+        if is_ce:
+            exact.update(base_slot="alpha", base_rarity=2)
+        if before.get("exp"):
+            exact["remaining_exp"] = 400
+        config = f"job: {job}\n" + common + before_panel + result_panel + panel("enhance_result", "other", exact) + next_step
+        if job == "great-and-refund":
+            overlapping = result_panel.replace("[150, 40, 20, 20]", "[0, 0, 40, 32]")
+            assert overlapping != result_panel
+            task.write_text(config.replace(result_panel, overlapping))
+            run("preview", cwd=cwd, validate=True, ok=False, error="別々の画面範囲")
+        task.write_text(config)
+        (cwd / "screen").write_text("before")
+        (cwd / "next-screen").write_text("success")
+        approval = run("preview", cwd=cwd)
+        assert approval["projected"]["spent"] == 90 and approval["projected"]["level"] == before["after"]
+        uninterrupted = job == "refund-only"
+        if not uninterrupted:
+            run("lost", approval["approve_once"], cwd=cwd, ok=False)
+            run("normal", approval["approve_once"], cwd=cwd, ok=False, error="結果確認のみ可能")
+        bad = job in ("wrong-ce-base", "missing-bonus", "unexpected-qp", "excessive-refund", "wrong-exp")
+        if bad:
+            run("normal", check=True, cwd=cwd, ok=False, error="結果未確認")
+            database = cwd / ".local/actions" / f"{job}.sqlite3"
+            with sqlite3.connect(database) as db:
+                assert db.execute("SELECT confirmed FROM action_receipts").fetchall() == [(0,)]
+                assert json.loads(db.execute("SELECT usage FROM action_policy").fetchone()[0])["spent"] == 90
+        else:
+            token = approval["approve_once"] if uninterrupted else None
+            response = run("normal", token, check=not uninterrupted, cwd=cwd)
+            assert response["confirmed"] and response["sent"] == uninterrupted
+            actual = response["usage"]
+            assert actual["spent"] == 90 and actual["level"] == result["level"]
+            assert actual.get("remaining_exp") == result.get("remaining_exp")
+            assert actual["materials"] == approval["projected"]["materials"]
+            assert run("ledger", cwd=cwd)["usage"] == actual
+        assert len((cwd / "touches").read_text().splitlines()) == 1
+        if job == "great-and-refund":
+            (cwd / "screen").write_text("last")
+            resumed = run("preview", cwd=cwd)
+            assert resumed["projected"]["spent"] == 100
+            assert resumed["projected"]["remaining_exp"] == 2300
+
+            offline = cwd / "review.yaml"
+            review = os.environ["FGO_TEST_REVIEW_CLI"]
+            history = (
+                "observations:\n  - {receipt: first, before: before, recheck: before, result: success}\n"
+            )
+            args = [review, offline, "--frames", "--journal", cwd / "offline.sqlite3"]
+            offline.write_text(common + before_panel + result_panel + next_step + history)
+            for _ in range(2):
+                complete = subprocess.run(args, capture_output=True, text=True, timeout=20)
+                assert complete.returncode == 0, complete.stderr
+                assert "消費 90" in complete.stdout and "到達レベル Some(10)" in complete.stdout
+    print("Exceptional enhancement outcomes settle against positive evidence and keep gross reservations")
+
+
 def exercise(binary, root, *, only=None):
     assert set(root.iterdir()) == {root / file for file in FRAMES}, root
     assert all((root / file).is_file() and not (root / file).is_symlink() for file in FRAMES), root
@@ -1271,6 +1387,9 @@ def exercise(binary, root, *, only=None):
         if ok:
             return json.loads(out.stdout)
 
+    if only == "enhancement-outcomes":
+        exercise_enhancement_outcomes(root, run)
+        return
     if only == "skill":
         exercise_lottery_and_enhancement(root, run, only_skill=True)
         return

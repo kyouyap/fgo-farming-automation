@@ -153,15 +153,26 @@ fn gift_receipt_uses_verified_images_and_survives_an_interrupted_cli() {
 
 #[test]
 fn panel_actions_verify_conditions_results_and_recovery_with_mock_mcp() {
+    mock_panel_actions(None);
+}
+
+#[test]
+fn enhancement_outcomes_keep_gross_debits_and_resume_actual_progress() {
+    mock_panel_actions(Some("enhancement-outcomes"));
+}
+
+fn mock_panel_actions(only: Option<&str>) {
     let temp = tempfile::tempdir().unwrap();
     for (file, seed) in [("before", 1), ("success", 2), ("other", 3), ("last", 4)] {
         sample_png(&temp.path().join(file), seed);
     }
     let result = std::process::Command::new("/usr/bin/python3")
         .env("FGO_TEST_MODE_CLI", env!("CARGO_BIN_EXE_detect-mode"))
+        .env("FGO_TEST_REVIEW_CLI", env!("CARGO_BIN_EXE_review-actions"))
         .arg("tests/data/panel_mcp.py")
         .arg(env!("CARGO_BIN_EXE_panel-action"))
         .arg(temp.path())
+        .args(only)
         .output()
         .unwrap();
     assert!(

@@ -1,5 +1,6 @@
 //! Read a calibrated confirmation panel. A partial reading can be inspected but
 //! never authorizes an action. Every scalar comes from a positive visual match.
+mod enhancement;
 mod gifts;
 mod materials;
 mod picker;
@@ -414,6 +415,7 @@ impl Reader<'_> {
             panel.validate_candidates(&mut marks, size, multi_pick, select_ce_base)?;
             panel.validate_material_slots(size)?;
             panel.validate_gift_result(size)?;
+            panel.validate_enhancement_result()?;
             collect(&panel.fields, &mut marks, size)?;
         }
         let mut hash = Sha256::new().chain_update(Sha256::digest(yaml));
@@ -627,11 +629,13 @@ impl Reader<'_> {
         let expected = expected_result(screen).context("操作後の残高・状態が不明です")?;
         ensure!(
             self.profile.panels.iter().any(|p| {
-                p.screen == expected["screen"]
-                    && expected.as_object().unwrap().iter().all(|(name, value)| {
-                        name == "screen"
-                            || p.fields.get(name).is_some_and(|field| field.accepts(value))
-                    })
+                p.can_prove_enhancement(screen, &expected)
+                    || (!p.has_enhancement_evidence()
+                        && p.screen == expected["screen"]
+                        && expected.as_object().unwrap().iter().all(|(name, value)| {
+                            name == "screen"
+                                || p.fields.get(name).is_some_and(|field| field.accepts(value))
+                        }))
             }),
             "結果に必要な値を確認できる手本がありません"
         );
@@ -843,6 +847,11 @@ impl Reading {
     }
 
     pub(crate) fn proves(&self, screen: &crate::actions::Screen) -> bool {
+        if self.has_enhancement_evidence() {
+            return self
+                .enhancement_result(screen)
+                .is_ok_and(|proof| proof.is_some());
+        }
         if let crate::actions::Screen::OpenSkill {
             servant,
             slot,
@@ -1077,16 +1086,26 @@ impl Playback {
             let mut reserved = prior.clone();
             self.policy.review(&before, &mut reserved)?;
             reader.material_budget(&self.policy, &reserved);
-            let proof = step.result.and_then(|path| {
+            let outcome = step.result.and_then(|path| {
                 let png = std::fs::read(root.join(path)).ok()?;
                 let (result, digest) = reader.read_evidence(&png).ok()?;
-                (result.size == first.size
-                    && result.proves(&before)
-                    && reader
+                if result.size != first.size
+                    || !result.proves(&before)
+                    || reader
                         .validate_arrival(&self.policy, &reserved, &before, &result)
-                        .is_ok())
-                .then_some(digest)
+                        .is_err()
+                {
+                    return None;
+                }
+                Some((digest, result.enhancement_result(&before).ok()?))
             });
+            let (proof, enhancement) = match outcome {
+                Some((digest, result)) => (Some(digest), result),
+                None => (None, None),
+            };
+            if let Some(result) = &enhancement {
+                result.apply(&before, &mut reserved)?;
+            }
             if let std::collections::btree_map::Entry::Vacant(entry) =
                 snapshots.entry(step.receipt.clone())
             {
@@ -1099,6 +1118,7 @@ impl Playback {
                 before,
                 confirmed: proof.is_some(),
                 proof,
+                enhancement,
             });
         }
         Ok(Review {

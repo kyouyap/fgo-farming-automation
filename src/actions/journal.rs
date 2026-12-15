@@ -1,4 +1,4 @@
-use super::{Policy, Review, Screen, Usage};
+use super::{Policy, Review, Screen, Usage, enhancement::EnhancementResult};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior::Immediate, params};
 use std::path::Path;
@@ -127,6 +127,10 @@ impl Journal {
                 digest BLOB PRIMARY KEY NOT NULL,
                 receipt TEXT UNIQUE NOT NULL REFERENCES action_receipts(receipt)
             );
+            CREATE TABLE IF NOT EXISTS action_enhancement_results (
+                receipt TEXT PRIMARY KEY NOT NULL REFERENCES action_receipts(receipt),
+                result TEXT NOT NULL
+            );
             CREATE UNIQUE INDEX IF NOT EXISTS action_pending
                 ON action_receipts(confirmed) WHERE confirmed = 0;",
         )?;
@@ -243,16 +247,42 @@ impl Journal {
 
     /// Record independent evidence that the action succeeded.
     pub fn confirm(&mut self, receipt: &str) -> Result<Usage> {
-        self.confirm_result(receipt, None, None)
+        self.confirm_result(receipt, None, None, None)
     }
     pub(super) fn confirm_result(
         &mut self,
         receipt: &str,
         proof: Option<&[u8; 32]>,
         relocated: Option<&crate::mirror::Geometry>,
+        enhancement: Option<&EnhancementResult>,
     ) -> Result<Usage> {
         let tx = self.db.transaction_with_behavior(Immediate)?;
         bind_proof(&tx, receipt, proof)?;
+        let mut usage = read_usage(&tx)?;
+        if let Some(result) = enhancement {
+            ensure!(proof.is_some(), "強化結果の画像がありません");
+            let (before, confirmed): (String, bool) = tx.query_row(
+                "SELECT screen, confirmed FROM action_receipts WHERE receipt = ?",
+                [receipt],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            if confirmed {
+                ensure!(
+                    enhancement_result(&tx, receipt)?.as_ref() == Some(result),
+                    "確定済みの強化結果と一致しません"
+                );
+            } else {
+                result.apply(&serde_json::from_str(&before)?, &mut usage)?;
+                tx.execute(
+                    "INSERT INTO action_enhancement_results VALUES (?, ?)",
+                    params![receipt, serde_json::to_string(result)?],
+                )?;
+                tx.execute(
+                    "UPDATE action_policy SET usage = ? WHERE id = 1",
+                    [serde_json::to_string(&usage)?],
+                )?;
+            }
+        }
         if let Some(geometry) = relocated {
             tx.execute(
                 "INSERT INTO action_relocations(receipt, geometry) VALUES(?,?)",
@@ -264,7 +294,6 @@ impl Journal {
             [receipt],
         )?;
         ensure!(rows == 1, "予約の記録がありません");
-        let usage = read_usage(&tx)?;
         tx.commit()?;
         Ok(usage)
     }
@@ -298,9 +327,11 @@ impl Journal {
         ensure!(&self.policy == policy, "操作の設定が記録と一致しません");
         let mut prior = std::collections::BTreeMap::new();
         let mut usage = Usage::default();
-        let mut stmt = self
-            .db
-            .prepare("SELECT receipt,screen FROM action_receipts ORDER BY rowid")?;
+        let mut stmt = self.db.prepare(
+            "SELECT receipt, screen, result FROM action_receipts
+                 LEFT JOIN action_enhancement_results USING(receipt)
+                 ORDER BY action_receipts.rowid",
+        )?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
             let receipt: String = row.get(0)?;
@@ -308,7 +339,11 @@ impl Journal {
                 prior.insert(receipt, usage.clone());
             }
             let screen: String = row.get(1)?;
-            policy.review(&serde_json::from_str(&screen)?, &mut usage)?;
+            let screen = serde_json::from_str(&screen)?;
+            policy.review(&screen, &mut usage)?;
+            if let Some(outcome) = row.get::<_, Option<String>>(2)? {
+                serde_json::from_str::<EnhancementResult>(&outcome)?.apply(&screen, &mut usage)?;
+            }
         }
         ensure!(usage == self.usage()?, "照合用台帳の消費合計が一致しません");
         Ok((usage, prior))
@@ -328,10 +363,19 @@ impl Journal {
                 pair.proof.as_ref(),
                 None,
             )? {
-                Reservation::AlreadyConfirmed => ensure!(pair.confirmed, "記録IDの競合"),
+                Reservation::AlreadyConfirmed => ensure!(
+                    pair.confirmed
+                        && enhancement_result(&self.db, &pair.receipt)? == pair.enhancement,
+                    "記録IDの競合"
+                ),
                 Reservation::Reserved | Reservation::Pending => {
                     ensure!(pair.confirmed, "結果未確認。再送を保留");
-                    self.confirm(&pair.receipt)?;
+                    self.confirm_result(
+                        &pair.receipt,
+                        pair.proof.as_ref(),
+                        None,
+                        pair.enhancement.as_ref(),
+                    )?;
                 }
             }
         }
@@ -362,6 +406,17 @@ fn bind_proof(
         );
     }
     Ok(())
+}
+
+fn enhancement_result(db: &Connection, receipt: &str) -> Result<Option<EnhancementResult>> {
+    let saved: Option<String> = db
+        .query_row(
+            "SELECT result FROM action_enhancement_results WHERE receipt=?",
+            [receipt],
+            |row| row.get(0),
+        )
+        .optional()?;
+    saved.map(|raw| Ok(serde_json::from_str(&raw)?)).transpose()
 }
 
 fn read_usage(db: &Connection) -> Result<Usage> {

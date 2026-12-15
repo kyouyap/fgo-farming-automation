@@ -178,8 +178,9 @@ fn result(
         // Distinct live transitions may have pixel-identical acknowledgements.
         // Only this device-generated reservation can be settled by this read.
         let proof = result_proof(&receipt, &second);
+        let enhancement = second.panel.enhancement_result(&screen)?;
         return Ok((
-            journal.confirm_result(&receipt, Some(&proof), None)?,
+            journal.confirm_result(&receipt, Some(&proof), None, enhancement.as_ref())?,
             second,
         ));
     }
@@ -239,7 +240,13 @@ fn reconcile(
         ensure!(acceptance.is_none(), "元のウィンドウで再度照合してください");
     }
     let proof = result_proof(&receipt, &second);
-    journal.confirm_result(&receipt, Some(&proof), relocated.then_some(&second.mapping))?;
+    let enhancement = second.panel.enhancement_result(&screen)?;
+    data["usage"] = serde_json::to_value(journal.confirm_result(
+        &receipt,
+        Some(&proof),
+        relocated.then_some(&second.mapping),
+        enhancement.as_ref(),
+    )?)?;
     data["confirmed"] = true.into();
     if blocked_review {
         data["review_blocked"] = true.into();
