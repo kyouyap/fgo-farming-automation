@@ -94,3 +94,13 @@ level: !choices
 同じジョブで再開すると記録済みの枠を引き続き飛ばします。後から一覧を開いたときに未解放の記録と表示が異なる場合は停止します。開ける対象枠がなければ送信せず、その一覧から新しい台帳は作りません。固定版FGAは未解放と読取不能を区別します。日本版の未解放表示の登録は実機未検証です。 [AutoSkillUpgrade.kt](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/entrypoints/AutoSkillUpgrade.kt#L124-L133)
 
 最後の通常スキルをLv.10にした直後、ゲーム側でサーヴァントの選択が解除されることがあります。選択解除だけでは対象・最終レベル・消費QPを確認できないため、対象と結果を照合できる画面が見つかるまで予約を保持し、強化は再送しません。 [AutoSkillUpgrade.kt](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/entrypoints/AutoSkillUpgrade.kt#L233-L240)
+
+## 一覧を見ながら目標を編集する
+
+「周回外の操作」で `skill_upgrade` のYAMLを選び、「編集…」から「スキル一覧を読む…」を押す。ミラーに登録済みの本人とスキル一覧を表示しておく。画面収録が必要。別のサーヴァント、レベルの候補が重なる画像、読み取り中にウィンドウや認識結果が変わった場合は設定を変更しない。
+
+- 現在レベルと設定済みの目標を枠ごとに表示する。Lv.6、9、10を一括指定した場合、すでにそれ以上の枠は現在レベルにする。未解放の枠は既存の設定を保つ。実際の見送り可否は実行時の設定に従う。
+- 「下書きに反映」で登録済みの枠の目標だけを更新する。コメントや元の書式は引き継がない。「別名で保存…」の後に新しいファイルを明示的に選ぶ。ジョブ名、素材、QP上限、認識領域は維持する。使用済みのジョブの設定変更は既存の台帳が拒否する。未確定の操作があれば元の設定で結果を先に確認する。
+- 内部では `panel-action 設定.yaml --read-skills` と `--set-skill-goals '{"1":6,"2":9,"3":10}'` が下書きを標準入力から読む。前者は同一の認識処理で2回照合する。後者は端末を使わず、差し替えたYAMLを再検証して返す。どちらも入力送信、台帳の作成、実行承認は行わない。
+
+`tests/monitor_offline.sh` で模擬端末、Swiftの編集処理とRustの照合、別名保存を検査する。日本版の実機画面での編集は未検証。

@@ -28,13 +28,28 @@ struct Cli {
         help = "標準入力のYAMLと参照画像を検証。画像はYAML引数のディレクトリを基準に読む"
     )]
     validate_stdin: bool,
+    #[arg(long, conflicts_with_all=["validate_stdin","approve_once","approve_batch","batch_limit","check_result","set_skill_goals"],help="標準入力の設定でスキル一覧を2回照合。読み取りのみ")]
+    read_skills: bool,
+    #[arg(long, conflicts_with_all=["validate_stdin","approve_once","approve_batch","batch_limit","check_result"],help="標準入力の設定のスキル目標だけをJSONで差し替え、検証して出力")]
+    set_skill_goals: Option<String>,
 }
 fn main() -> anyhow::Result<()> {
     let args = Cli::parse();
-    if args.validate_stdin {
+    if args.validate_stdin || args.read_skills || args.set_skill_goals.is_some() {
         use std::io::Read;
         let mut data = Vec::new();
         std::io::stdin().lock().read_to_end(&mut data)?;
+        if args.read_skills || args.set_skill_goals.is_some() {
+            println!(
+                "{}",
+                fgo::actions::operation::skill_editor(
+                    &args.yaml,
+                    &data,
+                    args.set_skill_goals.as_deref()
+                )?
+            );
+            return Ok(());
+        }
         fgo::actions::operation::validate(&args.yaml, &data)?;
         println!("YAMLと参照画像を検証しました。");
         return Ok(());

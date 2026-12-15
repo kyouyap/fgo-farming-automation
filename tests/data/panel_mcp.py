@@ -2023,7 +2023,7 @@ def exercise_enhancement_outcomes(root, run):
     print("Exceptional enhancement outcomes settle against positive evidence and keep gross reservations")
 
 
-def exercise_locked_skills(root, run):
+def exercise_locked_skills(root, run, editor=None):
     def row(slot, x, evidence):
         choices = [dict(image=image, rect=[x + 44, 70, 20, 20], value=value) for image, value in evidence]
         return (f"        - slot: {slot}\n"
@@ -2062,6 +2062,27 @@ def exercise_locked_skills(root, run):
                 "rect: [0,0,40,32]", "rect: [55,2,35,25]")
         (cwd / "task.yaml").write_text(f"job: {case}\npolicy: {policy}\nprofile:\n  size: [320,180]\n  panels:\n" + profiles)
         (cwd / "screen").write_text("before")
+        if editor:
+            (cwd / "case").write_text("preview")
+            bindir = cwd / "target/debug"
+            bindir.mkdir(parents=True)
+            (bindir / "panel-action").symlink_to(editor[0])
+            subprocess.run([editor[1], "--skill-ui"], cwd=cwd, check=True, timeout=20,
+                           env={**os.environ, "HOME": str(root)})
+            assert not (cwd / ".local/actions").exists() and not (cwd / "touches").read_text()
+            return
+        if case == "skill-locked":
+            info = run("preview", cwd=cwd, edit=["--read-skills"])
+            assert info == dict(servant="fixture", levels=[None, 9, None], goals={"1": 10, "2": 10}, locked=[1])
+            revised = run("preview", cwd=cwd, edit=["--set-skill-goals", '{"1":10,"2":9}'])
+            assert "2: 9" in revised["yaml"] and "max_qp: 150" in revised["yaml"]
+            assert "job: skill-locked" in revised["yaml"]
+            for bad in ['{"1":5,"1":10,"2":9}', '{"1":10}', '{"1":10,"2":11}', '{"1":10,"3":9}', '{"1":10,"2":1}']:
+                run("preview", cwd=cwd, edit=["--set-skill-goals", bad], ok=False)
+            run("preview", cwd=cwd, token="unused", edit=["--read-skills"], ok=False)
+            assert not (cwd / ".local/actions").exists() and not (cwd / "touches").read_text()
+        elif case in ("skill-lock-unreadable", "skill-lock-ambiguous"):
+            run("preview", cwd=cwd, edit=["--read-skills"], ok=False)
         if case != "skill-locked":
             expected = {"skill-lock-disabled": "未解放表示", "skill-lock-unreadable": "レベルが不明",
                         "skill-lock-ambiguous": "ambiguous"}[case]
@@ -2244,7 +2265,7 @@ def exercise(binary, root, *, only=None):
     os.chdir(root)
     Path("touches").touch()
 
-    def run(case, token=None, ok=True, limit=None, *, cwd=root, error=None, check=False, accept=None, validate=False):
+    def run(case, token=None, ok=True, limit=None, *, cwd=root, error=None, check=False, accept=None, validate=False, edit=None):
         (cwd / "case").write_text(case)
         args = [binary, "task.yaml"]
         if case == "ledger" or check:
@@ -2257,7 +2278,9 @@ def exercise(binary, root, *, only=None):
             args += ["--approve-batch" if limit else "--approve-once", token]
         if validate:
             args += ["--validate-stdin"]
-        yaml_input = (cwd / "task.yaml").read_text() if validate else None
+        if edit:
+            args += edit
+        yaml_input = (cwd / "task.yaml").read_text() if validate or edit else None
         out = subprocess.run(args, cwd=cwd, env=dict(env,FGO_PANEL_PROGRESS="1"), input=yaml_input,
                              capture_output=True, text=True, timeout=20)
         events = [json.loads(line[13:]) for line in out.stderr.splitlines() if line.startswith("FGO_PROGRESS ")]
@@ -2288,6 +2311,9 @@ def exercise(binary, root, *, only=None):
         return
     if only == "ascension-return":
         exercise_ascension_return(root, run)
+        return
+    if isinstance(only, tuple) and only[0] == "skill-ui":
+        exercise_locked_skills(root, run, (binary, only[1]))
         return
     if only == "locked-skills":
         exercise_locked_skills(root, run)
@@ -2566,5 +2592,13 @@ def exercise(binary, root, *, only=None):
 if __name__ == "__main__":
     if sys.argv[1] == "stub":
         server()
+    elif len(sys.argv) == 4 and sys.argv[3] == "skill-ui":
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rng = random.Random(66)
+            for name in FRAMES:
+                write_png(root / name, b"".join(b"\0" + bytes(rng.randrange(256) for _ in range(320)) for _ in range(180)))
+            exercise(str(Path(sys.argv[1]).resolve()), root, only=("skill-ui", str(Path(sys.argv[2]).resolve())))
     else:
         exercise(sys.argv[1], Path(sys.argv[2]), only=sys.argv[3] if len(sys.argv) > 3 else None)

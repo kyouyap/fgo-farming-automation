@@ -4,6 +4,39 @@ import Foundation
 @main
 enum PanelTaskEditorTest {
     static func main() throws {
+        if CommandLine.arguments.dropFirst().first == "--skill-ui" {
+            let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            let original = root.appendingPathComponent("task.yaml")
+            let draft = try String(contentsOf: original, encoding: .utf8)
+            let payload = try PanelTaskFile.invoke(draft, root: root, original: original, arguments: ["--read-skills"])
+            var live = try PanelSkillDraft.parse(payload)
+            precondition(live.levels == [nil,9,nil] && live.locked == [1])
+            live.preset(6)
+            let goals = String(decoding: try JSONEncoder().encode(live.goals), as: UTF8.self)
+            let output = try PanelTaskFile.invoke(draft, root: root, original: original, arguments: ["--set-skill-goals", goals])
+            let revised = try JSONDecoder().decode([String:String].self, from: Data(output.utf8))["yaml"]!
+            precondition(revised.contains("2: 9") && revised.contains("1: 10"))
+            try PanelTaskFile.saveCopy(revised, root: root, original: original, to: root.appendingPathComponent("copy.yaml"))
+            let originalData = try Data(contentsOf: original)
+            precondition(originalData == Data(draft.utf8))
+            print("スキル一覧の読取・目標設定・別名保存を模擬端末で確認")
+            return
+        }
+        var plan = try PanelSkillDraft.parse(#"{"servant":"demo","levels":[1,8,null],"goals":{"1":4,"2":9,"3":10},"locked":[3]}"#)
+        plan.preset(6)
+        precondition(plan.goals == ["1":6, "2":8, "3":10])
+        plan.preset(9)
+        precondition(plan.goals == ["1":9, "2":9, "3":10])
+        plan.preset(10)
+        precondition(plan.goals == ["1":10, "2":10, "3":10])
+        for malformed in [
+            #"{"servant":"demo","levels":[1,8,null],"goals":{"1":4,"2":9,"3":10},"locked":[]}"#,
+            #"{"servant":"demo","levels":[1,8,null],"goals":{"1":4,"2":9},"locked":[1]}"#,
+            #"{"servant":"demo","levels":[1,8],"goals":{"1":4,"2":9},"locked":[]}"#,
+            #"{"servant":"demo","levels":[1,8,null],"goals":{"1":4,"2":9,"4":10},"locked":[4]}"#,
+        ] {
+            precondition((try? PanelSkillDraft.parse(malformed)) == nil)
+        }
         let manager = FileManager.default
         let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let toolDir = root.appendingPathComponent("target/debug")

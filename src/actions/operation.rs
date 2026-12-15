@@ -781,3 +781,78 @@ fn panel_gestures_use_one_scale_and_never_enter_extra_capture_rows() {
     assert!(panel_tap(&mapping, [231., 880.], None).is_err());
     assert!(panel_tap(&mapping, [231., 800.], Some(880.)).is_err());
 }
+
+/// Read-only skill editor. Never opens a journal or builds an approval token.
+pub fn skill_editor(yaml: &Path, data: &[u8], update: Option<&str>) -> Result<serde_json::Value> {
+    use serde_json::json;
+    let task = Task::parse(data)?;
+    let Policy::SkillUpgrade {
+        servant,
+        skill_goals,
+        ..
+    } = &task.policy
+    else {
+        bail!("skill_upgrade の設定を選んでください")
+    };
+    if let Some(update) = update {
+        let raw: serde_yaml_ng::Value = serde_yaml_ng::from_str(update)?;
+        let goals: std::collections::BTreeMap<u8, u32> = serde_json::from_str(update)?;
+        ensure!(
+            raw.as_mapping()
+                .is_some_and(|items| items.len() == goals.len()
+                    && items
+                        .keys()
+                        .all(|key| matches!(key.as_str(), Some("1" | "2" | "3")))),
+            "スキル枠の指定が不正です"
+        );
+        ensure!(
+            goals.keys().eq(skill_goals.keys()),
+            "登録済みのスキル枠だけを指定してください"
+        );
+        let mut doc: serde_yaml_ng::Value = serde_yaml_ng::from_slice(data)?;
+        doc["policy"]["skill_goals"] = serde_yaml_ng::to_value(goals)?;
+        let draft = serde_yaml_ng::to_string(&doc)?;
+        ensure!(
+            serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&draft)? == doc,
+            "目標以外の設定が変わるため中止しました"
+        );
+        validate(yaml, draft.as_bytes())?;
+        return Ok(json!({"yaml":draft}));
+    }
+    let mut reader = task.reader(yaml)?;
+    reader.pin(data)?;
+    // Show locked and already-capped levels even when the actual job must
+    // stop there. The modified policy stays local to this read-only reader.
+    let mut inspection = task.policy.clone();
+    if let Policy::SkillUpgrade {
+        skip_locked_skills,
+        skip_material_shortages,
+        ..
+    } = &mut inspection
+    {
+        *skip_locked_skills = true;
+        *skip_material_shortages = true;
+    }
+    reader.material_budget(&inspection, &Usage::default());
+    let root = Path::new(".local");
+    crate::preflight::dependencies(root, Default::default())?;
+    let _lock = crate::journal::lock_device(root)?;
+    let mut mirror = Mirror::open(false)?;
+    let first = Sample::read(mirror.next()?, &mut reader)?;
+    let second = Sample::read(mirror.next()?, &mut reader)?;
+    first.recheck(&second)?;
+    let (Screen::OpenSkill {
+        levels,
+        locked_skills,
+        ..
+    }
+    | Screen::SkillMenuArrived {
+        levels,
+        locked_skills,
+        ..
+    }) = first.panel.checked()?
+    else {
+        bail!("選択したサーヴァントのスキル一覧を表示してください")
+    };
+    Ok(json!({"servant":servant,"levels":levels,"locked":locked_skills,"goals":skill_goals}))
+}
