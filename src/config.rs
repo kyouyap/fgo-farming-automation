@@ -985,6 +985,7 @@ pub enum LootPngFormat {
     #[default]
     Original,
     GameArea,
+    Calibrated,
 }
 
 impl LootPngFormat {
@@ -1528,9 +1529,15 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
     );
     if let Some(loot) = &q.loot {
         ensure!(
-            loot.save_png || loot.png_format.is_original(),
+            loot.save_png || loot.png_format != LootPngFormat::GameArea,
             "loot.png_format: game_area には save_png: true が必要です"
         );
+        if loot.png_format == LootPngFormat::Calibrated {
+            ensure!(
+                loot.save_png && q.mirrored,
+                "loot.png_format: calibrated には save_png: true と mirrored: true が必要です"
+            );
+        }
         if !loot.scroll_pages.is_empty() {
             ensure!(
                 q.mirrored,

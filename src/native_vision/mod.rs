@@ -16,7 +16,7 @@ mod rows;
 pub mod skill_choices;
 pub(crate) use rows::{validate_bond_effect_template, validate_ce_template};
 mod text;
-pub(crate) use live::LiveReader;
+pub(crate) use live::{CalibratedLoot, LiveReader};
 mod cards;
 pub(crate) use cards::AffinityMarkers;
 pub(crate) mod details;

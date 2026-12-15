@@ -1,11 +1,24 @@
 use super::*;
 use crate::{
     catalog::Catalog,
+    config::LootPngFormat,
     vision::{Frame, Observation},
 };
 use anyhow::Context;
 use sha2::{Digest, Sha256};
 use std::io::Cursor;
+
+pub(crate) struct CalibratedLoot(Pixels);
+
+impl CalibratedLoot {
+    pub(crate) fn png(&self) -> Result<Vec<u8>> {
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, self.0.width as u32, self.0.height as u32);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder.write_header()?.write_image_data(self.0.bytes())?;
+        Ok(png)
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct LiveReader {
@@ -24,7 +37,16 @@ impl LiveReader {
         }
     }
 
-    pub(crate) fn observe(&mut self, input: &Frame, catalog: &Catalog) -> Result<Observation> {
+    #[cfg(test)]
+    pub(super) fn observe(&mut self, input: &Frame, catalog: &Catalog) -> Result<Observation> {
+        self.observe_with_loot(input, catalog).map(|(obs, _)| obs)
+    }
+
+    pub(crate) fn observe_with_loot(
+        &mut self,
+        input: &Frame,
+        catalog: &Catalog,
+    ) -> Result<(Observation, Option<CalibratedLoot>)> {
         let result = self.read(input, catalog);
         if result.is_err() {
             self.details = None;
@@ -33,7 +55,11 @@ impl LiveReader {
         result
     }
 
-    fn read(&mut self, input: &Frame, catalog: &Catalog) -> Result<Observation> {
+    fn read(
+        &mut self,
+        input: &Frame,
+        catalog: &Catalog,
+    ) -> Result<(Observation, Option<CalibratedLoot>)> {
         let (info, bytes) = pixels::decode(Cursor::new(&input.png))?;
         let size = [info.width, info.height];
         ensure!(
@@ -49,6 +75,7 @@ impl LiveReader {
         };
         let raw = Pixels::from_decoded(&info, &bytes)?;
         let (w, h) = (raw.width, raw.height);
+        let mut calibrated_loot = None;
         if catalog.mirrored {
             let (area, raw) = if let Some(canvas) = catalog.mirror_canvas {
                 let rect = canvas.resolve(size)?;
@@ -182,13 +209,17 @@ impl LiveReader {
             }
             if out.screen == "loot" {
                 let x = out.capture_origins.as_ref().unwrap().cards as usize;
-                loot::observe(
-                    &frame
-                        .patch(Rect(x, 39, 697, 392))
-                        .context("loot viewport")?,
-                    catalog,
-                    &mut out,
-                )?;
+                let game = frame
+                    .patch(Rect(x, 39, 697, 392))
+                    .context("loot viewport")?;
+                loot::observe(&game, catalog, &mut out)?;
+                if out.loot_capture_eligible()
+                    && catalog.loot.as_ref().is_some_and(|loot| {
+                        loot.save_png && loot.png_format == LootPngFormat::Calibrated
+                    })
+                {
+                    calibrated_loot = Some(CalibratedLoot(game));
+                }
             }
             let sx = |x: u32| (x as f64 * w as f64 / 868.).round_ties_even() as u32;
             let sy = |y: u32| (y as f64 * h as f64 / 440.).round_ties_even() as u32;
@@ -215,7 +246,7 @@ impl LiveReader {
             }
             out.geometry.rect[0] = x as u32;
         }
-        Ok(out)
+        Ok((out, calibrated_loot))
     }
 }
 
@@ -463,5 +494,181 @@ pub(super) fn mirror_size(raw: Pixels) -> Pixels {
         (868, 440) => raw,
         (1736, 880) => raw.half_size(),
         _ => raw.resize_area(868, 440),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{config::MirrorCanvas, mirror::Geometry, vision::Vision};
+
+    fn encode(width: usize, height: usize, color: png::ColorType, bytes: &[u8]) -> Vec<u8> {
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, width as u32, height as u32);
+        encoder.set_color(color);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(bytes)
+            .unwrap();
+        png
+    }
+
+    fn quest(mirrored: bool, enabled: bool) -> Result<crate::config::Quest> {
+        crate::config::parse(&format!(
+            "version: 1\nquest: q\nparty: p\nruns: 2\nsupport: {{}}\n\
+            turns: [{{wave: 1, actions: []}}]\nmirrored: {mirrored}\nloot:\n  \
+            save_png: {enabled}\n  png_format: calibrated\n"
+        ))
+    }
+
+    #[test]
+    fn calibrated_loot_requires_mirrored_capture_and_save_png() {
+        assert_eq!(
+            quest(true, true).unwrap().loot.unwrap().png_format,
+            LootPngFormat::Calibrated
+        );
+        for (mirrored, enabled) in [(false, true), (true, false)] {
+            assert!(
+                quest(mirrored, enabled)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("loot.png_format: calibrated")
+            );
+        }
+    }
+
+    #[test]
+    fn calibrated_loot_saves_the_recognition_input_with_scaled_and_padded_capture() -> Result<()> {
+        let mut seed = 28_u32;
+        let mut reader = Vision::open()?;
+        for (w, h, scale, left, top) in [
+            (868, 440, 1, 0, 0),
+            (650, 330, 1, 31, 18),
+            (868, 440, 2, 76, 32),
+        ] {
+            let tmp = tempfile::tempdir()?;
+            let root = tmp.path();
+            fs::write(
+                root.join("preview.json"),
+                r#"{"size":[868,440],"viewport":[98,39,697,392],"battle":{"skills":98,"master":98,"cards":86}}"#,
+            )?;
+            let (cw, ch) = (w * scale, h * scale);
+            let (ow, oh) = ((w + 2 * left) * scale, (h + 2 * top) * scale);
+            let mut rgba = Vec::with_capacity(cw * ch * 4);
+            let mut gray = Vec::with_capacity(cw * ch);
+            for _ in 0..cw * ch {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let [r, g, b, _] = seed.to_be_bytes();
+                rgba.extend_from_slice(&[r, g, b, 254]);
+                gray.push(
+                    ((77 * u32::from(r) + 150 * u32::from(g) + 29 * u32::from(b)) / 256) as u8,
+                );
+            }
+            let gray = Pixels::read(Cursor::new(encode(
+                cw,
+                ch,
+                png::ColorType::Grayscale,
+                &gray,
+            )))?;
+            let normalized = match (cw, ch) {
+                (868, 440) => gray,
+                (1736, 880) => gray.half_size(),
+                _ => gray.resize_area(868, 440),
+            };
+            for (label, area) in [
+                (LOOT.label, Rect(130, 45, 24, 18)),
+                (NEXT.label, Rect(666, 361, 24, 18)),
+            ] {
+                let patch = normalized.patch(area).unwrap();
+                fs::write(
+                    root.join(format!("{label}.png")),
+                    CalibratedLoot(patch).png()?,
+                )?;
+            }
+            let catalog = Catalog {
+                mirrored: true,
+                mirror_canvas: (left != 0).then_some(MirrorCanvas {
+                    window: [(w + 2 * left) as u32, (h + 2 * top) as u32],
+                    crop: [left as u32, top as u32, w as u32, h as u32],
+                }),
+                templates: root.into(),
+                loot: quest(true, true)?.loot,
+                ..Default::default()
+            };
+            let mut outer = [250, 1, 229, 255].repeat(ow * oh);
+            for (y, row) in rgba.chunks_exact(cw * 4).enumerate() {
+                let start = ((y + top * scale) * ow + left * scale) * 4;
+                outer[start..start + row.len()].copy_from_slice(row);
+            }
+            let mut frame = Frame {
+                id: 1,
+                geometry: Geometry {
+                    window: 7,
+                    points_size: [(ow / scale) as u32, (oh / scale) as u32],
+                    pixels: [ow as u32, oh as u32],
+                    ..Default::default()
+                },
+                png: encode(ow, oh, png::ColorType::Rgba, &outer),
+            };
+            let first = reader.observe(&frame, &catalog)?;
+            frame.id = 2;
+            let checked = reader.observe(&frame, &catalog)?;
+            crate::mirror::same_target(&first, &checked)?;
+            assert_eq!(checked.screen, "loot", "{cw}x{ch} canvas");
+            assert!(checked.loot.is_some());
+            assert!(reader.loot_screenshot(first.id).is_err());
+            let image = reader.loot_screenshot(checked.id)?;
+            let (header, saved) = pixels::decode(Cursor::new(image.as_ref()))?;
+            assert_eq!([header.width, header.height], [697, 392]);
+            assert_eq!(header.color_type, png::ColorType::Grayscale);
+            assert_eq!(
+                saved,
+                normalized.patch(Rect(86, 39, 697, 392)).unwrap().bytes()
+            );
+
+            frame.id = 3;
+            frame.geometry.window = 0;
+            assert_eq!(reader.observe(&frame, &catalog)?.screen, "loot");
+            assert!(reader.loot_screenshot(frame.id).is_err());
+            assert!(reader.loot_screenshot(checked.id).is_err());
+
+            frame.id = 4;
+            frame.geometry.window = 7;
+            outer.fill(90);
+            frame.png = encode(ow, oh, png::ColorType::Rgba, &outer);
+            assert_eq!(reader.observe(&frame, &catalog)?.screen, "unknown");
+            assert!(reader.loot_screenshot(frame.id).is_err());
+            assert!(reader.loot_screenshot(checked.id).is_err());
+        }
+        let double_small = Catalog {
+            mirrored: true,
+            mirror_canvas: Some(MirrorCanvas {
+                window: [712, 366],
+                crop: [31, 18, 650, 330],
+            }),
+            loot: quest(true, true)?.loot,
+            ..Default::default()
+        };
+        let size = [1424, 732];
+        let frame = Frame {
+            id: 5,
+            geometry: Geometry {
+                window: 7,
+                points_size: [712, 366],
+                pixels: size,
+                ..Default::default()
+            },
+            png: encode(
+                size[0] as usize,
+                size[1] as usize,
+                png::ColorType::Grayscale,
+                &vec![90; (size[0] * size[1]) as usize],
+            ),
+        };
+        let error = reader.observe(&frame, &double_small).unwrap_err();
+        assert!(error.to_string().contains("mirror_canvas"));
+        assert!(reader.loot_screenshot(frame.id).is_err());
+        Ok(())
     }
 }

@@ -1,4 +1,6 @@
 use crate::catalog::Catalog;
+use crate::config::LootPngFormat;
+use crate::native_vision::CalibratedLoot;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -364,6 +366,13 @@ impl Observation {
             }
     }
 
+    pub(crate) fn loot_capture_eligible(&self) -> bool {
+        self.screen == "loot"
+            && !self.screen_overlap
+            && (self.loot.is_some() != self.loot_page.is_some())
+            && self.geometry.window != 0
+    }
+
     pub fn can_cast_master(&self, slot: u8) -> bool {
         self.master_open == Some(true)
             && (1..=3).contains(&slot)
@@ -381,9 +390,17 @@ impl Observation {
 }
 struct LootScreenshot {
     frame_id: u64,
-    pixels: [u32; 2],
-    png: Vec<u8>,
-    crop: Option<[u32; 4]>,
+    image: LootImage,
+}
+
+enum LootImage {
+    Original(Vec<u8>),
+    GameArea {
+        png: Vec<u8>,
+        pixels: [u32; 2],
+        rect: [u32; 4],
+    },
+    Calibrated(CalibratedLoot),
 }
 
 pub struct Vision {
@@ -394,7 +411,7 @@ pub struct Vision {
     pub(crate) diagnostic_png: Option<(u64, Vec<u8>)>,
     pub(crate) screen_movie: Option<crate::session::recording::ScreenMovie>,
     requests: mpsc::SyncSender<(Frame, Catalog)>,
-    replies: mpsc::Receiver<Result<Observation>>,
+    replies: mpsc::Receiver<Result<(Observation, Option<CalibratedLoot>)>>,
     cancel: Arc<AtomicBool>,
 }
 impl Vision {
@@ -421,7 +438,7 @@ impl Vision {
             .spawn(move || {
                 let mut reader = make_reader();
                 for (frame, catalog) in rx {
-                    if tx.send(reader.observe(&frame, &catalog)).is_err() {
+                    if tx.send(reader.observe_with_loot(&frame, &catalog)).is_err() {
                         break;
                     }
                 }
@@ -471,7 +488,7 @@ impl Vision {
             .try_send((frame.clone(), catalog.clone()))
             .map_err(|_| anyhow::anyhow!("画像認識を開始できません"))?;
         let start = Instant::now();
-        let mut obs = loop {
+        let (mut obs, calibrated_loot) = loop {
             ensure!(!self.cancel.load(Ordering::SeqCst), "手動停止");
             ensure!(
                 start.elapsed() < Duration::from_secs(120),
@@ -487,24 +504,29 @@ impl Vision {
         ensure!(obs.id == frame.id, "stale frame");
         obs.filter_ready_skills(catalog);
         if let Some(loot) = catalog.loot.as_ref().filter(|loot| loot.save_png)
-            && obs.screen == "loot"
-            && !obs.screen_overlap
-            && (obs.loot.is_some() != obs.loot_page.is_some())
-            && obs.geometry.window != 0
+            && obs.loot_capture_eligible()
         {
-            let crop = (loot.png_format == crate::config::LootPngFormat::GameArea).then(|| {
-                let mut rect = obs.geometry.rect;
-                if let Some(origins) = &obs.capture_origins {
-                    // Loot recognition uses the card-centered game area.
-                    rect[0] = origins.cards;
+            let image = match loot.png_format {
+                LootPngFormat::Original => LootImage::Original(frame.png.clone()),
+                LootPngFormat::GameArea => {
+                    let mut rect = obs.geometry.rect;
+                    if let Some(origins) = &obs.capture_origins {
+                        // Loot recognition uses the card-centered game area.
+                        rect[0] = origins.cards;
+                    }
+                    LootImage::GameArea {
+                        png: frame.png.clone(),
+                        pixels: frame.geometry.pixels,
+                        rect,
+                    }
                 }
-                rect
-            });
+                LootPngFormat::Calibrated => LootImage::Calibrated(
+                    calibrated_loot.context("照合した戦利品の認識画像がありません")?,
+                ),
+            };
             self.loot_png = Some(LootScreenshot {
                 frame_id: frame.id,
-                pixels: frame.geometry.pixels,
-                png: frame.png.clone(),
-                crop,
+                image,
             });
         }
         if self.capture_bond && obs.bond_capture_label().is_some() {
@@ -525,10 +547,12 @@ impl Vision {
             .as_ref()
             .filter(|image| image.frame_id == frame_id)
             .context("照合した戦利品画像がありません")?;
-        match screenshot.crop {
-            Some(rect) => crate::native_vision::crop_png(&screenshot.png, screenshot.pixels, rect)
-                .map(Cow::Owned),
-            None => Ok(Cow::Borrowed(&screenshot.png)),
+        match &screenshot.image {
+            LootImage::Original(png) => Ok(Cow::Borrowed(png)),
+            LootImage::GameArea { png, pixels, rect } => {
+                crate::native_vision::crop_png(png, *pixels, *rect).map(Cow::Owned)
+            }
+            LootImage::Calibrated(image) => image.png().map(Cow::Owned),
         }
     }
 }
@@ -569,10 +593,13 @@ mod tests {
         let worker = std::thread::spawn(move || {
             let (frame, _) = rx.recv().unwrap();
             cancel.store(true, Ordering::SeqCst);
-            tx.send(Ok(Observation {
-                id: frame.id,
-                ..Default::default()
-            }))
+            tx.send(Ok((
+                Observation {
+                    id: frame.id,
+                    ..Default::default()
+                },
+                None,
+            )))
             .unwrap();
         });
         let result = reader.observe(&Frame::default(), &Catalog::default());
