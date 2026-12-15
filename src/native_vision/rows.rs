@@ -136,10 +136,11 @@ pub(crate) fn observe(
             "screen_support/button_support_form_confirm.png",
         ),
     )?;
-    let position = catalog
-        .mirrored
-        .then(|| scroll(native, frame.width, rect[0] + 687, rect[1]))
-        .unwrap_or(ScrollThumb::Missing);
+    let position = if catalog.mirrored {
+        scroll(native, frame.width, rect[0] + 687, rect[1])
+    } else {
+        ScrollThumb::Missing
+    };
     let preview = |key, area, threshold| {
         ["", "-2x"].iter().find_map(|suffix| {
             let path = catalog.templates.join(format!("preview-{key}{suffix}.png"));
