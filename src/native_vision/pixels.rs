@@ -289,12 +289,12 @@ impl Sample {
         }
     }
 
-    fn score(&self, image: &Pixels, x: usize, y: usize, full: bool) -> f64 {
+    fn score(&self, values: impl Iterator<Item = (u8, f64)>, full: bool) -> f64 {
         let mut sum = 0.0;
         let mut squares = 0.0;
         let mut cross = 0.0;
-        for &(dx, dy, reference) in &self.pixels {
-            let value = f64::from(image.pixel(x + dx, y + dy));
+        for (value, reference) in values {
+            let value = f64::from(value);
             sum += value;
             squares += value * value;
             cross += value * reference;
@@ -308,6 +308,15 @@ impl Sample {
             return 0.0;
         }
         cross / (self.energy * energy).sqrt()
+    }
+
+    fn score_at(&self, image: &Pixels, x: usize, y: usize, full: bool) -> f64 {
+        self.score(
+            self.pixels
+                .iter()
+                .map(|&(dx, dy, reference)| (image.pixel(x + dx, y + dy), reference)),
+            full,
+        )
     }
 }
 
@@ -361,16 +370,30 @@ impl Template {
             return None;
         }
         let (right, bottom) = area.end();
+        let uses_rough = self.rough.pixels.len() >= 16 && self.rough.energy > 0.0;
+        let rough_offsets = (uses_rough && (area.2 > width || area.3 > height)).then(|| {
+            self.rough
+                .pixels
+                .iter()
+                .map(|&(dx, dy, reference)| (dy * image.width + dx, reference))
+                .collect::<Vec<_>>()
+        });
         let mut matches = Vec::new();
         for y in area.1..=bottom - height {
             for x in area.0..=right - width {
-                if self.rough.pixels.len() >= 16
-                    && self.rough.energy > 0.0
-                    && self.rough.score(image, x, y, false) < min_score - 0.19
-                {
-                    continue;
+                if uses_rough {
+                    let score = if let Some(offsets) = &rough_offsets {
+                        let pixels = &image.data[y * image.width + x..];
+                        self.rough
+                            .score(offsets.iter().map(|&(i, value)| (pixels[i], value)), false)
+                    } else {
+                        self.rough.score_at(image, x, y, false)
+                    };
+                    if score < min_score - 0.19 {
+                        continue;
+                    }
                 }
-                let score = self.full.score(image, x, y, true);
+                let score = self.full.score_at(image, x, y, true);
                 if score >= min_score {
                     matches.push(Match {
                         point: [x + width / 2, y + height / 2],
@@ -497,4 +520,49 @@ pub(crate) fn validate_template(path: &std::path::Path) -> Result<()> {
         "画像の濃淡が不足しています"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn template_search_preserves_scores_and_rejects_separated_duplicates() {
+        let (width, height) = (31, 23);
+        let needle = Pixels {
+            width,
+            height,
+            data: (0..width * height)
+                .map(|i| ((i * i * 37 + i * 103) % 251) as u8)
+                .collect(),
+        };
+        let mask = needle.map(|value| if value % 7 == 0 { 0 } else { 255 });
+        let template = Template::masked(&needle, Some(&mask)).unwrap();
+        let mut image = Pixels {
+            width: 159,
+            height: 107,
+            data: vec![97; 159 * 107],
+        };
+        let draw = |image: &mut Pixels, x, y| {
+            for row in 0..height {
+                let start = (y + row) * image.width + x;
+                image.data[start..start + width]
+                    .copy_from_slice(&needle.data[row * width..(row + 1) * width]);
+            }
+        };
+        draw(&mut image, 27, 21);
+        let search = Rect(9, 13, 121, 83);
+        let exact = template
+            .locate(&image, Rect(27, 21, width, height), 0.98)
+            .unwrap();
+        let found = template.locate(&image, search, 0.98).unwrap();
+        assert_eq!(found.point, exact.point);
+        assert_eq!(found.score.to_bits(), exact.score.to_bits());
+
+        draw(&mut image, 84, 58);
+        assert!(template.locate(&image, search, 0.98).is_none());
+        let last = template.locate_best(&image, search, 0.98).unwrap();
+        assert_eq!(last.point, [84 + width / 2, 58 + height / 2]);
+        assert_eq!(last.score.to_bits(), exact.score.to_bits());
+    }
 }
