@@ -347,3 +347,26 @@ fn brave_settings_are_typed_and_require_the_mirrored_owner_reader() {
         .is_err()
     );
 }
+
+#[test]
+fn fga_avoid_orders_the_top_three_owners_once() {
+    for (owners, slots) in [
+        ([1, 1, 2, 3, 3], [1, 3, 2]),
+        ([1, 2, 2, 3, 3], [2, 1, 3]),
+        ([1, 2, 1, 3, 3], [1, 2, 3]),
+        ([1, 2, 3, 2, 1], [1, 3, 2]),
+        ([1, 1, 1, 3, 2], [1, 4, 2]),
+        ([1, 1, 1, 1, 1], [1, 2, 3]),
+    ] {
+        let q = quest(
+            "card_order: fga\nbrave_chain: avoid\nrearrange_cards: true",
+            "[{wave: 1, actions: []}]",
+        );
+        let mut state = Battle::default();
+        let mut cards = hand(2, &[]);
+        cards.cards = [Some(Arts); 5];
+        cards.card_owners = owners.map(Some);
+        assert_eq!(next(&q, &mut state, &hud(1, 1)), Act(Attack));
+        select(&q, &mut state, cards, slots.map(Card));
+    }
+}

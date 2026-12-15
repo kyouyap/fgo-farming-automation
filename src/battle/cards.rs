@@ -130,3 +130,39 @@ pub(super) fn choose(
     }
     Some(selected)
 }
+
+/// FGA's non-chain picker orders the top three by owner before taking the
+/// prefix left by NPs. It does not apply the general damage swap afterwards.
+pub(super) fn fga_avoid(known: &[FacePick], needed: usize, rearrange: bool) -> Option<Selection> {
+    if known.iter().any(|card| card.owner.is_none()) {
+        return None;
+    }
+    let mut pool = known.to_vec();
+    if rearrange && let [a, b, c, ..] = known {
+        if a.owner == b.owner && b.owner == c.owner {
+            if let Some(i) = known.iter().position(|card| card.owner != a.owner) {
+                pool.swap(2, i);
+                pool.swap(1, 2);
+            }
+        } else if b.owner == c.owner {
+            pool.swap(0, 1);
+        } else if a.owner != c.owner {
+            pool.swap(1, 2);
+        }
+    } else {
+        for i in 1..needed {
+            if let Some(index) = pool[i..]
+                .iter()
+                .position(|card| card.owner != pool[i - 1].owner)
+            {
+                pool[i..=i + index].rotate_right(1);
+            }
+        }
+    }
+    pool.truncate(needed);
+    Some(Selection {
+        faces: pool,
+        chain: None,
+        verify_owner: true,
+    })
+}

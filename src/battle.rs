@@ -559,15 +559,21 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
                 },
             )
         });
+        let avoid_by_owner = fga_without_chains && policy.brave == BraveChain::Avoid;
+        let selection = if avoid_by_owner {
+            cards::fga_avoid(&known, needed, policy.rearrange)
+        } else {
+            cards::choose(&known, &policy, planned, &o.np_colors)
+        };
         let Some(cards::Selection {
             mut faces,
             chain,
             verify_owner,
-        }) = cards::choose(&known, &policy, planned, &o.np_colors)
+        }) = selection
         else {
             return Stop("Brave チェイン回避に必要な前衛を確認できません");
         };
-        if rearrange {
+        if rearrange && !avoid_by_owner {
             let end = faces.len();
             faces.swap(end - 2, end - 1);
         }

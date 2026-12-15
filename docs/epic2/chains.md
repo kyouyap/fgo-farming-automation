@@ -84,3 +84,5 @@ Brave チェインを確認できない場合、`with_np` と `always` は通常
 - `chain_priority` に指定があれば、上記の Brave チェイン判定と並べ替え表を適用する。`avoid` は照合できた所属から、前衛が混ざる組み合わせを選ぶ。
 
 使用予定の宝具と通常カードの色を確認してから選ぶ。照合に使った未選択カードの所属が選択中に変わったり、読めなくなったりした場合は停止する。 [チェイン指定を使わない場合の比較元](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/ApplyBraveChains.kt) [チェイン指定を使う場合の比較元](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/attack/AttackPriorityHandler.kt)
+
+`card_order: fga` でチェイン優先が空、`brave_chain: avoid` の場合、並べ替えは所属による順序を一度だけ適用する。例えば優先順の上位3枚の所属が「前衛1、前衛1、前衛2」なら、1枚目、3枚目、2枚目の順。ここでさらに後ろ2枚を入れ替えると同じ前衛が連続するため、通常の並べ替えは行わない。 [固定版の回避処理](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/ApplyBraveChains.kt#L84-L158)
