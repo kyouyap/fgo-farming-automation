@@ -42,6 +42,7 @@ def exercise(binary, root):
     positions = {
         "support": (650, 52), "support-empty": (415, 272), "refresh": (560, 100),
         "refresh-dialog": (410, 205), "refresh-yes": (531, 330), "hud": (570, 69),
+        "party": (650, 52), "cards": (737, 384), "attack": (702, 350),
     }
     row_button = cv2.imread(str(local / "upstream/mash/src-tauri/resources/servers/jp/templates"
                                "/screen_support/button_support_form_confirm.png"), cv2.IMREAD_GRAYSCALE)
@@ -70,7 +71,10 @@ def exercise(binary, root):
     thumb = frame("thumb", support, thumbs=(135,))
     thumbs = frame("thumbs", support, thumbs=(135, 215))
     row = frame("row", support, row=True)
-    contradictions = [blank, no_header, combat, thumb, thumbs, row]
+    populated_combat = frame("populated-combat", ("support", "hud"), row=True, thumbs=(135,))
+    mixed_party = frame("mixed-party", ("party", "cards"))
+    mixed_dialog = frame("mixed-dialog", ("refresh-dialog", "refresh-yes", "attack"))
+    contradictions = [blank, no_header, combat, thumb, thumbs, row, populated_combat, mixed_party, mixed_dialog]
 
     def replay(frames, *args):
         (root / "frames.json").write_text(json.dumps(frames))
@@ -95,6 +99,12 @@ def exercise(binary, root):
     assert detection.returncode == 0, detection.stderr
     assert json.loads(detection.stdout)["mode"] == "battle"
 
+    for mixed in (populated_combat, mixed_party, mixed_dialog):
+        detection = subprocess.run(
+            [str(Path(binary).with_name("detect-mode")), mixed["png"], "--quest", "q.yaml", "--support-images"],
+            cwd=root, capture_output=True, text=True, timeout=30,
+        )
+        assert detection.returncode and not detection.stdout
     result, plan = replay([empty] * 3 + [confirm] * 3 + [empty] * 2)
     assert result.returncode and "サポート更新上限" in result.stderr, result.stderr
     assert [step["intent"] for step in plan] == ["Refresh", "RefreshConfirm"], plan

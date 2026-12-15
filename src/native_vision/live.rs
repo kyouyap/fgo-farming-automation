@@ -268,7 +268,10 @@ impl Recognizer {
         .into_iter()
         .filter(|v| *v)
         .count();
-        if hits > 1 {
+        // A row or a start button can survive a partial redraw. Do not treat a
+        // mixed support/battle capture as a selectable list or a debit receipt.
+        if hits > 1 || ((support || party || refresh) && (has(&HUD) || has(&CARDS) || has(&ATTACK)))
+        {
             out.screen_overlap = true;
             catalog.flow.observe(&centered, out, true);
             return Ok(());
@@ -318,12 +321,6 @@ impl Recognizer {
         let mut ordinary_mark = hits > 0 && !defeat;
         if support {
             rows::observe(frame, rgb, catalog, out)?;
-            if out.support_empty && (has(&HUD) || has(&CARDS) || has(&ATTACK)) {
-                out.screen = "unknown".into();
-                out.screen_overlap = true;
-                out.support_empty = false;
-                out.refresh_ready = false;
-            }
         } else if party {
             out.screen = "party".into();
             let primary = catalog.battle_party.as_ref().unwrap_or(&catalog.party);
