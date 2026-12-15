@@ -512,7 +512,7 @@ struct PanelSkillMenu: Decodable {
 
     func progress(_ plan: PanelPolicy.SkillPlan) -> [Int:UInt32]? {
         guard servant == plan.servant, levels.count == 3, plan.goals[slot] != nil else { return nil }
-        var prefix: [Int:UInt32] = [:]
+        var observed: [Int:UInt32] = [:]
         for index in 1...3 {
             guard let goal = plan.goals[index] else {
                 if levels[index - 1] != nil { return nil }
@@ -521,10 +521,10 @@ struct PanelSkillMenu: Decodable {
             guard let level = levels[index - 1], (1...10).contains(level) else { return nil }
             if index <= slot {
                 guard (index == slot) == (level < goal) else { return nil }
-                prefix[index] = level
             }
+            if index == slot || level >= goal { observed[index] = level }
         }
-        return prefix
+        return observed
     }
 }
 
@@ -690,7 +690,8 @@ struct PanelPolicy: Decodable {
                 && usage.dailyFree != true && usage.spent <= maxQP
                 && usage.materials.allSatisfy { item, used in materials[item].map { used > 0 && used <= $0 } == true }
                 && usage.skillProgress.allSatisfy { slot, level in
-                    goals[slot] != nil && (1...10).contains(level) && (next.map { slot <= $0 } ?? true)
+                    guard let goal = goals[slot], (1...10).contains(level) else { return false }
+                    return level >= goal || slot == next
                 }
         }
 
@@ -707,7 +708,7 @@ struct PanelPolicy: Decodable {
                     && goals.keys.allSatisfy { slot in
                         if slot == step.slot { return true }
                         if slot < step.slot { return usage.skillProgress[slot, default: 0] >= goals[slot, default: 0] }
-                        return usage.skillProgress[slot] == nil
+                        return usage.skillProgress[slot].map { $0 >= goals[slot, default: 0] } ?? true
                     }
                     && usage.spent >= step.cost
                     && costs.allSatisfy { usage.materials[$0.key, default: 0] >= $0.value }

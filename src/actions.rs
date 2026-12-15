@@ -1501,12 +1501,11 @@ impl Policy {
                         observed.get(&id).is_none_or(|&n| n == level),
                         "前回記録したスキルレベルと異なります"
                     );
-                    // Later slots are re-read when their turn comes.
-                    if next.is_none() {
+                    if level >= goal {
                         observed.insert(id, level);
-                        if level < goal {
-                            next = Some(id);
-                        }
+                    } else if next.is_none() {
+                        observed.insert(id, level);
+                        next = Some(id);
                     }
                 }
                 ensure!(next == Some(*slot), "目標レベルまたは選択順が不一致です");

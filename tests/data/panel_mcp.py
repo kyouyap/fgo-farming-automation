@@ -446,11 +446,11 @@ def exercise_skill_upgrades(workspace, task, run, reject, touches):
 
     cwd = workspace("menu-recover")
     configure(cwd)
-    task(cwd, policy, *profiles.values(), menu())
+    task(cwd, policy, *profiles.values(), menu((9, 8, 9)))
     (cwd / "screen").write_text("before")
     offer = run("preview", cwd=cwd)
-    assert offer["confirmation"] == dict(screen="open_skill", servant="base", slot=2, levels=[9,8,8])
-    assert offer["projected"]["spent"] == 0 and offer["projected"]["skill_levels"] == {"1":9, "2":8}
+    assert offer["confirmation"] == dict(screen="open_skill", servant="base", slot=2, levels=[9, 8, 9])
+    assert offer["projected"]["spent"] == 0 and offer["projected"]["skill_levels"] == {"1":9, "2":8, "3":9}
     (cwd / "next-screen").write_text("slot3-lv8")
     run("normal", offer["approve_once"], ok=False, cwd=cwd)
     run("normal", check=True, ok=False, cwd=cwd)
@@ -461,7 +461,7 @@ def exercise_skill_upgrades(workspace, task, run, reject, touches):
 
     cwd = workspace("menu-batch")
     configure(cwd)
-    task(cwd, policy, *profiles.values(), menu())
+    task(cwd, policy, *profiles.values(), menu((9, 8, 9)))
     (cwd / "screen").write_text("before")
     if os.environ.get("FGO_TEST_MODE_CLI"):
         for source, screen in [("before","open_skill"), ("slot2-lv8","enhance"), ("slot2-result9","enhance_result")]:
@@ -471,7 +471,9 @@ def exercise_skill_upgrades(workspace, task, run, reject, touches):
         assert not touches(cwd)
     offer = run("preview", limit=4, cwd=cwd)
     result = run("skill-batch", offer["approve_batch"], limit=4, cwd=cwd)
-    assert result["usage"]["skill_levels"] == {"1":9,"2":9} and result["usage"]["spent"] == 20
+    assert result["usage"]["skill_levels"] == {"1":9,"2":9,"3":9} and result["usage"]["spent"] == 20
+    (cwd / "screen").write_text("slot3-lv8")
+    run("preview", ok=False, error="目標に到達済み", cwd=cwd)
     assert result["completed"] == 2 and touches(cwd) == [dict(x=117,y=86),dict(x=230,y=132)]
 
     cwd = workspace("skill-goals")

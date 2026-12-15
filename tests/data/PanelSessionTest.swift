@@ -29,7 +29,8 @@ enum PanelSessionTest {
                         "inventory-blocked",
                         "ce-base-pick", "ce-base-open", "ce-base-duplicate", "ce-base-wrong-slot", "ce-base-bad-result",
                         "ce-base-confirm", "ce-base-copy-missing", "ce-base-copy-slot", "ce-base-copy-level", "ce-base-copy-rarity",
-                        "skill-menu", "skill-menu-bad", "skill-once", "skill-batch", "skill-wrong-slot", "skill-wrong-current", "skill-false-projection",
+                        "skill-menu", "skill-menu-bad", "skill-menu-bad-suffix", "skill-suffix-final",
+                        "skill-once", "skill-batch", "skill-wrong-slot", "skill-wrong-current", "skill-false-projection",
                         "skill-false-result", "skill-relocation", "skill-wrong-relocation"]
         for name in fixtures {
             try "fixture: true\n".write(to: root.appendingPathComponent(name + ".yaml"), atomically: true, encoding: .utf8)
@@ -184,8 +185,8 @@ enum PanelSessionTest {
         session.approve(selection.id, reviewed: true)
         try await finish(session)
         guard case .completed(_, let selected) = session.phase else { fatalError("Missing skill selection") }
-        precondition(selected.usage.spent == 40 && selected.usage.skillProgress == [1: 9, 2: 6])
-        for name in ["skill-menu-bad", "skill-wrong-slot", "skill-wrong-current", "skill-false-projection"] {
+        precondition(selected.usage.spent == 40 && selected.usage.skillProgress == [1: 9, 2: 6, 3: 9])
+        for name in ["skill-menu-bad", "skill-menu-bad-suffix", "skill-wrong-slot", "skill-wrong-current", "skill-false-projection"] {
             session.choose(root.appendingPathComponent(name + ".yaml"))
             session.preview()
             try await finish(session)
@@ -210,6 +211,15 @@ enum PanelSessionTest {
                 precondition(message.contains("スキル枠 3") && summary.usage.skillProgress[2] == (name == "skill-batch" ? 8 : 7))
             }
         }
+        session.choose(root.appendingPathComponent("skill-suffix-final.yaml"))
+        session.preview()
+        try await finish(session)
+        let final = previewOf(session)
+        session.requestApproval(final.id)
+        session.approve(final.id, reviewed: true)
+        try await finish(session)
+        guard case .completed(let message, let allGoals) = session.phase else { fatalError("No final skill result") }
+        precondition(message.contains("目標に到達") && allGoals.usage.skillProgress == [1: 9, 2: 7, 3: 9])
         session.choose(root.appendingPathComponent("skill-wrong-relocation.yaml"))
         session.checkResult()
         try await finish(session)
@@ -222,7 +232,7 @@ enum PanelSessionTest {
         session.acceptRelocation(relocation.id, attested: true)
         try await finish(session)
         guard case .completed(_, let settled) = session.phase else { fatalError("Skill result was not recovered") }
-        precondition(settled.usage.skillProgress == [1: 9, 2: 7] && settled.usage.spent == 60)
+        precondition(settled.usage.skillProgress == [1: 9, 2: 7, 3: 9] && settled.usage.spent == 60)
     }
 
     private static func verifyCEBase(_ root: URL) async throws {
@@ -840,10 +850,11 @@ enum PanelSessionTest {
             policy = dict(mode="skill_upgrade", servant="fixture", skill_goals={1: 9, 2: 8 if batch else 7, 3: 9},
                           max_qp=100, materials={"石": 6})
             usage = dict(usage, count=0, spent=40, materials={"石": 2}, skill_levels={1: 9, 2: 6})
-            if name in ("skill-menu", "skill-menu-bad"):
+            if name in ("skill-menu", "skill-menu-bad", "skill-menu-bad-suffix"):
                 usage["skill_levels"] = {}
-                projected = dict(usage, spent=41 if name == "skill-menu-bad" else 40, skill_levels={1:9,2:6})
-                confirmation = dict(screen="open_skill", servant="fixture", slot=2, levels=[9,6,5])
+                third = 5 if name == "skill-menu-bad-suffix" else 9
+                projected = dict(usage, spent=41 if name == "skill-menu-bad" else 40, skill_levels={1:9,2:6,3:third})
+                confirmation = dict(screen="open_skill", servant="fixture", slot=2, levels=[9,6,third])
                 response = dict(job="fixture", policy=policy, usage=usage, sent=False)
                 if approved:
                     response.update(usage=projected, sent=True, confirmed=True, completed=1)
@@ -859,6 +870,8 @@ enum PanelSessionTest {
                                 selected_total=1, selected=[material])
             projected = dict(usage, spent=59 if name == "skill-false-projection" else 60,
                              materials={"石": 3}, skill_levels={1: 9, 2: 7})
+            if name in ("skill-suffix-final", "skill-relocation"):
+                usage["skill_levels"][3] = projected["skill_levels"][3] = 9
             response = dict(job="fixture", policy=policy, usage=usage, sent=False)
             if check:
                 response["usage"] = projected

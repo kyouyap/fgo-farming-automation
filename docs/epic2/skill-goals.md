@@ -51,6 +51,6 @@ policy:
 
 一覧を登録しない場合は指定順に強化画面を開いてプレビューします。すでに目標に達し記録がない枠は、ジョブを作成する前に対象から除外します。
 
-進捗は `usage.skill_levels` に枠ごとに記録します。未記録の枠はレベルを表示しません。実行中に結果が不明になった場合は、GUIの結果照合または `panel-action <YAML> --check-result` を使います。予約した枠・レベル・QP残高が一致したときだけ確定し、確定済みの強化を再送しません。別の枠を表示した状態では照合できません。
+進捗は `usage.skill_levels` に枠ごとに記録します。一覧から枠を選ぶときは、選んだ枠と、その時点ですでに目標に達している全枠のレベルを記録します。未記録の枠はレベルを表示しません。実行中に結果が不明になった場合は、GUIの結果照合または `panel-action <YAML> --check-result` を使います。予約した枠・レベル・QP残高が一致したときだけ確定し、確定済みの強化を再送しません。別の枠を表示した状態では照合できません。
 
 固定版FGAの3枠それぞれの目標と処理順を参照しました。検証には合成画像と模擬MCPを使用しました。実機の日本版での証拠領域は未確認です。 [AutoSkillUpgrade.kt](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/entrypoints/AutoSkillUpgrade.kt)
