@@ -1,5 +1,6 @@
 //! All input paths converge here. Read-only inspection never calls send.
 mod import_turns;
+mod migrate;
 pub mod monitor_stop;
 mod recording;
 mod replay;
@@ -74,6 +75,12 @@ pub enum Command {
         /// Begin on a verified AP shortage after choosing repeat.
         #[arg(long)]
         repeat_refill: bool,
+    },
+    /// Verify legacy YAML and template digest offline; --apply attaches the budget to this run
+    MigrateProfile {
+        id: String,
+        #[arg(long)]
+        apply: bool,
     },
     /// Record a manually verified result, without connecting to the device
     Resolve {
@@ -971,6 +978,10 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
     };
     let path = match &cmd {
         Command::Replay { .. } => unreachable!(),
+        Command::MigrateProfile { id, apply } => {
+            migrate::profile(root, id, *apply)?;
+            return Ok(ExitCode::SUCCESS);
+        }
         Command::Resolve {
             id,
             departure,
