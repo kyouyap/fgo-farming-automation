@@ -1,6 +1,6 @@
 use crate::{
     battle::Battle,
-    config::{Quest, Runs},
+    config::{Quest, Runs, SupportMode},
     journal::{Event, Journal, Run},
     support::{Choice, Search},
     vision::Observation,
@@ -207,6 +207,23 @@ impl Runner {
     }
     // A repeated quest may enter battle directly on choosing support.
     // Gate it before entering the repeat flow, not on the next party screen.
+    pub(crate) fn visible_support(&self, o: &Observation) -> Option<Choice> {
+        if let Some(previous) = self.scroll_from
+            && !o
+                .scroll_position
+                .is_some_and(|y| y > previous && y - previous <= 12)
+        {
+            return None;
+        }
+        if self.search.mode(&self.q) == SupportMode::First {
+            match o.scroll_position {
+                Some(y) if y > support::FIRST_SCROLL_POSITION => return Some(Choice::ScrollTop),
+                None if self.q.mirrored => return Some(Choice::Wait),
+                _ => {}
+            }
+        }
+        support::visible(&o.rows, &self.q, &self.search, self.repeat)
+    }
     pub fn ce(&self) -> Option<u32> {
         self.search.ce
     }
@@ -407,12 +424,7 @@ impl Runner {
                     return Ok(Stop("未確定の選択"));
                 }
                 self.phase = Phase::Search;
-                // A verified candidate needs no search of the skipped interval.
-                // Wait for a cycling skill panel before navigating away.
-                let visible = support::visible(&o.rows, &self.q, self.search.ce, self.repeat);
-                if visible.is_none()
-                    && let Some(previous) = self.scroll_from
-                {
+                if let Some(previous) = self.scroll_from {
                     let Some(y) = o.scroll_position else {
                         return Ok(Wait);
                     };
@@ -449,10 +461,17 @@ impl Runner {
                 }
                 self.search.end = o.end;
                 self.search.ready = o.refresh_ready;
-                match visible.unwrap_or_else(|| support::choose(&[], &self.q, &mut self.search)) {
+                match self
+                    .visible_support(o)
+                    .unwrap_or_else(|| support::advance(&self.q, &mut self.search))
+                {
                     Choice::Pick(index) => {
-                        if let Some(rank) = support::route(&o.rows[index], &self.q, self.search.ce)
-                            && self.q.support.routes[rank].party.is_some()
+                        if let Some(rank) = support::eligible_route(
+                            &o.rows[index],
+                            &self.q,
+                            self.search.ce,
+                            self.repeat,
+                        ) && self.q.support.routes[rank].party.is_some()
                         {
                             self.select_route(rank)?;
                             self.record(j, Event::ChooseRoute(rank))?;
@@ -464,12 +483,29 @@ impl Runner {
                         self.scroll_retries = 0;
                         Act(Pick(index))
                     }
+                    Choice::PickFirst(index) => {
+                        self.phase = Phase::Picked;
+                        self.scroll_retries = 0;
+                        Act(PickFirst(index))
+                    }
+                    Choice::ScrollTop => {
+                        if self.scroll_retries == 0
+                            || (self.scroll_retries < 3 && elapsed >= Duration::from_secs(5))
+                        {
+                            self.scroll_retries += 1;
+                            Act(ScrollTop)
+                        } else {
+                            Wait
+                        }
+                    }
+                    Choice::Manual => Stop("サポートを手動で選択してください"),
                     Choice::Scroll => {
                         self.scroll_from = o.scroll_position;
                         Act(Scroll)
                     }
                     Choice::Refresh => {
                         self.phase = Phase::Refresh;
+                        self.scroll_retries = 0;
                         Act(Refresh)
                     }
                     Choice::Wait => Wait,
@@ -531,6 +567,8 @@ impl Runner {
                 self.repeat = true;
                 self.battle = Battle::default();
                 self.search.refreshes = 0;
+                self.search.fallback_first = false;
+                self.correcting = None;
                 Act(Repeat)
             }
             "refill" | "confirm" if self.phase == Phase::Repeating => {

@@ -249,3 +249,23 @@ fn scroll_back_tolerates_a_single_bright_pixel_but_pick_remains_strict() {
     b.scroll_position = Some(131);
     assert!(back.verify_latest(&b).is_err());
 }
+
+#[test]
+fn first_pick_verifies_the_top_row_before_sending() {
+    let a: Observation = serde_json::from_str(r#"{"id":1,"screen":"support","scroll_position":96,"rows":[{"y":0.41,"fingerprint":"first"},{"y":0.71,"fingerprint":"second"}],"capture_origins":{"skills":43,"master":117,"cards":86},"geometry":{"rect":[98,39,697,392],"window":1,"points_size":[868,440],"pixels":[868,440]}}"#).unwrap();
+    let mut b = a.clone();
+    b.id += 1;
+    let pick = guard(&a, &b, Intent::PickFirst(0)).unwrap();
+    assert_eq!(pick.arguments()["y"], 200);
+    b.id += 1;
+    assert!(pick.verify_latest(&b).is_ok());
+    b.rows.remove(0);
+    assert!(pick.verify_latest(&b).is_err());
+    let mut c = b.clone();
+    c.id += 1;
+    assert!(guard(&b, &c, Intent::PickFirst(0)).is_err());
+    b.scroll_position = Some(200);
+    c.scroll_position = b.scroll_position;
+    let top = guard(&b, &c, Intent::ScrollTop).unwrap();
+    assert_eq!(top.arguments(), &serde_json::json!({"x":787, "y":135}));
+}

@@ -145,7 +145,10 @@ pub(crate) fn observe(
         };
         text::details(&game, &rgb, catalog, top, &mut row)?;
         last = row.level;
-        if (!catalog.candidates.is_empty() || catalog.name.is_some()) && row.name.is_none() {
+        if !catalog.keep_unmatched_supports
+            && (!catalog.candidates.is_empty() || catalog.name.is_some())
+            && row.name.is_none()
+        {
             continue;
         }
         let main = if grand {

@@ -325,6 +325,87 @@ fn oversized_jump_cannot_refresh_until_overlap_is_verified() {
 }
 
 #[test]
+fn preferred_selection_uses_first_fallback_only_after_the_refresh_budget() {
+    let t = tempfile::tempdir().unwrap();
+    let mut j = Journal::open(t.path()).unwrap();
+    let run = j.start(Path::new("b"), "q").unwrap();
+    let q = parse(
+        "version: 1
+quest: q
+party: p
+mirrored: true
+support: {servant: Preferred, fallback: first, friends_only: true, max_refreshes: 1}
+runs: 2
+turns: [{wave: 1, actions: []}]",
+    )
+    .unwrap();
+    let mut r = Runner::new(q, run, None);
+    let mut o = Observation {
+        screen: "support".into(),
+        scroll_position: Some(200),
+        end: true,
+        refresh_ready: true,
+        rows: vec![Row {
+            y: 0.41,
+            friend: Some(true),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    for (id, screen, position, expected) in [
+        (1, "support", Some(200), Decision::Act(Intent::Refresh)),
+        (
+            2,
+            "refresh_confirm",
+            None,
+            Decision::Act(Intent::RefreshConfirm),
+        ),
+        (3, "support", Some(200), Decision::Wait),
+        (4, "support", Some(200), Decision::Act(Intent::ScrollTop)),
+        (5, "support", Some(200), Decision::Wait),
+        (6, "support", Some(96), Decision::Act(Intent::PickFirst(0))),
+    ] {
+        o.id = id;
+        o.screen = screen.into();
+        o.scroll_position = position;
+        assert_eq!(r.step(&o, Duration::ZERO, &mut j).unwrap(), expected);
+    }
+    assert_eq!(j.get(&r.run.id).unwrap().support_refreshes, 1);
+    assert_eq!(r.run.departure, 0);
+}
+
+#[test]
+fn manual_selection_and_manual_fallback_emit_no_input() {
+    for selection in ["mode: manual", "fallback: manual"] {
+        let t = tempfile::tempdir().unwrap();
+        let mut j = Journal::open(t.path()).unwrap();
+        let run = j.start(Path::new("b"), "q").unwrap();
+        let q = parse(&format!(
+            "version: 1
+quest: q
+party: p
+support: {{servant: Preferred, {selection}, max_refreshes: 0}}
+runs: 2
+turns: [{{wave: 1, actions: []}}]"
+        ))
+        .unwrap();
+        let mut r = Runner::new(q, run, None);
+        let o = Observation {
+            id: 1,
+            screen: "support".into(),
+            end: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            r.step(&o, Duration::ZERO, &mut j).unwrap(),
+            Decision::Stop("サポートを手動で選択してください")
+        );
+        let saved = j.get(&r.run.id).unwrap();
+        assert_eq!((saved.departure, saved.support_refreshes), (0, 0));
+    }
+}
+
+#[test]
 fn replay_cli_plans_from_real_pngs_without_a_device() {
     let output = std::process::Command::new(".venv/bin/python")
         .args(["tests/data/offline_replay.py", env!("CARGO_BIN_EXE_fgo")])

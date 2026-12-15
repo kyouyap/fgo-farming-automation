@@ -137,3 +137,39 @@ fn grand_conditions_must_all_hold_on_the_same_row() {
         }
     }
 }
+
+#[test]
+fn first_fallback_retains_friend_and_skill_requirements() {
+    let mut q = quest();
+    q.support.fallback = Some(SupportFallback::First);
+    let mut search = Search {
+        ce: Some(48),
+        refreshes: q.support.max_refreshes,
+        end: true,
+        ..Default::default()
+    };
+    let mut unpreferred = row();
+    unpreferred.name = None;
+    unpreferred.ce = None;
+    unpreferred.mlb = None;
+    assert_eq!(
+        choose(&[unpreferred.clone(), row()], &q, &mut search),
+        Choice::Pick(1)
+    );
+    assert_eq!(
+        choose(&[unpreferred.clone()], &q, &mut search),
+        Choice::Wait
+    );
+    assert_eq!(
+        choose(&[unpreferred.clone()], &q, &mut search),
+        Choice::PickFirst(0)
+    );
+    unpreferred.friend = None;
+    assert_eq!(
+        choose(&[unpreferred.clone()], &q, &mut search),
+        Choice::Manual
+    );
+    unpreferred.friend = Some(true);
+    unpreferred.skills = [Some(1); 3];
+    assert_eq!(choose(&[unpreferred], &q, &mut search), Choice::Manual);
+}

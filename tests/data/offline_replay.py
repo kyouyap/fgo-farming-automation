@@ -30,10 +30,13 @@ def exercise(binary):
         (local / "party.png").symlink_to(party_one_x)
         for index in [1, 2]:
             (templates / f"selected-{index}.png").symlink_to(party)
-        (root / "q.yaml").write_text(
-            "version: 1\nquest: saved\nparty: p\nsupport: {}\nruns: 2\n"
-            "turns: [{wave: 1, actions: []}]\n"
-        )
+        def configure(support_options):
+            (root / "q.yaml").write_text(
+                f"version: 1\nquest: saved\nparty: p\nsupport: {support_options}\nruns: 2\n"
+                "turns: [{wave: 1, actions: []}]\n"
+            )
+
+        configure("{}")
 
         def frame(png, **kwargs):
             return {"png": str(png), "points": [1280, 720], **kwargs}
@@ -80,6 +83,32 @@ def exercise(binary):
         expected = ("Pick(0)", "Start", "Attack", "Bond", "Exp", "Loot", "Repeat", "Pick(0)")
         actions = [entry["intent"] for entry in output[:-1]]
         assert tuple(actions) == expected, actions
+
+        configure("{mode: first}")
+        result, first = replay([frame(support)] * 3)
+        assert result.returncode == 0, result.stderr
+        assert first[0]["intent"] == "PickFirst(0)"
+        assert first[0]["arguments"] == one[0]["arguments"]
+
+        configure("{mode: manual}")
+        result, manual = replay([frame(support)] * 3)
+        assert result.returncode != 0 and "手動で選択" in result.stderr, result.stderr
+        assert not manual, manual
+
+        configure("{friends_only: true}")
+        grand_friend = fixtures / "support/jp_score_grand_14_16_62_16.png"
+        friend = cv2.imread(str(grand_friend))[630:727, 2240:2347]
+        assert cv2.imwrite(str(templates / "friend.png"), friend)
+        (local / "catalog.json").write_text(json.dumps({
+            "parties": {"p": "party.png"}, "friend_template_height": 1440,
+        }))
+        result, friends = replay([frame(grand_friend)] * 3)
+        assert result.returncode == 0, result.stderr
+        assert friends[0]["intent"] == "Pick(0)", friends
+        assert cv2.imwrite(str(templates / "friend.png"), cv2.rotate(friend, cv2.ROTATE_180))
+        result, unconfirmed = replay([frame(grand_friend)] * 3)
+        assert result.returncode == 0, result.stderr
+        assert unconfirmed[0]["intent"] == "Scroll", unconfirmed
 
 
 if __name__ == "__main__":

@@ -421,6 +421,30 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
         );
     let pt = match (now.screen.as_str(), intent.clone()) {
         ("support", Pick(i)) => Point(0.4, now.rows.get(i).context("support")?.y),
+        ("support", PickFirst(i)) => {
+            let (first, row) = crate::support::first_row(&now.rows).context("サポートなし")?;
+            ensure!(
+                i == first
+                    && (!calibrated
+                        || now
+                            .scroll_position
+                            .is_some_and(|y| y <= crate::support::FIRST_SCROLL_POSITION)),
+                "一覧の先頭を確認できません"
+            );
+            Point(0.4, row.y)
+        }
+        ("support", ScrollTop) if calibrated => {
+            let y = now.scroll_position.context("一覧位置不明")?;
+            ensure!(
+                g.calibrated_viewport()
+                    && (crate::support::FIRST_SCROLL_POSITION + 1..=360).contains(&y),
+                "一覧の寸法不一致"
+            );
+            Point(
+                0.989,
+                f64::from(crate::support::FIRST_SCROLL_POSITION) / 392.,
+            )
+        }
         ("support", CasterTab) if now.caster_tab == Some(false) => SUPPORT_TAB_CASTER,
         ("support", intent @ (Scroll | ScrollBack(_))) if calibrated => {
             let y = now.scroll_position.context("一覧位置不明")?;

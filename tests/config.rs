@@ -159,3 +159,16 @@ fn rejects_np_position_that_cannot_fit_support_route() {
         .replace("      - np: 3\n      - np: 1", "      - np: 1");
     assert!(parse(&yaml).is_err());
 }
+
+#[test]
+fn first_fallback_requires_mirroring_and_cannot_replace_a_battle_route() {
+    let fallback = EX.replace("support:", "support:\n  fallback: first");
+    assert!(parse(&fallback.replace("mirrored: true\n", "")).is_err());
+    assert!(parse(&fallback.replace("support:", "support:\n  mode: manual")).is_err());
+    let with_routes = include_str!("../examples/lancer-vi.yaml")
+        .replace("support:", "support:\n  fallback: first");
+    assert!(parse(&with_routes).is_err());
+    assert!(parse(&with_routes.replace("fallback: first", "fallback: manual")).is_ok());
+    let mirrored = fallback.replace("version: 1", "version: 1\nmirrored: true\nap_cost: 40");
+    assert!(parse(&mirrored).is_ok());
+}

@@ -225,10 +225,18 @@ fn vi_routes_select_and_restore_the_borrowed_servants_actions() {
         o.scroll_position = Some(127);
         o.end = true;
         o.refresh_ready = true;
-        assert!(matches!(
+        assert_eq!(
+            r.step(&o, Duration::ZERO, &mut j).unwrap(),
+            Decision::Act(Intent::ScrollBack(96))
+        );
+        o.id += 1;
+        o.scroll_position = Some(105);
+        assert_eq!(
             r.step(&o, Duration::ZERO, &mut j).unwrap(),
             Decision::Act(Intent::Pick(0))
-        ));
+        );
+        assert!(!r.run.active);
+        assert_eq!(r.run.battle_route, Some(index));
         let run = j.apply(&id, Event::Depart).unwrap();
         assert_eq!(run.battle_route, Some(index));
         let mut resumed = Runner::new(q.clone(), run, Some(48));

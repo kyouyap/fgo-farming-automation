@@ -53,9 +53,26 @@ pub struct SupportRoute {
     pub player_alias: Option<String>,
     pub mlb_ce: Option<String>,
 }
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SupportMode {
+    #[default]
+    Preferred,
+    First,
+    Manual,
+}
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SupportFallback {
+    First,
+    Manual,
+}
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Support {
+    #[serde(default)]
+    pub mode: SupportMode,
+    pub fallback: Option<SupportFallback>,
     #[serde(default)]
     pub routes: Vec<SupportRoute>,
     pub servant: Option<String>,
@@ -258,6 +275,18 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
         "mlb requires ce"
     );
     let s = &q.support;
+    ensure!(
+        s.fallback.is_none() || s.mode == SupportMode::Preferred,
+        "support.fallback requires mode: preferred"
+    );
+    ensure!(
+        s.fallback != Some(SupportFallback::First) || (q.mirrored && s.routes.is_empty()),
+        "先頭への代替はミラーリングと固定の編成・戦術が必要です"
+    );
+    ensure!(
+        s.mode != SupportMode::First || s.routes.is_empty(),
+        "先頭選択とサポート別戦術は併用できません"
+    );
     ensure!(
         s.min_level.is_none_or(|v| (1..=120).contains(&v)),
         "support.min_level"

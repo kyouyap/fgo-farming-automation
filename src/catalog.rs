@@ -36,6 +36,7 @@ pub struct Catalog {
     pub ce: Option<u32>,
     pub reward_ce: Option<u32>,
     pub read_details: bool,
+    pub keep_unmatched_supports: bool,
     pub mirrored: bool,
     pub loot: Option<crate::config::LootPolicy>,
     pub min_level: Option<u32>,
@@ -211,6 +212,8 @@ fn resolve_in(
         mirrored: q.mirrored,
         loot: q.loot.clone(),
         min_level: q.support.min_level,
+        keep_unmatched_supports: q.support.mode == crate::config::SupportMode::First
+            || q.support.fallback == Some(crate::config::SupportFallback::First),
         read_details: q.support.grand
             || q.support.min_level.is_some()
             || q.support.min_np_level.is_some()

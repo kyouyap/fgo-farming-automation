@@ -349,7 +349,7 @@ pub fn drive(
             );
             let stable_pick = support_list
                 && matches!(
-                    support::visible(&before.rows,&r.q,r.ce(),r.repeat),
+                    r.visible_support(&before),
                     Some(support::Choice::Pick(i)) if crate::mirror::matching_pick(&before,&check,i).is_some()
                 );
             if !stable_pick && let Err(e) = crate::mirror::same_target(&before, &check) {
@@ -410,7 +410,7 @@ pub fn drive(
             Decision::Act(intent) => intent,
         };
         if let Intent::Pick(index) = action
-            && let Some(rank) = support::route(&before.rows[index], &r.q, r.ce())
+            && let Some(rank) = support::eligible_route(&before.rows[index], &r.q, r.ce(), r.repeat)
         {
             d.select_battle(&r.q.party)?;
             println!(
@@ -419,8 +419,10 @@ pub fn drive(
                 r.q.support.routes[rank].label
             );
         }
-        if matches!(action, Intent::Pick(_) | Intent::Scroll | Intent::Refresh) {
-            report(&before, &r.q, r.ce());
+        match action {
+            Intent::PickFirst(index) => println!("選択候補 {} / 先頭行", index + 1),
+            Intent::Pick(_) | Intent::Scroll | Intent::Refresh => report(&before, &r.q, r.ce()),
+            _ => {}
         }
         let card = r.q.mirrored
             && before.capture_origins.is_some()
@@ -470,7 +472,7 @@ pub fn drive(
         ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
         entering = matches!(
             action,
-            Intent::Start | Intent::Pick(_) | Intent::MasterSkill(_)
+            Intent::Start | Intent::Pick(_) | Intent::PickFirst(_) | Intent::MasterSkill(_)
         );
         if let Err(err) = d.send(checked) {
             if action == Intent::Bond && err.is::<crate::mirror::BondTransition>() {
@@ -502,7 +504,7 @@ pub fn drive(
             Intent::RefreshConfirm => 2300,
             Intent::Skill(..) | Intent::MasterSkill(_) if pending_skill.is_some() => 0,
             Intent::MasterSkill(_) => 2300,
-            Intent::Scroll | Intent::ScrollBack(_) => 1200,
+            Intent::Scroll | Intent::ScrollTop | Intent::ScrollBack(_) => 1200,
             // The back button appears before the NP portraits finish sliding in.
             Intent::Attack if r.q.mirrored => 1600,
             // The battle state machine waits for the target, cooldown, menu

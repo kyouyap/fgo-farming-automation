@@ -18,7 +18,9 @@ pub enum Decision {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Intent {
     Pick(usize),
+    PickFirst(usize),
     Scroll,
+    ScrollTop,
     ScrollBack(u32),
     CasterTab,
     Refresh,

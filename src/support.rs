@@ -1,11 +1,14 @@
 use crate::{
-    config::Quest,
+    config::{Quest, SupportFallback, SupportMode},
     mash::{Filter, requirements_for},
     vision::Row,
 };
 #[derive(Debug, PartialEq, Eq)]
 pub enum Choice {
     Pick(usize),
+    PickFirst(usize),
+    ScrollTop,
+    Manual,
     Scroll,
     Refresh,
     Wait,
@@ -17,15 +20,30 @@ pub struct Search {
     pub end: bool,
     pub ready: bool,
     pub ce: Option<u32>,
+    pub fallback_first: bool,
 }
+impl Search {
+    pub(crate) fn mode(&self, q: &Quest) -> SupportMode {
+        if self.fallback_first {
+            SupportMode::First
+        } else {
+            q.support.mode
+        }
+    }
+}
+pub(crate) const FIRST_SCROLL_POSITION: u32 = 96;
 /// An ordered alternative only adds requirements to the common filters.
 pub fn route(row: &Row, q: &Quest, ce: Option<u32>) -> Option<usize> {
+    eligible_route(row, q, ce, true)
+}
+pub(crate) fn eligible_route(row: &Row, q: &Quest, ce: Option<u32>, repeat: bool) -> Option<usize> {
     q.support.routes.iter().position(|r| {
-        r.servant.as_ref().is_none_or(|name| {
-            row.name.as_ref() == Some(name) && row.np.as_ref().is_some_and(|np| !np.is_empty())
-        }) && r
-            .min_class_score
-            .is_none_or(|n| row.class_score.is_some_and(|v| (n..=62).contains(&v)))
+        (repeat || !r.repeat_only)
+            && r.servant.as_ref().is_none_or(|name| {
+                row.name.as_ref() == Some(name) && row.np.as_ref().is_some_and(|np| !np.is_empty())
+            })
+            && r.min_class_score
+                .is_none_or(|n| row.class_score.is_some_and(|v| (n..=62).contains(&v)))
             && r.min_grand_score
                 .is_none_or(|n| row.grand_score.is_some_and(|v| (n..=16).contains(&v)))
             && (!r.require_bond_np50 || row.bond_np50 == Some(true))
@@ -40,11 +58,21 @@ pub fn route(row: &Row, q: &Quest, ce: Option<u32>) -> Option<usize> {
     })
 }
 pub fn reason(row: &Row, q: &Quest, ce: Option<u32>) -> Option<&'static str> {
+    reason_for(row, q, ce, true, false)
+}
+fn reason_for(
+    row: &Row,
+    q: &Quest,
+    ce: Option<u32>,
+    repeat: bool,
+    fallback_first: bool,
+) -> Option<&'static str> {
     let s = &q.support;
     if !(0.25..=0.86).contains(&row.y) {
         return Some("行が見切れています");
     }
-    if let Some(name) = &s.servant
+    if !fallback_first
+        && let Some(name) = &s.servant
         && (row.name.as_ref() != Some(name) || row.np.as_ref().is_none_or(String::is_empty))
     {
         return Some("サーヴァント・宝具不一致または不明");
@@ -61,16 +89,16 @@ pub fn reason(row: &Row, q: &Quest, ce: Option<u32>) -> Option<&'static str> {
     if s.reward_mlb.is_some() && row.reward_mlb != s.reward_mlb {
         return Some("報酬礼装の最大解放不一致または不明");
     }
-    if s.ce.is_some() && (ce.is_none() || row.ce != ce) {
+    if !fallback_first && s.ce.is_some() && (ce.is_none() || row.ce != ce) {
         return Some("礼装不一致または不明");
     }
-    if s.mlb.is_some() && row.mlb != s.mlb {
+    if !fallback_first && s.mlb.is_some() && row.mlb != s.mlb {
         return Some("最大解放不一致または不明");
     }
     if s.friends_only && row.friend != Some(true) {
         return Some("フレンド未確認");
     }
-    if !s.routes.is_empty() && route(row, q, ce).is_none() {
+    if !s.routes.is_empty() && eligible_route(row, q, ce, repeat).is_none() {
         return Some("フレンド別条件・宝具・礼装の組み合わせ不一致");
     }
     match requirements_for(row, s) {
@@ -79,16 +107,34 @@ pub fn reason(row: &Row, q: &Quest, ce: Option<u32>) -> Option<&'static str> {
         Filter::Pass => None,
     }
 }
-pub(crate) fn visible(rows: &[Row], q: &Quest, ce: Option<u32>, repeat: bool) -> Option<Choice> {
+pub(crate) fn first_row(rows: &[Row]) -> Option<(usize, &Row)> {
+    rows.iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| a.y.total_cmp(&b.y))
+        .filter(|(_, row)| (0.25..=0.55).contains(&row.y))
+}
+
+pub(crate) fn visible(rows: &[Row], q: &Quest, search: &Search, repeat: bool) -> Option<Choice> {
+    match search.mode(q) {
+        SupportMode::Manual => return Some(Choice::Manual),
+        SupportMode::First => {
+            let (i, row) = first_row(rows)?;
+            return Some(
+                match reason_for(row, q, search.ce, repeat, search.fallback_first) {
+                    None => Choice::PickFirst(i),
+                    Some("表示待ち") => Choice::Wait,
+                    Some(_) => Choice::Manual,
+                },
+            );
+        }
+        SupportMode::Preferred => {}
+    }
     let mut best = None;
     let mut waiting = false;
-    for (i, r) in rows.iter().enumerate() {
-        if !repeat && route(r, q, ce).is_some_and(|i| q.support.routes[i].repeat_only) {
-            continue;
-        }
-        match reason(r, q, ce) {
+    for (i, row) in rows.iter().enumerate() {
+        match reason_for(row, q, search.ce, repeat, false) {
             None => {
-                let rank = route(r, q, ce).unwrap_or(0);
+                let rank = eligible_route(row, q, search.ce, repeat).unwrap_or(0);
                 if best.is_none_or(|(prev, _)| rank < prev) {
                     best = Some((rank, i));
                 }
@@ -102,19 +148,30 @@ pub(crate) fn visible(rows: &[Row], q: &Quest, ce: Option<u32>, repeat: bool) ->
     }
     waiting.then_some(Choice::Wait)
 }
-pub fn choose(rows: &[Row], q: &Quest, search: &mut Search) -> Choice {
-    if let Some(choice) = visible(rows, q, search.ce, false) {
-        return choice;
-    }
+pub(crate) fn advance(q: &Quest, search: &mut Search) -> Choice {
     if !search.end {
-        return Choice::Scroll;
+        return match search.mode(q) {
+            SupportMode::Preferred => Choice::Scroll,
+            SupportMode::First => Choice::Wait,
+            SupportMode::Manual => Choice::Manual,
+        };
     }
     if search.refreshes >= q.support.max_refreshes {
-        return Choice::Stop;
+        return match (search.mode(q), q.support.fallback) {
+            (SupportMode::Preferred, Some(SupportFallback::First)) => {
+                search.fallback_first = true;
+                Choice::Wait
+            }
+            (SupportMode::Preferred, None) => Choice::Stop,
+            _ => Choice::Manual,
+        };
     }
     if !search.ready {
         return Choice::Wait;
     }
     search.refreshes += 1;
     Choice::Refresh
+}
+pub fn choose(rows: &[Row], q: &Quest, search: &mut Search) -> Choice {
+    visible(rows, q, search, false).unwrap_or_else(|| advance(q, search))
 }
