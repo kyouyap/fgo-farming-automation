@@ -46,12 +46,28 @@ impl Cast {
         {
             return None;
         }
-        Some(Self {
-            key: None,
-            choices: vec![SkillChoice::Target {
+        Self::picker(
+            SkillChoice::Target {
                 dialog: "single-target".into(),
                 target: slot,
-            }],
+            },
+            o,
+            wave,
+            turn,
+        )
+    }
+    pub(super) fn picker(
+        choice: SkillChoice,
+        o: &Observation,
+        wave: u8,
+        turn: u32,
+    ) -> Option<Self> {
+        if o.geometry.window == 0 || o.screen_overlap {
+            return None;
+        }
+        Some(Self {
+            key: None,
+            choices: vec![choice],
             picked: 0,
             wave,
             turn,

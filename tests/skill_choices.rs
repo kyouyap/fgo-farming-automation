@@ -595,3 +595,41 @@ turns: [{wave: 1, actions: []}]"#).unwrap();
         assert_eq!(cat.transformation_forms.len(), expected);
     }
 }
+
+#[test]
+fn master_option_waits_for_registered_choice_and_cooldown_without_replay() {
+    use fgo::Intent::MasterSkill;
+    let yaml = format!(
+        "{HEAD}turns: [{{wave: 1, actions: [{{master_skill: {{slot: 2, choice: {{dialog: first, option: 2, option_count: 2}}}}}}]}}]"
+    );
+    let q = parse(&yaml).unwrap();
+    for invalid in [
+        "target: 1, choice:",
+        "order_change: {front: 1, back: 4}, choice:",
+    ] {
+        assert!(parse(&yaml.replace("slot: 2, choice:", &format!("slot: 3, {invalid}"))).is_err());
+    }
+    assert!(parse(&yaml.replace("option_count: 2", "option_count: 3")).is_err());
+    let mut start = hud(1);
+    start.master_open = Some(true);
+    start.master_ready = vec![2];
+    let mut s = Battle::default();
+    assert_eq!(next(&q, &mut s, &start), Act(MasterSkill(2)));
+    start.id += 1;
+    assert_eq!(next(&q, &mut s, &start), Wait);
+    let mut picker = dialog(3, "first", &[[126, 211], [426, 211]]);
+    assert_eq!(
+        next(&q, &mut s, &picker),
+        Act(SkillChoicePick("first".into(), 2))
+    );
+    picker.id += 1;
+    assert_eq!(next(&q, &mut s, &picker), Wait);
+    let mut done = hud(5);
+    done.master_spent = vec![2];
+    assert_eq!(next(&q, &mut s, &done), Act(Attack));
+
+    let mut s = Battle::default();
+    assert_eq!(next(&q, &mut s, &start), Act(MasterSkill(2)));
+    picker.geometry.window += 1;
+    assert!(matches!(next(&q, &mut s, &picker), Stop(_)));
+}

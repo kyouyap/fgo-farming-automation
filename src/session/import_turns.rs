@@ -138,16 +138,22 @@ fn parse_turn(wave: u8, turn: usize, text: &str, start: usize) -> Result<Importe
                 }
             }
             'j'..='l' => {
-                let target = match input.peek() {
-                    Some(&(_, digit @ '1'..='3')) => {
-                        input.next();
-                        Some(digit as u8 - b'0')
-                    }
-                    _ => None,
+                let (target, choice) = match read_skill_target(&mut input, start)? {
+                    Some(ImportedTarget::Slot(slot)) => (Some(slot), None),
+                    Some(ImportedTarget::Option { option, count }) => (
+                        None,
+                        Some(SkillChoice::Option {
+                            dialog: format!("w{wave}-t{turn}-a{}-step1", actions.len() + 1),
+                            option,
+                            option_count: Some(count),
+                        }),
+                    ),
+                    None => (None, None),
                 };
                 Action::MasterSkill {
                     master_skill: MasterSkill {
                         slot: code as u8 - b'j' + 1,
+                        choice,
                         target,
                         order_change: None,
                     },
@@ -162,6 +168,7 @@ fn parse_turn(wave: u8, turn: usize, text: &str, start: usize) -> Result<Importe
                 Action::MasterSkill {
                     master_skill: MasterSkill {
                         slot: 3,
+                        choice: None,
                         target: None,
                         order_change: Some(
                             OrderChange::new(front, sub + 3).map_err(anyhow::Error::msg)?,

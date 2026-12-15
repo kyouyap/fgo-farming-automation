@@ -108,7 +108,6 @@ fn malformed_and_unsupported_input_never_emits_partial_yaml() {
             "byte 2: a target sequence must follow a servant skill",
         ),
         ("jM4", "byte 2: skill choices"),
-        ("jU", "byte 2: skill choices"),
         ("a4,#,t0", "byte 7: enemy slot"),
         ("x2", "byte 3: reserve slot"),
         ("x42", "byte 2: front slot"),
@@ -266,4 +265,25 @@ fn fga_transform_uses_the_correct_servant_and_requires_form_registration() {
         ))
         .is_err()
     );
+}
+
+#[test]
+fn master_special_target_imports_exactly_one_dialog() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = cli(dir.path())
+        .args(["import-turns", "jUk[Ch3A]l7"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let parsed: serde_yaml_ng::Value = serde_yaml_ng::from_slice(&out.stdout).unwrap();
+    for (i, (option, count)) in [(2, 2), (1, 3), (1, 2)].into_iter().enumerate() {
+        let action = &parsed["turns"][0]["actions"][i]["master_skill"];
+        assert_eq!(action["slot"].as_u64(), Some(1 + i as u64));
+        assert_eq!(action["choice"]["option"].as_u64(), Some(option));
+        assert_eq!(action["choice"]["option_count"].as_u64(), Some(count));
+        assert_eq!(
+            action["choice"]["dialog"],
+            format!("w1-t1-a{}-step1", i + 1)
+        );
+    }
 }

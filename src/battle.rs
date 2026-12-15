@@ -154,7 +154,7 @@ impl Battle {
                 }
                 Action::Skill { skill } if skill.target.is_none() => skills.push(skill.key()),
                 Action::MasterSkill { master_skill: m }
-                    if m.target.is_none() && m.order_change.is_none() =>
+                    if m.target.is_none() && m.order_change.is_none() && m.choice.is_none() =>
                 {
                     master.push(m.slot)
                 }
@@ -203,6 +203,9 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
                 // Leave the pending cast in place for ordinary cooldown verification.
                 *target = None;
             }
+            // The master picker has closed. The pending cast still has
+            // to prove its cooldown before advancing the action cursor.
+            Some(Pending::Master { target: None, .. }) => {}
             None => s.step += 1,
             _ => return Stop("対象選択後のスキルが不明です"),
         }
@@ -864,6 +867,13 @@ fn prepare(
                         origins: o.capture_origins.clone(),
                     });
                     return Act(Intent::OrderChangeSkill);
+                }
+                if let Some(choice) = &m.choice {
+                    let Some(cast) = skill_choices::Cast::picker(choice.clone(), o, s.wave, s.turn)
+                    else {
+                        return Stop("魔術礼装の選択画面の基準が不明です");
+                    };
+                    s.skill_choice = Some(cast);
                 }
                 s.pending = Some(Pending::Master {
                     slot: m.slot,

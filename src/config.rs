@@ -645,6 +645,8 @@ impl AutoCasts {
 pub struct MasterSkill {
     pub slot: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub choice: Option<SkillChoice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub order_change: Option<OrderChange>,
@@ -726,6 +728,7 @@ impl Action {
     pub(crate) fn skill_choices(&self) -> &[SkillChoice] {
         match self {
             Self::SkillChoice { skill_choice } => &skill_choice.choices,
+            Self::MasterSkill { master_skill } => master_skill.choice.as_slice(),
             _ => &[],
         }
     }
@@ -1526,6 +1529,13 @@ fn validate_actions(q: &Quest, t: &Turn, actions: &[Action], path: &str) -> Resu
                     nps.is_empty()
                         && valid(m.slot)
                         && m.target.is_none_or(valid)
+                        && m.choice.as_ref().is_none_or(|choice| q.mirrored
+                            && m.target.is_none()
+                            && m.order_change.is_none()
+                            && matches!(choice, SkillChoice::Option { .. })
+                            && q.skill_choice_dialogs
+                                .get(choice.dialog())
+                                .is_some_and(|layout| layout.accepts(choice)))
                         && (m.order_change.is_none() || (m.slot == 3 && m.target.is_none())),
                 Action::EnemyTarget { enemy_target } =>
                     nps.is_empty() && (1..=6).contains(enemy_target),
