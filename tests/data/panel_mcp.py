@@ -1419,6 +1419,8 @@ def exercise_enhancement_outcomes(root, run):
         ("refund-only", servant),
         ("legacy-refund-advance", servant),
         ("great-same-level", servant),
+        ("normal-same-level", servant),
+        ("great-advanced", servant),
         ("super-ce-bomb", essence),
         ("wrong-ce-base", essence),
         ("missing-bonus", servant),
@@ -1453,9 +1455,15 @@ def exercise_enhancement_outcomes(root, run):
         if job in ("refund-only", "legacy-refund-advance"):
             result.update(level=9)
             result.pop("success")
-        if job in ("great-same-level", "wrong-exp"):
+        if job in ("great-same-level", "normal-same-level", "great-advanced", "wrong-exp"):
             before.update(after=8, exp=dict(remaining=500, gain=100))
-            result.update(level=8, remaining_exp=400 if job == "wrong-exp" else 300)
+            result.update(level=8, remaining_exp=300)
+            if job == "wrong-exp":
+                result["remaining_exp"] = 400
+            if job == "normal-same-level":
+                result.update(remaining_exp=400, success="normal")
+            if job == "great-advanced":
+                result.update(level=9, remaining_exp=2400)
         if job == "missing-bonus":
             result.pop("success")
         if job == "unexpected-qp":
@@ -1491,6 +1499,17 @@ def exercise_enhancement_outcomes(root, run):
             task.write_text(config.replace(result_panel, impossible))
             run("preview", cwd=cwd, ok=False, error="結果に必要な値")
             assert (cwd / "touches").read_text() == ""
+        if job in ("normal-same-level", "great-same-level", "great-advanced"):
+            # A second legacy result must not make an impossible profile appear usable.
+            config = f"job: {job}\n" + common + before_panel + result_panel
+        if job in ("normal-same-level", "great-same-level"):
+            unreadable = (399, 401) if job == "normal-same-level" else (400, 401)
+            for remaining in unreadable:
+                impossible = panel("enhance_result", "success", dict(result, remaining_exp=remaining))
+                task.write_text(config.replace(result_panel, impossible))
+                run("preview", cwd=cwd, ok=False, error="結果に必要な値")
+                assert (cwd / "touches").read_text() == ""
+                assert not (cwd / ".local/actions" / f"{job}.sqlite3").exists()
         task.write_text(config)
         if job == "refund-only":
             batch = run("preview", limit=2, cwd=cwd)

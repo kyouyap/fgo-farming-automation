@@ -77,10 +77,12 @@ impl Panel {
     pub(super) fn can_prove_enhancement(&self, before: &Screen, expected: &Value) -> bool {
         let Screen::Enhance {
             target: Target::Servant { .. } | Target::CraftEssence { .. },
+            current,
             after,
             level_cap,
             qp,
             cost,
+            exp,
             ..
         } = before
         else {
@@ -119,18 +121,34 @@ impl Panel {
             },
             _ => can_read_amount(final_qp, balance, balance),
         };
-        let bonus = self.fields.get("success").is_some_and(|field| {
+        let success = self.fields.get("success");
+        let normal = success.is_none_or(|field| field.accepts(&Value::from("normal")));
+        let bonus = success.is_some_and(|field| {
             field.accepts(&Value::from("great")) || field.accepts(&Value::from("super"))
         });
         let highest = if bonus { *level_cap } else { *after };
         let level = self.fields.get("level");
-        let exp = self.fields.get("remaining_exp");
-        let below_cap = can_read_amount(level, *after, highest.min(level_cap.saturating_sub(1)))
-            && can_read_amount(exp, 1, u32::MAX);
+        let remaining_exp = self.fields.get("remaining_exp");
+        let same_level = after == current
+            && current < level_cap
+            && can_read_amount(level, *current, *current)
+            && exp
+                .as_ref()
+                .and_then(|value| value.remaining.checked_sub(value.gain))
+                .filter(|&amount| amount > 0)
+                .is_some_and(|expected| {
+                    (normal && can_read_amount(remaining_exp, expected, expected))
+                        || (bonus && can_read_amount(remaining_exp, 1, expected - 1))
+                });
+        let below_cap = can_read_amount(
+            level,
+            (*after).max(current.saturating_add(1)),
+            highest.min(level_cap.saturating_sub(1)),
+        ) && can_read_amount(remaining_exp, 1, u32::MAX);
         let at_cap = highest == *level_cap
             && can_read_amount(level, *level_cap, *level_cap)
-            && (exp.is_none() || can_read_amount(exp, 0, 0));
-        supported_qp && (below_cap || at_cap)
+            && (remaining_exp.is_none() || can_read_amount(remaining_exp, 0, 0));
+        supported_qp && (same_level || below_cap || at_cap)
     }
 }
 
