@@ -237,3 +237,104 @@ fn registered_confirmation_requires_separate_marks_pinned_to_the_same_slot() {
         .unwrap();
     assert!(both.screen_overlap && both.spell.is_none());
 }
+
+#[test]
+fn drive_rechecks_approval_target_and_stop_before_confirm_or_target() {
+    use fgo::{
+        config::Quest,
+        journal::Run,
+        mirror::CheckedIntent,
+        session::{
+            Device,
+            confirmation::{Kind, Outcome},
+            drive,
+            monitor_stop::Request,
+        },
+    };
+    use std::sync::atomic::AtomicBool;
+    struct Sim {
+        mode: &'static str,
+        id: u64,
+        sent: usize,
+        prompts: usize,
+    }
+    impl Device for Sim {
+        fn observe(&mut self) -> anyhow::Result<Observation> {
+            self.id += 1;
+            anyhow::ensure!(self.id < 40);
+            let mut o = frame(
+                self.id,
+                [Open, Charge, Confirm, Target, Spent, Spent][self.sent],
+            );
+            if self.sent == 2 && self.prompts == 1 && self.mode == "moved" {
+                o.geometry.window = 88;
+            }
+            if self.sent == 5 {
+                o.screen = "cards".into();
+                o.spell = None;
+                o.nps = if self.mode == "wrong_np" {
+                    vec![1]
+                } else {
+                    vec![2]
+                };
+                o.cards = [Some(fgo::config::Color::Arts); 5];
+            }
+            Ok(o)
+        }
+        fn confirm_input(
+            &mut self,
+            _: &Quest,
+            run: &Run,
+            kind: Kind,
+            before: &Observation,
+        ) -> anyhow::Result<Outcome> {
+            assert_eq!(self.sent, 2);
+            assert_eq!(run.spell_slot, None);
+            assert_eq!(kind.command_spell_slot(), Some(2));
+            assert_eq!(before.spell.as_ref().unwrap().stage, Confirm);
+            self.prompts += 1;
+            anyhow::ensure!(self.mode != "deny", "denied");
+            Ok(Outcome::Approved)
+        }
+        fn send(&mut self, input: CheckedIntent) -> anyhow::Result<()> {
+            assert_eq!(input.method(), "tap");
+            self.sent += 1;
+            anyhow::ensure!(!(self.sent == 3 && self.mode == "lost"), "lost");
+            Ok(())
+        }
+        fn stop_request(&self) -> anyhow::Result<Option<Request>> {
+            Ok(((self.prompts == 1 && self.mode == "stop")
+                || (self.sent == 3 && self.mode == "stop_target"))
+                .then_some(Request::AfterRun))
+        }
+        fn exhausted(&self) -> bool {
+            self.sent == 6
+        }
+        fn pause(&mut self, _: Duration) {}
+    }
+    for (mode, sent) in [
+        ("deny", 2),
+        ("moved", 2),
+        ("stop", 2),
+        ("stop_target", 3),
+        ("lost", 3),
+        ("wrong_np", 5),
+        ("ok", 6),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut runner, mut journal) = setup(dir.path());
+        let mut sim = Sim {
+            mode,
+            id: 1,
+            sent: 0,
+            prompts: 0,
+        };
+        let result = drive(&mut sim, &mut runner, &mut journal, &AtomicBool::new(false));
+        assert_eq!(sim.sent, sent, "{mode} {result:?}");
+        assert_eq!(sim.prompts, 1);
+        assert_eq!(result.is_ok(), mode == "ok", "{mode} {result:?}");
+        let state = journal.get(&runner.run.id).unwrap();
+        assert_eq!(state.spell_slot, (sent >= 3).then_some(2), "{mode}");
+        assert_eq!(state.spell_verified, mode == "ok", "{mode}");
+    }
+}
