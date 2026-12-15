@@ -75,3 +75,7 @@ FGAは初回クリア報酬の画面で周回を終了し、絆レベルアッ�
 比較元のFGAはストーリースキップから確認までを固定位置で続けて押す。通信再試行は出撃やサポート更新などでも使う。Mashは画面と要素を分けて照合する。ここではMashと同様にスキップと確認を別の画像で確認し、勝利後に通信再試行を限定した。[FGAの周回処理](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/entrypoints/AutoBattle.kt) [FGAの通信再試行](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/ConnectionRetry.kt) [Mashの日本版認識設定](https://github.com/ZaiZheTingDun/mash-app/blob/8a8ea31626ba65e88f23d1d7493f536c7bf524e8/src-tauri/resources/servers/jp/cv.json)
 
 `cargo test --locked --test flow --test replay --test mirror` で等倍・Retinaの合成PNG、模擬端末の送信順、一時台帳での停止と再開、撤退成功・不一致・途中停止、初回クリアの終了条件、絆画面の保存判定を確認する。固定版Mashの日本版保存画像で初回クリア・通常の戦利品・絆レベルアップの区別を検証する。実機による通信再試行・特殊報酬・撤退・絆画像の保存は未検証。礼装詳細の自動撮影と復活の操作は対象外。
+
+## 礼装詳細で周回を止める
+
+`stop_on_ce_get: true` と `flow.ce_details` の識別画像・ボタン画像を登録する。勝利が確定し、戦利品の集計とAP回復の処理が残っていない状態で、礼装詳細が連続2画面で一致すると、閉じるボタンを押さずに終了する。勝利を追加計上しない。勝敗や集計が未確定なら停止して確認を求める。設定を省略した場合は従来の閉じる処理を維持する。戦利品一覧の星5礼装を数える `loot.five_star_ce` とは独立した設定。合成画像・模擬端末で確認済み。日本版の礼装詳細の保存画像と実機では未確認。

@@ -905,6 +905,8 @@ pub struct Quest {
     #[serde(default)]
     pub stop_on_first_clear_rewards: bool,
     #[serde(default)]
+    pub stop_on_ce_get: bool,
+    #[serde(default)]
     pub screenshot_bond: bool,
     #[serde(default = "priority")]
     pub card_priority: Priority,
@@ -1040,6 +1042,13 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
     ensure!(
         q.stop_on_first_clear_rewards == q.flow.contains_key(&FlowScreen::FirstClearReward),
         "初回クリア報酬には stop_on_first_clear_rewards と flow.first_clear_reward が必要です"
+    );
+    ensure!(
+        !q.stop_on_ce_get
+            || q.flow
+                .get(&FlowScreen::CeDetails)
+                .is_some_and(|p| p.button.is_some()),
+        "stop_on_ce_get には flow.ce_details の識別画像とボタン画像が必要です"
     );
     for screen in FlowScreen::WITHDRAWAL {
         let panel = q.flow.get(&screen);

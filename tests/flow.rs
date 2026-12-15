@@ -838,3 +838,59 @@ fn bond_saves_respect_opt_in_and_skip_the_frame_during_a_bond_transition() {
         assert_eq!(journal.get(&runner.run.id).unwrap().wins, 1);
     }
 }
+
+#[test]
+fn ce_popup_stop_requires_a_settled_victory_and_two_matching_frames() {
+    assert!(parse(&format!("{BASE}stop_on_ce_get: true")).is_err());
+    assert!(
+        parse(&format!(
+            "{BASE}stop_on_ce_get: true\nflow:\n  ce_details: {{anchor: [100,100,30,30]}}"
+        ))
+        .is_err()
+    );
+    for (won, stable, loot_pending) in [
+        (true, true, false),
+        (true, false, false),
+        (false, true, false),
+        (true, true, true),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut q, catalog) = setup(tmp.path(), false);
+        q.stop_on_ce_get = true;
+        if loot_pending {
+            q.loot = parse(&format!("{BASE}loot: {{save_png: true}}"))
+                .unwrap()
+                .loot;
+        }
+        let (mut journal, mut runner) = runner(tmp.path(), q);
+        let mut reader = Vision::open().unwrap();
+        let ce = flow_frame(&mut reader, &catalog, FlowScreen::CeDetails);
+        let mut mock = Mock::new();
+        for screen in ["support", "party"] {
+            mock.push(&ordinary(screen), 3);
+        }
+        if won {
+            mock.push(&ordinary("win"), 3);
+        }
+        mock.push(&ce, 1);
+        if stable {
+            mock.push(&ce, 1);
+        } else {
+            mock.push(&ordinary("support"), 1);
+        }
+        let outcome = drive(
+            &mut mock,
+            &mut runner,
+            &mut journal,
+            &AtomicBool::new(false),
+        );
+        let state = journal.get(&runner.run.id).unwrap();
+        assert_eq!(state.wins, u64::from(won));
+        assert_eq!(mock.taps.len(), 2 + usize::from(won));
+        assert_eq!(state.finished, won && stable && !loot_pending);
+        assert_eq!(state.finished, outcome.is_ok());
+        if state.finished {
+            assert!(state.reason.contains("概念礼装"));
+        }
+    }
+}

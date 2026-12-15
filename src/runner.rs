@@ -163,13 +163,15 @@ impl Runner {
         self.phase = Phase::Results;
         Ok(())
     }
-    pub(crate) fn first_clear_reward(&self, o: &Observation) -> bool {
-        self.q.stop_on_first_clear_rewards && o.screen == FlowScreen::FirstClearReward.label()
+    pub(crate) fn terminal_reward(&self, o: &Observation) -> bool {
+        (self.q.stop_on_first_clear_rewards && o.screen == FlowScreen::FirstClearReward.label())
+            || (self.q.stop_on_ce_get && o.screen == FlowScreen::CeDetails.label())
     }
 
     fn valid_results_resume(&self, o: &Observation) -> bool {
-        if self.first_clear_reward(o) {
+        if self.terminal_reward(o) {
             return !o.screen_overlap
+                && (o.screen != FlowScreen::CeDetails.label() || o.flow_button.is_some())
                 && self.run.just_won()
                 && !self.awaiting_loot()
                 && (!self.q.mirrored || o.capture_origins.is_some());
@@ -523,7 +525,7 @@ impl Runner {
         if self.phase == Phase::Stopped {
             return Ok(Stop("停止済み"));
         }
-        let d = if !self.first_clear_reward(o)
+        let d = if !self.terminal_reward(o)
             && (self.target_met()
                 || (!self.awaiting_loot()
                     && matches!(self.q.runs,Runs::Count(n) if self.run.wins>=n)))
@@ -612,21 +614,36 @@ impl Runner {
         if o.screen == "flow_uncertain" {
             return Ok(Stop("中断画面とボタンを照合できません"));
         }
-        if self.first_clear_reward(o) {
+        if self.terminal_reward(o) {
+            let ce = o.screen == FlowScreen::CeDetails.label();
             if o.screen_overlap
+                || (ce && o.flow_button.is_none())
                 || self.phase != Phase::Results
                 || !self.run.just_won()
                 || self.run.usage.pending.is_some()
                 || self.run.usage.selection.is_some()
             {
-                return Ok(Stop(
-                    "初回クリア報酬を検出しました。出撃結果を照合してください",
-                ));
+                return Ok(Stop(if ce {
+                    "礼装詳細を検出しました。出撃結果を照合してください"
+                } else {
+                    "初回クリア報酬を検出しました。出撃結果を照合してください"
+                }));
             }
             if self.awaiting_loot() {
-                return Ok(Stop("初回クリア報酬を検出しました。戦利品が未確認です"));
+                return Ok(Stop(if ce {
+                    "礼装詳細を検出しました。戦利品が未確認です"
+                } else {
+                    "初回クリア報酬を検出しました。戦利品が未確認です"
+                }));
             }
-            self.record(j, Event::FinishFirstClear)?;
+            self.record(
+                j,
+                if ce {
+                    Event::FinishCeGet
+                } else {
+                    Event::FinishFirstClear
+                },
+            )?;
             return Ok(Done);
         }
         if self.last.as_deref() == Some(FlowScreen::StorySkip.label()) {

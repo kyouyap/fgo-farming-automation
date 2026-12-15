@@ -572,8 +572,8 @@ pub fn drive(
             crate::mirror::same_target(&before, &d.observe()?)?;
         }
         let capture_bond = r.captures_bond(&before);
-        let first_clear = r.first_clear_reward(&before);
-        let verified_reward = if capture_bond || first_clear {
+        let terminal_reward = r.terminal_reward(&before);
+        let verified_reward = if capture_bond || terminal_reward {
             let check = d.observe()?;
             if capture_bond && crate::mirror::bond_transition(&before, &check) {
                 continue;
@@ -636,7 +636,7 @@ pub fn drive(
         let action = match r.plan(&before, d.now().duration_since(last), j)? {
             Decision::Stop(why) => bail!("{why}"),
             Decision::Done => {
-                if first_clear {
+                if terminal_reward {
                     println!("{}", r.run.reason);
                 }
                 println!("完了 {}周 / 使用 {:?}", r.run.wins, r.run.usage.counts);

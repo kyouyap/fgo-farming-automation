@@ -124,6 +124,7 @@ pub enum Event {
     Stop(String),
     Finish,
     FinishFirstClear,
+    FinishCeGet,
 }
 pub struct Journal {
     db: Connection,
@@ -475,8 +476,15 @@ impl Journal {
                     u.selection = None
                 }
             }
-            Event::Finish | Event::FinishFirstClear => {
+            Event::Finish | Event::FinishFirstClear | Event::FinishCeGet => {
                 ensure!(!r.active && u.pending.is_none(), "未確定");
+                if matches!(event, Event::FinishCeGet) {
+                    ensure!(
+                        won && u.selection.is_none() && r.loot_progress.is_none(),
+                        "礼装詳細の出撃が未確定です"
+                    );
+                    r.reason = "概念礼装の獲得を確認しました".into();
+                }
                 if matches!(event, Event::FinishFirstClear) {
                     ensure!(
                         won && u.selection.is_none(),
