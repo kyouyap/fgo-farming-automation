@@ -161,6 +161,11 @@ fn enhancement_outcomes_keep_gross_debits_and_resume_actual_progress() {
     mock_panel_actions(Some("enhancement-outcomes"));
 }
 
+#[test]
+fn ce_bomb_allowlist_repeats_only_from_a_verified_base_list() {
+    mock_panel_actions(Some("ce-repeat"));
+}
+
 fn mock_panel_actions(only: Option<&str>) {
     let temp = tempfile::tempdir().unwrap();
     for (file, seed) in [("before", 1), ("success", 2), ("other", 3), ("last", 4)] {

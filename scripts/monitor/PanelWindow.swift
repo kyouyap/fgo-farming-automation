@@ -292,6 +292,10 @@ private struct PanelOfferDetails: View {
                         Text("ベース礼装の選択と素材一覧への移動は、それぞれ1回に数えます。別枠で確認した同名礼装だけを素材に使います。")
                             .foregroundStyle(.orange)
                     }
+                    if let ids = offer.summary.policy.ceBaseIDs {
+                        LabeledContent("ベース礼装の優先順", value: ids.joined(separator: " → "))
+                        Text("結果画面から登録した一覧へ戻り、次の組を確認できた場合は続けて作成します。")
+                    }
                     if offer.confirmation.movesMaterialPage {
                         Text("次の素材ページを開くと停止します。移動先で続けるには別の承認が必要です。")
                             .foregroundStyle(.orange)

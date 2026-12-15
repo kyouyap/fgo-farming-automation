@@ -30,7 +30,7 @@ enum PanelSessionTest {
                         "inventory-add", "inventory-review", "inventory-enhance", "inventory-wrong", "inventory-duplicate",
                         "inventory-blocked", "page-move", "page-bad-destination", "page-extra-action", "page-relocation",
                         "ce-base-pick", "ce-base-open", "ce-base-duplicate", "ce-base-wrong-slot", "ce-base-bad-result",
-                        "ce-base-confirm", "ce-base-copy-missing", "ce-base-copy-slot", "ce-base-copy-level", "ce-base-copy-rarity",
+                        "ce-base-confirm", "ce-base-allowlist", "ce-base-unlisted", "ce-base-copy-missing", "ce-base-copy-slot", "ce-base-copy-level", "ce-base-copy-rarity",
                         "skill-menu", "skill-menu-bad", "skill-menu-bad-suffix", "skill-suffix-final",
                         "skill-once", "skill-batch", "skill-wrong-slot", "skill-wrong-current", "skill-false-projection",
                         "skill-false-result", "skill-relocation", "skill-wrong-relocation",
@@ -299,7 +299,7 @@ enum PanelSessionTest {
 
     private static func verifyCEBase(_ root: URL) async throws {
         let session = PanelSession(root: root) { _ in nil }
-        for name in ["ce-base-pick", "ce-base-open"] {
+        for name in ["ce-base-pick", "ce-base-open", "ce-base-allowlist"] {
             session.choose(root.appendingPathComponent(name + ".yaml"))
             session.preview()
             try await finish(session)
@@ -307,6 +307,9 @@ enum PanelSessionTest {
             guard let stage = review.offer.projected.ceBase else { fatalError("Missing CE base projection") }
             precondition(stage.base.slot == "base-row" && stage.base.duplicateSlot == "duplicate-row")
             precondition(stage.materialsOpen == (name == "ce-base-open"))
+            if name == "ce-base-allowlist" {
+                precondition(review.offer.summary.policy.ceBaseIDs == ["fixture", "alternate"] && stage.base.item == "alternate")
+            }
             precondition(review.offer.projected.spent == review.offer.summary.usage.spent)
             session.requestApproval(review.id)
             session.approve(review.id, reviewed: true)
@@ -325,7 +328,7 @@ enum PanelSessionTest {
         try await finish(session)
         guard case .completed(_, let summary) = session.phase else { fatalError("CE enhancement did not complete") }
         precondition(summary.usage.spent == 90 && summary.usage.ceBase == nil)
-        for name in ["ce-base-duplicate", "ce-base-wrong-slot", "ce-base-copy-missing",
+        for name in ["ce-base-duplicate", "ce-base-wrong-slot", "ce-base-unlisted", "ce-base-copy-missing",
                      "ce-base-copy-slot", "ce-base-copy-level", "ce-base-copy-rarity"] {
             session.choose(root.appendingPathComponent(name + ".yaml"))
             session.preview()
@@ -1067,6 +1070,12 @@ enum PanelSessionTest {
             policy = dict(mode="enhance", target=target, goal=9, max_qp=100, pick_materials=True,
                           max_pick_materials=2, materials={"fixture": 1, "種火": 1},
                           ce_bomb=dict(select_base=True, max_bases=1, rarity=2))
+            if name in ("ce-base-allowlist", "ce-base-unlisted"):
+                policy["ce_bomb"]["base_ids"] = ["fixture", "alternate"]
+                policy["materials"]["alternate"] = 1
+                policy["ce_bomb"]["max_bases"] = 2
+                usage = dict(usage, count=1, used_ce_slots=["prior-base", "prior-duplicate"])
+                base["item"] = "alternate" if name == "ce-base-allowlist" else "unknown"
             stage = dict(base=base, materials_open=False)
             if name in ("ce-base-open", "ce-base-wrong-slot"):
                 usage = dict(usage, ce_base=stage)

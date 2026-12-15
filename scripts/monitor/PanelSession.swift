@@ -263,6 +263,10 @@ final class PanelSession: ObservableObject {
                     phase = .completed(message, summary)
                     return
                 }
+                guard summary.policy.ceBaseIDs == prior.policy.ceBaseIDs else {
+                    phase = .failed("ベース礼装の許可一覧が承認内容と一致しませんでした。", requiresResult: true)
+                    return
+                }
                 if summary.policy.maxSummons != prior.policy.maxSummons
                     || (prior.policy.maxSummons != nil && !summary.usage.matchesSummons(from: prior.usage, rounds: count)) {
                     phase = .failed("召喚操作の結果が承認した回数と一致しませんでした。", requiresResult: true)
@@ -360,7 +364,9 @@ final class PanelSession: ObservableObject {
                 case .once:
                     message = "1回送信し、結果を確認しました。"
                 case .batch(let limit):
-                    message = "\(count)回の結果を確認しました（上限 \(limit) 回）。"
+                    message = summary.ceBaseListUnverified
+                        ? "\(count)回の結果を確認しました。次のベース礼装一覧を確認できなかったため停止しました。"
+                        : "\(count)回の結果を確認しました（上限 \(limit) 回）。"
                 }
                 phase = .completed(message, summary)
                 return

@@ -296,11 +296,41 @@ pub(super) fn reached(policy: &Policy, usage: &Usage) -> bool {
             usage.redirected.is_some()
                 || usage.spent >= *max_qp
                 || match ce_bomb {
-                    Some(plan) => usage.count >= plan.max_bases,
+                    Some(plan) => {
+                        usage.count >= plan.max_bases
+                            || (policy.discovers_ce_bases()
+                                && !policy.ce_base_budget_remains(usage))
+                    }
                     None => usage.level.is_some_and(|level| level >= *goal),
                 }
         }
     }
+}
+
+fn returned_ce_base(
+    input: &mut impl Input,
+    reader: &mut Reader<'_>,
+    geometry: &crate::mirror::Geometry,
+) -> Result<Option<Sample>> {
+    for _ in 0..8 {
+        std::thread::sleep(Duration::from_millis(350));
+        let frame = input.next()?;
+        ensure!(
+            frame.geometry == *geometry,
+            "礼装一覧に戻る途中で画面位置が変わりました"
+        );
+        let Ok(first) = Sample::read(frame, reader) else {
+            continue;
+        };
+        let Ok(screen @ Screen::SelectCeBase { .. }) = first.panel.checked() else {
+            continue;
+        };
+        reader.require_result(&screen)?;
+        let second = Sample::read(input.next()?, reader)?;
+        first.recheck(&second)?;
+        return Ok(Some(second));
+    }
+    Ok(None)
 }
 
 // The one-shot GUI never grants permission to advance a result. A batch
@@ -541,6 +571,16 @@ fn step(
         let close = Sample::read(input.next()?, reader)?;
         ack.recheck(&close)?;
         input.send(&close, reader, || Ok(()))?;
+        if journal.policy.discovers_ce_bases() && matches!(before, Screen::Enhance { .. }) {
+            reader.material_budget(&journal.policy, &usage);
+            landing = returned_ce_base(input, reader, &close.mapping)?;
+            if landing.is_none() {
+                return Ok(json!({
+                    "confirmed": true, "usage": usage, "sent": true, "completed": round,
+                    "ce_base_list_unverified": true,
+                }));
+            }
+        }
     }
     bail!("実行回数の指定が不正です")
 }

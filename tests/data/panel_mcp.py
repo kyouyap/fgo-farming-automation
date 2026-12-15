@@ -4,6 +4,7 @@ from itertools import count
 import json
 import os
 import random
+import re
 import struct
 import zlib
 from pathlib import Path
@@ -67,6 +68,20 @@ def server():
                     "slot1-lv7": "slot1-result8", "slot1-result8": "slot1-lv8",
                     "slot1-lv8": "slot1-result9", "slot1-result9": "slot2-lv8",
                 }[frame])
+            elif case.startswith("ce-repeat"):
+                frame = Path("screen").read_text()
+                next_frame = {
+                    "before": "inventory-base-ready", "inventory-base-ready": "inventory-empty",
+                    "inventory-empty": "inventory-one", "inventory-one": "inventory-two",
+                    "inventory-two": "other", "other": "success",
+                    "success": "last" if case == "ce-repeat-wrong-return" else "second-list",
+                    "second-list": "second-ready", "second-ready": "second-empty",
+                    "second-empty": "second-one", "second-one": "second-two",
+                    "second-two": "second-confirm", "second-confirm": "second-result",
+                }[frame]
+                Path("screen").write_text(next_frame)
+                if case == "ce-repeat-lost" and frame == "second-list":
+                    return
             elif case.startswith("inventory"):
                 frame = Path("screen").read_text()
                 next_frame = {"inventory-empty": "inventory-one", "inventory-one": "inventory-two",
@@ -932,9 +947,9 @@ def exercise_checkboxes(root, run):
     print("Checked gift flow preserved the reserved row, rejected multiple/unknown selections, and received only after approval")
 
 
-def exercise_material_inventory(root, run, *, ce_base=False, pages_only=False):
+def exercise_material_inventory(root, run, *, ce_base=False, pages_only=False, ce_repeat=False):
     rng = random.Random(91)
-    base = rng.randbytes(320 * 180)
+    base_pixels = rng.randbytes(320 * 180)
     total = [122, 40, 20, 20]
     buttons = [[260, 73, 20, 20], [260, 153, 20, 20]]
     done = [268, 5, 42, 25]
@@ -949,7 +964,7 @@ def exercise_material_inventory(root, run, *, ce_base=False, pages_only=False):
     forecasts = [[patch(level_rect), patch(qp_rect)] for _ in range(3)]
 
     def frame(name, *draws):
-        image = bytearray(base)
+        image = bytearray(base_pixels)
         for (x, y, w, h), data in draws:
             for line in range(h):
                 offset = (y + line) * 320 + x
@@ -1078,6 +1093,72 @@ def exercise_material_inventory(root, run, *, ce_base=False, pages_only=False):
     second_click = {"x": 270, "y": 163}
     finish_click = {"x": 289, "y": 17}
     enhance_click = {"x": 230, "y": 132}
+    if ce_repeat:
+        replacement = {
+            "before": "second-list", "inventory-base-ready": "second-ready", "inventory-empty": "second-empty",
+            "inventory-one": "second-one", "inventory-two": "second-two", "other": "second-confirm",
+            "success": "second-result",
+        }
+        new_material_title = patch([0, 0, 40, 32])
+        for name, marks in {
+            "second-list": [patch([0, 0, 40, 32])],
+            "second-ready": [patch([0, 0, 40, 32])],
+            "second-empty": [new_material_title, *forecasts[0]],
+            "second-one": [new_material_title, first, one, enabled, *forecasts[1]],
+            "second-two": [new_material_title, first, second, two, enabled, *forecasts[2]],
+            "second-confirm": [patch([0, 0, 40, 32])],
+            "second-result": [patch([0, 0, 40, 32])],
+        }.items():
+            frame(name, *marks)
+        primary = (base_panels + header + confirm.replace('"value": 100', '"value": 200')
+                   + result.replace('"value": 10', '"value": 110').replace("advance: false", "advance: true"))
+        second_profiles = base_panels[:base_panels.rindex("    - screen: open_ce_materials")]
+        second_profiles += (header + confirm.replace('"value": 100', '"value": 110')
+                            + result.replace('"value": 10', '"value": 20'))
+        pattern = r"\b(?:" + "|".join(replacement) + r")\b"
+        second_profiles = re.sub(pattern, lambda match: replacement[match[0]], second_profiles)
+        second_profiles = (second_profiles.replace('"base"', '"alternate"')
+                            .replace("base-row", "alternate-base-row")
+                            .replace("duplicate-row", "alternate-duplicate-row"))
+        repeat_policy = dict(policy, max_qp=200, materials={"base": 1, "alternate": 1, "ember": 2},
+                             ce_bomb=dict(policy["ce_bomb"], base_ids=["base", "alternate"], max_bases=2))
+        for case in ["ce-repeat", "ce-repeat-wrong-return", "ce-repeat-lost"]:
+            cwd = workspace(case)
+            for name in replacement.values():
+                (cwd / name).symlink_to(root / name)
+            task = cwd / "task.yaml"
+            def configure(plan):
+                task.write_text(f"job: {case}\npolicy: {json.dumps(plan)}\n"
+                                "profile:\n  size: [320,180]\n  panels:\n" + primary + second_profiles)
+            if case == "ce-repeat":
+                for ids in [[], ["alternate", "base"], ["base", "base"], ["base", "other"]]:
+                    configure(dict(repeat_policy, ce_bomb=dict(repeat_policy["ce_bomb"], base_ids=ids)))
+                    run("preview", cwd=cwd, validate=True, ok=False, error="許可一覧")
+                assert touches(cwd) == []
+            configure(repeat_policy)
+            offer = run("preview", cwd=cwd, limit=12)
+            assert offer["confirmation"]["base"]["item"] == "base"
+            if case == "ce-repeat-lost":
+                run(case, offer["approve_batch"], cwd=cwd, limit=12, ok=False)
+                assert len(touches(cwd)) == 8
+                recovered = run("preview", cwd=cwd, check=True)
+                assert recovered["confirmed"] and not recovered["sent"]
+                assert recovered["usage"]["count"] == 1 and recovered["usage"]["spent"] == 90
+                assert recovered["usage"]["ce_base"]["base"]["item"] == "alternate"
+                assert len(touches(cwd)) == 8
+                (cwd / "screen").write_text("before")
+                run("preview", cwd=cwd, ok=False)
+            else:
+                response = run(case, offer["approve_batch"], cwd=cwd, limit=12)
+                repeated = case == "ce-repeat"
+                assert response["completed"] == (12 if repeated else 6)
+                assert bool(response.get("ce_base_list_unverified")) != repeated
+                used = response["usage"]
+                assert used["count"] == (2 if repeated else 1) and used["spent"] == (180 if repeated else 90)
+                assert set(used["used_ce_slots"]) == ({"base-row", "duplicate-row", "alternate-base-row", "alternate-duplicate-row"}
+                                                       if repeated else {"base-row", "duplicate-row"})
+                assert len(touches(cwd)) == (13 if repeated else 7)
+        return
     if ce_base:
         cwd = workspace("ce-base-lost")
         task_file = cwd / "task.yaml"
@@ -1525,6 +1606,9 @@ def exercise(binary, root, *, only=None):
         return
     if only == "checkbox":
         exercise_checkboxes(root, run)
+        return
+    if only == "ce-repeat":
+        exercise_material_inventory(root, run, ce_base=True, ce_repeat=True)
         return
     if only in ("inventory", "ce-base", "pages"):
         exercise_material_inventory(root, run, ce_base=only == "ce-base", pages_only=only == "pages")

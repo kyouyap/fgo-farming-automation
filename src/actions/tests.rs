@@ -896,6 +896,131 @@ materials: {base: 1, filler: 1}",
 }
 
 #[test]
+fn ce_allowlist_keeps_active_identity_and_excludes_other_bases_and_used_slots() {
+    let policy: Policy = serde_yaml_ng::from_str(
+        "mode: enhance
+target: {kind: craft_essence, id: first}
+goal: 9
+max_qp: 200
+pick_materials: true
+max_pick_materials: 2
+ce_bomb: {rarity: 2, max_bases: 2, select_base: true, base_ids: [first, second]}
+materials: {first: 2, second: 1, filler: 2}",
+    )
+    .unwrap();
+    let base = CeBaseSelection {
+        slot: "base-2".into(),
+        duplicate_slot: "duplicate-2".into(),
+        item: "second".into(),
+        level: 1,
+        rarity: 2,
+    };
+    let mut usage = Usage {
+        count: 1,
+        spent: 90,
+        used_ce_slots: ["base-1".into(), "duplicate-1".into()].into(),
+        materials: [("first".into(), 1)].into(),
+        ..Default::default()
+    };
+    for invalid in [
+        CeBaseSelection {
+            slot: "base-1".into(),
+            ..base.clone()
+        },
+        CeBaseSelection {
+            duplicate_slot: "duplicate-1".into(),
+            ..base.clone()
+        },
+        CeBaseSelection {
+            item: "filler".into(),
+            ..base.clone()
+        },
+        CeBaseSelection {
+            rarity: 1,
+            ..base.clone()
+        },
+    ] {
+        assert!(
+            policy
+                .review(&Screen::SelectCeBase { base: invalid }, &mut usage)
+                .is_err()
+        );
+    }
+    policy
+        .review(&Screen::SelectCeBase { base: base.clone() }, &mut usage)
+        .unwrap();
+    let open = |id: &str| Screen::OpenCeMaterials {
+        base_slot: base.slot.clone(),
+        target: Target::CraftEssence { id: id.into() },
+        level: 1,
+        rarity: 2,
+        selected_total: 0,
+    };
+    assert!(policy.review(&open("first"), &mut usage).is_err());
+    policy.review(&open("second"), &mut usage).unwrap();
+
+    let selection = InventorySelection {
+        base_slot: Some(base.slot),
+        page: None,
+        target: Target::CraftEssence {
+            id: "second".into(),
+        },
+        current: 1,
+        level_cap: 10,
+        selected: BTreeMap::new(),
+    };
+    let select = |item: &str, slot: &str, selection: InventorySelection| Screen::SelectMaterial {
+        selection,
+        slot: slot.into(),
+        material: Material {
+            item: item.into(),
+            quantity: 1,
+            stock: 3,
+            protected: false,
+            equipped: false,
+            copy: Some(MaterialCopy {
+                slot_id: slot.into(),
+                level: 1,
+                rarity: 2,
+            }),
+        },
+        projection: None,
+    };
+    assert!(
+        policy
+            .review(&select("first", "fodder", selection.clone()), &mut usage)
+            .is_err()
+    );
+    assert!(
+        policy
+            .review(
+                &select("filler", "duplicate-1", selection.clone()),
+                &mut usage
+            )
+            .is_err()
+    );
+    assert!(
+        policy
+            .review(
+                &select(
+                    "second",
+                    "duplicate-2",
+                    InventorySelection {
+                        target: Target::CraftEssence { id: "first".into() },
+                        ..selection.clone()
+                    }
+                ),
+                &mut usage
+            )
+            .is_err()
+    );
+    policy
+        .review(&select("second", "duplicate-2", selection), &mut usage)
+        .unwrap();
+    assert_eq!(usage.spent, 90);
+}
+
+#[test]
 fn gift_checkbox_prefix_and_budget_are_required_for_every_row() {
     let policy = |cap: u32| {
         serde_json::from_value::<Policy>(serde_json::json!({

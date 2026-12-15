@@ -303,7 +303,7 @@ impl Reader<'_> {
             plan.select_base && data["empty"] == true,
             "ベース礼装が未選択の一覧を確認できません"
         );
-        let mut eligible = Vec::new();
+        let mut eligible = BTreeMap::<String, Vec<_>>::new();
         let mut seen = std::collections::BTreeSet::new();
         for row in &panel.candidates {
             ensure!(
@@ -315,29 +315,38 @@ impl Reader<'_> {
                 row.id.as_ref() == Some(&copy.slot_id) && seen.insert(copy.slot_id.clone()),
                 "礼装の枠の識別子が一致しません"
             );
-            if copy.item == *id
+            if plan.ids(id).contains(&copy.item)
                 && copy.level == 1
                 && copy.rarity == plan.rarity
                 && !copy.protected
                 && !copy.equipped
+                && !usage.used_ce_slots.contains(&copy.slot_id)
             {
-                eligible.push((copy, row.button.rect));
+                eligible
+                    .entry(copy.item.clone())
+                    .or_default()
+                    .push((copy, row.button.rect));
             }
         }
-        let [(base, button), (duplicate, _), ..] = eligible.as_slice() else {
-            anyhow::bail!("別枠の保護・装備されていない同名レベル1礼装を2枚確認できません");
-        };
-        let screen = Screen::SelectCeBase {
-            base: CeBaseSelection {
-                item: base.item.clone(),
-                slot: base.slot_id.clone(),
-                duplicate_slot: duplicate.slot_id.clone(),
-                level: base.level,
-                rarity: base.rarity,
-            },
-        };
-        policy.review(&screen, &mut usage.clone())?;
-        Ok((serde_json::to_value(screen)?, *button))
+        for id in plan.ids(id) {
+            let Some([(base, button), (duplicate, _), ..]) = eligible.get(id).map(Vec::as_slice)
+            else {
+                continue;
+            };
+            let screen = Screen::SelectCeBase {
+                base: CeBaseSelection {
+                    item: base.item.clone(),
+                    slot: base.slot_id.clone(),
+                    duplicate_slot: duplicate.slot_id.clone(),
+                    level: base.level,
+                    rarity: base.rarity,
+                },
+            };
+            if policy.review(&screen, &mut usage.clone()).is_ok() {
+                return Ok((serde_json::to_value(screen)?, *button));
+            }
+        }
+        anyhow::bail!("予算内で保護・装備されていない同名レベル1礼装を別枠で2枚確認できません")
     }
 
     pub(super) fn choose_material(

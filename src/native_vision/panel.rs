@@ -603,6 +603,45 @@ impl Reader<'_> {
             );
             return Ok(());
         }
+        if let crate::actions::Screen::SelectCeBase { base } = screen
+            && self
+                .material_plan
+                .as_ref()
+                .is_some_and(|(policy, _)| policy.discovers_ce_bases())
+        {
+            use serde_json::json;
+            let target = json!({"kind": "craft_essence", "id": base.item});
+            for (name, fields) in [
+                (
+                    "open_ce_materials",
+                    json!({
+                        "base_slot": base.slot, "target": target, "level": base.level,
+                        "rarity": base.rarity, "selected_total": 0,
+                    }),
+                ),
+                (
+                    "material_list",
+                    json!({
+                        "base_slot": base.slot, "target": target, "current": base.level, "selected_total": 0,
+                    }),
+                ),
+                (
+                    "enhance_result",
+                    json!({
+                        "base_slot": base.slot, "target": target, "base_rarity": base.rarity,
+                    }),
+                ),
+            ] {
+                ensure!(
+                    self.profile.panels.iter().any(|p| p.screen == name
+                        && fields.as_object().unwrap().iter().all(|(key, value)| p
+                            .fields
+                            .get(key)
+                            .is_some_and(|field| field.accepts(value)))),
+                    "選択したベース礼装の {name} を照合できる手本がありません"
+                );
+            }
+        }
         if matches!(
             screen,
             crate::actions::Screen::SelectCeBase { .. }

@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) mod enhancement;
 mod gifts;
@@ -174,6 +174,24 @@ pub struct BombPlan {
     pub select_base: bool,
     pub rarity: u8,
     pub max_bases: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) base_ids: Option<Vec<String>>,
+}
+
+impl BombPlan {
+    pub(crate) fn ids<'a>(&'a self, configured: &'a String) -> &'a [String] {
+        self.base_ids
+            .as_deref()
+            .unwrap_or_else(|| std::slice::from_ref(configured))
+    }
+
+    fn permits_material(&self, active: &str, material: &str) -> bool {
+        material == active
+            || self
+                .base_ids
+                .as_ref()
+                .is_none_or(|ids| ids.iter().all(|id| id != material))
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
@@ -494,6 +512,8 @@ impl InventorySelection {
 pub struct Usage {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ce_base: Option<CeBaseStage>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) used_ce_slots: BTreeSet<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub material_inventory: Option<InventorySelection>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -641,6 +661,38 @@ impl Policy {
         matches!(self, Self::Enhance { ce_bomb: Some(plan), .. } if plan.select_base)
     }
 
+    pub(crate) fn discovers_ce_bases(&self) -> bool {
+        matches!(self, Self::Enhance { ce_bomb: Some(plan), .. } if plan.base_ids.is_some())
+    }
+
+    pub(crate) fn ce_base_budget_remains(&self, usage: &Usage) -> bool {
+        let Self::Enhance {
+            target: Target::CraftEssence { id },
+            ce_bomb: Some(plan),
+            materials,
+            ..
+        } = self
+        else {
+            return false;
+        };
+        plan.ids(id).iter().any(|id| {
+            usage.materials.get(id).copied().unwrap_or_default()
+                < materials.get(id).copied().unwrap_or_default()
+        })
+    }
+
+    fn matches_enhancement_target(
+        &self,
+        configured: &Target,
+        shown: &Target,
+        usage: &Usage,
+    ) -> bool {
+        if !self.selects_ce_base() {
+            return configured == shown;
+        }
+        matches!(shown, Target::CraftEssence { id } if usage.ce_base.as_ref().is_some_and(|stage| stage.base.item == *id))
+    }
+
     pub(crate) fn next_skill(&self, usage: &Usage) -> Option<(u8, u32)> {
         let Self::SkillUpgrade { skill_goals, .. } = self else {
             return None;
@@ -681,6 +733,26 @@ impl Policy {
                         .iter()
                         .all(|(id, limit)| !id.trim().is_empty() && *limit > 0),
                 "スキル強化にはサーヴァント、1〜3番の枠とLv.2〜10の目標、QPと素材の上限が必要です"
+            );
+        }
+        if let Self::Enhance {
+            target,
+            ce_bomb: Some(plan),
+            materials,
+            ..
+        } = self
+            && let Some(ids) = &plan.base_ids
+        {
+            ensure!(
+                plan.select_base
+                    && matches!(target, Target::CraftEssence { id } if ids.first() == Some(id))
+                    && (1..=20).contains(&ids.len())
+                    && ids.iter().collect::<BTreeSet<_>>().len() == ids.len()
+                    && ids
+                        .iter()
+                        .all(|id| !id.trim().is_empty()
+                            && materials.get(id).is_some_and(|&max| max > 0)),
+                "ベース礼装の許可一覧には対象IDを先頭に重複なしで1〜20件指定し、全件の同名素材予算を設定してください"
             );
         }
         if let Self::Enhance {
@@ -738,16 +810,18 @@ impl Policy {
                 && state.spent < *max_qp
                 && state.staged.is_none()
                 && state.material_inventory.is_none()
-                && state.redirected.is_none()
-                && state.materials.get(id).copied().unwrap_or(0)
-                    < materials.get(id).copied().unwrap_or(0),
+                && state.redirected.is_none(),
             "ベース礼装の設定・予算・強化段階が不一致です"
         );
         match screen {
             Screen::SelectCeBase { base } => {
                 ensure!(
                     state.ce_base.is_none()
-                        && base.item == *id
+                        && plan.ids(id).contains(&base.item)
+                        && state.materials.get(&base.item).copied().unwrap_or_default()
+                            < materials.get(&base.item).copied().unwrap_or_default()
+                        && !state.used_ce_slots.contains(&base.slot)
+                        && !state.used_ce_slots.contains(&base.duplicate_slot)
                         && base.rarity == plan.rarity
                         && base.level == 1
                         && !base.slot.trim().is_empty()
@@ -766,7 +840,15 @@ impl Policy {
                     .as_mut()
                     .context("ベース礼装が選択されていません")?;
                 ensure!(
-                    !stage.materials_open && stage.base.matches(screen),
+                    !stage.materials_open
+                        && plan.ids(id).contains(&stage.base.item)
+                        && state
+                            .materials
+                            .get(&stage.base.item)
+                            .copied()
+                            .unwrap_or_default()
+                            < materials.get(&stage.base.item).copied().unwrap_or_default()
+                        && stage.base.matches(screen),
                     "選択したベース礼装が一致しません"
                 );
                 stage.materials_open = true;
@@ -808,14 +890,14 @@ impl Policy {
             } => (selection, projection, None, Some(*next_page)),
             _ => bail!("素材一覧の操作が不明です"),
         };
-        let id = match target {
+        let id = match &selection.target {
             Target::Servant { id } | Target::CraftEssence { id } => id,
             _ => bail!("スキルに素材の自動選択は使えません"),
         };
         ensure!(
             (2..=20).contains(maximum)
                 && !id.trim().is_empty()
-                && *target == selection.target
+                && self.matches_enhancement_target(target, &selection.target, state)
                 && selection.current > 0
                 && selection.current < *goal
                 && selection.current < selection.level_cap
@@ -871,6 +953,7 @@ impl Policy {
                 next.selected.iter().all(|(slot, material)| {
                     let duplicate = *slot == base.duplicate_slot;
                     *slot != base.slot
+                        && !state.used_ce_slots.contains(slot)
                         && duplicate == (material.item == *id)
                         && material.copy.as_ref().is_some_and(|copy| {
                             copy.slot_id == *slot
@@ -898,7 +981,9 @@ impl Policy {
                 matches!(target, Target::CraftEssence { .. })
                     && state.count < plan.max_bases
                     && selection.current == 1
-                    && selected.iter().all(|m| m.item != *id || m.stock >= 2)
+                    && selected.iter().all(|m| {
+                        plan.permits_material(id, &m.item) && (m.item != *id || m.stock >= 2)
+                    })
                     && (duplicate || (candidate.is_some() && selected.len() < *maximum as usize)),
                 "経験値礼装の同名素材または作成上限が不一致です"
             );
@@ -1496,7 +1581,7 @@ impl Policy {
                 },
             ) => {
                 ensure!(
-                    target == shown
+                    self.matches_enhancement_target(target, shown, state)
                         && state.redirected.is_none()
                         && state.cap.is_none_or(|cap| cap == *level_cap)
                         && *current > 0
@@ -1508,6 +1593,7 @@ impl Policy {
                         && (ce_bomb.is_some() || state.level.is_none_or(|last| last == *current)),
                     "強化対象またはレベル"
                 );
+                let mut completed_slots = None;
                 if self.selects_ce_base() {
                     let stage = state
                         .ce_base
@@ -1520,6 +1606,20 @@ impl Policy {
                         stage.materials_open && stage.base.matches_enhancement(proof, selected),
                         "強化前に選んだベース礼装と同名素材の実物が一致しません"
                     );
+                    if self.discovers_ce_bases() {
+                        ensure!(
+                            !state.used_ce_slots.contains(&stage.base.slot)
+                                && selected.iter().all(|material| material
+                                    .copy
+                                    .as_ref()
+                                    .is_some_and(|copy| !state
+                                        .used_ce_slots
+                                        .contains(&copy.slot_id))),
+                            "処理済みの礼装枠が含まれています"
+                        );
+                        completed_slots =
+                            Some([stage.base.slot.clone(), stage.base.duplicate_slot.clone()]);
+                    }
                 }
                 state.staged = None;
                 state.material_inventory = None;
@@ -1546,7 +1646,7 @@ impl Policy {
                         None
                     }
                 };
-                let id = match target {
+                let id = match shown {
                     Target::Skill { id, slot } => {
                         ensure!(
                             (1..=3).contains(slot) && *goal <= 10 && *after == current + 1,
@@ -1570,6 +1670,9 @@ impl Policy {
                                 && proof.duplicate_rarity == plan.rarity
                                 && proof.duplicate_level == 1
                                 && proof.duplicate_id == *id
+                                && selected
+                                    .iter()
+                                    .all(|material| plan.permits_material(id, &material.item))
                                 && *current == 1
                                 && after == goal
                                 && *after > 1
@@ -1591,6 +1694,9 @@ impl Policy {
                     *selected_total,
                     selected,
                 )?;
+                if let Some(slots) = completed_slots {
+                    state.used_ce_slots.extend(slots);
+                }
                 state.level = Some(*after);
                 state.remaining_exp = remaining;
             }
