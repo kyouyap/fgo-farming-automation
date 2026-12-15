@@ -278,3 +278,51 @@ fn mirrored_slot_cooldown_acknowledges_cast_without_reopening() {
                          "master_open":false,"master_spent":[1]});
     assert_eq!(next(&q, &mut s, &frame(2, closed)), Act(Attack));
 }
+
+#[test]
+fn priority_target_requires_a_positive_marker_and_locks_the_selected_enemy() {
+    let yaml = "version: 1\nquest: q\nparty: p\nruns: 1\nmirrored: true\nsupport: {}\nturns: [{wave: 1, actions: [{auto_target: [3, 2, 1]}, {np: 1}]}]";
+    let q = parse(yaml).unwrap();
+    for bad in ["[]", "[4]", "[1,1]", "[0]"] {
+        assert!(parse(&yaml.replace("[3, 2, 1]", bad)).is_err());
+    }
+    assert!(parse(&yaml.replace("mirrored: true", "mirrored: false")).is_err());
+    let mut s = Battle::default();
+    let marked = json!({"priority_enemies":[1,3]});
+    assert_eq!(
+        next(&q, &mut s, &frame(1, marked.clone())),
+        Act(EnemyTarget(3))
+    );
+    assert_eq!(next(&q, &mut s, &frame(2, marked.clone())), Wait);
+    assert_eq!(
+        next(
+            &q,
+            &mut s,
+            &frame(3, json!({"priority_enemies":[1,3],"enemy_target":3}))
+        ),
+        Act(Attack)
+    );
+    for bad in [
+        json!({}),
+        json!({"priority_enemies":[3],"enemies":[1,2]}),
+        json!({"priority_enemies":[1],"enemy_target":null}),
+    ] {
+        assert!(matches!(
+            next(&q, &mut Battle::default(), &frame(1, bad)),
+            Stop(_)
+        ));
+    }
+    let left = parse(&yaml.replace("[3, 2, 1]", "[1, 3]")).unwrap();
+    assert_eq!(
+        next(&left, &mut Battle::default(), &frame(1, marked)),
+        Act(EnemyTarget(1))
+    );
+    assert_eq!(
+        next(
+            &q,
+            &mut Battle::default(),
+            &frame(1, json!({"priority_enemies":[2]}))
+        ),
+        Act(Attack)
+    );
+}

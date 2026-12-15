@@ -299,6 +299,7 @@ pub enum Action {
     Skill { skill: Skill },
     MasterSkill { master_skill: MasterSkill },
     EnemyTarget { enemy_target: u8 },
+    AutoTarget { auto_target: Vec<u8> },
     Np { np: u8 },
 }
 #[derive(Debug, Clone, Deserialize)]
@@ -672,7 +673,7 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
         }
         t.auto_casts
             .validate(q.mirrored, &format!("turns[{i}].auto_casts"))?;
-        validate_actions(t, &t.actions, &format!("turns[{i}]"))?;
+        validate_actions(q.mirrored, t, &t.actions, &format!("turns[{i}]"))?;
     }
     for (&n, cards) in &q.wave_cards {
         ensure!(
@@ -684,13 +685,13 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
     }
     for (i, route) in s.routes.iter().enumerate() {
         if let (Some(t), Some(actions)) = (q.turns.first(), &route.actions) {
-            validate_actions(t, actions, &format!("support.routes[{i}]"))?;
+            validate_actions(q.mirrored, t, actions, &format!("support.routes[{i}]"))?;
         }
     }
     Ok(q)
 }
 
-fn validate_actions(t: &Turn, actions: &[Action], path: &str) -> Result<()> {
+fn validate_actions(mirrored: bool, t: &Turn, actions: &[Action], path: &str) -> Result<()> {
     let mut nps = HashSet::new();
     for (j, act) in actions.iter().enumerate() {
         let valid = |n: u8| (1..=3).contains(&n);
@@ -704,6 +705,12 @@ fn validate_actions(t: &Turn, actions: &[Action], path: &str) -> Result<()> {
                         && (m.order_change.is_none() || (m.slot == 3 && m.target.is_none())),
                 Action::EnemyTarget { enemy_target } =>
                     nps.is_empty() && (1..=6).contains(enemy_target),
+                Action::AutoTarget { auto_target } =>
+                    mirrored
+                        && nps.is_empty()
+                        && !auto_target.is_empty()
+                        && auto_target.iter().copied().all(valid)
+                        && auto_target.iter().collect::<HashSet<_>>().len() == auto_target.len(),
                 Action::Np { np } => valid(*np) && nps.insert(*np),
             },
             "{path}.actions[{j}]"

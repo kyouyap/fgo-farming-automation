@@ -422,6 +422,13 @@ impl Catalog {
                 Action::EnemyTarget { enemy_target } if q.mirrored => {
                     add_enemy(&mut add, *enemy_target);
                 }
+                Action::AutoTarget { auto_target } => {
+                    for slot in auto_target {
+                        add_enemy(&mut add, *slot);
+                    }
+                    add("preview-danger");
+                    add("preview-servant");
+                }
                 Action::EnemyTarget { .. } => {}
                 Action::Np { np } => add(&format!("np-{np}")),
             }

@@ -307,6 +307,7 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
         master_spent,
         order_change,
         enemies,
+        priority_enemies,
         enemy_target,
         nps,
         np_colors,

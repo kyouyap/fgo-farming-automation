@@ -529,9 +529,12 @@ fn prepare(
     if let Some(decision) = acknowledge(s, o) {
         return decision;
     }
-    let controls = actions
-        .iter()
-        .any(|a| matches!(a, Action::MasterSkill { .. } | Action::EnemyTarget { .. }));
+    let controls = actions.iter().any(|a| {
+        matches!(
+            a,
+            Action::MasterSkill { .. } | Action::EnemyTarget { .. } | Action::AutoTarget { .. }
+        )
+    });
     if controls && o.master_open.is_none() {
         return Stop("マスタースキルの開閉不明");
     }
@@ -540,12 +543,22 @@ fn prepare(
     }
     loop {
         let action = actions.get(s.step);
-        if let Some(Action::EnemyTarget { enemy_target: n }) = action {
-            if !o.visible_enemy(*n) {
+        let chosen = match action {
+            Some(Action::EnemyTarget { enemy_target }) => Some(*enemy_target),
+            Some(Action::AutoTarget { auto_target }) => {
+                let Some(slot) = auto_target.iter().find(|n| o.priority_enemies.contains(n)) else {
+                    return Stop("優先敵の表示を確認できません");
+                };
+                Some(*slot)
+            }
+            _ => None,
+        };
+        if let Some(n) = chosen {
+            if !o.visible_enemy(n) {
                 return Stop("敵の位置または選択状態が不明");
             }
-            if o.enemy_target == Some(*n) {
-                s.locked_enemy = Some(*n);
+            if o.enemy_target == Some(n) {
+                s.locked_enemy = Some(n);
                 s.step += 1;
                 continue;
             }
@@ -580,9 +593,12 @@ fn prepare(
                 Act(Intent::MasterSkill(m.slot))
             }
             _ if o.master_open == Some(true) => menu(s, false),
-            Some(Action::EnemyTarget { enemy_target: n }) => {
-                s.pending = Some(Pending::Enemy(*n));
-                Act(Intent::EnemyTarget(*n))
+            Some(Action::EnemyTarget { .. } | Action::AutoTarget { .. }) => {
+                let Some(n) = chosen else {
+                    return Stop("敵の位置が不明");
+                };
+                s.pending = Some(Pending::Enemy(n));
+                Act(Intent::EnemyTarget(n))
             }
             Some(Action::Skill { skill }) => {
                 if !ready_skill(o, skill.key()) {

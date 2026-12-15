@@ -89,6 +89,7 @@ pub struct Observation {
     pub master_spent: Vec<u8>,
     pub order_change: Option<OrderChangeSelection>,
     pub enemies: Vec<u8>,
+    pub priority_enemies: Vec<u8>,
     pub enemy_target: Option<u8>,
     pub nps: Vec<u8>,
     pub np_colors: [Option<crate::config::Color>; 3],

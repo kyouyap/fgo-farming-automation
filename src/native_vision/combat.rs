@@ -197,6 +197,9 @@ pub(super) fn observe(
             .collect::<Vec<u8>>()
     };
     out.enemies = markers("enemy");
+    // On the normalized mirror the three HUD centres are 136 px apart.
+    // Never inherit a marker from a neighbouring slot or an absent enemy.
+    out.priority_enemies = priority_slots(frame, &reader.templates, &out.enemies);
     let selected = markers("target");
     out.enemy_target = match selected.as_slice() {
         [only] if out.enemies.contains(only) => Some(*only),
@@ -206,4 +209,52 @@ pub(super) fn observe(
         _ => None,
     };
     Ok(())
+}
+
+fn priority_slots(
+    frame: &Pixels,
+    templates: &std::collections::BTreeMap<String, Template>,
+    enemies: &[u8],
+) -> Vec<u8> {
+    let marks = ["preview-danger", "preview-servant"].map(|key| templates.get(key));
+    let [Some(danger), Some(servant)] = marks else {
+        return Vec::new();
+    };
+    (1..=3u8)
+        .filter(|slot| {
+            let area = Rect(23 + 136 * usize::from(*slot - 1), 39, 128, 62);
+            enemies.contains(slot)
+                && [danger, servant]
+                    .iter()
+                    .any(|mark| mark.locate(frame, area, 0.96).is_some())
+        })
+        .collect()
+}
+
+#[test]
+fn danger_and_servant_labels_stay_with_the_visible_enemy() {
+    let info = png::OutputInfo {
+        width: 868,
+        height: 440,
+        color_type: png::ColorType::Grayscale,
+        bit_depth: png::BitDepth::Eight,
+        line_size: 868,
+    };
+    let mut state = 3u32;
+    let bytes: Vec<_> = (0..868 * 440)
+        .map(|_| {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            (state >> 24) as u8
+        })
+        .collect();
+    let game = Pixels::from_decoded(&info, &bytes).unwrap();
+    let mut marks = std::collections::BTreeMap::new();
+    for (name, x) in [("preview-danger", 38), ("preview-servant", 315)] {
+        let mark = game.patch(Rect(x, 45, 29, 13)).unwrap();
+        marks.insert(name.to_string(), Template::new(&mark).unwrap());
+    }
+    assert_eq!(priority_slots(&game, &marks, &[1, 2, 3]), [1, 3]);
+    assert_eq!(priority_slots(&game, &marks, &[2, 3]), [3]);
+    marks.remove("preview-servant");
+    assert!(priority_slots(&game, &marks, &[1, 2, 3]).is_empty());
 }

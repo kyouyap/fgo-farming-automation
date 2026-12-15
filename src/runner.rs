@@ -413,12 +413,12 @@ impl Runner {
             && o.screen == "battle"
             && o.turn == Some(1)
             && o.enemy_target.is_none()
-            && self
-                .q
-                .turns
-                .iter()
-                .flat_map(|t| &t.actions)
-                .any(|a| matches!(a, config::Action::EnemyTarget { .. }))
+            && self.q.turns.iter().flat_map(|t| &t.actions).any(|a| {
+                matches!(
+                    a,
+                    config::Action::EnemyTarget { .. } | config::Action::AutoTarget { .. }
+                )
+            })
         {
             return Ok(Wait);
         }
