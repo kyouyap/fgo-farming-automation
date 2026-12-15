@@ -239,7 +239,9 @@ impl Runner {
             anyhow::ensure!(
                 !o.ready.is_empty()
                     && actions.iter().all(|a| match a {
-                        Action::Skill { skill } => o.ready.contains(&skill.key()),
+                        Action::Skill { .. } | Action::SkillChoice { .. } => a
+                            .servant_skill_key()
+                            .is_some_and(|key| o.ready.contains(&key)),
                         Action::EnemyTarget { enemy_target } => o.visible_enemy(*enemy_target),
                         _ => true,
                     }),
@@ -571,6 +573,15 @@ impl Runner {
                     Stop("敗北。出撃結果を照合してください")
                 },
             );
+        }
+        if self.phase == Phase::Playing
+            && self.battle.skill_choice_pending()
+            && !matches!(o.screen.as_str(), "win" | "bond_up")
+        {
+            return Ok(battle::next(&self.q, &mut self.battle, o));
+        }
+        if matches!(o.screen.as_str(), "skill_choice" | "skill_choice_uncertain") {
+            return Ok(Stop("予定外の選択式スキル"));
         }
         if o.screen == "flow_uncertain" {
             return Ok(Stop("中断画面とボタンを照合できません"));

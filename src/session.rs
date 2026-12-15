@@ -803,7 +803,7 @@ pub fn drive(
             Intent::RefreshConfirm => 2300,
             Intent::Skill(..) | Intent::MasterSkill(_) if pending_skill.is_some() => 0,
             Intent::MasterSkill(_) => timing.skill_ms.unwrap_or(2300),
-            Intent::Skill(..) => timing
+            Intent::Skill(..) | Intent::SkillChoiceOpen(..) => timing
                 .skill_ms
                 .unwrap_or(if r.q.mirrored { 100 } else { 450 }),
             Intent::LootScroll | Intent::Scroll | Intent::ScrollTop | Intent::ScrollBack(_) => {

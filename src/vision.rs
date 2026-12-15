@@ -46,6 +46,32 @@ pub struct Row {
     pub mlb: Option<bool>,
     pub friend: Option<bool>,
 }
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct SkillChoiceObservation {
+    pub dialog: String,
+    pub options: Vec<[usize; 2]>,
+}
+
+impl SkillChoiceObservation {
+    pub(crate) fn button(&self, id: &str, option: u8) -> Option<[usize; 2]> {
+        if self.dialog != id || !matches!(self.options.len(), 2 | 3) {
+            return None;
+        }
+        let [width, height] = crate::config::FLOW_SIZE;
+        if self
+            .options
+            .iter()
+            .enumerate()
+            .any(|(i, &[x, y])| x >= width || y >= height || self.options[..i].contains(&[x, y]))
+        {
+            return None;
+        }
+        self.options
+            .get(usize::from(option.checked_sub(1)?))
+            .copied()
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct CaptureOrigins {
     pub skills: u32,
@@ -117,6 +143,7 @@ pub struct Observation {
     pub master_ready: Vec<u8>,
     pub master_spent: Vec<u8>,
     pub order_change: Option<OrderChangeSelection>,
+    pub skill_choice: Option<SkillChoiceObservation>,
     pub enemies: Vec<u8>,
     pub priority_enemies: Vec<u8>,
     pub enemy_target: Option<u8>,

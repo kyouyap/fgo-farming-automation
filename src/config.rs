@@ -355,6 +355,67 @@ impl Skill {
     }
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChoiceSkill {
+    pub servant: u8,
+    pub slot: u8,
+    pub choices: Vec<SkillChoice>,
+}
+
+impl ChoiceSkill {
+    pub(crate) fn key(&self) -> u8 {
+        (self.servant - 1) * 3 + self.slot
+    }
+
+    fn valid(&self, dialogs: &BTreeMap<String, SkillChoiceDialog>) -> bool {
+        let mut seen = HashSet::new();
+        (1..=3).contains(&self.servant)
+            && (1..=3).contains(&self.slot)
+            && !self.choices.is_empty()
+            && self.choices.iter().all(|choice| {
+                seen.insert(&choice.dialog)
+                    && dialogs.get(&choice.dialog).is_some_and(|panel| {
+                        (1..=panel.options.len()).contains(&usize::from(choice.option))
+                    })
+            })
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SkillChoice {
+    pub dialog: String,
+    pub option: u8,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SkillChoiceDialog {
+    pub title: [usize; 4],
+    pub options: Vec<[usize; 4]>,
+}
+
+impl SkillChoiceDialog {
+    fn valid(&self) -> bool {
+        let areas = std::iter::once(self.title).chain(self.options.iter().copied());
+        matches!(self.options.len(), 2 | 3)
+            && areas.clone().all(|[x, y, w, h]| {
+                let [width, height] = FLOW_SIZE;
+                (8..=width).contains(&w)
+                    && (8..=height).contains(&h)
+                    && x <= width - w
+                    && y <= height - h
+            })
+            && areas.clone().enumerate().all(|(i, [x, y, w, h])| {
+                areas
+                    .clone()
+                    .skip(i + 1)
+                    .all(|[a, b, c, d]| x + w <= a || a + c <= x || y + h <= b || b + d <= y)
+            })
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AutoCasts {
@@ -512,11 +573,29 @@ impl OrderChangeRow {
 #[serde(untagged, deny_unknown_fields)]
 pub enum Action {
     Skill { skill: Skill },
+    SkillChoice { skill_choice: ChoiceSkill },
     MasterSkill { master_skill: MasterSkill },
     EnemyTarget { enemy_target: u8 },
     AutoTarget { auto_target: Vec<u8> },
     Np { np: u8 },
 }
+impl Action {
+    pub(crate) fn servant_skill_key(&self) -> Option<u8> {
+        match self {
+            Self::Skill { skill } => Some(skill.key()),
+            Self::SkillChoice { skill_choice } => Some(skill_choice.key()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn skill_choices(&self) -> &[SkillChoice] {
+        match self {
+            Self::SkillChoice { skill_choice } => &skill_choice.choices,
+            _ => &[],
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Turn {
@@ -803,6 +882,8 @@ pub struct Quest {
     pub card_owner_priority: Vec<u8>,
     #[serde(default)]
     pub wave_cards: BTreeMap<u8, WaveCards>,
+    #[serde(default)]
+    pub skill_choice_dialogs: BTreeMap<String, SkillChoiceDialog>,
     pub turns: Vec<Turn>,
 }
 fn distinct_chains(chains: &[Chain]) -> bool {
@@ -1118,6 +1199,14 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
             }
         }
     }
+    ensure!(
+        q.skill_choice_dialogs.is_empty()
+            || (q.mirrored
+                && q.skill_choice_dialogs
+                    .iter()
+                    .all(|(id, panel)| valid_actor_id(id) && panel.valid())),
+        "skill_choice_dialogs: ミラーリングで2〜3個の選択肢と重ならない範囲を指定してください"
+    );
     let mut wave = 0;
     for (i, t) in q.turns.iter().enumerate() {
         ensure!(
@@ -1152,7 +1241,7 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
         }
         t.auto_casts
             .validate(q.mirrored, &format!("turns[{i}].auto_casts"))?;
-        validate_actions(q.mirrored, t, &t.actions, &format!("turns[{i}]"))?;
+        validate_actions(&q, t, &t.actions, &format!("turns[{i}]"))?;
     }
     if let Some(rule) = q.shuffle {
         let actions = q.turns.iter().flat_map(|turn| &turn.actions).chain(
@@ -1186,19 +1275,21 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
     );
     for (i, route) in s.routes.iter().enumerate() {
         if let (Some(t), Some(actions)) = (q.turns.first(), &route.actions) {
-            validate_actions(q.mirrored, t, actions, &format!("support.routes[{i}]"))?;
+            validate_actions(&q, t, actions, &format!("support.routes[{i}]"))?;
         }
     }
     Ok(q)
 }
 
-fn validate_actions(mirrored: bool, t: &Turn, actions: &[Action], path: &str) -> Result<()> {
+fn validate_actions(q: &Quest, t: &Turn, actions: &[Action], path: &str) -> Result<()> {
     let mut nps = HashSet::new();
     for (j, act) in actions.iter().enumerate() {
         let valid = |n: u8| (1..=3).contains(&n);
         ensure!(
             match act {
                 Action::Skill { skill } => nps.is_empty() && skill.valid(),
+                Action::SkillChoice { skill_choice } =>
+                    q.mirrored && nps.is_empty() && skill_choice.valid(&q.skill_choice_dialogs),
                 Action::MasterSkill { master_skill: m } =>
                     nps.is_empty()
                         && valid(m.slot)
@@ -1207,7 +1298,7 @@ fn validate_actions(mirrored: bool, t: &Turn, actions: &[Action], path: &str) ->
                 Action::EnemyTarget { enemy_target } =>
                     nps.is_empty() && (1..=6).contains(enemy_target),
                 Action::AutoTarget { auto_target } =>
-                    mirrored
+                    q.mirrored
                         && nps.is_empty()
                         && !auto_target.is_empty()
                         && auto_target.iter().copied().all(valid)

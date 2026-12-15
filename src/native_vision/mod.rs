@@ -11,6 +11,7 @@ mod order_change;
 pub mod panel;
 pub mod party_selection;
 mod rows;
+pub mod skill_choices;
 pub(crate) use rows::{validate_bond_effect_template, validate_ce_template};
 mod text;
 pub(crate) use live::LiveReader;

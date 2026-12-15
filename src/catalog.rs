@@ -1,4 +1,7 @@
-use crate::config::{Chain, Quest};
+use crate::{
+    config::{Action, Chain, Quest},
+    native_vision::skill_choices,
+};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -72,6 +75,10 @@ pub struct Catalog {
     pub flow: std::sync::Arc<crate::native_vision::flow::Reader>,
     #[serde(skip)]
     pub party_selection: Option<std::sync::Arc<crate::native_vision::party_selection::Reader>>,
+    #[serde(skip)]
+    pub skill_choice_dialogs: std::sync::Arc<skill_choices::Reader>,
+    #[serde(skip)]
+    pub battle_choice_dialogs: Option<std::sync::Arc<skill_choices::Reader>>,
     pub min_level: Option<u32>,
     pub party: PathBuf,
     pub templates: PathBuf,
@@ -176,6 +183,11 @@ fn resolve_in(
     } else {
         root.join("templates")
     };
+    let skill_choice_dialogs = std::sync::Arc::new(skill_choices::Reader::open(
+        &templates,
+        &q.skill_choice_dialogs,
+        q.turns.iter().flat_map(|t| &t.actions),
+    )?);
     let mut hash = Sha256::new();
     hash.update(raw);
     let mut files = Vec::new();
@@ -260,18 +272,22 @@ fn resolve_in(
                 }
             }
             // A party may serve several routes with different skill sequences.
-            sub.planned_skills = q
-                .support
-                .routes
-                .iter()
-                .filter(|r| r.party.as_ref() == Some(&variant.party))
-                .filter_map(|r| r.actions.as_ref())
-                .flatten()
-                .chain(q.turns.iter().skip(1).flat_map(|turn| &turn.actions))
-                .filter_map(|a| match a {
-                    crate::config::Action::Skill { skill } => Some(skill.key()),
-                    _ => None,
-                })
+            let all_actions = || {
+                q.support
+                    .routes
+                    .iter()
+                    .filter(|r| r.party.as_ref() == Some(&variant.party))
+                    .filter_map(|r| r.actions.as_ref())
+                    .flatten()
+                    .chain(q.turns.iter().skip(1).flat_map(|turn| &turn.actions))
+            };
+            sub.skill_choice_dialogs = std::sync::Arc::new(skill_choices::Reader::open(
+                &sub.templates,
+                &q.skill_choice_dialogs,
+                all_actions(),
+            )?);
+            sub.planned_skills = all_actions()
+                .filter_map(Action::servant_skill_key)
                 .chain(
                     q.automatic_casts()
                         .flat_map(|auto| &auto.skills)
@@ -319,6 +335,8 @@ fn resolve_in(
         party_selection,
         registration,
         flow,
+        skill_choice_dialogs,
+        battle_choice_dialogs: None,
         candidates,
         variants,
         planned_skills: Default::default(),
@@ -382,6 +400,7 @@ impl Catalog {
             self.planned_skills = sub.planned_skills.clone();
             self.battle_party = Some(sub.party.clone());
             self.battle_templates = Some(sub.templates.clone());
+            self.battle_choice_dialogs = Some(sub.skill_choice_dialogs.clone());
         }
         Ok(())
     }
@@ -535,6 +554,11 @@ impl Catalog {
         for action in q.turns.iter().flat_map(|t| &t.actions) {
             match action {
                 Action::Skill { skill } => add_skill(&mut add, skill),
+                Action::SkillChoice { skill_choice } => {
+                    let key = skill_choice.key();
+                    add(&format!("ready-{key}"));
+                    add(&format!("spent-{key}"));
+                }
                 Action::MasterSkill { master_skill: m } => {
                     add(&format!("master-ready-{}", m.slot));
                     add(&format!("master-spent-{}", m.slot));

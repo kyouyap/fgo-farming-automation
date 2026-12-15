@@ -42,6 +42,8 @@ pub enum Intent {
     IncreaseFruit(u32),
     Confirm(config::Fruit),
     Skill(u8, u8),
+    SkillChoiceOpen(u8, u8),
+    SkillChoicePick(String, u8),
     MasterMenu(bool),
     MasterSkill(u8),
     OrderChangeSkill,

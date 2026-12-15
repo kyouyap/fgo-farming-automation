@@ -2,6 +2,7 @@ use crate::{Decision, Decision::*, Intent, config::*, vision::Observation};
 
 mod cards;
 mod shuffle;
+mod skill_choices;
 
 enum Pending {
     Servant {
@@ -71,8 +72,13 @@ pub struct Battle {
     np_check: Option<NpCheck>,
     shuffle: shuffle::Stage,
     details: Option<DetailScan>,
+    skill_choice: Option<skill_choices::Cast>,
 }
 impl Battle {
+    pub(crate) fn skill_choice_pending(&self) -> bool {
+        self.skill_choice.is_some()
+    }
+
     // Resume a verified prefix of untargeted servant skills. Require a
     // locked enemy and positive evidence for every remaining servant skill.
     pub(crate) fn after_partial_skills(
@@ -176,6 +182,15 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
         return Wait;
     }
     s.last_id = Some(o.id);
+    if let Some(cast) = &mut s.skill_choice {
+        if let Some(decision) = cast.advance(q, o) {
+            return decision;
+        }
+        s.skill_choice = None;
+        s.step += 1;
+    } else if matches!(o.screen.as_str(), "skill_choice" | "skill_choice_uncertain") {
+        return Stop("予定外の選択式スキル");
+    }
     if let Some(scan) = &mut s.details {
         if o.geometry != scan.geometry || o.capture_origins != scan.origins {
             return Stop("詳細確認中に表示位置が変更されました");
@@ -776,6 +791,19 @@ fn prepare(
                 }
                 cast_skill(s, skill)
             }
+            Some(Action::SkillChoice { skill_choice }) => {
+                if !ready_skill(o, skill_choice.key()) {
+                    return Stop("選択式スキル使用不可");
+                }
+                let Some(cast) = skill_choices::Cast::begin(skill_choice, o, s.wave, s.turn) else {
+                    return Stop("選択式スキルを開始する画面が不明です");
+                };
+                s.skill_choice = Some(cast);
+                Act(Intent::SkillChoiceOpen(
+                    skill_choice.servant,
+                    skill_choice.slot,
+                ))
+            }
             Some(Action::Np { .. }) | None => {
                 s.step = s.step.max(actions.len());
                 if o.master_open == Some(false) {
@@ -783,9 +811,7 @@ fn prepare(
                         let key = rule.skill.key();
                         if ready_skill(o, key)
                             && auto_matches(o, rule.if_enemy_target, rule.skill.servant, &rule.when)
-                            && !actions
-                                .iter()
-                                .any(|a| matches!(a, Action::Skill { skill } if skill.key() == key))
+                            && !actions.iter().any(|a| a.servant_skill_key() == Some(key))
                         {
                             return cast_skill(s, &rule.skill);
                         }

@@ -87,6 +87,23 @@ impl LiveReader {
                 reader
             };
             reader.mirrored(&frame, &rgb, catalog, battle, &mut out)?;
+            let choices = catalog
+                .battle_choice_dialogs
+                .as_deref()
+                .unwrap_or(&catalog.skill_choice_dialogs);
+            if !choices.is_empty() {
+                let area = Rect(
+                    out.capture_origins.as_ref().unwrap().cards as usize,
+                    39,
+                    697,
+                    392,
+                );
+                let dialog = frame
+                    .patch(area)
+                    .context("選択式スキルの画面範囲が不明です")?;
+                choices.observe(&dialog, &mut out);
+            }
+
             let portraits = if let Some(spec) = &catalog.servant_details {
                 details::Reader::read(&mut self.details, spec, &battle.root, &frame, &mut out)?
             } else {

@@ -313,6 +313,7 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
         master_ready,
         master_spent,
         order_change,
+        skill_choice,
         detail_slot,
         detail_button,
         detail_pixels,
@@ -421,9 +422,9 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
     let mut g = now.geometry.clone();
     if let Some(layout) = &now.capture_origins {
         g.rect[0] = match intent {
-            Skill(..) => layout.skills,
+            Skill(..) | SkillChoiceOpen(..) => layout.skills,
             MasterMenu(_) | MasterSkill(_) | OrderChangeSkill | Attack => layout.master,
-            OrderChangeSelect(..) | OrderChangeConfirm(_) => layout.cards,
+            OrderChangeSelect(..) | OrderChangeConfirm(_) | SkillChoicePick(..) => layout.cards,
             Card(_) | Np(_) | Bond | Exp | Loot | LootScroll | Repeat | RetryRepeat
             | SkipFriend => layout.cards,
             DetailOpen(_) | DetailInfo(_) | DetailClose(_) | Flow(_) => layout.cards,
@@ -559,6 +560,31 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
                 && now.enemy_target != Some(n) =>
         {
             enemy_target_position(Some(&format!("enemy_{n}"))).context("enemy target")?
+        }
+        ("battle", SkillChoiceOpen(s @ 1..=3, k @ 1..=3))
+            if !now.screen_overlap
+                && calibrated
+                && now.geometry.calibrated_viewport(now.mirror_canvas)
+                && now.master_open == Some(false)
+                && now.ready.contains(&((s - 1) * 3 + k))
+                && !now.spent.contains(&((s - 1) * 3 + k)) =>
+        {
+            let point = skill_position(Some(&format!("servant_{s}")), Some(&format!("skill_{k}")))
+                .context("skill choice")?;
+            Point(point.0, 0.776)
+        }
+        ("skill_choice", SkillChoicePick(id, index))
+            if !now.screen_overlap
+                && calibrated
+                && now.geometry.calibrated_viewport(now.mirror_canvas) =>
+        {
+            let [x, y] = now
+                .skill_choice
+                .as_ref()
+                .and_then(|proof| proof.button(&id, index))
+                .context("選択式スキルのボタン不明")?;
+            let [width, height] = crate::config::FLOW_SIZE;
+            Point(x as f64 / width as f64, y as f64 / height as f64)
         }
         ("battle", Skill(s, k)) if now.master_open != Some(true) => {
             let point = skill_position(Some(&format!("servant_{s}")), Some(&format!("skill_{k}")))
