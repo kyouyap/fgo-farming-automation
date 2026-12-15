@@ -1,9 +1,22 @@
+import AppKit
 import Foundation
 
-/// Execute the production editor and dashboard adapters without starting the menu app.
-@main struct Roundtrip {
-    static func main() throws {
+@main
+@MainActor
+struct Roundtrip {
+    static func main() async throws {
         let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        switch CommandLine.arguments.dropFirst().first {
+        case "--mock-mirror": try mirrorFixture(root)
+        case "--panel-preview": try await panelPreview(root)
+        case nil:
+            try questRoundtrip(root)
+            try await panelEditorAndDetection(root)
+        default: fatalError("Unknown smoke test command")
+        }
+    }
+
+    private static func questRoundtrip(_ root: URL) throws {
         let profile = root.appendingPathComponent("settings/別の編成.yaml")
         let bytes = try Data(contentsOf: root.appendingPathComponent("source.yaml"))
         let text = String(decoding: bytes, as: UTF8.self)
@@ -27,5 +40,145 @@ import Foundation
         precondition(snapshot.budgets == nil && snapshot.pid == 0 && snapshot.processToken == nil)
         precondition(!snapshot.canStart && snapshot.modes.isEmpty)
         print("Quest editor round-trip and legacy monitor state OK")
+    }
+
+    private static func panelEditorAndDetection(_ root: URL) async throws {
+        let original = root.appendingPathComponent("settings/パネル original.yaml")
+        let copy = root.appendingPathComponent("settings/パネルコピー.yaml")
+        let draft = try String(contentsOf: original, encoding: .utf8)
+        let before = root.appendingPathComponent("settings/受取 確認.png")
+        let unknown = root.appendingPathComponent("settings/unknown.png")
+        try frame(seed: 1).write(to: before)
+        try frame(seed: 2).write(to: root.appendingPathComponent("settings/受取 結果.png"))
+        try frame(seed: 3).write(to: unknown)
+
+        let missingAsset = root.appendingPathComponent("settings/未検証.yaml")
+        do {
+            let invalid = draft.replacingOccurrences(of: #"image: "受取 確認.png""#, with: "image: missing.png")
+            try PanelTaskFile.saveCopy(invalid, root: root, original: original, to: missingAsset)
+            fatalError("Panel editor saved a copy with a missing reference image")
+        } catch PanelTaskFile.Failure.invalid(let reason) {
+            precondition(!reason.isEmpty)
+        }
+        precondition(!FileManager.default.fileExists(atPath: missingAsset.path))
+        try PanelTaskFile.saveCopy(draft, root: root, original: original, to: copy)
+        let reopened = try String(contentsOf: copy, encoding: .utf8)
+        precondition(reopened == draft)
+        let source = try String(contentsOf: original, encoding: .utf8)
+        precondition(source == draft)
+
+        let detector = ModeDetectionSession(root: root)
+        detector.chooseProfiles([copy], kind: .panel)
+        detector.chooseImage(before)
+        detector.detect()
+        try await waitUntilIdle { detector.busy }
+        guard case .suggested(let match) = detector.phase else { fatalError("Saved gift PNG was not identified: \(detector.phase)") }
+        precondition(match.mode == .gifts && match.screen == "gift")
+        precondition(match.profile == copy.resolvingSymlinksInPath().path, match.profile)
+        detector.chooseImage(unknown)
+        detector.detect()
+        try await waitUntilIdle { detector.busy }
+        guard case .failed(let reason) = detector.phase, reason.contains("登録済みの画面に一致しません") else {
+            fatalError("Expected no matching screen for the unregistered PNG: \(detector.phase)")
+        }
+        print("Panel editor validated relative assets, and detect-mode accepted only the matching PNG")
+    }
+
+    private static func panelPreview(_ root: URL) async throws {
+        let task = root.appendingPathComponent("settings/パネルコピー.yaml").resolvingSymlinksInPath()
+        let session = PanelSession(root: root) { sendsInput in
+            precondition(!sendsInput, "Preview attempted to send input")
+            return nil
+        }
+        session.choose(task)
+        var firstToken: String?
+        for run in [PanelRun.once, .batch(3)] {
+            session.setRun(run)
+            session.preview()
+            try await waitUntilIdle { session.busy }
+            guard case .preview(let preview) = session.phase else { fatalError("No panel offer: \(session.phase)") }
+            let offer = preview.offer
+            precondition(preview.file == task && offer.run == run)
+            precondition(offer.summary.job == "smoke-gifts" && offer.summary.policy.mode == .gifts)
+            precondition(offer.confirmation.title == "プレゼント受取" && !offer.opensDialog)
+            precondition(offer.confirmation.fields.contains { $0.label == "受取行" && $0.value == "r1" })
+            precondition(offer.confirmation.fields.contains { $0.label == "受取対象" && $0.value == "ember" })
+            precondition(offer.confirmation.fields.contains { $0.label == "今回受け取る個数" && $0.value == "5" })
+            precondition(offer.summary.usage.count == 0 && offer.projected.count == 5)
+            let limit = offer.summary.policy.limits.first
+            precondition(limit?.maximum == 10 && limit?.used(offer.projected) == 5)
+            precondition(offer.token.count == 64 && offer.token != firstToken && session.approval == nil)
+            firstToken = offer.token
+        }
+
+        let budget = root.appendingPathComponent("settings/予算超過.yaml")
+        let draft = try String(contentsOf: task, encoding: .utf8)
+        try PanelTaskFile.saveCopy(draft.replacingOccurrences(of: "max_total: 10", with: "max_total: 4"),
+                                   root: root, original: task, to: budget)
+        session.choose(budget)
+        session.preview()
+        try await waitUntilIdle { session.busy }
+        guard case .failed(let reason, requiresResult: false) = session.phase, reason.contains("累積上限") else {
+            fatalError("Expected a budget rejection for the over-budget gift: \(session.phase)")
+        }
+
+        let requests = try String(contentsOf: root.appendingPathComponent("mirror-requests"), encoding: .utf8)
+        let methods = Set(requests.split(separator: "\n"))
+        precondition(methods == ["initialize", "status", "screenshot"], "Unexpected mirror operations: \(methods)")
+        print("Real panel previews read gift details and projected usage without sending input")
+    }
+
+    private static func waitUntilIdle(_ busy: () -> Bool) async throws {
+        for _ in 0..<1000 {
+            if !busy() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        fatalError("Native subprocess did not finish")
+    }
+
+    private static func frame(seed: UInt32) throws -> Data {
+        guard let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 320, pixelsHigh: 180,
+                                           bitsPerSample: 8, samplesPerPixel: 1, hasAlpha: false, isPlanar: false,
+                                           colorSpaceName: .deviceWhite, bytesPerRow: 0, bitsPerPixel: 0),
+              let bytes = image.bitmapData else { throw CocoaError(.fileWriteUnknown) }
+        var random = seed
+        for i in 0..<(image.bytesPerRow * image.pixelsHigh) {
+            random = random &* 1664525 &+ 1013904223
+            bytes[i] = UInt8(truncatingIfNeeded: random >> 24)
+        }
+        guard let png = image.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
+        return png
+    }
+
+    private static func mirrorFixture(_ root: URL) throws {
+        let png = try Data(contentsOf: root.appendingPathComponent("settings/受取 確認.png")).base64EncodedString()
+        let log = try FileHandle(forWritingTo: root.appendingPathComponent("mirror-requests"))
+        defer { try? log.close() }
+        try log.seekToEnd()
+        while let line = readLine() {
+            guard let request = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                  let method = request["method"] as? String else { fatalError("Malformed mirror request") }
+            if method == "notifications/initialized" { continue }
+            guard let id = request["id"] as? Int else { fatalError("Mirror request missing ID") }
+            let params = request["params"] as? [String: Any]
+            let name = method == "tools/call" ? params?["name"] as? String ?? method : method
+            try log.write(contentsOf: Data((name + "\n").utf8))
+            let result: [String: Any]
+            switch name {
+            case "initialize":
+                result = ["protocolVersion": "2025-11-25"]
+            case "status":
+                result = ["content": [["text": "Connected — mirroring active (window: 320x180 pt, pos=(20,40), landscape)"]]]
+            case "screenshot":
+                result = ["content": [
+                    ["text": "Screenshot: 320x180 px showing the whole 320x180 pt window (1 px per point)."],
+                    ["mimeType": "image/png", "data": png],
+                ]]
+            default:
+                fatalError("Unexpected mirror operation: \(name)")
+            }
+            let reply = try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": id, "result": result])
+            try FileHandle.standardOutput.write(contentsOf: reply + Data([0x0A]))
+        }
     }
 }

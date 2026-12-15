@@ -2,6 +2,7 @@
 # Offline build smoke on macOS. Uses the host Cargo and ONNX caches, no workspace target.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+export GIT_ALLOW_PROTOCOL=
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/fgo-clean.XXXXXX")"
 trap 'rm -rf -- "$tmp"' EXIT
 revision="$(git rev-parse HEAD)"
@@ -13,9 +14,10 @@ git -C .local/upstream/mash archive "$pin" src-tauri/src/runner |
     tar -x -C "$tmp/.local/upstream/mash"
 cd "$tmp"
 export CARGO_TARGET_DIR="$tmp/target" CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
-cargo build --offline --locked --bins
-swiftc -swift-version 5 -warnings-as-errors scripts/monitor/*.swift -o "$tmp/Monitor"
-for name in Monitor target/debug/{fgo,farm-status,panel-action,review-actions,recognize,support-crops}; do
+# Cargo --offline does not restrict network calls made by dependency build scripts.
+/usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network*)' cargo build --offline --locked --bins
+swiftc -swift-version 5 -warnings-as-errors -module-cache-path "$tmp/swift-modules" scripts/monitor/*.swift -o "$tmp/Monitor"
+for name in Monitor target/debug/{fgo,farm-status,panel-action,review-actions,recognize,support-crops,detect-mode}; do
     libs="$(otool -L "$name")"
     if grep -Ei 'python|libjvm|kotlin|libjava' <<<"$libs"; then
         echo "unexpected runtime dependency in $name" >&2
