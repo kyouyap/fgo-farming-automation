@@ -1099,6 +1099,55 @@ def exercise_checkboxes(root, run, *, boundary_only=False):
     print("Checked gift flow preserved the reserved row, rejected multiple/unknown selections, and received only after approval")
 
 
+def verify_ce_page_replay(cwd, profile, steps, legacy_digest):
+    review = os.environ["FGO_TEST_REVIEW_CLI"]
+    fixture = cwd / "ce-page-replay.yaml"
+
+    def replay(database, *, return_image="ce-page-1-picked", error=None):
+        observations = [
+            dict(receipt=receipt, before=before, recheck=before,
+                 result=return_image if receipt == "return" else result)
+            for receipt, before, result in steps
+        ]
+        fixture.write_text(profile + "observations: " + json.dumps(observations) + "\n")
+        out = subprocess.run([review, fixture, "--frames", "--journal", database],
+                             cwd=cwd, capture_output=True, text=True, timeout=15)
+        if error is None:
+            assert out.returncode == 0, out.stderr
+            assert "消費 0" in out.stdout, out.stdout
+            with sqlite3.connect(cwd / database) as db:
+                usage, = db.execute("SELECT usage FROM action_policy").fetchone()
+                inventory = json.loads(usage)["material_inventory"]
+                assert inventory["page"] == 1 and inventory["returning"]
+                assert db.execute("SELECT COUNT(*) FROM action_receipts WHERE confirmed").fetchone() == (5,)
+        else:
+            assert out.returncode != 0 and error in out.stderr, (out.stdout, out.stderr)
+
+    replay("return.sqlite3")
+    replay("return.sqlite3")
+    conflict = "結果画像と記録IDが競合"
+    replay("return.sqlite3", return_image="ce-page-revisited", error=conflict)
+    replay("wrong-arrival.sqlite3", return_image="ce-page-wrong-confirm", error="結果未確認")
+    with sqlite3.connect(cwd / "wrong-arrival.sqlite3") as db:
+        assert db.execute("SELECT confirmed FROM action_receipts WHERE receipt = 'return'").fetchone() == (0,)
+    live = cwd / ".local" / "actions" / (cwd.name + ".sqlite3")
+    rejected = subprocess.run([review, fixture, "--frames", "--journal", live],
+                              cwd=cwd, capture_output=True, text=True, timeout=15)
+    assert rejected.returncode != 0 and "実機の台帳は照合用に使用できません" in rejected.stderr
+
+    replay("legacy-return.sqlite3", return_image="ce-page-revisited")
+    # Before reverse proofs included the transition, a unique arrival used
+    # the raw normalized-frame digest even when returning to an earlier page.
+    with sqlite3.connect(cwd / "legacy-return.sqlite3") as db:
+        assert db.execute(
+            "UPDATE action_proofs SET digest = ? WHERE receipt = 'return'", (legacy_digest,),
+        ).rowcount == 1
+    replay("legacy-return.sqlite3", return_image="ce-page-revisited")
+    replay("legacy-return.sqlite3", error=conflict)
+    with sqlite3.connect(cwd / "legacy-return.sqlite3") as db:
+        assert db.execute("SELECT digest FROM action_proofs WHERE receipt = 'return'").fetchone() == (legacy_digest,)
+
+
 def exercise_material_inventory(root, run, *, ce_base=False, pages_only=False, ce_repeat=False, ce_pages=False):
     rng = random.Random(91)
     base_pixels = rng.randbytes(320 * 180)
@@ -1127,6 +1176,7 @@ def exercise_material_inventory(root, run, *, ce_base=False, pages_only=False, c
         (root / name).write_bytes(b"\x89PNG\r\n\x1a\n"
                                  + chunk(b"IHDR", struct.pack(">IIBBBBB", 320, 180, 8, 0, 0, 0, 0))
                                  + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+        return hashlib.sha256(struct.pack(">II", 320, 180) + image).digest()
 
     frame("inventory-empty", *forecasts[0])
     frame("inventory-one", first, one, enabled, *forecasts[1])
@@ -1252,6 +1302,12 @@ def exercise_material_inventory(root, run, *, ce_base=False, pages_only=False, c
         row_first, row_duplicate = rows.split("        - slot: [5,150", 1)
         row_duplicate = "        - slot: [5,150" + row_duplicate
         empty = "ce-page-1-empty"
+        frame("ce-page-wrong-confirm", patch([0, 0, 40, 32]))
+        wrong_confirm = panel("enhance", "ce-page-wrong-confirm", dict(confirmation, selected_total=1))
+        wrong_confirm = (wrong_confirm.rstrip()[:-1] + ", selected: !rows ["
+                         + selected[1].replace('"image": "other"', '"image": "ce-page-wrong-confirm"')
+                         + "]}\n")
+        wrong_confirm += f"      material_slots: [[5,148,{width},24]]\n"
 
         for reverse in (False, True):
             layout = [row_first, row_duplicate] if reverse else [row_duplicate, row_first]
@@ -1262,6 +1318,9 @@ def exercise_material_inventory(root, run, *, ce_base=False, pages_only=False, c
                 frame(f"ce-page-{number}-both", title, move, first, two, enabled)
             frame("ce-page-other-base", titles[0], move, one, enabled, patch([150, 40, 20, 20]))
             frame("ce-page-protected", titles[0], move, one, enabled, patch([96, 73, 20, 20]))
+            frame("ce-page-protected-two", titles[1], move, one, enabled, patch([96, 73, 20, 20]))
+            old_digest = frame("ce-page-revisited", titles[0], move, second, one, enabled,
+                               ([319, 179, 1, 1], bytes([base_pixels[-1] ^ 255])))
 
             def page(number, row):
                 name = f"ce-page-{number}-empty"
@@ -1274,9 +1333,10 @@ def exercise_material_inventory(root, run, *, ce_base=False, pages_only=False, c
                 button_key = "next_button" if number == 1 else "previous_button"
                 record += f"      material_page: {{number: {number}, {button_key}: {{image: {name}, rect: {move[0]}}}}}\n"
                 record += f"      selection_done: {{image: inventory-two, rect: {done}}}\n"
-                if reverse and number == 1:
+                if number == (1 if reverse else 2):
                     old = '"value": false, "rect": [96, 73, 20, 20]}]'
-                    added = old[:-1] + ', {"image": "ce-page-protected", "rect": [96, 73, 20, 20], "value": true}]'
+                    protected = "ce-page-protected" if reverse else "ce-page-protected-two"
+                    added = old[:-1] + f', {{"image": "{protected}", "rect": [96, 73, 20, 20], "value": true}}]'
                     assert old in row
                     row = row.replace(old, added)
                 return record + "      candidates:\n" + row
@@ -1288,7 +1348,7 @@ def exercise_material_inventory(root, run, *, ce_base=False, pages_only=False, c
             task = cwd / "task.yaml"
             task.write_text(f"job: {name}\npolicy: {json.dumps(policy)}\n"
                             "profile:\n  size: [320,180]\n  panels:\n"
-                            + base_panels + page(1, layout[0]) + page(2, layout[1]) + confirm + result)
+                            + base_panels + page(1, layout[0]) + page(2, layout[1]) + confirm + wrong_confirm + result)
             screen = cwd / "screen"
 
             def send(destination, tag, *, lost=False):
@@ -1302,6 +1362,15 @@ def exercise_material_inventory(root, run, *, ce_base=False, pages_only=False, c
             _, opened = send(empty, "open_ce_materials")
             assert opened["usage"]["ce_base"]["materials_open"]
             if not reverse:
+                if "FGO_TEST_REVIEW_CLI" in os.environ:
+                    steps = [
+                        ("base", "before", "inventory-base-ready"),
+                        ("open", "inventory-base-ready", "ce-page-1-empty"),
+                        ("pick", "ce-page-1-empty", "ce-page-1-picked"),
+                        ("advance", "ce-page-1-picked", "ce-page-protected-two"),
+                        ("return", "ce-page-protected-two", "ce-page-1-picked"),
+                    ]
+                    verify_ce_page_replay(cwd, task.read_text().split("\n", 1)[1], steps, old_digest)
                 send("ce-page-1-picked", "select_material")
                 arrival, moved = send("ce-page-2-held", "advance_material_page")
                 assert moved["usage"] == arrival["projected"]

@@ -381,6 +381,10 @@ impl Journal {
         self.policy.review(screen, usage)
     }
 
+    pub(crate) fn has_bound_proof(&self, receipt: &str, digest: &[u8; 32]) -> Result<bool> {
+        proof_is_bound(&self.db, receipt, digest)
+    }
+
     pub fn replay(&mut self, review: &Review) -> Result<Usage> {
         ensure!(
             self.policy == review.policy,
@@ -429,15 +433,19 @@ fn bind_proof(
             params![digest.as_slice(), receipt],
         )?;
         ensure!(
-            tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM action_proofs WHERE digest=? AND receipt=?)",
-                params![digest.as_slice(), receipt],
-                |row| row.get::<_, bool>(0)
-            )?,
+            proof_is_bound(tx, receipt, digest)?,
             "結果画像と記録IDが競合しています"
         );
     }
     Ok(())
+}
+
+fn proof_is_bound(db: &Connection, receipt: &str, digest: &[u8; 32]) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM action_proofs WHERE digest=? AND receipt=?)",
+        params![digest.as_slice(), receipt],
+        |row| row.get(0),
+    )?)
 }
 
 fn enhancement_result(db: &Connection, receipt: &str) -> Result<Option<EnhancementResult>> {

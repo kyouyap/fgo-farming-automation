@@ -129,6 +129,11 @@ fn ce_bomb_allowlist_repeats_only_from_a_verified_base_list() {
 }
 
 #[test]
+fn ce_material_pages_replay_a_verified_return_to_the_same_pixels() {
+    mock_panel_actions(Some("ce-pages"));
+}
+
+#[test]
 fn skill_locks_require_positive_registration_and_survive_interrupted_selection() {
     mock_panel_actions(Some("locked-skills"));
 }

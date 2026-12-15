@@ -1177,8 +1177,14 @@ impl Reading {
         } = screen
         {
             return selection.advancing(*next_page).is_ok_and(|expected| {
-                self.checked()
-                    .is_ok_and(|reading| expected.matches(&reading))
+                matches!(
+                    self.checked(),
+                    Ok(Screen::SelectMaterial { selection, .. }
+                        | Screen::ReviewMaterials { selection, .. }
+                        | Screen::AdvanceMaterialPage { selection, .. }
+                        | Screen::MaterialPageArrived { selection })
+                        if selection == expected
+                )
             });
         }
         if let Screen::SelectGift {
@@ -1346,6 +1352,44 @@ impl Reader<'_> {
         Ok(())
     }
 }
+
+fn playback_result_proof(
+    policy: &crate::actions::Policy,
+    journal: Option<&crate::actions::Journal>,
+    receipt: &str,
+    before: &crate::actions::Screen,
+    digest: [u8; 32],
+) -> Result<[u8; 32]> {
+    use crate::actions::Screen;
+    use sha2::{Digest, Sha256};
+
+    if policy.selects_ce_base()
+        && let Screen::AdvanceMaterialPage {
+            selection,
+            next_page,
+            ..
+        } = before
+        && let (Some(source), Some(base_slot)) = (selection.page, selection.base_slot.as_deref())
+        && source.checked_sub(1) == Some(*next_page)
+    {
+        if let Some(journal) = journal
+            && journal.has_bound_proof(receipt, &digest)?
+        {
+            return Ok(digest);
+        }
+        // The corroborated source and destination distinguish this zero-cost
+        // return from a prior visit, even if their arrival pixels are identical.
+        return Ok(Sha256::new()
+            .chain_update(b"ce-material-page-return-v1")
+            .chain_update([source, *next_page])
+            .chain_update(base_slot.as_bytes())
+            .chain_update(digest)
+            .finalize()
+            .into());
+    }
+    Ok(digest)
+}
+
 impl Playback {
     pub fn review(self, root: &Path) -> Result<crate::actions::Review> {
         self.review_with_journal(root, None)
@@ -1416,7 +1460,16 @@ impl Playback {
                 Some((digest, result.enhancement_result(&before).ok()?))
             });
             let (proof, enhancement) = match outcome {
-                Some((digest, result)) => (Some(digest), result),
+                Some((digest, result)) => (
+                    Some(playback_result_proof(
+                        &self.policy,
+                        journal,
+                        &step.receipt,
+                        &before,
+                        digest,
+                    )?),
+                    result,
+                ),
                 None => (None, None),
             };
             if let Some(result) = &enhancement {
