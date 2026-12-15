@@ -5,10 +5,13 @@ use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(
-    about = "保存PNGからサポート画像の候補範囲を取得します。登録を明示したときだけ保存します"
+    about = "保存PNGまたはミラーリングからサポート画像の候補範囲を取得します。登録を明示したときだけ保存します"
 )]
 struct Args {
-    image: PathBuf,
+    #[arg(required_unless_present = "live", conflicts_with = "live")]
+    image: Option<PathBuf>,
+    #[arg(long, requires_all=["profile_library","quest"],help="ミラーリングで一致した2回の切り抜きだけを返す。操作・保存なし")]
+    live: bool,
     #[arg(long,conflicts_with_all=["tab_yaml","anchor","library","include_crops"],help="選択サーバーの登録画像でGUI用の候補を返します")]
     profile_library: bool,
     #[arg(
@@ -52,8 +55,15 @@ struct Args {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    if args.live {
+        let quest = args.quest.as_deref().expect("required by clap");
+        let (server, rows) = fgo::native_vision::mode_detect::live_support_preview(quest)?;
+        println!("{}", serde_json::json!({"server":server,"rows":rows}));
+        return Ok(());
+    }
+    let image = args.image.expect("required by clap");
     if let (Some(yaml), Some(state)) = (args.tab_yaml, args.tab_state) {
-        let path = support::save_tab(&args.image, &yaml, state == "on")?;
+        let path = support::save_tab(&image, &yaml, state == "on")?;
         println!("{}", path.display());
         return Ok(());
     }
@@ -66,7 +76,7 @@ fn main() -> Result<()> {
     let similarity = quest.as_ref().map(|q| q.similarity).unwrap_or_default();
     if args.profile_library {
         let rows = support::preview_library(
-            &args.image,
+            &image,
             std::path::Path::new(".local"),
             server,
             canvas,
@@ -81,7 +91,7 @@ fn main() -> Result<()> {
     {
         let path = support::import_fga(
             support::FgaImport {
-                source: &args.image,
+                source: &image,
                 fga_crop: &fga_crop,
                 kind,
                 row,
@@ -97,14 +107,14 @@ fn main() -> Result<()> {
     }
     let json = match args.library {
         Some(path) => serde_json::to_string(&support::match_library(
-            &args.image,
+            &image,
             &anchor,
             &path,
             args.include_crops,
             canvas,
             similarity,
         )?)?,
-        None => serde_json::to_string(&support::candidates_in(&args.image, &anchor, canvas)?)?,
+        None => serde_json::to_string(&support::candidates_in(&image, &anchor, canvas)?)?,
     };
     println!("{json}");
     Ok(())

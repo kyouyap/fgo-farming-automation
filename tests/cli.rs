@@ -585,3 +585,8 @@ fn support_scroll_wait_depends_on_the_verified_gesture() {
         assert_eq!(d.elapsed, Duration::from_millis(expected));
     }
 }
+
+#[test]
+fn live_support_crops_are_read_only_and_reject_changes() {
+    offline_bridge("crops");
+}

@@ -225,31 +225,60 @@ pub fn detect_live(
     panels: &[PathBuf],
     support_images: bool,
 ) -> Result<Suggestion> {
+    stable_live(Default::default(), |frame, root| {
+        classify(
+            frame.png,
+            quests,
+            panels,
+            root,
+            support_images,
+            Some(frame.geometry.pixels),
+        )
+    })
+}
+
+/// Release only normalized crops of complete rows, never a full mirror screenshot.
+pub fn live_support_preview(
+    path: &Path,
+) -> Result<(config::GameServer, Vec<Vec<super::support::CropMatch>>)> {
+    let yaml = fs::read_to_string(path)?;
+    let quest = config::parse(&yaml)?;
+    let rows = stable_live(quest.server, |frame, root| {
+        let suggestion = classify(
+            frame.png.clone(),
+            &[path.to_owned()],
+            &[],
+            root,
+            true,
+            Some(frame.geometry.pixels),
+        )?;
+        ensure!(
+            suggestion.mode == Mode::SupportImageMaker,
+            "サポート一覧を確認できません"
+        );
+        ensure!(fs::read_to_string(path)? == yaml, "周回設定が変わりました");
+        super::support::preview_frame(&frame.png, root, &quest)
+    })?;
+    Ok((quest.server, rows))
+}
+
+fn stable_live<T: PartialEq>(
+    server: config::GameServer,
+    read: impl Fn(Frame, &Path) -> Result<T>,
+) -> Result<T> {
     let root = Path::new(".local");
-    crate::preflight::dependencies(root, Default::default())?;
+    crate::preflight::dependencies(root, server)?;
     let mut mirror = crate::mirror::Mirror::open(false)?;
     let first = mirror.capture()?;
-    let mode = classify(
-        first.png,
-        quests,
-        panels,
-        root,
-        support_images,
-        Some(first.geometry.pixels),
-    )?;
+    let geometry = first.geometry.clone();
+    let id = first.id;
+    let mode = read(first, root)?;
     let fresh = mirror.capture()?;
     ensure!(
-        first.id < fresh.id && first.geometry == fresh.geometry,
+        id < fresh.id && geometry == fresh.geometry,
         "読み取り中にミラーリングの位置や倍率が変わりました"
     );
-    let again = classify(
-        fresh.png,
-        quests,
-        panels,
-        root,
-        support_images,
-        Some(fresh.geometry.pixels),
-    )?;
+    let again = read(fresh, root)?;
     ensure!(
         mode == again,
         "読み取り中に画面または設定の候補が変わりました"

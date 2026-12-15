@@ -252,7 +252,7 @@ impl CropKind {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, PartialEq, Eq)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum MatchStatus {
     Unmatched,
@@ -260,7 +260,7 @@ pub enum MatchStatus {
     Ambiguous,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, PartialEq, Eq)]
 pub struct CropMatch {
     pub kind: CropKind,
     pub rect: [usize; 4],
@@ -296,12 +296,7 @@ pub fn preview_library(
     canvas: Option<MirrorCanvas>,
     similarity: crate::config::Similarity,
 ) -> Result<Vec<Vec<CropMatch>>> {
-    let folder = server.registration(root).join("support-library");
-    let library = if folder.try_exists()? {
-        read_library(&folder)?.0
-    } else {
-        Library::new()
-    };
+    let library = preview_templates(root, server)?;
     matched_rows(
         source,
         &server.support_anchor(),
@@ -310,6 +305,30 @@ pub fn preview_library(
         canvas,
         similarity,
     )
+}
+
+fn preview_templates(root: &Path, server: crate::config::GameServer) -> Result<Library> {
+    let folder = server.registration(root).join("support-library");
+    if folder.try_exists()? {
+        Ok(read_library(&folder)?.0)
+    } else {
+        Ok(Library::new())
+    }
+}
+
+pub(super) fn preview_frame(
+    png: &[u8],
+    root: &Path,
+    quest: &crate::config::Quest,
+) -> Result<Vec<Vec<CropMatch>>> {
+    let library = preview_templates(root, quest.server)?;
+    let saved = SavedRows::from_pixels(
+        Pixels::read(std::io::Cursor::new(png))?,
+        &quest.server.support_anchor(),
+        quest.mirror_canvas,
+    )?;
+    ensure!(!saved.rows.is_empty(), "全体が写ったサポート行がありません");
+    match_rows(&saved, &library, true, quest.similarity)
 }
 
 fn matched_rows(
@@ -321,7 +340,20 @@ fn matched_rows(
     similarity: crate::config::Similarity,
 ) -> Result<Vec<Vec<CropMatch>>> {
     let saved = SavedRows::read(source, anchor, canvas)?;
-    let include_crops = include_crops && saved.needs_normalized_crop();
+    match_rows(
+        &saved,
+        library,
+        include_crops && saved.needs_normalized_crop(),
+        similarity,
+    )
+}
+
+fn match_rows(
+    saved: &SavedRows,
+    library: &Library,
+    include_crops: bool,
+    similarity: crate::config::Similarity,
+) -> Result<Vec<Vec<CropMatch>>> {
     saved
         .rows
         .iter()

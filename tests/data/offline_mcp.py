@@ -43,6 +43,8 @@ def server(case):
                 import signal
                 os.kill(os.getppid(), signal.SIGINT)
             captures += 1
+            if case == "crops-changed" and captures == 2:
+                image[:, image.shape[1] // 4:image.shape[1] // 3] = 0
             if not testing_recovery and captures == 3:
                 image = cv2.resize(image, (1280, 720))
             h, w = image.shape[:2]
@@ -104,6 +106,31 @@ echo 1
             (prefix / "p.png").symlink_to(fixture)
         stub.write_text('#!/bin/sh\nexec "' + sys.executable + '" "' + str(Path(__file__).resolve()) + '" server ' + case + '\n')
         stub.chmod(0o755)
+        if case == "crops":
+            cropper = Path(binary).with_name("support-crops")
+            initial = set(prefix.rglob("*"))
+            for variant in ["crops", "crops-changed"]:
+                stub.write_text(stub.read_text().replace("server crops", "server " + variant))
+                run = subprocess.run([cropper, "--live", "--profile-library", "--quest", "q.yaml"],
+                                     cwd=root, timeout=30, env={**os.environ, "HOME": directory},
+                                     capture_output=True, text=True)
+                if variant == "crops":
+                    assert run.returncode == 0, run.stderr
+                    preview = json.loads(run.stdout)
+                    assert preview["server"] == "jp" and preview["rows"]
+                    for row in preview["rows"]:
+                        assert len(row) == 6
+                        for item in row:
+                            assert base64.b64decode(item["png"]).startswith(b"\x89PNG")
+                else:
+                    assert run.returncode and not run.stdout
+                    assert "候補が変わりました" in run.stderr, run.stderr
+                events = (root / "events").read_text().splitlines()
+                assert events.count("screenshot") == 2
+                assert set(events) <= {"initialize", "notifications/initialized", "status", "screenshot"}
+                (root / "events").unlink()
+                assert set(prefix.rglob("*")) == initial
+            return
         if case == "check":
             assert not (root / ".venv").exists()
             def check():
