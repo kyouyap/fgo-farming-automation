@@ -1,3 +1,4 @@
+import CryptoKit
 import AppKit
 import Darwin
 import SwiftUI
@@ -24,6 +25,7 @@ struct SupportImages: View {
     private struct Preview: Decodable {
         let server: RegistrationServer
         let rows: [[Match]]
+        let sha256: String?
     }
 
     struct Crop: Identifiable {
@@ -136,7 +138,10 @@ struct SupportImages: View {
         let image: CGImage?
         switch source {
         case .saved(let file, _):
-            guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+            let data = try Data(contentsOf: file)
+            let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            guard preview.sha256 == digest,
+                  let source = CGImageSourceCreateWithData(data as CFData, nil),
                   let original = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
                 throw CocoaError(.fileReadCorruptFile)
             }

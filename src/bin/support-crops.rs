@@ -75,14 +75,14 @@ fn main() -> Result<()> {
     let server = quest.as_ref().map(|q| q.server).unwrap_or_default();
     let similarity = quest.as_ref().map(|q| q.similarity).unwrap_or_default();
     if args.profile_library {
-        let rows = support::preview_library(
-            &image,
-            std::path::Path::new(".local"),
-            server,
-            canvas,
-            similarity,
-        )?;
-        println!("{}", serde_json::json!({"server":server,"rows":rows}));
+        use sha2::{Digest, Sha256};
+        let png = std::fs::read(&image)?;
+        let rows = support::preview_library(&png, std::path::Path::new(".local"), quest.as_ref())?;
+        let sha256 = format!("{:x}", Sha256::digest(&png));
+        println!(
+            "{}",
+            serde_json::json!({"server":server,"rows":rows,"sha256":sha256})
+        );
         return Ok(());
     }
     let anchor = args.anchor.unwrap_or_else(|| server.support_anchor());

@@ -119,7 +119,7 @@ fn template_dir(q: &Quest, root: &Path, mapping: &HashMap<String, String>) -> Re
 
 /// A registration preview may be the user's first step, before any party,
 /// friend, CE, or servant identity has been registered. Never use for inputs.
-pub(crate) fn for_registration(q: &Quest, root: &Path) -> Result<Catalog> {
+pub(crate) fn registration_templates(q: &Quest, root: &Path) -> Result<PathBuf> {
     #[derive(Default, Deserialize)]
     struct Folders {
         #[serde(default)]
@@ -131,7 +131,11 @@ pub(crate) fn for_registration(q: &Quest, root: &Path) -> Result<Catalog> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Folders::default(),
         Err(e) => return Err(e.into()),
     };
-    let templates = template_dir(q, &root, &folders.party_templates)?;
+    template_dir(q, &root, &folders.party_templates)
+}
+
+pub(crate) fn for_registration(q: &Quest, root: &Path) -> Result<Catalog> {
+    let templates = registration_templates(q, root)?;
     let flow = std::sync::Arc::new(crate::native_vision::flow::Reader::open(
         &templates, &q.flow,
     )?);

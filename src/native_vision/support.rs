@@ -290,20 +290,30 @@ pub fn match_library(
 /// Preview a workspace even before its first registration. Reading candidates
 /// must not create a library or fall back to another server's images.
 pub fn preview_library(
-    source: &Path,
+    png: &[u8],
     root: &Path,
-    server: crate::config::GameServer,
-    canvas: Option<MirrorCanvas>,
-    similarity: crate::config::Similarity,
+    quest: Option<&crate::config::Quest>,
 ) -> Result<Vec<Vec<CropMatch>>> {
+    let server = quest.map(|q| q.server).unwrap_or_default();
+    let anchor = if let Some(q) = quest.filter(|_| server.local_language()) {
+        server.localized(
+            &crate::catalog::registration_templates(q, root)?,
+            "screen_support/button_support_form_confirm.png",
+        )
+    } else {
+        server.support_anchor()
+    };
     let library = preview_templates(root, server)?;
-    matched_rows(
-        source,
-        &server.support_anchor(),
+    let saved = SavedRows::from_pixels(
+        Pixels::read(std::io::Cursor::new(png))?,
+        &anchor,
+        quest.and_then(|q| q.mirror_canvas),
+    )?;
+    match_rows(
+        &saved,
         &library,
-        true,
-        canvas,
-        similarity,
+        saved.needs_normalized_crop(),
+        quest.map(|q| q.similarity).unwrap_or_default(),
     )
 }
 

@@ -1,3 +1,4 @@
+import CryptoKit
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -210,9 +211,15 @@ enum SupportImagesTest {
         precondition(CGImageDestinationFinalize(output))
 
         let response = dir.appendingPathComponent("response.json")
-        func setRegion(_ server: String) throws {
+        let digest = SHA256.hash(data: try Data(contentsOf: frame)).map { String(format: "%02x", $0) }.joined()
+        func setRegion(_ server: String, proof: String? = nil) throws {
             let crop: [String: Any] = ["kind": "portrait", "status": "unmatched", "rect": [0, 0, 11, 8]]
-            try JSONSerialization.data(withJSONObject: ["server": server, "rows": [[crop]]]).write(to: response)
+            try JSONSerialization.data(withJSONObject: ["server": server, "rows": [[crop]], "sha256": proof ?? digest]).write(to: response)
+        }
+        try setRegion("en", proof: String(repeating: "0", count: 64))
+        if (try? SupportImages.read(root: dir, file: frame)) != nil {
+            print("Accepted crop boxes from a different PNG")
+            exit(1)
         }
         for server in ["en", "kr"] {
             try setRegion(server)
