@@ -13,6 +13,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub const MANUAL_SUPPORT: &str = "サポートを手動で選択してください";
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RunProfile {
     pub quest: String,
@@ -64,6 +66,8 @@ pub struct Run {
     pub repeat_support_pending: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub initial_support_pending: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manual_party_pending: bool,
     #[serde(default)]
     pub last_loot: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -92,6 +96,27 @@ pub struct Run {
 impl Run {
     pub(crate) fn withdrawing(&self) -> bool {
         self.active && self.flow_reserved.contains(&FlowScreen::Defeat)
+    }
+
+    pub(crate) fn can_offer_manual_party(&self) -> bool {
+        self.departure == 0
+            && self.wins == 0
+            && !self.finished
+            && !self.active
+            && !self.must_resume_repeat()
+            && !self.initial_support_pending
+            && !self.party_switch_reserved
+            && self.flow_reserved.is_empty()
+            && self.battle_route.is_none()
+            && self.spell_slot.is_none()
+            && self.usage.selection.is_none()
+            && self.usage.pending.is_none()
+            && self.loot_progress.is_none()
+    }
+
+    pub(crate) fn awaiting_manual_party(&self) -> bool {
+        self.can_offer_manual_party()
+            && (self.manual_party_pending || self.reason == MANUAL_SUPPORT)
     }
 
     pub fn just_won(&self) -> bool {
@@ -124,6 +149,8 @@ pub enum Event {
     PrepareRepeat,
     ReserveRepeatDeparture,
     ReserveInitialSupport,
+    AwaitManualParty,
+    LeaveManualParty,
     InitialSupportParty,
     CancelInitialSupport,
     EnterBattle,
@@ -336,6 +363,7 @@ impl Journal {
             && matches!(event, Event::Abort | Event::Victory);
         let label = match &event {
             Event::LootPage(p) => format!("LootPage({}, last={})", p.index, p.drag.is_none()),
+            Event::AwaitManualParty => format!("Stop({MANUAL_SUPPORT:?})"),
             _ => format!("{event:?}"),
         };
         ensure!(
@@ -407,6 +435,22 @@ impl Journal {
                     "サポート選択が未確定です"
                 );
                 r.initial_support_pending = true;
+                r.manual_party_pending = false;
+            }
+            Event::AwaitManualParty => {
+                ensure!(
+                    r.can_offer_manual_party(),
+                    "初回の手動サポート選択を待機できません"
+                );
+                r.manual_party_pending = true;
+                r.reason = MANUAL_SUPPORT.into();
+            }
+            Event::LeaveManualParty => {
+                ensure!(r.awaiting_manual_party(), "手動サポート選択の待機なし");
+                r.manual_party_pending = false;
+                if r.reason == MANUAL_SUPPORT {
+                    r.reason.clear();
+                }
             }
             Event::InitialSupportParty | Event::CancelInitialSupport => {
                 ensure!(
@@ -428,6 +472,7 @@ impl Journal {
                     return Ok(r);
                 }
                 r.repeat_support_pending = true;
+                r.manual_party_pending = false;
             }
             Event::Depart | Event::DepartParty(_) | Event::ReserveRepeatDeparture => {
                 match event {
@@ -453,6 +498,7 @@ impl Journal {
                 );
                 r.repeat_support_pending = matches!(event, Event::ReserveRepeatDeparture);
                 r.initial_support_pending = false;
+                r.manual_party_pending = false;
                 r.departure += 1;
                 r.support_refreshes = 0;
                 r.flow_reserved.clear();
@@ -590,6 +636,7 @@ impl Journal {
                     r.reason = "初回クリア報酬を確認しました".into();
                 }
                 r.finished = true;
+                r.manual_party_pending = false;
             }
         }
         if close_spell {
@@ -601,8 +648,8 @@ impl Journal {
             }
             .into();
         }
-        if u.pending.is_none() {
-            u.pending_quantity = None;
+        if r.usage.pending.is_none() {
+            r.usage.pending_quantity = None;
         }
         let tx = self.db.transaction()?;
         persist(&tx, &r, &label)?;

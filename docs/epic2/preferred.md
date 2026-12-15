@@ -41,6 +41,6 @@ cargo run --bin support-crops -- support.png --import-fga friend.png \
 
 [FGAの手動選択](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/supportSelection/ManualSupportSelection.kt)と同様に、手動選択が必要になった時点で自動操作を停止します。
 
-初回に `support.mode: manual` または `support.fallback: manual` で停止したときは、手動でサポートを選択し、登録した編成を表示してください。GUIの再開候補「初回の手動選択後・編成確認」、または `fgo resume 実行ID --manual-party` を使えます。通常の出撃確認を省略する設定でも、この再開では必ず出撃前に承認を求めます。
+初回に `support.mode: manual` または `support.fallback: manual` で停止したときは、手動でサポートを選択し、登録した編成を表示してください。GUIの再開候補「初回の手動選択後・編成確認」、または `fgo resume 実行ID --manual-party` を使えます。通常の出撃確認を省略する設定でも、この再開では必ず出撃前に承認を求めます。承認を見送った場合や、出撃の予約前に停止した場合は、確認済みの編成画面から同じ実行IDで再開できます。
 
 ミラーリングで戦術分岐がない固定編成に限ります。実行ID、設定と手本、停止理由、未出撃、未確定消費がないことを確認します。編成や表示が変わると停止し、編成切り替えも行いません。連続出撃や手動選択直後に戦闘へ進んだ場合には使えません。

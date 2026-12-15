@@ -92,6 +92,12 @@ struct Run {
     #[serde(default)]
     initial_support_pending: bool,
     #[serde(default)]
+    manual_party_pending: bool,
+    #[serde(default)]
+    party_switch_reserved: bool,
+    #[serde(default)]
+    loot_progress: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
     flow_reserved: Vec<String>,
     #[serde(default)]
     support_refreshes: u32,
@@ -757,8 +763,12 @@ fn read_snapshot(
             if modes.contains(&"support")
                 && run.departure == 0
                 && run.wins == 0
-                && run.reason == fgo::runner::MANUAL_SUPPORT
+                && (run.manual_party_pending || run.reason == fgo::runner::MANUAL_SUPPORT)
+                && !run.party_switch_reserved
                 && run.flow_reserved.is_empty()
+                && run.battle_route.is_null()
+                && run.spell_slot.is_none()
+                && run.loot_progress.is_none()
                 && fgo::runner::manual_party_profile(config)
             {
                 modes.push("party");

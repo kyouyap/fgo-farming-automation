@@ -763,16 +763,26 @@ def test_unconfirmed_quest_entry_blocks_refill_and_support(repo, profiles):
     assert not launches.exists()
 
 
-@pytest.mark.parametrize('stop,expected', [
-    ('サポートを手動で選択してください', True),
-    ('手動停止', False),
+@pytest.mark.parametrize('updates,expected', [
+    ({'reason': 'サポートを手動で選択してください'}, True),
+    ({'reason': '出撃を中止しました', 'manual_party_pending': True}, True),
+    ({'reason': '出撃前に停止しました', 'manual_party_pending': True}, True),
+    ({'reason': '手動停止'}, False),
+    ({'manual_party_pending': True, 'repeat_support_pending': True}, False),
+    ({'manual_party_pending': True, 'party_switch_reserved': True}, False),
+    ({'manual_party_pending': True, 'battle_route': 0}, False),
+    ({'manual_party_pending': True, 'spell_slot': 2}, False),
+    ({'manual_party_pending': True, 'initial_support_pending': True}, False),
+    ({'manual_party_pending': True, 'departure': 1, 'active': True}, False),
 ])
-def test_manual_party_resume_is_initial_and_explicit(repo, profiles, stop, expected):
+def test_manual_party_resume_is_initial_and_explicit(repo, profiles, updates, expected):
     invoke, add_run, path, _, _, launches, read_launch = profiles
     update_run(repo, finished=True)
     text = path.read_text().replace('support: {}', 'support: {mode: manual}')
     path.write_text(text + 'mirrored: true\nap_cost: 40\n')
-    add_run('initial', reason=stop, wins=0, departure=0, usage={'counts': {}})
+    state = dict(wins=0, departure=0, usage={'counts': {}})
+    state.update(updates)
+    add_run('initial', **state)
     modes = invoke('resume-options')['modes']
     assert ('party' in modes) == expected
     invoke('control', 'initial', '0', 'party', run='initial', ok=expected)

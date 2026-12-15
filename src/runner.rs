@@ -37,7 +37,7 @@ impl PartySwitch {
     }
 }
 
-pub const MANUAL_SUPPORT: &str = "サポートを手動で選択してください";
+pub use crate::journal::MANUAL_SUPPORT;
 
 pub fn manual_party_profile(q: &Quest) -> bool {
     q.mirrored
@@ -163,26 +163,12 @@ impl Runner {
     }
     // Only the initial selection can be handed back at the party screen.
     // A repeat selection can launch immediately and needs a different receipt.
-    pub fn resume_manual_party(&mut self, o: &Observation) -> Result<()> {
-        let r = &self.run;
+    pub fn resume_manual_party(&mut self, j: &mut Journal, o: &Observation) -> Result<()> {
         anyhow::ensure!(
             self.phase == Phase::Search
                 && !self.repeat
                 && manual_party_profile(&self.q)
-                && r.reason == MANUAL_SUPPORT
-                && r.departure == 0
-                && r.wins == 0
-                && !r.finished
-                && !r.active
-                && !r.must_resume_repeat()
-                && !r.initial_support_pending
-                && !r.party_switch_reserved
-                && r.flow_reserved.is_empty()
-                && r.battle_route.is_none()
-                && r.spell_slot.is_none()
-                && r.usage.selection.is_none()
-                && r.usage.pending.is_none()
-                && !self.awaiting_loot()
+                && self.run.awaiting_manual_party()
                 && o.screen == "party"
                 && o.geometry.window != 0
                 && o.capture_origins.is_some()
@@ -190,6 +176,9 @@ impl Runner {
                 && self.party_ready(o),
             "初回の手動選択後に設定どおりの編成と出撃ボタンを確認してください"
         );
+        if !self.run.manual_party_pending {
+            self.record(j, Event::AwaitManualParty)?;
+        }
         self.phase = Phase::Picked;
         self.manual_party = Some(Box::new(o.clone()));
         Ok(())
@@ -777,7 +766,16 @@ impl Runner {
             Done => {}
             Stop(why) => {
                 self.phase = Phase::Stopped;
-                self.record(j, Event::Stop((*why).into()))?;
+                let event = if *why == MANUAL_SUPPORT
+                    && !self.repeat
+                    && manual_party_profile(&self.q)
+                    && self.run.can_offer_manual_party()
+                {
+                    Event::AwaitManualParty
+                } else {
+                    Event::Stop((*why).into())
+                };
+                self.record(j, event)?;
             }
             Act(Confirm(_)) => {
                 self.debit_window = Some(o.geometry.window);

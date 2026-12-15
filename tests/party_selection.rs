@@ -64,6 +64,7 @@ fn party(current: u8, party_ok: bool) -> Observation {
 
 struct Sequence {
     approved: Option<bool>,
+    stop_after_run: bool,
     frames: VecDeque<Observation>,
     count: u64,
     sent: Vec<(Value, bool, u64)>,
@@ -72,6 +73,10 @@ struct Sequence {
 }
 
 impl Device for Sequence {
+    fn stop_request(&self) -> Result<Option<Request>> {
+        Ok(self.stop_after_run.then_some(Request::AfterRun))
+    }
+
     fn accept_departure(&mut self, _: &Quest, _: u64) -> Result<()> {
         let accepted = self.approved.take().expect("unexpected approval request");
         anyhow::ensure!(accepted, "approval refused");
@@ -123,6 +128,7 @@ fn changes_party_once_and_departs_only_after_full_match() -> Result<()> {
     let (mut runner, mut journal) = setup(tmp.path())?;
     let mut device = Sequence {
         approved: None,
+        stop_after_run: false,
         frames: [
             frame("support"),
             frame("support"),
@@ -374,16 +380,28 @@ fn configuration_requires_a_numbered_fixed_party_in_mirroring() {
 
 #[test]
 fn initial_manual_support_returns_to_verified_party_and_requires_approval() -> Result<()> {
-    for approved in [false, true] {
+    for legacy in [false, true] {
         let tmp = tempfile::tempdir()?;
         let (mut initial, mut journal) = setup(tmp.path())?;
         initial.q = parse(&QUEST.replace("support: {}", "support: {mode: manual}"))?;
-        assert!(initial.resume_manual_party(&party(3, true)).is_err());
-        assert_eq!(
-            step(&mut initial, &mut journal, frame("support"), 1),
-            Decision::Stop(fgo::runner::MANUAL_SUPPORT)
+        let id = initial.run.id.clone();
+        assert!(
+            initial
+                .resume_manual_party(&mut journal, &party(3, true))
+                .is_err()
         );
-        let run = journal.get(&initial.run.id)?;
+        if legacy {
+            initial.record(
+                &mut journal,
+                Event::Stop(fgo::runner::MANUAL_SUPPORT.into()),
+            )?;
+        } else {
+            assert_eq!(
+                step(&mut initial, &mut journal, frame("support"), 1),
+                Decision::Stop(fgo::runner::MANUAL_SUPPORT)
+            );
+        }
+        let run = journal.get(&id)?;
         let resume = || Runner::new(initial.q.clone(), run.clone(), None);
         for incorrect in [
             party(1, true),
@@ -394,15 +412,24 @@ fn initial_manual_support_returns_to_verified_party_and_requires_approval() -> R
                 ..party(3, true)
             },
         ] {
-            assert!(resume().resume_manual_party(&incorrect).is_err());
+            assert!(
+                resume()
+                    .resume_manual_party(&mut journal, &incorrect)
+                    .is_err()
+            );
         }
+        assert_eq!(journal.get(&id)?.manual_party_pending, !legacy);
         let mut repeat = resume();
         repeat.run.repeat_support_pending = true;
-        assert!(repeat.resume_manual_party(&party(3, true)).is_err());
+        assert!(
+            repeat
+                .resume_manual_party(&mut journal, &party(3, true))
+                .is_err()
+        );
         let mut changed = resume();
-        changed.resume_manual_party(&party(3, true))?;
+        changed.resume_manual_party(&mut journal, &party(3, true))?;
         let mut other = party(3, true);
-        if approved {
+        if legacy {
             other.geometry.window += 1;
         } else {
             other.capture_origins.as_mut().unwrap().cards += 1;
@@ -411,43 +438,84 @@ fn initial_manual_support_returns_to_verified_party_and_requires_approval() -> R
             step(&mut changed, &mut journal, other, 1),
             Decision::Stop(_)
         ));
-        // Restore the manual stop through normal support selection.
-        let mut retry = resume();
-        assert!(matches!(
-            step(&mut retry, &mut journal, frame("support"), 1),
-            Decision::Stop(_)
-        ));
-        let mut r = Runner::new(initial.q.clone(), journal.get(&run.id)?, None);
-        r.resume_manual_party(&party(3, true))?;
-        assert!(r.needs_confirmation(&party(3, true)));
-        let mut device = Sequence {
-            approved: Some(approved),
-            frames: [
-                party(3, true),
-                party(3, true),
-                party(3, true),
-                party(3, true),
-                frame("win"),
-            ]
-            .into(),
-            count: 0,
-            sent: vec![],
-            db: rusqlite::Connection::open(tmp.path().join("runs.sqlite3"))?,
-            id: run.id.clone(),
-        };
-        let result = drive(&mut device, &mut r, &mut journal, &AtomicBool::new(false));
-        assert!(device.approved.is_none());
-        if approved {
-            result?;
-            assert_eq!(device.sent, [(json!({"x":760,"y":389}), false, 1)]);
-            assert_eq!(r.run.wins, 1);
-        } else {
-            assert!(result.unwrap_err().to_string().contains("approval refused"));
-            assert_eq!(journal.get(&run.id)?.departure, 0);
+
+        for (approved, stop_after_run) in [(false, false), (true, true), (true, false)] {
+            let mut r = Runner::new(initial.q.clone(), journal.get(&id)?, None);
+            r.resume_manual_party(&mut journal, &party(3, true))?;
+            assert!(r.needs_confirmation(&party(3, true)));
+            let mut device = Sequence {
+                approved: Some(approved),
+                stop_after_run,
+                frames: [
+                    party(3, true),
+                    party(3, true),
+                    party(3, true),
+                    party(3, true),
+                    frame("win"),
+                ]
+                .into(),
+                count: 0,
+                sent: vec![],
+                db: rusqlite::Connection::open(tmp.path().join("runs.sqlite3"))?,
+                id: id.clone(),
+            };
+            let result = drive(&mut device, &mut r, &mut journal, &AtomicBool::new(false));
+            if stop_after_run {
+                result?;
+                assert_eq!(device.approved, Some(true));
+                assert_eq!(r.run.reason, fgo::session::monitor_stop::BEFORE_DEPARTURE);
+            } else if !approved {
+                let refusal = result.unwrap_err().to_string();
+                assert!(refusal.contains("approval refused"));
+                r.record(&mut journal, Event::Stop(refusal))?;
+                assert!(device.approved.is_none());
+            } else {
+                result?;
+                assert!(device.approved.is_none());
+                assert_eq!(device.sent, [(json!({"x":760,"y":389}), false, 1)]);
+                assert_eq!(r.run.wins, 1);
+                assert!(!journal.get(&id)?.manual_party_pending);
+                break;
+            }
+            let stored = journal.get(&id)?;
+            assert_eq!(stored.departure, 0);
+            assert!(stored.manual_party_pending);
             assert!(device.sent.is_empty());
         }
+        let mut finished_attempt = Runner::new(initial.q, journal.get(&id)?, None);
+        assert!(
+            finished_attempt
+                .resume_manual_party(&mut journal, &party(3, true))
+                .is_err()
+        );
     }
     Ok(())
+}
+
+#[test]
+fn returning_to_support_abandons_the_saved_manual_party_handoff() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut runner, mut journal) = setup(tmp.path())?;
+    runner.q = parse(&QUEST.replace("support: {}", "support: {mode: manual}"))?;
+    assert_eq!(
+        step(&mut runner, &mut journal, frame("support"), 1),
+        Decision::Stop(fgo::runner::MANUAL_SUPPORT)
+    );
+    let id = runner.run.id.clone();
+    let resumed =
+        fgo::session::safe_resume(&mut journal, &id, &runner.run.digest, &frame("support"))?;
+    let mut ordinary = Runner::new(runner.q, resumed, None);
+    assert!(
+        ordinary
+            .resume_manual_party(&mut journal, &party(3, true))
+            .is_err()
+    );
+    assert_eq!(
+        step(&mut ordinary, &mut journal, frame("support"), 2),
+        Decision::Stop(fgo::runner::MANUAL_SUPPORT)
+    );
+    let mut handoff = Runner::new(ordinary.q, journal.get(&id)?, None);
+    handoff.resume_manual_party(&mut journal, &party(3, true))
 }
 
 const ROUTE_PARTIES: &str = "version: 1

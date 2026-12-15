@@ -536,6 +536,13 @@ pub fn safe_resume(j: &mut Journal, id: &str, digest: &str, o: &Observation) -> 
         !run.must_resume_repeat(),
         "連続出撃のサポート選択では --repeat-support で再開してください"
     );
+    if run.awaiting_manual_party()
+        && o.geometry.window != 0
+        && o.capture_origins.is_some()
+        && !o.screen_overlap
+    {
+        return j.apply(id, Event::LeaveManualParty);
+    }
     Ok(run)
 }
 fn approve_confirmation(mut input: impl std::io::BufRead, kind: confirmation::Kind) -> Result<()> {
@@ -1446,7 +1453,7 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         runner.recover_turn_one(&mut j, &first)?;
     }
     if manual_party {
-        runner.resume_manual_party(&first)?;
+        runner.resume_manual_party(&mut j, &first)?;
     }
     if repeat_support {
         runner.resume_repeat_support(&first)?;
