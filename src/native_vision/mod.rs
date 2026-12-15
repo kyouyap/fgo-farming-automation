@@ -4,6 +4,7 @@ mod combat;
 mod controls;
 mod layout;
 mod live;
+mod order_change;
 pub mod panel;
 mod rows;
 mod text;
@@ -27,6 +28,8 @@ use std::path::Path;
 #[derive(Debug, Default, Serialize)]
 pub struct Recognition {
     pub screen: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order_change: Option<crate::vision::OrderChangeSelection>,
     pub cards: Option<[Option<crate::config::Color>; 5]>,
     pub nps: Option<Vec<u8>>,
     pub picks: Option<u8>,
@@ -42,6 +45,14 @@ pub struct Recognition {
     pub confirm_at: Option<[f64; 2]>,
     pub stock: HashMap<Fruit, u32>,
     pub items: HashMap<Fruit, [f64; 2]>,
+}
+
+fn recognize_order_change(game: &Pixels) -> Option<Recognition> {
+    Some(Recognition {
+        screen: "order_change",
+        order_change: order_change::read(game)?,
+        ..Default::default()
+    })
 }
 
 #[derive(Deserialize)]
@@ -226,8 +237,17 @@ impl Recognizer {
         let frame = match (frame.width, frame.height) {
             (868, 440) => frame,
             (1736, 880) => frame.half_size(),
+            _ if (frame.width * 9).abs_diff(frame.height * 16) <= 16 => {
+                return Ok(recognize_order_change(&frame).unwrap_or_else(unknown));
+            }
             _ => return Ok(unknown()),
         };
+        if let Some(left) = self.origins.as_ref().map(|b| b.cards as usize)
+            && let Some(game) = frame.patch(Rect(left, 39, 697, 392))
+            && let Some(result) = recognize_order_change(&game)
+        {
+            return Ok(result);
+        }
         // The search areas of attack and cards extend into the right gutter.
         let viewport = frame.patch(Rect(98, 39, 770, 392)).unwrap();
         let mut result = self.classify(&viewport).unwrap_or_else(unknown);

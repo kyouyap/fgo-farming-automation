@@ -164,6 +164,17 @@ impl Recognizer {
         let viewport = frame
             .patch(Rect(98, 39, 770, 392))
             .context("invalid viewport")?;
+        let left = out
+            .capture_origins
+            .as_ref()
+            .context("centered origin")?
+            .cards as usize;
+        let centered = frame
+            .patch(Rect(left, 39, 697, 392))
+            .context("invalid centered viewport")?;
+        if order_change::observe(&centered, out) {
+            return Ok(());
+        }
         let has = |rule| self.locate(&viewport, rule).is_some();
         let fruit = has(&FRUIT_DIALOG);
         let bottom = has(&REFILL_BOTTOM);

@@ -43,6 +43,32 @@ pub struct CaptureOrigins {
     pub cards: u32,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct OrderChangeSelection {
+    pub front: Option<u8>,
+    pub back: Option<u8>,
+}
+
+impl OrderChangeSelection {
+    pub(crate) fn before_select(
+        self,
+        change: crate::config::OrderChange,
+        row: crate::config::OrderChangeRow,
+    ) -> bool {
+        use crate::config::OrderChangeRow::*;
+        self.back.is_none()
+            && self.front
+                == match row {
+                    Front => None,
+                    Back => Some(change.front()),
+                }
+    }
+
+    pub(crate) fn matches(self, change: crate::config::OrderChange) -> bool {
+        self.front == Some(change.front()) && self.back == Some(change.back())
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Observation {
@@ -60,6 +86,7 @@ pub struct Observation {
     pub master_open: Option<bool>,
     pub master_ready: Vec<u8>,
     pub master_spent: Vec<u8>,
+    pub order_change: Option<OrderChangeSelection>,
     pub enemies: Vec<u8>,
     pub enemy_target: Option<u8>,
     pub nps: Vec<u8>,

@@ -304,6 +304,7 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
         master_open,
         master_ready,
         master_spent,
+        order_change,
         enemies,
         enemy_target,
         nps,
@@ -395,7 +396,8 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
     if let Some(layout) = &now.capture_origins {
         g.rect[0] = match intent {
             Skill(..) => layout.skills,
-            MasterMenu(_) | MasterSkill(_) | Attack => layout.master,
+            MasterMenu(_) | MasterSkill(_) | OrderChangeSkill | Attack => layout.master,
+            OrderChangeSelect(..) | OrderChangeConfirm(_) => layout.cards,
             Card(_) | Np(_) | Bond | Exp | Loot | Repeat | SkipFriend => layout.cards,
             _ => g.rect[0],
         };
@@ -409,6 +411,9 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
             Skill(..)
                 | MasterMenu(_)
                 | MasterSkill(_)
+                | OrderChangeSkill
+                | OrderChangeSelect(..)
+                | OrderChangeConfirm(_)
                 | EnemyTarget(_)
                 | Target(_)
                 | Attack
@@ -486,6 +491,19 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
         ("battle", MasterMenu(open)) if now.master_open == Some(!open) => EQUIPMENT_BUTTON,
         ("battle", MasterSkill(k)) if now.can_cast_master(k) => {
             equipment_skill_position(Some(&format!("skill_{k}"))).context("master skill")?
+        }
+        ("battle", OrderChangeSkill) if now.can_cast_master(3) => EQUIPMENT_SKILLS[2],
+        ("order_change", OrderChangeSelect(change, row))
+            if now
+                .order_change
+                .is_some_and(|s| s.before_select(change, row)) =>
+        {
+            ORDER_CHANGE_SLOTS[usize::from(row.slot(change) - 1)]
+        }
+        ("order_change", OrderChangeConfirm(change))
+            if now.order_change.is_some_and(|s| s.matches(change)) =>
+        {
+            ORDER_CHANGE_CONFIRM
         }
         ("battle", EnemyTarget(n))
             if now.master_open == Some(false)

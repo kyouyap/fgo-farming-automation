@@ -1,5 +1,5 @@
 //! Local templates for the standard 16:9 viewport.
-use super::{Pixels, Rect, Template, cards, classic, ocr, rows};
+use super::{Pixels, Rect, Template, cards, classic, ocr, order_change, rows};
 use crate::{catalog::Catalog, config::Fruit, vision::Observation};
 use anyhow::Result;
 use std::{
@@ -81,6 +81,9 @@ pub(super) fn observe(
             out.quantity = Some(1);
             out.confirm_at = Some([x, y]);
         }
+        return Ok(());
+    }
+    if order_change::observe(game, out) {
         return Ok(());
     }
     if local("target") {

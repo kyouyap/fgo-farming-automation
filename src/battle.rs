@@ -11,6 +11,19 @@ enum Pending {
         reopened: bool,
     },
     Enemy(u8),
+    OrderChange {
+        change: OrderChange,
+        stage: SwapStage,
+        geometry: crate::mirror::Geometry,
+        origins: Option<crate::vision::CaptureOrigins>,
+    },
+}
+
+enum SwapStage {
+    Dialog,
+    Front,
+    Back,
+    Return,
 }
 
 struct NpCheck {
@@ -111,7 +124,9 @@ impl Battle {
                 Action::Skill { skill } if skill.target.is_none() => {
                     skills.push((skill.servant - 1) * 3 + skill.slot)
                 }
-                Action::MasterSkill { master_skill: m } if m.target.is_none() => {
+                Action::MasterSkill { master_skill: m }
+                    if m.target.is_none() && m.order_change.is_none() =>
+                {
                     master.push(m.slot)
                 }
                 _ => anyhow::bail!("ターゲットまたは手順が不明"),
@@ -154,6 +169,11 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
             || o.picks as usize != s.picks)
     {
         return Stop("宝具再確認中に画面・選択数が変化");
+    }
+    if (o.screen == "order_change" || matches!(s.pending, Some(Pending::OrderChange { .. })))
+        && let Some(decision) = advance_order_change(s, o)
+    {
+        return decision;
     }
     if o.screen == "target" {
         if let Some(Pending::Servant { target, .. } | Pending::Master { target, .. }) =
@@ -324,6 +344,71 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
     Act(pick)
 }
 
+fn advance_order_change(s: &mut Battle, o: &Observation) -> Option<Decision> {
+    use OrderChangeRow as Row;
+    use SwapStage::*;
+
+    let Some(Pending::OrderChange {
+        change,
+        stage,
+        geometry,
+        origins,
+    }) = &mut s.pending
+    else {
+        return Some(Stop("予定外のオーダーチェンジ"));
+    };
+    if &o.geometry != geometry || &o.capture_origins != origins {
+        return Some(Stop("オーダーチェンジ中に画面位置が変わりました"));
+    }
+    if matches!(o.screen.as_str(), "unknown" | "loading" | "skill_animation") {
+        return Some(Wait);
+    }
+    if o.screen == "battle"
+        && o.wave == Some(s.wave)
+        && o.turn == Some(s.turn)
+        && s.locked_enemy
+            .is_none_or(|n| o.visible_enemy(n) && o.enemy_target == Some(n))
+    {
+        return match stage {
+            Dialog if !o.master_spent.contains(&3) => Some(Wait),
+            Return => {
+                s.pending = Some(Pending::Master {
+                    slot: 3,
+                    target: None,
+                    reopened: false,
+                });
+                None
+            }
+            _ => Some(Stop("オーダーチェンジの成立を確認できません")),
+        };
+    }
+    if o.screen != "order_change" {
+        return Some(Stop("オーダーチェンジと画面が一致しません"));
+    }
+    let Some(selection) = o.order_change else {
+        return Some(Stop("オーダーチェンジの選択枠が不明"));
+    };
+    let change = *change;
+    Some(match stage {
+        Dialog if selection.before_select(change, Row::Front) => {
+            *stage = Front;
+            Act(Intent::OrderChangeSelect(change, Row::Front))
+        }
+        Front if selection.before_select(change, Row::Back) => {
+            *stage = Back;
+            Act(Intent::OrderChangeSelect(change, Row::Back))
+        }
+        Front if selection.before_select(change, Row::Front) => Wait,
+        Back if selection.matches(change) => {
+            *stage = Return;
+            Act(Intent::OrderChangeConfirm(change))
+        }
+        Back if selection.before_select(change, Row::Back) => Wait,
+        Return if selection.matches(change) => Wait,
+        _ => Stop("オーダーチェンジの選択枠が手順と不一致"),
+    })
+}
+
 fn menu(s: &mut Battle, open: bool) -> Decision {
     s.menu_request = Some(open);
     Act(Intent::MasterMenu(open))
@@ -368,6 +453,7 @@ fn acknowledge(s: &mut Battle, o: &Observation) -> Option<Decision> {
                     return Some(Wait);
                 }
             }
+            Pending::OrderChange { .. } => return Some(Wait),
             Pending::Enemy(n) => {
                 if !o.visible_enemy(*n) || o.enemy_target != Some(*n) {
                     return Some(Wait);
@@ -418,6 +504,15 @@ fn prepare(actions: &[Action], s: &mut Battle, o: &Observation) -> Decision {
                 }
                 if !o.can_cast_master(m.slot) {
                     return Stop("マスタースキル使用不可");
+                }
+                if let Some(change) = m.order_change {
+                    s.pending = Some(Pending::OrderChange {
+                        change,
+                        stage: SwapStage::Dialog,
+                        geometry: o.geometry.clone(),
+                        origins: o.capture_origins.clone(),
+                    });
+                    return Act(Intent::OrderChangeSkill);
                 }
                 s.pending = Some(Pending::Master {
                     slot: m.slot,

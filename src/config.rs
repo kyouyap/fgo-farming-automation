@@ -126,6 +126,60 @@ pub struct Skill {
 pub struct MasterSkill {
     pub slot: u8,
     pub target: Option<u8>,
+    pub order_change: Option<OrderChange>,
+}
+
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(try_from = "OrderChangeSlots")]
+pub struct OrderChange {
+    front: u8,
+    back: u8,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrderChangeSlots {
+    front: u8,
+    back: u8,
+}
+
+impl TryFrom<OrderChangeSlots> for OrderChange {
+    type Error = &'static str;
+
+    fn try_from(slots: OrderChangeSlots) -> std::result::Result<Self, Self::Error> {
+        if !(1..=3).contains(&slots.front) || !(4..=6).contains(&slots.back) {
+            return Err("order_change: 前衛は1〜3、控えは4〜6");
+        }
+        Ok(Self {
+            front: slots.front,
+            back: slots.back,
+        })
+    }
+}
+
+impl OrderChange {
+    pub fn front(self) -> u8 {
+        self.front
+    }
+
+    pub fn back(self) -> u8 {
+        self.back
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrderChangeRow {
+    Front,
+    Back,
+}
+
+impl OrderChangeRow {
+    pub(crate) fn slot(self, change: OrderChange) -> u8 {
+        match self {
+            Self::Front => change.front(),
+            Self::Back => change.back(),
+        }
+    }
 }
 #[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
 #[serde(untagged, deny_unknown_fields)]
@@ -457,7 +511,10 @@ fn validate_actions(q: &Quest, t: &Turn, actions: &[Action], path: &str) -> Resu
                         && valid(s.slot)
                         && s.target.is_none_or(valid),
                 Action::MasterSkill { master_skill: m } =>
-                    nps.is_empty() && valid(m.slot) && m.target.is_none_or(valid),
+                    nps.is_empty()
+                        && valid(m.slot)
+                        && m.target.is_none_or(valid)
+                        && (m.order_change.is_none() || (m.slot == 3 && m.target.is_none())),
                 Action::EnemyTarget { enemy_target } =>
                     nps.is_empty() && (1..=6).contains(enemy_target),
                 Action::Np { np } => valid(*np) && nps.insert(*np),
