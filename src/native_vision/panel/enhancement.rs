@@ -74,81 +74,43 @@ impl Panel {
             && (self.fields.contains_key("success") || self.fields.contains_key("refund"))
     }
 
-    pub(super) fn can_prove_enhancement(&self, before: &Screen, expected: &Value) -> bool {
+    // A possible Great/Super success or a refund cannot serve as the only
+    // receipt for a normal spend. Optional results are verified on arrival.
+    pub(super) fn can_prove_normal(&self, before: &Screen, expected: &Value) -> bool {
         let Screen::Enhance {
             target: Target::Servant { .. } | Target::CraftEssence { .. },
-            current,
             after,
             level_cap,
-            qp,
-            cost,
-            exp,
             ..
         } = before
         else {
             return false;
         };
-        if !self.has_enhancement_evidence()
-            || !["target", "base_slot", "base_rarity"].iter().all(|key| {
-                match (expected.get(key), self.fields.get(*key)) {
-                    (Some(value), Some(field)) => field.accepts(value),
-                    (None, None) => true,
-                    _ => false,
-                }
+        if self.screen != "enhance_result"
+            || self.has_refund_evidence()
+            || !self
+                .fields
+                .get("success")
+                .is_some_and(|field| field.accepts(&Value::from("normal")))
+            || !expected.as_object().unwrap().iter().all(|(key, value)| {
+                key == "screen"
+                    || self
+                        .fields
+                        .get(key)
+                        .is_some_and(|field| field.accepts(value))
             })
+            || ["base_slot", "base_rarity"]
+                .iter()
+                .any(|key| self.fields.contains_key(*key) != expected.get(key).is_some())
         {
             return false;
         }
-
-        let Some(balance) = qp.checked_sub(*cost) else {
-            return false;
-        };
-        let final_qp = self.fields.get("qp");
-        let supported_qp = match self.fields.get("refund") {
-            Some(Field::Group(refund)) => match refund.get("qp") {
-                Some(Field::Choices(choices)) => choices.iter().any(|choice| {
-                    choice
-                        .value
-                        .as_u64()
-                        .and_then(|value| u32::try_from(value).ok())
-                        .filter(|amount| amount <= cost)
-                        .is_some_and(|amount| {
-                            can_read_amount(final_qp, balance + amount, balance + amount)
-                        })
-                }),
-                Some(Field::Digits(_)) => can_read_amount(final_qp, balance, *qp),
-                _ => false,
-            },
-            _ => can_read_amount(final_qp, balance, balance),
-        };
-        let success = self.fields.get("success");
-        let normal = success.is_none_or(|field| field.accepts(&Value::from("normal")));
-        let bonus = success.is_some_and(|field| {
-            field.accepts(&Value::from("great")) || field.accepts(&Value::from("super"))
-        });
-        let highest = if bonus { *level_cap } else { *after };
-        let level = self.fields.get("level");
-        let remaining_exp = self.fields.get("remaining_exp");
-        let same_level = after == current
-            && current < level_cap
-            && can_read_amount(level, *current, *current)
-            && exp
-                .as_ref()
-                .and_then(|value| value.remaining.checked_sub(value.gain))
-                .filter(|&amount| amount > 0)
-                .is_some_and(|expected| {
-                    (normal && can_read_amount(remaining_exp, expected, expected))
-                        || (bonus && can_read_amount(remaining_exp, 1, expected - 1))
-                });
-        let below_cap = can_read_amount(
-            level,
-            (*after).max(current.saturating_add(1)),
-            highest.min(level_cap.saturating_sub(1)),
-        ) && can_read_amount(remaining_exp, 1, u32::MAX);
-        let at_cap = highest == *level_cap
-            && can_read_amount(level, *level_cap, *level_cap)
-            && (remaining_exp.is_none() || can_read_amount(remaining_exp, 0, 0));
-        supported_qp && (same_level || below_cap || at_cap)
+        let remaining = self.fields.get("remaining_exp");
+        if after == level_cap {
+            remaining.is_none() || can_read_amount(remaining, 0, 0)
+        } else {
+            can_read_amount(remaining, 1, u32::MAX)
+        }
     }
 }
 

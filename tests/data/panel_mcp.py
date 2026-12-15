@@ -1549,7 +1549,9 @@ def exercise_enhancement_outcomes(root, run):
         if before.get("exp"):
             exact["remaining_exp"] = 400
         if job == "great-and-refund":
-            exact.update(level=10, qp=15, remaining_exp=2300)
+            rng = random.Random(69)
+            write_png(cwd / "second", b"\0".join([b""] + [rng.randbytes(320) for _ in range(180)]))
+            next_step += panel("enhance_result", "second", dict(target=target, level=10, qp=15, remaining_exp=2300))
         config = (f"job: {job}\n" + common + before_panel + result_panel
                   + panel("enhance_result", "other", exact) + next_step)
         if job == "great-and-refund":
@@ -1559,21 +1561,24 @@ def exercise_enhancement_outcomes(root, run):
             run("preview", cwd=cwd, validate=True, ok=False, error="別々の画面範囲")
         (cwd / "screen").write_text("before")
         (cwd / "next-screen").write_text("success")
-        if job == "great-and-refund":
-            impossible = panel("enhance_result", "success", dict(result, qp=26))
-            task.write_text(config.replace(result_panel, impossible))
-            run("preview", cwd=cwd, ok=False, error="結果に必要な値")
-            assert (cwd / "touches").read_text() == ""
-        if job in ("normal-same-level", "great-same-level", "great-advanced"):
-            # A second legacy result must not make an impossible profile appear usable.
-            config = f"job: {job}\n" + common + before_panel + result_panel
-        if job in ("normal-same-level", "great-same-level"):
-            unreadable = (399, 401) if job == "normal-same-level" else (400, 401)
-            for remaining in unreadable:
-                impossible = panel("enhance_result", "success", dict(result, remaining_exp=remaining))
-                task.write_text(config.replace(result_panel, impossible))
+        standalone = f"job: {job}\n" + common + before_panel
+        if job in ("great-and-refund", "great-same-level", "great-advanced", "super-ce-bomb", "refund-only"):
+            # Bonus/refund support alone cannot settle the ordinary result.
+            for alternative in (result, {k: v for k, v in dict(result, qp=10).items() if k != "refund"}):
+                if "success" not in alternative and "refund" not in alternative:
+                    continue
+                task.write_text(standalone + panel("enhance_result", "success", alternative))
                 run("preview", cwd=cwd, ok=False, error="結果に必要な値")
-                assert (cwd / "touches").read_text() == ""
+                assert not (cwd / "touches").read_text()
+                assert not (cwd / ".local/actions" / f"{job}.sqlite3").exists()
+        if job == "normal-same-level":
+            result.update(qp=10)
+            result.pop("refund")
+            config = standalone + panel("enhance_result", "success", result)
+            for remaining in (399, 401):
+                task.write_text(standalone + panel("enhance_result", "success", dict(result, remaining_exp=remaining)))
+                run("preview", cwd=cwd, ok=False, error="結果に必要な値")
+                assert not (cwd / "touches").read_text()
                 assert not (cwd / ".local/actions" / f"{job}.sqlite3").exists()
         task.write_text(config)
         if job == "refund-only":

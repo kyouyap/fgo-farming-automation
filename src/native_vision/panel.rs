@@ -716,7 +716,7 @@ impl Reader<'_> {
         let expected = expected_result(screen).context("操作後の残高・状態が不明です")?;
         ensure!(
             self.profile.panels.iter().any(|p| {
-                p.can_prove_enhancement(screen, &expected)
+                p.can_prove_normal(screen, &expected)
                     || (!p.has_enhancement_evidence()
                         && p.screen == expected["screen"]
                         && expected.as_object().unwrap().iter().all(|(name, value)| {
