@@ -829,6 +829,36 @@ def exercise_checkboxes(root, run, *, boundary_only=False):
         assert (cwd / "screen").read_text() == "checkbox-receipt"
         assert result["completed"] == 2 and result["usage"]["count"] == 2
         assert offer["confirmation"]["gift_plan"] == [approved]
+    # A full lottery navigates to the gift list, but never grants
+    # permission to receive from a full inventory or an exhausted page.
+    transfer_policy = dict(mode="lottery", event="winter", first_box=1, max_boxes=1,
+                           max_draws=10, max_currency=20,
+                           on_full={k: v for k, v in policy.items() if k != "mode"})
+    exhausted = checkboxes.replace("value: 5}", "value: 6}").replace(
+        "      gift_rows:", "      end_mark: {image: checkbox-base, rect: [300,120,14,20]}\n      gift_rows:")
+    for key, landing in [("exhausted", exhausted),
+                         ("no-space", checkboxes.replace("value: 7}", "value: 0}"))]:
+        cwd = file("transfer-" + key, transfer_policy, listing=landing)
+        (cwd / "screen").write_text("other")
+        approval = run("preview", limit=3, cwd=cwd)["approve_batch"]
+        response = run("checkbox-normal", approval, limit=3, cwd=cwd)
+        assert response["completed"] == 1 and response["usage"]["received"] == 0
+        assert response["usage"]["spent"] == response["usage"]["count"] == 0
+        assert len(touches(cwd)) == 1
+        assert run("ledger", cwd=cwd)["settled_count"] == 1
+        run("preview", ok=False, cwd=cwd)
+        assert len(touches(cwd)) == 1
+    cwd = file("transfer-reconnect", transfer_policy, listing=exhausted)
+    (cwd / "screen").write_text("other")
+    approval = run("preview", limit=3, cwd=cwd)["approve_batch"]
+    run("checkbox-lost", approval, limit=3, cwd=cwd, ok=False)
+    (cwd / "screen").write_text("checkbox-hidden-checked")
+    run("preview", check=True, cwd=cwd, ok=False)
+    assert len(touches(cwd)) == 1
+    (cwd / "screen").write_text("checkbox-base")
+    receipt = run("preview", check=True, cwd=cwd)
+    assert receipt["confirmed"] and not receipt["sent"] and receipt["usage"]["received"] == 0
+    assert run("ledger", cwd=cwd)["settled_count"] == 1 and len(touches(cwd)) == 1
     if boundary_only:
         return
 

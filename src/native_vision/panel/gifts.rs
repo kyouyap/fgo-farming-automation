@@ -409,7 +409,9 @@ impl Reader<'_> {
             .transpose()?
             .unwrap_or(false);
         ensure!(!(scroll && end), "一覧の末尾と移動位置が重複しています");
-        if end {
+        // All visible rows and the selection total were verified above.
+        // A zero capacity is terminal even when there are more pages.
+        if end || capacity == 0 {
             return Ok((
                 serde_json::json!({"screen":"gift_end","free_slots":capacity}),
                 panel.button.rect,

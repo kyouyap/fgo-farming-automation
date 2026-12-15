@@ -1190,6 +1190,9 @@ impl Reading {
                     ));
         }
         if matches!(screen, Screen::LotteryFull { .. }) {
+            if self.fields["screen"] == "gift_end" {
+                return !self.gift_page.rows.is_empty() && self.gift_page.plan.is_empty();
+            }
             return matches!(
                 self.checked(),
                 Ok(Screen::Gift { .. } | Screen::SelectGift { .. } | Screen::ScrollGifts { .. })
@@ -1278,6 +1281,12 @@ impl Reader<'_> {
         if matches!(before, crate::actions::Screen::SelectMaterial { selection, .. } if selection.page.is_some())
         {
             ensure!(panel.proves(before), "ページの素材選択が一致しません");
+            return Ok(());
+        }
+        if matches!(before, crate::actions::Screen::LotteryFull { .. })
+            && panel.fields["screen"] == "gift_end"
+        {
+            ensure!(panel.proves(before), "受取一覧の移動先が未確認です");
             return Ok(());
         }
         if before.is_transfer() {
