@@ -7,6 +7,7 @@ struct Snapshot: Decodable {
     let runId: String
     let processToken: String?
     let confirmation: DeparturePrompt?
+    let recognition_area: FarmRecognitionPayload?
     let stopAfterRun: String?
     let modes: [String]
     let wins, departures, refresh, pid: Int
@@ -122,6 +123,7 @@ struct Dashboard: View {
     let importTurns: () -> Void
     let detectMode: () -> Void
     let panelRegions: () -> Void
+    let farmRegions: () -> Void
     let panelMaterials: () -> Void
     let diagnosticMovie: () -> Void
     let panelActions: () -> Void
@@ -297,6 +299,7 @@ struct Dashboard: View {
                     Button("FGAコマンドをYAMLに変換…", action: importTurns)
                     Button("モードを判別…", action: detectMode)
                     Button("操作パネルの認識範囲…", action: panelRegions)
+                    Button("周回中の認識範囲…", action: farmRegions)
                     Button("戦利品の素材アイコンを登録…", action: panelMaterials)
                     #if compiler(>=6.2)
                     if #available(macOS 26.0, *) {
@@ -333,6 +336,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
         super.init()
     }
     private lazy var panelActions = PanelWindow(root: root)
+    private let farmRegions = FarmRegionsWindow()
     private lazy var updates = UpdateNotice(root: root, build: MonitorBuildRevision(bundle: .main))
     lazy var selection = Selection.restored(in: root)
     var busy = false
@@ -375,6 +379,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
     func choose(_ next: Selection) {
         guard !working else { return }
         selection = next
+        farmRegions.reset()
         message = ""
         pollError = ""
         render(nil)
@@ -401,6 +406,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
             }
         }
         working = true
+        farmRegions.reset()
         message = ""
         render(snapshot)
         if mode == "resume-options" {
@@ -588,6 +594,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
         guard !busy, !working, let target = selection else { return }
         busy = true
         let base = root
+        let farmRegionsToken = farmRegions.pollToken
         DispatchQueue.global(qos:.utility).async {
             let result = Result {
                 let data = try Self.request(root: base, arguments: target.arguments)
@@ -600,9 +607,11 @@ final class Monitor: NSObject, NSApplicationDelegate {
                 switch result {
                 case .success(let snapshot):
                     self.pollError = ""
+                    self.farmRegions.receive(snapshot, for: target, token: farmRegionsToken)
                     self.render(snapshot)
                 case .failure(let error):
                     self.pollError = error.localizedDescription
+                    self.farmRegions.receive(nil, for: target, token: farmRegionsToken)
                     self.render(nil)
                 }
             }
@@ -637,6 +646,10 @@ final class Monitor: NSObject, NSApplicationDelegate {
                                  }
                              },
                              panelRegions:{ [root] in PanelRegions.open(root: root) },
+                             farmRegions:{ [weak self] in
+                                 guard let self else { return }
+                                 self.farmRegions.open(hasProfile: self.selection != nil)
+                             },
                              panelMaterials:{ [root] in PanelMaterials.open(root: root) },
                              diagnosticMovie:{ [root] in
                                  #if compiler(>=6.2)

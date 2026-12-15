@@ -12,13 +12,96 @@ struct Roundtrip {
         case "--panel-preview": try await panelPreview(root)
         case "--import-turns": try importTurns(root)
         case "--confirmation-only": try departureApproval(root)
+        case "--farm-regions-only": try farmRegions(root)
         case nil:
+            try farmRegions(root)
             try importTurns(root)
             try questRoundtrip(root)
             try departureApproval(root)
             try await panelEditorAndDetection(root)
         default: fatalError("Unknown smoke test command")
         }
+    }
+
+    private static func farmRegions(_ root: URL) throws {
+        let profile = root.appendingPathComponent("synthetic profile.yaml")
+        let selection = Selection(profile: profile, run: "farm-fixture")
+        let epochMS: Int64 = 1_800_000_000_123
+        let now = Date(timeIntervalSince1970: Double(epochMS + 1_000) / 1_000)
+        let instant = ContinuousClock.now
+        var payload: [String: Any] = [
+            "state": "実行中", "detail": "", "victory": "", "updated": "", "quest": "周回",
+            "runId": "farm-fixture", "pid": 123, "modes": [],
+            "wins": 2, "departures": 3, "refresh": 0, "profile": profile.path, "runs": [],
+            "canStart": false, "canCheckResume": false, "events": [],
+        ]
+        let area: [String: Any] = [
+            "captured_at_ms": epochMS, "pixels": [868, 440],
+            "canvas": [10, 5, 825, 430], "viewport": [98, 39, 697, 392],
+            "skills": [70, 39, 697, 392], "master": [80, 39, 697, 392],
+            "cards": [100, 39, 697, 392],
+        ]
+        func read() throws -> Snapshot {
+            try JSONDecoder().decode(Snapshot.self, from: JSONSerialization.data(withJSONObject: payload))
+        }
+        func display(for target: Selection = selection, time: Date = now) throws -> FarmRecognitionDisplay {
+            try .current(read(), for: target, now: time, instant: instant)
+        }
+
+        let withoutArea = try display()
+        precondition(withoutArea == .missing)
+        payload["recognition_area"] = NSNull()
+        let nullArea = try display()
+        precondition(nullArea == .missing)
+        payload["recognition_area"] = area
+        guard case .visible(let preview, _) = try display() else { fatalError("Valid crop data rejected") }
+        precondition(preview.regions.map(\.id) == [.canvas, .viewport, .skills, .master, .cards])
+        let fitted = PanelRegionReport.fit(image: preview.pixels, in: CGSize(width: 434, height: 260))
+        precondition(fitted == CGRect(x: 0, y: 20, width: 434, height: 220))
+        precondition(preview.position(preview.regions[1], in: fitted) == CGRect(x: 49, y: 39.5, width: 348.5, height: 196))
+        precondition(preview.position(preview.regions[2], in: fitted).minX == 35)
+        let fresh = try display().presented(at: instant + .seconds(2))
+        let expired = try display().presented(at: instant + .seconds(4))
+        let oldSample = try display(time: now + 5)
+        let futureSample = try display(time: now - 2)
+        precondition(fresh != .expired && expired == .expired && oldSample == .expired && futureSample == .expired)
+
+        let otherRun = try display(for: Selection(profile: profile, run: "other"))
+        let otherProfile = try display(for: Selection(profile: root.appendingPathComponent("other.yaml"),
+                                                      run: selection.run))
+        precondition(otherRun == .missing && otherProfile == .missing)
+        payload["state"] = "停止"
+        let stopped = try display()
+        precondition(stopped == .inactive)
+        payload["state"] = "実行中"
+        payload["pid"] = 0
+        let inactivePID = try display()
+        precondition(inactivePID == .inactive)
+        payload["pid"] = 123
+
+        for changes: [String: Any] in [
+            ["pixels": [0, 440]], ["pixels": [868, 440, 22]], ["pixels": [Int.max, 440]],
+            ["canvas": [0, 0, 869, 440]], ["viewport": [0, 39, 697, 392]],
+            ["master": [0, 39, 697, 392]], ["cards": [100, 30, 697, 392]], ["skills": [Int.max, 0, 1, 1]],
+            ["skills": [70, 39, 698, 392]], ["viewport": NSNull()], ["captured_at_ms": "old"],
+        ] {
+            payload["recognition_area"] = area.merging(changes) { _, new in new }
+            let snapshot = try read()
+            precondition(snapshot.recognition_area?.area == nil && snapshot.wins == 2)
+            let unavailable = try display()
+            precondition(unavailable == .missing)
+        }
+
+        var gameOnly = area
+        ["skills", "master", "cards"].forEach { gameOnly.removeValue(forKey: $0) }
+        payload["recognition_area"] = gameOnly
+        guard case .visible(let basic, _) = try display() else { fatalError("Optional crops were required") }
+        precondition(basic.regions.map(\.id) == [.canvas, .viewport])
+        precondition(FarmRecognitionDisplay.current(nil, for: selection) == .missing)
+        let closed = FarmRegionsWindow()
+        try closed.receive(read(), for: selection, token: UUID())
+        precondition(closed.display == .noProfile && closed.pollToken == nil)
+        print("Farm status diagram fits screenshot-local crops and clears stale, missing, and mismatched observations")
     }
 
     private static func importTurns(_ root: URL) throws {
