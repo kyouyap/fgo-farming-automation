@@ -106,6 +106,14 @@ fn changing_scale_never_sends() {
     offline_bridge("scale")
 }
 #[test]
+fn mission_control_requires_a_fresh_capture_without_resending() {
+    offline_bridge("recovered");
+}
+#[test]
+fn moving_the_window_blocks_a_prepared_tap() {
+    offline_bridge("moved");
+}
+#[test]
 fn inspect_over_stdio_is_readonly() {
     offline_bridge("readonly")
 }

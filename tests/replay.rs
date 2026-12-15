@@ -323,3 +323,16 @@ fn oversized_jump_cannot_refresh_until_overlap_is_verified() {
         assert_eq!(runner.run.departure, 0);
     }
 }
+
+#[test]
+fn replay_cli_plans_from_real_pngs_without_a_device() {
+    let output = std::process::Command::new(".venv/bin/python")
+        .args(["tests/data/offline_replay.py", env!("CARGO_BIN_EXE_fgo")])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

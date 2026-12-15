@@ -10,9 +10,11 @@ from tempfile import TemporaryDirectory
 import cv2
 
 
-def server():
-    image = cv2.imread(".local/p.png")
-    captures = 0
+def server(case):
+    testing_recovery = case in {"recovered", "moved"}
+    party = cv2.imread(".local/p.png")
+    image = cv2.imread(".local/support.png") if testing_recovery else party
+    captures = statuses = taps = 0
     for line in sys.stdin:
         msg = json.loads(line)
         name = msg.get("params", {}).get("name", msg["method"])
@@ -23,15 +25,24 @@ def server():
         if name == "initialize":
             result = {"protocolVersion": "2025-11-25"}
         elif name == "status":
-            result = {"content": [{"text": "Connected — mirroring active (window: 1280x720 pt, pos=(20,40), landscape)"}]}
+            statuses += 1
+            x = 100 if case == "moved" and statuses >= 9 else 20
+            status = f"Connected — mirroring active (window: 1280x720 pt, pos=({x},40), landscape)"
+            if testing_recovery and taps == 2:
+                status = "Disconnected"
+            result = {"content": [{"text": status}]}
         elif name == "screenshot":
             captures += 1
-            if captures == 3:
+            if not testing_recovery and captures == 3:
                 image = cv2.resize(image, (1280, 720))
             h, w = image.shape[:2]
             b64 = base64.b64encode(cv2.imencode(".png", image)[1]).decode()
             summary = f"Screenshot: {w}x{h} px showing the whole 1280x720 pt window ({w//1280} px per point)."
             result = {"content": [{"text": summary}, {"mimeType": "image/png", "data": b64}]}
+        elif name == "tap" and testing_recovery:
+            taps += 1
+            image = party
+            result = {"content": []}
         else:
             raise RuntimeError(name)
         print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}), flush=True)
@@ -56,22 +67,51 @@ def exercise(binary, case):
             (root / "vision").symlink_to(base / "vision", target_is_directory=True)
         (root / "scripts").mkdir()
         (root / "scripts/prepare.py").write_text('import sys\nassert sys.argv[1:]==["--offline"]\n')
-        (prefix / "window-id").write_text("#!/bin/sh\necho 1\n")
+        window_probe = "#!/bin/sh\necho 1\n"
+        if case == "recovered":
+            window_probe = """#!/bin/sh
+if [ "$(grep -c '^status$' events)" -eq 9 ]; then
+    exit 75
+fi
+echo 1
+"""
+        (prefix / "window-id").write_text(window_probe)
         (prefix / "window-id").chmod(0o755)
         (prefix / "catalog.json").write_text(json.dumps({"parties": {"p": "p.png"}}))
         (root / "q.yaml").write_text("version: 1\nquest: q\nparty: p\nsupport: {}\nruns: 1\nturns: [{wave: 1, actions: []}]")
         fixture = base / ".local/upstream/mash/sidecar/cv-code/tests/test_data/screenshots/support/jp_select.png"
         (prefix / "templates").mkdir()
-        for file in ["p.png", "templates/selected-1.png", "templates/selected-2.png"]:
+        for file in ["templates/selected-1.png", "templates/selected-2.png"]:
             (prefix / file).symlink_to(fixture)
-        stub.write_text('#!/bin/sh\nexec .venv/bin/python "' + str(Path(__file__).resolve()) + '" server\n')
+        if case in {"recovered", "moved"}:
+            for file, png in [
+                ("support.png", fixture),
+                ("p.png", fixture.parent.parent / "team/confirm.png"),
+            ]:
+                image = cv2.resize(cv2.imread(str(png)), (1280, 720), interpolation=cv2.INTER_AREA)
+                assert cv2.imwrite(str(prefix / file), image)
+        else:
+            (prefix / "p.png").symlink_to(fixture)
+        stub.write_text('#!/bin/sh\nexec .venv/bin/python "' + str(Path(__file__).resolve()) + '" server ' + case + '\n')
         stub.chmod(0o755)
         run = subprocess.run([binary, "inspect" if case == "readonly" else "run", "q.yaml"],
-                             cwd=root, timeout=25, env={**os.environ, "HOME": directory},
+                             cwd=root, timeout=90, env={**os.environ, "HOME": directory},
                              capture_output=True, text=True)
         events = (root / "events").read_text().splitlines()
-        assert set(events) <= {"initialize", "notifications/initialized", "status", "screenshot"}, events
-        if case == "readonly":
+        allowed = {"initialize", "notifications/initialized", "status", "screenshot"}
+        if case in {"recovered", "moved"}:
+            allowed.add("tap")
+        assert set(events) <= allowed, events
+        if case == "recovered":
+            assert events.count("tap") == 2 and run.returncode != 0, (events, run.stderr)
+            second_tap = len(events) - 1 - events[::-1].index("tap")
+            assert events[second_tap - 3:second_tap] == ["status", "screenshot", "status"], events
+            assert "Mission Control終了 画面を再確認" in run.stderr, run.stderr
+            assert "ミラーリング未接続" in run.stderr, run.stderr
+        elif case == "moved":
+            assert events.count("tap") == 1 and run.returncode != 0, (events, run.stderr)
+            assert "window changed" in run.stderr, run.stderr
+        elif case == "readonly":
             assert run.returncode == 0 and events.count("screenshot") == 1, run.stderr
         elif case == "interrupt":
             assert run.returncode != 0 and "手動停止" in run.stderr, run.stderr
@@ -81,6 +121,6 @@ def exercise(binary, case):
 
 if __name__ == "__main__":
     if sys.argv[1] == "server":
-        server()
+        server(sys.argv[2])
     else:
         exercise(sys.argv[1], sys.argv[2])

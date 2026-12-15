@@ -136,11 +136,11 @@ pub struct CheckedIntent {
     args: Value,
     snapshot: Box<Observation>,
     optional_report: bool,
-    list_action: Option<Intent>,
+    intent: Option<Intent>,
 }
 impl CheckedIntent {
     fn pick_thumb_flicker(&self, live: &Observation) -> bool {
-        let Some(Intent::Pick(index)) = self.list_action else {
+        let Some(Intent::Pick(index)) = self.intent else {
             return false;
         };
         if !matches!((self.snapshot.scroll_position, live.scroll_position),
@@ -154,7 +154,7 @@ impl CheckedIntent {
     }
     fn missing_cutoff_only(&self, live: &Observation) -> bool {
         let old = &self.snapshot;
-        if self.list_action != Some(Intent::Refresh)
+        if self.intent != Some(Intent::Refresh)
             || old.screen != "support"
             || old.capture_origins.is_none()
             || old.scroll_position.is_none()
@@ -176,13 +176,44 @@ impl CheckedIntent {
         expected == *live
     }
     pub fn verify_latest(&self, live: &Observation) -> Result<()> {
-        if let Some(Intent::Pick(i)) = self.list_action.as_ref()
+        if let Some(Intent::Pick(i)) = self.intent.as_ref()
             && matching_pick(&self.snapshot, live, *i).is_some()
         {
             return Ok(());
         }
-        check_target(&self.snapshot, live, self.list_action.as_ref())
+        check_target(&self.snapshot, live, self.intent.as_ref())
     }
+    fn animation(&self) -> bool {
+        matches!(
+            self.snapshot.screen.as_str(),
+            "enemy_clear" | "skill_animation"
+        )
+    }
+
+    pub(crate) fn verify_for_send(
+        &self,
+        mut observe: impl FnMut() -> Result<Observation>,
+    ) -> Result<Option<Observation>> {
+        let mut latest = observe()?;
+        for _ in 0..2 {
+            if !self.missing_cutoff_only(&latest) && !self.pick_thumb_flicker(&latest) {
+                break;
+            }
+            latest = observe()?;
+        }
+        if let Err(error) = self.verify_latest(&latest) {
+            if bond_transition(&self.snapshot, &latest) {
+                return Err(anyhow::Error::msg(BondTransition));
+            }
+            if self.animation() {
+                eprintln!("演出タップ見送り 送信直前に変化 {error}");
+                return Ok(None);
+            }
+            return Err(error);
+        }
+        Ok(Some(latest))
+    }
+
     pub fn deliver(self, once: impl FnOnce(&str, Value) -> Result<()>) -> Result<()> {
         once(self.method, self.args)
     }
@@ -192,6 +223,13 @@ impl CheckedIntent {
             self.args["fgo_skip_report"] = json!(true);
         }
         self
+    }
+
+    pub(crate) fn description(&self) -> String {
+        match &self.intent {
+            Some(intent) => format!("{intent:?}"),
+            None => self.snapshot.screen.clone(),
+        }
     }
 
     pub fn method(&self) -> &str {
@@ -376,9 +414,7 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
                 | Exp
                 | Loot
         );
-    let list_action =
-        matches!(intent, Scroll | ScrollBack(_) | Refresh | Pick(_)).then(|| intent.clone());
-    let pt = match (now.screen.as_str(), intent) {
+    let pt = match (now.screen.as_str(), intent.clone()) {
         ("support", Pick(i)) => Point(0.4, now.rows.get(i).context("support")?.y),
         ("support", CasterTab) if now.caster_tab == Some(false) => SUPPORT_TAB_CASTER,
         ("support", intent @ (Scroll | ScrollBack(_))) if calibrated => {
@@ -407,7 +443,7 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
             return Ok(CheckedIntent {
                 method: "swipe",
                 optional_report: false,
-                list_action: None,
+                intent: Some(intent),
                 snapshot: Box::new(now.clone()),
                 args: json!({"from_x":x,"from_y":y,"to_x":tx,"to_y":ty,"duration_ms":470,"expect_change":true}),
             });
@@ -482,7 +518,7 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
     Ok(CheckedIntent {
         method: "tap",
         optional_report,
-        list_action,
+        intent: Some(intent),
         snapshot: Box::new(now.clone()),
         args: json!({"x":x,"y":y}),
     })
@@ -520,7 +556,7 @@ pub fn guard_animation_skip(before: &Observation, now: &Observation) -> Result<C
         args: json!({"x":x,"y":y}),
         snapshot: Box::new(now.clone()),
         optional_report: true,
-        list_action: None,
+        intent: None,
     })
 }
 
@@ -758,34 +794,19 @@ impl Mirror {
         // Re-read after any journal commit. Status alone cannot describe
         // a changed viewport, pixel scale, or app inside the same window.
         let clear = approved.snapshot.screen == "enemy_clear";
-        let animation = clear || approved.snapshot.screen == "skill_animation";
+        let animation = approved.animation();
         let mut rechecked = false;
         loop {
-            let mut live = self.observe_live(vision, catalog)?;
-            // A clipped level at the bottom can disappear for a frame. Read
-            // again only on the same stationary list, before sending any input.
-            for _ in 0..2 {
-                if !approved.missing_cutoff_only(&live) && !approved.pick_thumb_flicker(&live) {
-                    break;
-                }
+            let Some(live) = approved.verify_for_send(|| {
                 ensure!(
                     !cancel.load(std::sync::atomic::Ordering::SeqCst),
                     "手動停止"
                 );
-                live = self.observe_live(vision, catalog)?;
-            }
-
-            if let Err(error) = approved.verify_latest(&live) {
-                if bond_transition(&approved.snapshot, &live) {
-                    return Err(anyhow::Error::msg(BondTransition));
-                }
-                // The animation can end between observations. Never retry the skill.
-                if animation {
-                    eprintln!("演出タップ見送り 送信直前に変化 {error}");
-                    return Ok(());
-                }
-                return Err(error);
-            }
+                self.observe_live(vision, catalog)
+            })?
+            else {
+                return Ok(());
+            };
             let ((status, id), waited) = self.status()?;
             if waited {
                 if animation {

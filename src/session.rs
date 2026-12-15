@@ -1,4 +1,6 @@
 //! All input paths converge here. Read-only inspection never calls send.
+mod replay;
+
 use crate::{
     Decision, Intent,
     catalog::{self, Catalog},
@@ -35,6 +37,8 @@ pub enum Command {
         #[arg(long)]
         image: Option<PathBuf>,
     },
+    /// Replay saved PNGs through the live decision loop without connecting to a device
+    Replay { yaml: PathBuf, manifest: PathBuf },
     /// Start at the support selection screen
     Run {
         yaml: PathBuf,
@@ -75,6 +79,24 @@ pub trait Device {
     }
     fn observe(&mut self) -> Result<Observation>;
     fn send(&mut self, input: CheckedIntent) -> Result<()>;
+    fn accept_departure(&mut self, quest: &Quest, wins: u64) -> Result<()> {
+        println!(
+            "出撃確認待ち　{} / {} / {}周目。実機の条件を確認し「出撃」と入力。空欄で中止",
+            quest.quest,
+            quest.party,
+            wins + 1
+        );
+        approve_departure(std::io::stdin().lock())
+    }
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+    fn pause(&mut self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
+    fn exhausted(&self) -> bool {
+        false
+    }
 }
 struct Live {
     path: PathBuf,
@@ -206,17 +228,17 @@ pub fn drive(
     j: &mut Journal,
     cancel: &AtomicBool,
 ) -> Result<()> {
-    let mut last = Instant::now();
+    let mut last = d.now();
     let mut entering = false;
     let accelerate = r.q.mirrored && std::env::var_os("FGO_NO_SKILL_SKIP").is_none();
     let mut pending_skill: Option<Observation> = None;
     let mut final_card: Option<Observation> = None;
     let clear_skip = r.q.mirrored && std::env::var_os("FGO_NO_CLEAR_SKIP").is_none();
-    loop {
+    while !d.exhausted() {
         ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
         let before = d.observe()?;
         if let Some(card) = final_card.take() {
-            if last.elapsed() < Duration::from_secs(90)
+            if d.now().duration_since(last) < Duration::from_secs(90)
                 && card.geometry == before.geometry
                 && card.capture_origins == before.capture_origins
                 && r.run.active
@@ -234,7 +256,7 @@ pub fn drive(
             }
         }
         if let Some(skill) = pending_skill.take() {
-            let elapsed = last.elapsed();
+            let elapsed = d.now().duration_since(last);
             eprintln!("演出確認 +{}ms {}", elapsed.as_millis(), before.screen);
             if elapsed >= Duration::from_secs(2) {
                 eprintln!("演出タップ見送り 検出期限");
@@ -260,7 +282,7 @@ pub fn drive(
                                 d.send(skip)?;
                                 eprintln!(
                                     "演出確認処理完了 スキル送信後 {}ms",
-                                    last.elapsed().as_millis()
+                                    d.now().duration_since(last).as_millis()
                                 );
                             }
                             Err(e) => eprintln!("演出タップ見送り {e}"),
@@ -277,10 +299,10 @@ pub fn drive(
         // Verify before step() commits a pick, scroll or refresh to the runner.
         let verified_list = if (opening || support_list)
             && r.q.mirrored
-            && last.elapsed() < Duration::from_secs(120)
+            && d.now().duration_since(last) < Duration::from_secs(120)
         {
             if opening {
-                std::thread::sleep(Duration::from_millis(450));
+                d.pause(Duration::from_millis(450));
             }
             let check = d.observe()?;
             ensure!(
@@ -308,15 +330,9 @@ pub fn drive(
         } else {
             None
         };
-        let started = Instant::now();
+        let started = d.now();
         if r.needs_confirmation(&before) {
-            println!(
-                "出撃確認待ち　{} / {} / {}周目。実機の条件を確認し「出撃」と入力。空欄で中止",
-                r.q.quest,
-                r.q.party,
-                r.run.wins + 1
-            );
-            approve_departure(std::io::stdin().lock())?;
+            d.accept_departure(&r.q, r.run.wins)?;
             ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
             let fresh = d.observe()?;
             guard(
@@ -328,16 +344,16 @@ pub fn drive(
                     Intent::Repeat
                 },
             )?;
-            last = Instant::now();
+            last = d.now();
         }
-        let action = match r.step(&before, last.elapsed(), j)? {
+        let action = match r.step(&before, d.now().duration_since(last), j)? {
             Decision::Stop(why) => bail!("{why}"),
             Decision::Done => {
                 println!("完了 {}周 / 使用 {:?}", r.run.wins, r.run.usage.counts);
                 return Ok(());
             }
             Decision::Wait => {
-                std::thread::sleep(Duration::from_millis(250));
+                d.pause(Duration::from_millis(250));
                 continue;
             }
             Decision::Act(intent) => intent,
@@ -414,10 +430,10 @@ pub fn drive(
         }
         eprintln!(
             "確認と送信 {}ms / 前回送信完了から {}ms",
-            started.elapsed().as_millis(),
-            last.elapsed().as_millis()
+            d.now().duration_since(started).as_millis(),
+            d.now().duration_since(last).as_millis()
         );
-        last = Instant::now();
+        last = d.now();
         if clear_skip && card && now.picks == 2 && r.run.active {
             final_card = Some(now.clone());
         }
@@ -448,9 +464,10 @@ pub fn drive(
             _ => 450,
         };
         if settle > 0 {
-            std::thread::sleep(Duration::from_millis(settle));
+            d.pause(Duration::from_millis(settle));
         }
     }
+    Ok(())
 }
 fn load(path: &Path, root: &Path, inspect_only: bool) -> Result<(Quest, Catalog, String)> {
     let text = fs::read_to_string(path).with_context(|| path.display().to_string())?;
@@ -495,12 +512,17 @@ fn reconcile(j: &mut Journal, run: &Run) -> Result<()> {
     Ok(())
 }
 pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
+    if let Command::Replay { yaml, manifest } = &cmd {
+        replay::execute(yaml, manifest, root)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let mut journal = if matches!(cmd, Command::Resume { .. } | Command::Run { .. }) {
         Some(Journal::open(root)?)
     } else {
         None
     };
     let path = match &cmd {
+        Command::Replay { .. } => unreachable!(),
         Command::Resolve {
             id,
             departure,
