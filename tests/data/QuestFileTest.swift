@@ -12,6 +12,10 @@ enum QuestFileTest {
                                   withDestinationURL: URL(fileURLWithPath: CommandLine.arguments[1]))
         let dest = dir.appendingPathComponent("copy.yaml")
         let text = try String(contentsOfFile: "examples/lancer-vi.yaml", encoding: .utf8)
+        if CommandLine.arguments.dropFirst(2).first == "--similarity-only" {
+            try similarity(root: dir, existing: text)
+            return
+        }
         try QuestFile.saveCopy(text, to: dest, root: dir)
         let copy = try String(contentsOf: dest, encoding: .utf8)
         precondition(copy.utf8.elementsEqual(text.utf8))
@@ -49,6 +53,71 @@ enum QuestFileTest {
         let retained = try String(contentsOf: dest, encoding: .utf8)
         precondition(retained == text)
         try servers(root: dir, existing: retained)
+        try similarity(root: dir, existing: retained)
+    }
+
+    private static func similarity(root: URL, existing: String) throws {
+        let defaults = try QuestFile.similarity(existing, root: root)
+        precondition(defaults.isEmpty)
+        let unchanged = try QuestFile.settingSimilarity([:], in: existing, root: root)
+        precondition(unchanged.utf8.elementsEqual(existing.utf8))
+        let requested: [QuestSimilarityField: Int] = [
+            .minimum: 1, .mlb: 97, .stageCounter: 96, .npCardType: 99, .npCardDetection: 100
+        ]
+        let added = try QuestFile.settingSimilarity(requested, in: existing, root: root)
+        precondition(added == existing + """
+        similarity:
+          minimum: 1
+          mlb: 97
+          stage_counter: 96
+          np_card_type: 99
+          np_card_detection: 100
+
+        """)
+        let readback = try QuestFile.similarity(added, root: root)
+        precondition(readback == requested)
+
+        let original = "similarity: # しきい値の説明\r\n"
+            + "    minimum: 97 # 通常認識のメモ\r\n"
+            + "    # 運用上のメモ\r\n"
+            + "    mlb : 98 # 最大解放のメモ\r\n"
+            + existing.replacingOccurrences(of: "\n", with: "\r\n")
+        let changed = try QuestFile.settingSimilarity([.minimum: 99, .npCardDetection: 100], in: original, root: root)
+        let expected = original.replacingOccurrences(of: "minimum: 97", with: "minimum: 99")
+            .replacingOccurrences(of: "mlb : 98 # 最大解放のメモ",
+                                  with: "# 最大解放のメモ\r\n    np_card_detection: 100")
+        precondition(changed.utf8.elementsEqual(expected.utf8))
+        let output = root.appendingPathComponent("similarity-copy.yaml")
+        try QuestFile.saveCopy(changed, to: output, root: root)
+        let saved = try String(contentsOf: output, encoding: .utf8)
+        precondition(saved == changed)
+        let reset = try QuestFile.settingSimilarity([:], in: changed, root: root)
+        let resetValues = try QuestFile.similarity(reset, root: root)
+        precondition(resetValues.isEmpty)
+        precondition(reset.hasPrefix("# しきい値の説明\r\n    # 通常認識のメモ\r\n    # 運用上のメモ\r\n    # 最大解放のメモ\r\n"))
+        precondition(reset.hasSuffix(existing.replacingOccurrences(of: "\n", with: "\r\n")))
+
+        for value in [0, 101] {
+            do {
+                _ = try QuestFile.settingSimilarity([.minimum: value], in: existing, root: root)
+                fatalError("Accepted an out-of-range threshold")
+            } catch {}
+        }
+        for complex in [
+            "similarity: {minimum: 96}\n" + existing,
+            "\"similarity\": {minimum: 96}\n" + existing,
+            "similarity: &strict\n  minimum: 96\n" + existing,
+            QuestFile.newDraft(server: .jp).replacingOccurrences(
+                of: "quest: クエスト名", with: "quest: \"start\nsimilarity:\n  minimum: 96\nend\""
+            )
+        ] {
+            _ = try QuestFile.validate(complex, root: root)
+            do {
+                _ = try QuestFile.settingSimilarity([.minimum: 100], in: complex, root: root)
+                fatalError("Edited an unsupported YAML shape")
+            } catch {}
+        }
+        print("Similarity fields preserve comments and CRLF, omit empty overrides, and reject unsupported YAML")
     }
 
     private static func servers(root: URL, existing: String) throws {

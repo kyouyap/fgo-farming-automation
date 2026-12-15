@@ -37,6 +37,156 @@ struct VisibleQuestServers: RawRepresentable {
     }
 }
 
+enum QuestSimilarityField: String, CaseIterable, Identifiable {
+    case minimum, mlb
+    case stageCounter = "stage_counter"
+    case npCardType = "np_card_type"
+    case npCardDetection = "np_card_detection"
+
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .minimum: return "全体の最低しきい値"
+        case .mlb: return "最大解放の印"
+        case .stageCounter: return "Wave番号"
+        case .npCardType: return "宝具カードの色（ミラーリング）"
+        case .npCardDetection: return "宝具カードの検出"
+        }
+    }
+}
+
+private struct SimilarityBlock {
+    private struct Entry {
+        let line: Int
+        let valueRange: Range<String.Index>
+        let value: Int
+    }
+
+    private static let headerPattern = try! NSRegularExpression(
+        pattern: #"^similarity[ \t]*:[ \t]*(?:#[^\r\n]*)?$"#
+    )
+    private static let fieldPattern = try! NSRegularExpression(
+        pattern: #"^( +)([a-z_]+)[ \t]*:[ \t]+([0-9]+)(?:[ \t]+#[^\r\n]*)?[ \t]*$"#
+    )
+    static let unsupported = CocoaError(.fileReadCorruptFile, userInfo: [
+        NSLocalizedDescriptionKey: "この similarity 欄はYAML上で直接編集し、設定を検証してください。"
+    ])
+
+    private let text: String
+    private let lines: [Substring]
+    private let header: Int?
+    private let entries: [QuestSimilarityField: Entry]
+    private let indent: String
+
+    init(_ text: String) throws {
+        self.text = text
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        self.lines = lines
+        let headers = lines.indices.filter { index in
+            let line = lines[index]
+            return Self.headerPattern.firstMatch(in: text, range: NSRange(line.startIndex..<line.endIndex, in: text)) != nil
+        }
+        guard headers.count <= 1 else { throw Self.unsupported }
+        header = headers.first
+        var entries: [QuestSimilarityField: Entry] = [:]
+        var indent: String?
+        if let header {
+            for index in lines.indices.dropFirst(header + 1) {
+                let line = lines[index]
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+                guard line.first == " " || line.first == "\t" else { break }
+                guard let match = Self.fieldPattern.firstMatch(in: text, range: NSRange(line.startIndex..<line.endIndex, in: text)),
+                      let indentRange = Range(match.range(at: 1), in: text),
+                      let keyRange = Range(match.range(at: 2), in: text),
+                      let valueRange = Range(match.range(at: 3), in: text),
+                      let field = QuestSimilarityField(rawValue: String(text[keyRange])),
+                      let value = Int(text[valueRange]), (1...100).contains(value),
+                      entries[field] == nil else { throw Self.unsupported }
+                let spaces = String(text[indentRange])
+                guard indent == nil || indent == spaces else { throw Self.unsupported }
+                indent = spaces
+                entries[field] = Entry(line: index, valueRange: valueRange, value: value)
+            }
+        }
+        self.entries = entries
+        self.indent = indent ?? "  "
+    }
+
+    var values: [QuestSimilarityField: Int] { entries.mapValues(\.value) }
+
+    func verifyTopLevel(root: URL) throws {
+        guard let header else {
+            do {
+                _ = try QuestFile.validate(appending("similarity: {}"), root: root)
+            } catch {
+                throw Self.unsupported
+            }
+            return
+        }
+
+        let marker = "__fgo_monitor_similarity_probe__"
+        let start = lines[header].startIndex
+        let key = start..<text.index(start, offsetBy: "similarity".count)
+        do {
+            _ = try QuestFile.validate(text.replacingCharacters(in: key, with: marker), root: root)
+        } catch where error.localizedDescription.contains("unknown field `\(marker)`") {
+            return
+        }
+        throw Self.unsupported
+    }
+
+    private var newline: String {
+        text.first(where: \.isNewline).map(String.init) ?? "\n"
+    }
+
+    private func appending(_ block: String) -> String {
+        text + (text.isEmpty || text.last?.isNewline == true ? "" : newline) + block + newline
+    }
+
+    func editing(_ values: [QuestSimilarityField: Int]) -> String {
+        let added = QuestSimilarityField.allCases.compactMap { field -> String? in
+            guard let value = values[field], entries[field] == nil else { return nil }
+            return "\(indent)\(field.rawValue): \(value)"
+        }
+        guard let header else {
+            return added.isEmpty ? text : appending((["similarity:"] + added).joined(separator: newline))
+        }
+        var replacements: [Int: String] = [:]
+        for (field, entry) in entries {
+            let line = lines[entry.line]
+            if let value = values[field] {
+                if value != entry.value {
+                    replacements[entry.line] = String(text[line.startIndex..<entry.valueRange.lowerBound])
+                        + String(value) + String(text[entry.valueRange.upperBound..<line.endIndex])
+                }
+            } else {
+                replacements[entry.line] = comment(on: line)
+            }
+        }
+        if values.isEmpty { replacements[header] = comment(on: lines[header]) }
+        let insertion = entries.values.map(\.line).max() ?? header
+        var draft = ""
+        for (index, line) in lines.enumerated() {
+            let replacement = replacements[index]
+            if replacement != "" {
+                draft += replacement ?? String(line)
+                if line.endIndex < text.endIndex { draft.append(text[line.endIndex]) }
+            }
+            if index == insertion && !added.isEmpty {
+                if draft.last?.isNewline != true { draft += newline }
+                draft += added.joined(separator: newline) + newline
+            }
+        }
+        return draft
+    }
+
+    private func comment(on line: Substring) -> String {
+        guard let start = line.firstIndex(of: "#") else { return "" }
+        return String(line.prefix(while: { $0 == " " })) + String(line[start...])
+    }
+}
+
 enum QuestFile {
     private static let serverLine: NSRegularExpression = {
         let codes = QuestServer.allCases.map(\.rawValue).joined(separator: "|")
@@ -111,6 +261,28 @@ enum QuestFile {
         try adding("notes: |-\n", to: text, root: root)
     }
 
+    private static func similarityBlock(_ text: String, root: URL) throws -> SimilarityBlock {
+        _ = try validate(text, root: root)
+        let block = try SimilarityBlock(text)
+        try block.verifyTopLevel(root: root)
+        return block
+    }
+
+    static func similarity(_ text: String, root: URL) throws -> [QuestSimilarityField: Int] {
+        try similarityBlock(text, root: root).values
+    }
+
+    static func settingSimilarity(_ values: [QuestSimilarityField: Int], in text: String, root: URL) throws -> String {
+        guard values.values.allSatisfy({ (1...100).contains($0) }) else {
+            throw NSError(domain: "QuestFile", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "認識しきい値は1〜100で指定してください。"
+            ])
+        }
+        let draft = try similarityBlock(text, root: root).editing(values)
+        _ = try validate(draft, root: root)
+        return draft
+    }
+
     static func newDraft(server: QuestServer) -> String {
         """
         version: 1
@@ -174,12 +346,22 @@ struct QuestEditor: View {
     @State private var failed = false
     @State private var showNotes = false
     @State private var notePreview = ""
+    @State private var showSimilarity = false
+    @State private var similarityInputs: [QuestSimilarityField: String] = [:]
+    @State private var similarityError = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(original?.lastPathComponent ?? "新しい周回設定").font(.headline)
                 Spacer()
+                Button("認識しきい値…") {
+                    do {
+                        similarityInputs = try QuestFile.similarity(text, root: root).mapValues(String.init)
+                        similarityError = ""
+                        showSimilarity = true
+                    } catch { report(error) }
+                }
                 Menu("サーバーを指定") {
                     ForEach(visibleServers.servers) { server in
                         Button(server.title) {
@@ -193,7 +375,7 @@ struct QuestEditor: View {
                 .autocorrectionDisabled()
                 .onChange(of: text) {
                     failed = false
-                    message = "未検証の編集があります"
+                    message = "保存前の編集があります"
                 }
             Text(message).foregroundColor(failed ? .red : .secondary).textSelection(.enabled)
             HStack {
@@ -238,6 +420,36 @@ struct QuestEditor: View {
         }
         .padding()
         .frame(minWidth: 680, minHeight: 420)
+        .sheet(isPresented: $showSimilarity) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("認識しきい値").font(.title2.bold())
+                Text("1〜100%。空欄は個別指定を省略します。標準値、全体の最低値、個別指定のうち最も厳しい値を使います。")
+                    .fixedSize(horizontal: false, vertical: true)
+                Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 7) {
+                    ForEach(QuestSimilarityField.allCases) { field in
+                        GridRow {
+                            Text(field.title)
+                            TextField("標準", text: Binding(
+                                get: { similarityInputs[field, default: ""] },
+                                set: { similarityInputs[field] = $0 }
+                            ))
+                            .accessibilityLabel(field.title)
+                        }
+                    }
+                }
+                if !similarityError.isEmpty {
+                    Text(similarityError).foregroundStyle(.red).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack {
+                    Spacer()
+                    Button("キャンセル") { showSimilarity = false }.keyboardShortcut(.cancelAction)
+                    Button("YAMLに反映", action: applySimilarity).keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding(20)
+            .frame(width: 470)
+        }
         .sheet(isPresented: $showNotes) {
             VStack(alignment: .leading, spacing: 12) {
                 Text("クエストメモ").font(.title2.bold())
@@ -256,6 +468,25 @@ struct QuestEditor: View {
     private func report(_ error: Error) {
         message = error.localizedDescription
         failed = true
+    }
+
+    private func applySimilarity() {
+        var values: [QuestSimilarityField: Int] = [:]
+        for field in QuestSimilarityField.allCases {
+            let entry = similarityInputs[field, default: ""].trimmingCharacters(in: .whitespaces)
+            if entry.isEmpty { continue }
+            guard let value = Int(entry), (1...100).contains(value) else {
+                similarityError = "\(field.title)は1〜100の整数で指定してください。"
+                return
+            }
+            values[field] = value
+        }
+        do {
+            text = try QuestFile.settingSimilarity(values, in: text, root: root)
+            showSimilarity = false
+        } catch {
+            similarityError = error.localizedDescription
+        }
     }
 
     static func open(root: URL) {
