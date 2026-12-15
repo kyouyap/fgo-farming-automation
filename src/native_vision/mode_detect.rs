@@ -354,9 +354,9 @@ fn classify(
             let mut reader = profile.reader(dir);
             reader.select_policy(&policy);
             reader.validate_skill_profile(&policy)?;
-            if !recognition_only {
-                reader.validate_result_advances()?;
-            }
+            // A legacy job can be bound to a profile with refund advance.
+            // Only the operation path can decide whether the job is new;
+            // the shared reader always suppresses advance for such receipts.
 
             reader.pin(&yaml)?;
             let reading = match reader.read_for_mode(&frame.png) {

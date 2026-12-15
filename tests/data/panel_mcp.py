@@ -1625,6 +1625,15 @@ def exercise_enhancement_outcomes(root, run):
         if job == "legacy-refund-advance":
             legacy = config.replace(result_panel, panel("enhance_result", "success", result, advance=True))
             task.write_text(legacy)
+            if os.environ.get("FGO_TEST_MODE_CLI"):
+                # The detector does not know whether a legacy task has a pinned
+                # ledger. It must recognize its screen without approving a tap.
+                detect = subprocess.run(
+                    [os.environ["FGO_TEST_MODE_CLI"], "success", "--panel", "task.yaml"],
+                    capture_output=True, text=True, cwd=cwd, timeout=15)
+                assert detect.returncode == 0, detect.stderr
+                assert json.loads(detect.stdout)["screen"] == "enhance_result"
+                assert len((cwd / "touches").read_text().splitlines()) == 1
             # Emulate a pending reservation written by a CLI that accepted this exact profile.
             inputs = [task, *(cwd / name for name in ("before", "success", "other", "last", "second"))]
             pin = hashlib.sha256(b"".join(hashlib.sha256(path.read_bytes()).digest() for path in inputs)).hexdigest()
