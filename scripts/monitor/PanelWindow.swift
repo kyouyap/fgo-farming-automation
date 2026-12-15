@@ -284,7 +284,10 @@ private struct PanelOfferDetails: View {
                         Text("設定の範囲内で、抽選と箱の切替を行うことがあります。")
                     }
                 case .enhance:
-                    if offer.summary.policy.pickMaterials {
+                    if offer.summary.policy.maxPickMaterials != nil {
+                        Text("素材1件の追加、一覧から強化確認への移動、強化の確定は、それぞれ1回に数えます。選択内容と予算が合えばQPと素材を消費して強化します。")
+                            .foregroundStyle(.orange)
+                    } else if offer.summary.policy.pickMaterials {
                         Text("素材の選択も1回に数えます。次の回で選択内容と予算を照合し、条件が合えばQPと素材を消費して強化します。")
                             .foregroundStyle(.orange)
                     }
@@ -305,6 +308,8 @@ private struct PanelOfferDetails: View {
             }
             if offer.selectsMaterialOnly {
                 Text("今回は素材の選択までです。QPと素材を消費する強化には別の承認が必要です。")
+            } else if offer.run == .once && offer.confirmation.materialInventory != nil {
+                Text("今回は強化の確認画面への移動までです。強化には別の承認が必要です。")
             }
             if offer.selectsGiftOnly {
                 Text("今回はプレゼント1行の選択までです。受取には別の承認が必要です。")
@@ -332,7 +337,7 @@ private struct PanelConfirmationDetails: View {
             Text(confirmation.title).font(.headline)
             PanelFields(fields: confirmation.fields)
             ForEach(Array(confirmation.materials.enumerated()), id: \.offset) { _, material in
-                PanelMaterialDetails(material: material, quantityLabel: confirmation.materialSelection == nil ? "消費" : "選択")
+                PanelMaterialDetails(material: material, quantityLabel: confirmation.selectsMaterial ? "選択" : "消費")
             }
         }
     }
@@ -381,6 +386,14 @@ private struct PanelBudgetView: View {
             PanelFields(fields: summary.policy.fields)
             if let gift = (confirmedUsage ?? summary.usage).selectedGift {
                 LabeledContent("選択済みのプレゼント", value: "\(gift.item) ×\(gift.quantity)（\(gift.row)）")
+            }
+            if let inventory = (confirmedUsage ?? summary.usage).materialInventory {
+                Text("選択済みの素材").font(.headline)
+                ForEach(inventory.selected.keys.sorted(), id: \.self) { slot in
+                    if let material = inventory.selected[slot] {
+                        PanelMaterialDetails(material: material, quantityLabel: "選択")
+                    }
+                }
             }
             if let staged = (confirmedUsage ?? summary.usage).staged {
                 Text("選択済みの素材").font(.headline)

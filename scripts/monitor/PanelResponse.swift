@@ -1,12 +1,12 @@
 import Foundation
 
-struct PanelField {
+struct PanelField: Equatable {
     let label: String
     let value: String
 }
 
 private enum PanelKey: String, CodingKey {
-    case material, pickMaterials, rows, maxScrolls, gift, selectGifts
+    case material, pickMaterials, rows, maxScrolls, gift, selectGifts, maxPickMaterials, selection, slot
     case screen, mode, pool, draws, points, cost, freeSlots, event, boxNumber, currency, giftSlots
     case resetWhen, prizeClaimed, remaining, resetAvailable, row, item, quantity, target, current, after, levelCap, qp, selected, selectedTotal
     case maxDraws, maxPoints, firstBox, maxBoxes, maxCurrency, maxStack, maxTotal, goal, maxQp, materials
@@ -40,7 +40,7 @@ private extension PanelValues {
     }
 }
 
-private struct PanelTarget: Decodable {
+struct PanelTarget: Decodable, Equatable {
     private enum Kind: String, Decodable { case servant, skill, craftEssence = "craft_essence" }
     private enum CodingKeys: String, CodingKey { case kind, id, slot }
 
@@ -90,6 +90,28 @@ struct PanelMaterialSelection: Decodable, Equatable {
     }
 }
 
+struct PanelMaterialInventory: Decodable, Equatable {
+    let target: PanelTarget
+    let current, levelCap: UInt32
+    var selected: [String: PanelMaterial]
+
+    var valid: Bool {
+        current > 0 && current < levelCap && selected.keys.allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            && selected.values.allSatisfy(\.canSelect) && Set(selected.values.map(\.item)).count == selected.count
+    }
+
+    func adding(slot: String, material: PanelMaterial) -> Self? {
+        guard selected[slot] == nil else { return nil }
+        var next = self
+        next.selected[slot] = material
+        return next.valid ? next : nil
+    }
+
+    func matchesMaterials(_ materials: [PanelMaterial]) -> Bool {
+        selected.count == materials.count && selected.values.allSatisfy(materials.contains)
+    }
+}
+
 enum PanelDestination: String, Decodable {
     case ascension, grail
     var label: String { self == .ascension ? "霊基再臨" : "聖杯転臨" }
@@ -130,14 +152,31 @@ struct PanelConfirmation: Decodable {
         case friendPoints = "friend_points", dailyFree = "daily_free", lottery, lotteryFull = "lottery_full", reset, gift, enhance, redirect, ascend
         case pickMaterial = "pick_material", scrollGifts = "scroll_gifts"
         case selectGift = "select_gift", receiveGift = "receive_gift"
+        case selectMaterial = "select_material", reviewMaterials = "review_materials"
+    }
+
+    private struct EnhancementIdentity: Equatable {
+        let target: PanelTarget
+        let current, levelCap: UInt32
+
+        init(values: PanelValues) throws {
+            target = try values.decode(PanelTarget.self, forKey: .target)
+            current = try values.decode(UInt32.self, forKey: .current)
+            levelCap = try values.decode(UInt32.self, forKey: .levelCap)
+        }
     }
 
     private let screen: Screen
+    private let enhancementIdentity: EnhancementIdentity?
     let mode: PanelPolicy.Mode
     let title: String
     let fields: [PanelField]
     let materials: [PanelMaterial]
     let materialSelection: PanelMaterialSelection?
+    let materialInventory: PanelMaterialInventory?
+    let plannedInventory: PanelMaterialInventory?
+
+    var selectsMaterial: Bool { screen == .pickMaterial || screen == .selectMaterial }
     let giftScroll: PanelGiftScroll?
     let checkboxGift: PanelGiftRow?
 
@@ -147,12 +186,39 @@ struct PanelConfirmation: Decodable {
     var isEnhancement: Bool { screen == .enhance }
     var isLotteryFull: Bool { screen == .lotteryFull }
     var isGiftScroll: Bool { giftScroll != nil }
-    var hasPendingState: Bool { isLotteryFull || isGiftScroll || checkboxGift != nil || materialSelection != nil }
+    var hasPendingState: Bool { isLotteryFull || isGiftScroll || checkboxGift != nil || materialSelection != nil || materialInventory != nil }
+
+    func matchesInventory(_ inventory: PanelMaterialInventory) -> Bool {
+        guard let identity = enhancementIdentity else { return false }
+        return identity.target == inventory.target && identity.current == inventory.current
+            && identity.levelCap == inventory.levelCap && inventory.matchesMaterials(materials)
+    }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: PanelKey.self)
         screen = try values.decode(Screen.self, forKey: .screen)
+        enhancementIdentity = screen == .enhance ? try EnhancementIdentity(values: values) : nil
         materialSelection = screen == .pickMaterial ? try PanelMaterialSelection(values: values) : nil
+        if screen == .selectMaterial || screen == .reviewMaterials {
+            let inventory = try values.decode(PanelMaterialInventory.self, forKey: .selection)
+            guard inventory.valid else {
+                throw DecodingError.dataCorruptedError(forKey: .selection, in: values, debugDescription: "選択済み素材が不正")
+            }
+            materialInventory = inventory
+            if screen == .selectMaterial {
+                let slot = try values.decode(String.self, forKey: .slot)
+                let material = try values.decode(PanelMaterial.self, forKey: .material)
+                guard let planned = inventory.adding(slot: slot, material: material) else {
+                    throw DecodingError.dataCorruptedError(forKey: .selection, in: values, debugDescription: "追加する素材が不正")
+                }
+                plannedInventory = planned
+            } else {
+                plannedInventory = inventory
+            }
+        } else {
+            materialInventory = nil
+            plannedInventory = nil
+        }
         giftScroll = screen == .scrollGifts ? try PanelGiftScroll(values: values) : nil
         if screen == .selectGift || screen == .receiveGift {
             let row = try values.decode(PanelGiftRow.self, forKey: .gift)
@@ -241,6 +307,16 @@ struct PanelConfirmation: Decodable {
             fields = try values.decode(PanelTarget.self, forKey: .target).fields
                 + [values.field(.current, "現在のレベル", UInt32.self),
                    values.field(.levelCap, "レベル上限", UInt32.self)]
+        case .selectMaterial, .reviewMaterials:
+            mode = .enhance
+            title = screen == .selectMaterial ? "強化素材を1件追加" : "素材一覧から強化確認へ"
+            guard let inventory = materialInventory else {
+                throw DecodingError.dataCorruptedError(forKey: .selection, in: values, debugDescription: "選択済みの素材が不明")
+            }
+            fields = inventory.target.fields + [
+                PanelField(label: "現在のレベル / 上限", value: "\(inventory.current) / \(inventory.levelCap)"),
+                PanelField(label: "選択済みの素材数", value: inventory.selected.count.formatted()),
+            ]
         case .redirect, .ascend:
             mode = .enhance
             let current = try values.decode(PanelTarget.self, forKey: .target).fields
@@ -284,6 +360,8 @@ struct PanelConfirmation: Decodable {
         }
         if let materialSelection {
             materials = [materialSelection.material]
+        } else if screen == .selectMaterial {
+            materials = [try values.decode(PanelMaterial.self, forKey: .material)]
         } else {
             materials = (screen == .enhance || screen == .ascend) ? try values.decode([PanelMaterial].self, forKey: .selected) : []
         }
@@ -301,6 +379,7 @@ struct PanelUsage: Decodable, Equatable {
     let dailyFree: Bool?
     private(set) var received: UInt32?
     let staged: PanelMaterialSelection?
+    let materialInventory: PanelMaterialInventory?
     let selectedGift: PanelGiftRow?
     private let scrolls, summons: UInt32?
 
@@ -328,6 +407,11 @@ struct PanelUsage: Decodable, Equatable {
             expected.count = updated
         }
         return sameCounters(as: expected) && staged == prior.staged && scrollCount == prior.scrollCount
+    }
+
+    func matchesInventory(_ planned: PanelMaterialInventory, from prior: PanelUsage) -> Bool {
+        materialInventory == planned && staged == prior.staged && selectedGift == prior.selectedGift
+            && scrollCount == prior.scrollCount && sameCounters(as: prior)
     }
 
     func matchesSelection(_ selection: PanelMaterialSelection, before: PanelUsage) -> Bool {
@@ -381,6 +465,7 @@ struct PanelPolicy: Decodable {
 
     let mode: Mode
     let pickMaterials: Bool
+    let maxPickMaterials: UInt32?
     let maxSummons: UInt32?
 
     struct GiftPlan: Decodable {
@@ -407,7 +492,11 @@ struct PanelPolicy: Decodable {
     var selectsGifts: Bool { (gifts ?? onFull)?.selectGifts == true }
 
     func acceptsUsage(_ usage: PanelUsage) -> Bool {
-        (usage.staged == nil || pickMaterials) && usage.scrollCount <= (maxScrolls ?? 0)
+        (usage.staged == nil || (pickMaterials && maxPickMaterials == nil))
+            && (usage.materialInventory.map { inventory in
+                return inventory.valid && !inventory.selected.isEmpty && inventory.selected.count <= Int(maxPickMaterials ?? 0)
+            } ?? true)
+            && usage.scrollCount <= (maxScrolls ?? 0)
             && (usage.selectedGift == nil || (selectsGifts && usage.selectedGift?.valid == true
                 && (mode == .gifts || usage.received != nil)))
             && usage.summonCount <= (maxSummons ?? 0)
@@ -423,7 +512,12 @@ struct PanelPolicy: Decodable {
         }
         if usage.selectedGift != nil || (selectsGifts && action.isLegacyGift) { return false }
         if action.isLotteryFull { return mode == .lottery && onFull != nil && usage.received == nil }
-        if action.materialSelection != nil { return mode == .enhance && pickMaterials && usage.staged == nil }
+        if let inventory = action.materialInventory {
+            guard mode == .enhance, let maximum = maxPickMaterials, let planned = action.plannedInventory,
+                  !planned.selected.isEmpty, planned.selected.count <= Int(maximum) else { return false }
+            return usage.materialInventory.map { $0 == inventory } ?? inventory.selected.isEmpty
+        }
+        if action.materialSelection != nil { return mode == .enhance && pickMaterials && maxPickMaterials == nil && usage.staged == nil }
         if let scroll = action.giftScroll {
             return usage.scrollCount < (maxScrolls ?? 0) && acceptsScroll(scroll, usage: usage)
         }
@@ -440,6 +534,7 @@ struct PanelPolicy: Decodable {
         }
         if usage.selectedGift != nil || (selectsGifts && action.isLegacyGift) { return false }
         if action.isLotteryFull { return mode == .lottery && onFull != nil && usage.received == 0 && usage.scrollCount == 0 }
+        if let inventory = action.plannedInventory { return mode == .enhance && maxPickMaterials != nil && usage.materialInventory == inventory }
         if let selection = action.materialSelection { return mode == .enhance && pickMaterials && usage.staged == selection }
         if let scroll = action.giftScroll {
             return usage.scrollCount > 0 && acceptsScroll(scroll, usage: usage)
@@ -480,6 +575,10 @@ struct PanelPolicy: Decodable {
         }
         self.maxSummons = maxSummons
         pickMaterials = try values.decodeIfPresent(Bool.self, forKey: .pickMaterials) ?? false
+        maxPickMaterials = try values.decodeIfPresent(UInt32.self, forKey: .maxPickMaterials)
+        if let maximum = maxPickMaterials, !pickMaterials || !(2...20).contains(maximum) {
+            throw DecodingError.dataCorruptedError(forKey: .maxPickMaterials, in: values, debugDescription: "複数素材の選択上限が不正")
+        }
         guard mode == .enhance || !pickMaterials else {
             throw DecodingError.dataCorruptedError(forKey: .pickMaterials, in: values, debugDescription: "素材選択を許可できるのは強化です")
         }
@@ -551,7 +650,9 @@ struct PanelPolicy: Decodable {
             limits = try bases + [limit(.maxQp, "QP", \.spent)] + materialLimits.sorted { $0.key < $1.key }.map { item, maximum in
                 PanelLimit(label: "素材 \(item)", maximum: maximum, used: { $0.materials[item, default: 0] })
             }
-            if pickMaterials {
+            if let maximum = maxPickMaterials {
+                bombFields.append(PanelField(label: "1回の強化で選択できる素材数", value: maximum.formatted()))
+            } else if pickMaterials {
                 bombFields.append(PanelField(label: "素材の自動選択", value: "許可"))
             }
             fields = try bombFields + [values.field(.goal, "目標レベル", UInt32.self)]
@@ -604,7 +705,7 @@ struct PanelOffer {
     let token: String
     let opensDialog: Bool
 
-    var selectsMaterialOnly: Bool { run == .once && confirmation.materialSelection != nil }
+    var selectsMaterialOnly: Bool { run == .once && confirmation.selectsMaterial }
     var scrollsOnly: Bool { run == .once && confirmation.isGiftScroll }
     var selectsGiftOnly: Bool { run == .once && confirmation.selectsGift }
 }
@@ -745,6 +846,15 @@ enum PanelResponse: Decodable {
         } else if projected.scrollCount != usage.scrollCount {
             throw DecodingError.dataCorruptedError(forKey: .projected, in: values, debugDescription: "操作とスクロール回数が不一致")
         }
+        if let planned = confirmation.plannedInventory {
+            guard !opensDialog, projected.matchesInventory(planned, from: usage) else {
+                throw DecodingError.dataCorruptedError(forKey: .projected, in: values, debugDescription: "複数素材の選択後の見込みが不一致")
+            }
+        } else {
+            guard projected.materialInventory == nil else {
+                throw DecodingError.dataCorruptedError(forKey: .projected, in: values, debugDescription: "操作と素材一覧が不一致")
+            }
+        }
         if let selection = confirmation.materialSelection {
             guard !opensDialog, projected.matchesSelection(selection, before: usage) else {
                 throw DecodingError.dataCorruptedError(forKey: .projected, in: values, debugDescription: "素材選択の見込みが不一致")
@@ -754,7 +864,14 @@ enum PanelResponse: Decodable {
                 throw DecodingError.dataCorruptedError(forKey: .projected, in: values, debugDescription: "素材選択と操作が不一致")
             }
             if confirmation.isEnhancement && policy.pickMaterials {
-                guard let staged = usage.staged, confirmation.materials == [staged.material] else {
+                let agrees = if policy.maxPickMaterials != nil {
+                    usage.materialInventory.map(confirmation.matchesInventory) == true
+                } else if let staged = usage.staged {
+                    confirmation.materials == [staged.material]
+                } else {
+                    false
+                }
+                guard agrees else {
                     throw DecodingError.dataCorruptedError(forKey: .confirmation, in: values, debugDescription: "選択した素材と強化の素材が不一致")
                 }
             }

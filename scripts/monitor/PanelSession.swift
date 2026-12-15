@@ -267,6 +267,18 @@ final class PanelSession: ObservableObject {
                         return
                     }
                 }
+                if count == 1, let planned = preview.offer.confirmation.plannedInventory {
+                    guard summary.policy.maxPickMaterials == prior.policy.maxPickMaterials,
+                          summary.usage.matchesInventory(planned, from: prior.usage) else {
+                        phase = .failed("素材一覧の操作結果が承認内容と一致しませんでした。", requiresResult: true)
+                        return
+                    }
+                    let message = preview.offer.confirmation.selectsMaterial
+                        ? "素材を1件追加しました。続けるには画面を再確認してください。"
+                        : "強化の確認画面へ移動しました。強化には別の承認が必要です。"
+                    phase = .completed(message, summary)
+                    return
+                }
                 if count == 1, let selection = preview.offer.confirmation.materialSelection {
                     guard summary.policy.pickMaterials,
                           summary.usage.matchesSelection(selection, before: preview.offer.summary.usage) else {
@@ -276,7 +288,8 @@ final class PanelSession: ObservableObject {
                     phase = .completed("素材を1件選択しました。強化の確定には別の承認が必要です。", summary)
                     return
                 }
-                if count == 1, preview.offer.confirmation.isEnhancement, summary.usage.staged != nil {
+                if count == 1, preview.offer.confirmation.isEnhancement,
+                   summary.usage.staged != nil || summary.usage.materialInventory != nil {
                     phase = .failed("強化後に素材が選択済みとして記録されています。", requiresResult: true)
                     return
                 }

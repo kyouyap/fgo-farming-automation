@@ -30,6 +30,7 @@ impl Task {
                 }),
             "job名は半角小文字・数字・ハイフン・下線のみ"
         );
+        task.policy.validate_inventory_plan()?;
         Ok(task)
     }
 
@@ -147,6 +148,8 @@ fn result(
 ) -> Result<(Usage, Sample)> {
     let (receipt, screen) = journal.pending()?.context("未確定の記録なし")?;
     let mapping = journal.dispatched_to(&receipt)?;
+    let reserved = journal.usage()?;
+    reader.material_budget(&journal.policy, &reserved);
     for i in 0..attempts {
         if i > 0 {
             std::thread::sleep(Duration::from_millis(350));
@@ -161,7 +164,7 @@ fn result(
         }
         let second = Sample::read(input.next()?, reader)?;
         first.recheck(&second)?;
-        reader.validate_arrival(&journal.policy, &journal.usage()?, &screen, &second.panel)?;
+        reader.validate_arrival(&journal.policy, &reserved, &screen, &second.panel)?;
         // Distinct live transitions may have pixel-identical acknowledgements.
         // Only this device-generated reservation can be settled by this read.
         let proof = result_proof(&receipt, &second);

@@ -41,6 +41,8 @@ struct Panel {
     #[serde(default)]
     candidates: Vec<picker::Candidate>,
     #[serde(default)]
+    selection_done: Option<Mark>,
+    #[serde(default)]
     material_slots: Vec<[usize; 4]>,
     fields: BTreeMap<String, Field>,
 }
@@ -352,6 +354,16 @@ impl Reader<'_> {
         }
         let size = self.profile.size;
         let mut marks = vec![];
+        let multi_pick = matches!(
+            self.material_plan.as_ref(),
+            Some((
+                crate::actions::Policy::Enhance {
+                    max_pick_materials: Some(_),
+                    ..
+                },
+                _
+            ))
+        );
         for panel in &self.profile.panels {
             marks.extend([&panel.title, &panel.button]);
             marks.extend(&panel.reject);
@@ -366,7 +378,7 @@ impl Reader<'_> {
                 size,
                 self.gifts.as_ref().is_some_and(|plan| plan.2),
             )?;
-            panel.validate_candidates(&mut marks, size)?;
+            panel.validate_candidates(&mut marks, size, multi_pick)?;
             panel.validate_material_slots(size)?;
             collect(&panel.fields, &mut marks, size)?;
         }
@@ -416,7 +428,12 @@ impl Reader<'_> {
     }
 
     pub(crate) fn require_result(&self, screen: &crate::actions::Screen) -> Result<()> {
-        if matches!(screen, crate::actions::Screen::PickMaterial { .. }) {
+        if matches!(
+            screen,
+            crate::actions::Screen::PickMaterial { .. }
+                | crate::actions::Screen::SelectMaterial { .. }
+                | crate::actions::Screen::ReviewMaterials { .. }
+        ) {
             ensure!(
                 self.profile
                     .panels
@@ -668,6 +685,22 @@ impl Reading {
             return matches!(self.checked(),Ok(crate::actions::Screen::Enhance{target:t,current:c,level_cap:l,selected_total:1,selected,..}) if target==&t && *current==c && *level_cap==l && selected.as_slice()==std::slice::from_ref(material));
         }
         use crate::actions::Screen;
+        if let Screen::SelectMaterial {
+            selection,
+            slot,
+            material,
+        } = screen
+        {
+            return selection.adding(slot, material).is_ok_and(|expected| {
+                self.checked()
+                    .is_ok_and(|reading| expected.matches(&reading))
+            });
+        }
+        if let Screen::ReviewMaterials { selection } = screen {
+            return self.checked().is_ok_and(|reading| {
+                matches!(reading, Screen::Enhance { .. }) && selection.matches(&reading)
+            });
+        }
         if let Screen::SelectGift {
             gift, free_slots, ..
         } = screen
@@ -787,6 +820,7 @@ impl Playback {
             }
             let mut reserved = prior.clone();
             self.policy.review(&before, &mut reserved)?;
+            reader.material_budget(&self.policy, &reserved);
             let proof = step.result.and_then(|path| {
                 let png = std::fs::read(root.join(path)).ok()?;
                 let (result, digest) = reader.read_evidence(&png).ok()?;

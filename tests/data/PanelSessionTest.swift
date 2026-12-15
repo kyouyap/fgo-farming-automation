@@ -24,7 +24,8 @@ enum PanelSessionTest {
                         "changed-material-mismatch",
                         "changed-scroll", "summon-cap", "summon-missing-count", "summon-over-cap", "summon-wrong-result",
                         "checkbox-pick", "checkbox-receive", "checkbox-wrong-row", "checkbox-wrong-total",
-                        "checkbox-disabled", "checkbox-wrong-projection"]
+                        "checkbox-disabled", "checkbox-wrong-projection",
+                        "inventory-add", "inventory-review", "inventory-enhance", "inventory-wrong", "inventory-duplicate"]
         for name in fixtures {
             try "fixture: true\n".write(to: root.appendingPathComponent(name + ".yaml"), atomically: true, encoding: .utf8)
         }
@@ -158,6 +159,38 @@ enum PanelSessionTest {
         print("フレンドポイント召喚の操作数・枚数・消費ポイント・予約済み回数を確認")
         try await verifyCheckboxGift(root)
         print("プレゼントの単一選択と受取、選択行と予算の一致を確認")
+        try await verifyMultipleMaterials(root)
+        print("複数素材の選択と強化確認への移動、素材・レベルの照合を確認")
+    }
+
+    private static func verifyMultipleMaterials(_ root: URL) async throws {
+        let session = PanelSession(root: root) { _ in nil }
+        for name in ["inventory-add", "inventory-review", "inventory-enhance"] {
+            session.choose(root.appendingPathComponent(name + ".yaml"))
+            session.preview()
+            try await finish(session)
+            let review = previewOf(session)
+            precondition(review.offer.summary.policy.maxPickMaterials == 2)
+            if name == "inventory-add" {
+                precondition(review.offer.selectsMaterialOnly && review.offer.projected.materialInventory?.selected.count == 2)
+            } else if name == "inventory-review" {
+                precondition(review.offer.summary.usage.materialInventory == review.offer.projected.materialInventory)
+            } else {
+                precondition(review.offer.projected.materialInventory == nil && review.offer.projected.spent == 90)
+            }
+            session.requestApproval(review.id)
+            session.approve(review.id, reviewed: true)
+            try await finish(session)
+            guard case .completed(_, let summary) = session.phase else { fatalError("Inventory result not confirmed") }
+            precondition(summary.usage == review.offer.projected)
+        }
+        for name in ["inventory-wrong", "inventory-duplicate"] {
+            session.choose(root.appendingPathComponent(name + ".yaml"))
+            session.preview()
+            try await finish(session)
+            guard case .failed(_, requiresResult: false) = session.phase else { fatalError("Invalid material inventory armed approval") }
+            precondition(session.approval == nil)
+        }
     }
 
     private static func verifyCheckboxGift(_ root: URL) async throws {
@@ -677,6 +710,37 @@ enum PanelSessionTest {
         policy = dict(mode="gifts", item="種火", max_stack=4, max_total=10)
         confirmation = dict(screen="gift", row="row1", item="種火", quantity=3, free_slots=9)
         projected = dict(usage, count=5)
+        if path.stem.startswith("inventory-"):
+            name = path.stem
+            target = dict(kind="servant", id="fixture")
+            first = dict(item="種火", stock=3, quantity=1, equipped=False, protected=False)
+            second = dict(first, item="フォウ")
+            policy = dict(mode="enhance", target=target, goal=9, max_qp=100, pick_materials=True,
+                          max_pick_materials=2, materials={"種火": 1, "フォウ": 1})
+            selection = dict(target=target, current=8, level_cap=10, selected=dict(first=first, second=second))
+            if name in ("inventory-add", "inventory-duplicate"):
+                prior = dict(selection, selected=dict(first=first))
+                usage["material_inventory"] = prior
+                key = "first" if name == "inventory-duplicate" else "second"
+                confirmation = dict(screen="select_material", selection=prior, slot=key, material=second)
+                projected = dict(usage, material_inventory=selection)
+            elif name == "inventory-review":
+                usage["material_inventory"] = selection
+                confirmation = dict(screen="review_materials", selection=selection)
+                projected = usage
+            else:
+                projected = dict(usage, count=2, spent=90, materials={"種火": 1, "フォウ": 1})
+                usage["material_inventory"] = selection
+                confirmation = dict(screen="enhance", target=target, current=7 if name == "inventory-wrong" else 8,
+                                    after=9, level_cap=10, selected=[first, second], selected_total=2, qp=100, cost=90)
+            response = dict(job="fixture", policy=policy, usage=usage, sent=False)
+            if approved:
+                response.update(usage=projected, sent=True, confirmed=True, completed=1)
+            else:
+                response.update(confirmation=confirmation, projected=projected, approve_once=token)
+            print(json.dumps(response))
+            sys.exit()
+
         if path.stem.startswith("checkbox-"):
             name = path.stem
             policy["select_gifts"] = name != "checkbox-disabled"

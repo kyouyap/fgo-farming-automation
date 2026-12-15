@@ -592,3 +592,129 @@ fn redirect_is_not_an_ascension_or_permission_to_spend_a_grail() {
     );
     assert!(journal.reserve("again", &a, &a).is_err());
 }
+
+#[test]
+fn multiple_ce_materials_reserve_the_matching_level_one_copy_within_the_slot_cap() {
+    let policy: Policy = serde_yaml_ng::from_str(
+        "mode: enhance
+target: {kind: craft_essence, id: base}
+goal: 9
+pick_materials: true
+max_pick_materials: 2
+max_qp: 100
+ce_bomb: {rarity: 2, max_bases: 1}
+materials: {base: 1, other: 1, extra: 1}",
+    )
+    .unwrap();
+    let target = Target::CraftEssence { id: "base".into() };
+    let empty = InventorySelection {
+        target: target.clone(),
+        current: 1,
+        level_cap: 10,
+        selected: BTreeMap::new(),
+    };
+    let fodder = Material {
+        item: "other".into(),
+        quantity: 1,
+        stock: 1,
+        protected: false,
+        equipped: false,
+    };
+    let duplicate = Material {
+        item: "base".into(),
+        stock: 2,
+        ..fodder.clone()
+    };
+    let mut usage = Usage::default();
+    assert!(
+        policy
+            .review(
+                &Screen::SelectMaterial {
+                    selection: empty.clone(),
+                    slot: "bad".into(),
+                    material: Material {
+                        stock: 1,
+                        ..duplicate.clone()
+                    },
+                },
+                &mut usage
+            )
+            .is_err()
+    );
+    policy
+        .review(
+            &Screen::SelectMaterial {
+                selection: empty,
+                slot: "first".into(),
+                material: fodder.clone(),
+            },
+            &mut usage,
+        )
+        .unwrap();
+    let selected = usage.material_inventory.clone().unwrap();
+    assert!(
+        policy
+            .review(
+                &Screen::ReviewMaterials {
+                    selection: selected.clone()
+                },
+                &mut usage
+            )
+            .is_err()
+    );
+    assert!(
+        policy
+            .review(
+                &Screen::SelectMaterial {
+                    selection: selected.clone(),
+                    slot: "second".into(),
+                    material: Material {
+                        item: "extra".into(),
+                        ..fodder.clone()
+                    },
+                },
+                &mut usage
+            )
+            .is_err()
+    );
+    policy
+        .review(
+            &Screen::SelectMaterial {
+                selection: selected,
+                slot: "second".into(),
+                material: duplicate.clone(),
+            },
+            &mut usage,
+        )
+        .unwrap();
+    assert_eq!(usage.spent, 0);
+    assert!(usage.materials.is_empty());
+    policy
+        .review(
+            &Screen::Enhance {
+                target,
+                current: 1,
+                after: 9,
+                level_cap: 10,
+                qp: 100,
+                cost: 90,
+                ce_bomb: Some(BombProof {
+                    base_rarity: 2,
+                    duplicate_rarity: 2,
+                    duplicate_level: 1,
+                    duplicate_id: "base".into(),
+                }),
+                selected_total: 2,
+                selected: vec![duplicate, fodder],
+                exp: None,
+            },
+            &mut usage,
+        )
+        .unwrap();
+    assert_eq!((usage.spent, usage.count), (90, 1));
+    assert_eq!(
+        usage.materials,
+        BTreeMap::from([("base".into(), 1), ("other".into(), 1)])
+    );
+    assert!(usage.material_inventory.is_none());
+}

@@ -60,6 +60,13 @@ def server():
                 print(json.dumps(msg["params"]["arguments"]), file=f)
             if Path("next-screen").is_file():
                 Path("screen").write_text(Path("next-screen").read_text())
+            elif case.startswith("inventory"):
+                frame = Path("screen").read_text()
+                next_frame = {"inventory-empty": "inventory-one", "inventory-one": "inventory-two",
+                              "inventory-two": "other", "other": "success"}[frame]
+                Path("screen").write_text(next_frame)
+                if case == "inventory-lost":
+                    return
             elif case.startswith("checkbox"):
                 frame = Path("screen").read_text()
                 next_frame = {
@@ -505,7 +512,124 @@ def exercise_checkboxes(root, run):
     print("Checked gift flow preserved the reserved row, rejected multiple/unknown selections, and received only after approval")
 
 
-def exercise(binary, root, *, checkbox_only=False):
+def exercise_material_inventory(root, run):
+    rng = random.Random(91)
+    base = rng.randbytes(320 * 180)
+    total = [122, 40, 20, 20]
+    buttons = [[260, 73, 20, 20], [260, 153, 20, 20]]
+    done = [268, 5, 42, 25]
+
+    def patch(rect):
+        return (rect, rng.randbytes(rect[2] * rect[3]))
+
+    first, second = map(patch, buttons)
+    one, two = patch(total), patch(total)
+    enabled = patch(done)
+
+    def frame(name, *draws):
+        image = bytearray(base)
+        for (x, y, w, h), data in draws:
+            for line in range(h):
+                offset = (y + line) * 320 + x
+                image[offset:offset + w] = data[line * w:(line + 1) * w]
+        def chunk(tag, data):
+            return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+        rows = b"".join(b"\0" + image[y * 320:(y + 1) * 320] for y in range(180))
+        (root / name).write_bytes(b"\x89PNG\r\n\x1a\n"
+                                 + chunk(b"IHDR", struct.pack(">IIBBBBB", 320, 180, 8, 0, 0, 0, 0))
+                                 + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+    frame("inventory-empty")
+    frame("inventory-one", first, one, enabled)
+    frame("inventory-two", first, second, two, enabled)
+    frame("inventory-wrong", second, one, enabled)
+    frame("inventory-count", first, two, enabled)
+
+    target = dict(kind="servant", id="base")
+    material = dict(item="ember", quantity=1, stock=3, protected=False, equipped=False)
+    other = dict(material, item="fou")
+    selections = {"first": material, "second": other}
+    policy = dict(mode="enhance", target=target, goal=9, max_qp=100, pick_materials=True,
+                  max_pick_materials=2, materials={"ember": 1, "fou": 1})
+    header = panel("material_list", "inventory-empty", dict(target=target, current=8, level_cap=10, selected_total=0))
+    start = header.index("selected_total:")
+    choices = [dict(image=f"inventory-{name}", rect=total, value=index)
+               for index, name in enumerate(["empty", "one", "two"])]
+    header = header[:start] + "selected_total: !choices " + json.dumps(choices) + "}\n"
+    header += f"      selection_done: {{image: inventory-two, rect: {done}}}\n"
+    header += "      candidates:\n"
+    for ((slot, candidate), y, button) in zip(selections.items(), [70, 150], buttons):
+        marks = [f"{key}: !choices " + json.dumps([dict(image="inventory-empty", value=value,
+                                                         rect=[12 + index * 40, y + 3, 20, 20])])
+                 for index, (key, value) in enumerate(candidate.items())]
+        header += (f"        - slot: [5,{y},300,26]\n          id: {slot}\n"
+                   f"          button: {{image: inventory-empty, rect: {button}}}\n"
+                   f"          selected_button: {{image: inventory-two, rect: {button}}}\n"
+                   "          fields: {" + ", ".join(marks) + "}\n")
+    confirm = panel("enhance", "other", dict(target=target, current=8, after=9, level_cap=10,
+                                            qp=100, cost=90, selected_total=2))
+    selected = []
+    for candidate, y in [(material, 70), (other, 148)]:
+        marks = [f"{key}: !choices " + json.dumps([dict(image="other", rect=[12 + index * 32, y, 20, 20], value=value)])
+                 for index, (key, value) in enumerate(candidate.items())]
+        selected.append("{" + ", ".join(marks) + "}")
+    confirm = confirm.rstrip()[:-1] + ", selected: !rows [" + ", ".join(selected) + "]}\n"
+    confirm += "      material_slots: [[5,70,210,24],[5,148,210,24]]\n"
+    result = panel("enhance_result", "success", dict(target=target, level=9, qp=10))
+
+    def workspace(name):
+        cwd = root / name
+        local = cwd / ".local"
+        local.mkdir(parents=True)
+        (local / "upstream").symlink_to(root / ".local/upstream", target_is_directory=True)
+        (local / "window-id").symlink_to(root / ".local/window-id")
+        for image in ["inventory-empty", "inventory-one", "inventory-two", "inventory-wrong", "inventory-count",
+                      "other", "success", "upstream.lock.json"]:
+            (cwd / image).symlink_to(root / image)
+        (cwd / "screen").write_text("inventory-empty")
+        (cwd / "touches").touch()
+        (cwd / "task.yaml").write_text(f"job: {name}\npolicy: {json.dumps(policy)}\n"
+                                      "profile:\n  size: [320,180]\n  panels:\n" + header + confirm + result)
+        return cwd
+
+    def touches(cwd):
+        return [json.loads(line) for line in (cwd / "touches").read_text().splitlines()]
+
+    first_click = {"x": 270, "y": 83}
+    second_click = {"x": 270, "y": 163}
+    finish_click = {"x": 289, "y": 17}
+    enhance_click = {"x": 230, "y": 132}
+    cwd = workspace("inventory-batch")
+    approval = run("preview", limit=4, cwd=cwd)
+    assert approval["confirmation"]["slot"] == "first"
+    assert approval["projected"]["material_inventory"]["selected"] == {"first": material}
+    response = run("inventory-normal", approval["approve_batch"], limit=4, cwd=cwd)
+    assert response["completed"] == 4 and response["usage"]["spent"] == 90
+    assert response["usage"]["materials"] == {"ember": 1, "fou": 1}
+    assert "material_inventory" not in response["usage"]
+    assert touches(cwd) == [first_click, second_click, finish_click, enhance_click]
+
+    cwd = workspace("inventory-restart")
+    stale = run("preview", cwd=cwd)["approve_once"]
+    run("inventory-lost", stale, ok=False, cwd=cwd)
+    for state in ["inventory-empty", "inventory-wrong", "inventory-count", "inventory-two", "other"]:
+        (cwd / "screen").write_text(state)
+        run("normal", check=True, ok=False, cwd=cwd)
+    (cwd / "screen").write_text("inventory-one")
+    resumed = run("normal", check=True, cwd=cwd)
+    assert resumed["confirmed"] and not resumed["sent"] and resumed["usage"]["spent"] == 0
+    assert resumed["usage"]["material_inventory"]["selected"] == {"first": material}
+    run("inventory-normal", stale, ok=False, cwd=cwd)
+    assert touches(cwd) == [first_click]
+    offer = run("preview", cwd=cwd)
+    assert offer["confirmation"]["slot"] == "second" and offer["projected"]["material_inventory"]["selected"] == selections
+    response = run("inventory-normal", offer["approve_once"], cwd=cwd)
+    assert response["usage"]["material_inventory"]["selected"] == selections and response["usage"]["spent"] == 0
+    assert touches(cwd) == [first_click, second_click]
+    print("Multiple material choices reserve zero cost, reject a changed inventory and consume only after confirming the full selection")
+
+
+def exercise(binary, root, *, only=None):
     assert set(root.iterdir()) == {root / file for file in FRAMES}, root
     assert all((root / file).is_file() and not (root / file).is_symlink() for file in FRAMES), root
     local = root / ".local"
@@ -566,8 +690,11 @@ def exercise(binary, root, *, checkbox_only=False):
         if ok:
             return json.loads(out.stdout)
 
-    if checkbox_only:
+    if only == "checkbox":
         exercise_checkboxes(root, run)
+        return
+    if only == "inventory":
+        exercise_material_inventory(root, run)
         return
 
     Path("screen").write_text("before")
@@ -857,6 +984,7 @@ def exercise(binary, root, *, checkbox_only=False):
 
     exercise_lottery_and_enhancement(root, run)
     exercise_checkboxes(root, run)
+    exercise_material_inventory(root, run)
     assert not list(root.rglob("runs.sqlite3"))
 
 
@@ -864,4 +992,4 @@ if __name__ == "__main__":
     if sys.argv[1] == "stub":
         server()
     else:
-        exercise(sys.argv[1], Path(sys.argv[2]), checkbox_only=sys.argv[3:] == ["checkbox"])
+        exercise(sys.argv[1], Path(sys.argv[2]), only=sys.argv[3] if len(sys.argv) > 3 else None)

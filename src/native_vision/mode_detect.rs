@@ -121,13 +121,22 @@ fn panel_mode(reading: &Reading, policy: &Policy) -> Result<Mode> {
             },
         ) if data["target"] == serde_json::to_value(target)? => Mode::ServantEnhance,
         (
-            Some("pick_material" | "enhance_ready" | "enhance" | "enhance_result"),
+            Some(
+                "pick_material" | "select_material" | "review_materials" | "enhance_ready"
+                | "enhance" | "enhance_result",
+            ),
             Policy::Enhance { target, .. },
-        ) if data["target"] == serde_json::to_value(target)? => match target {
-            Target::Servant { .. } => Mode::ServantEnhance,
-            Target::Skill { .. } => Mode::SkillEnhance,
-            Target::CraftEssence { .. } => Mode::CraftEssenceEnhance,
-        },
+        ) if data["target"]
+            .as_object()
+            .or_else(|| data["selection"]["target"].as_object())
+            == serde_json::to_value(target)?.as_object() =>
+        {
+            match target {
+                Target::Servant { .. } => Mode::ServantEnhance,
+                Target::Skill { .. } => Mode::SkillEnhance,
+                Target::CraftEssence { .. } => Mode::CraftEssenceEnhance,
+            }
+        }
         _ => bail!("画面の対象が登録済みのモードと一致しません"),
     })
 }
@@ -196,6 +205,7 @@ pub fn detect(
         let found = (|| {
             let yaml = fs::read(path)?;
             let PanelSettings { policy, profile } = serde_yaml_ng::from_slice(&yaml)?;
+            policy.validate_inventory_plan()?;
             let dir = path.parent().unwrap_or_else(|| Path::new("."));
             let mut reader = profile.reader(dir);
             reader.select_policy(&policy);

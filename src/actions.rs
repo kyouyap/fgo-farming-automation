@@ -92,6 +92,8 @@ pub enum Policy {
         #[serde(default)]
         pick_materials: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
+        max_pick_materials: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         ce_bomb: Option<BombPlan>,
         #[serde(skip_serializing_if = "Option::is_none")]
         redirect: Option<Destination>,
@@ -237,6 +239,14 @@ pub enum Screen {
         selected_total: u32,
         material: Material,
     },
+    SelectMaterial {
+        selection: InventorySelection,
+        slot: String,
+        material: Material,
+    },
+    ReviewMaterials {
+        selection: InventorySelection,
+    },
     Enhance {
         target: Target,
         current: u32,
@@ -261,8 +271,58 @@ pub struct Staged {
     level_cap: u32,
     material: Material,
 }
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct InventorySelection {
+    pub(crate) target: Target,
+    pub(crate) current: u32,
+    pub(crate) level_cap: u32,
+    pub(crate) selected: BTreeMap<String, Material>,
+}
+
+impl InventorySelection {
+    pub(crate) fn adding(&self, slot: &str, material: &Material) -> Result<Self> {
+        ensure!(
+            !slot.trim().is_empty() && !self.selected.contains_key(slot),
+            "素材枠が重複しています"
+        );
+        let mut next = self.clone();
+        next.selected.insert(slot.to_owned(), material.clone());
+        Ok(next)
+    }
+
+    pub(crate) fn matches(&self, screen: &Screen) -> bool {
+        match screen {
+            Screen::SelectMaterial { selection, .. } | Screen::ReviewMaterials { selection } => {
+                self == selection
+            }
+            Screen::Enhance {
+                target,
+                current,
+                level_cap,
+                selected_total,
+                selected,
+                ..
+            } => {
+                self.target == *target
+                    && self.current == *current
+                    && self.level_cap == *level_cap
+                    && *selected_total as usize == self.selected.len()
+                    && selected.len() == self.selected.len()
+                    && self
+                        .selected
+                        .values()
+                        .all(|material| selected.contains(material))
+            }
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Usage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub material_inventory: Option<InventorySelection>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selected_gift: Option<GiftRow>,
     #[serde(default, skip_serializing_if = "zero")]
@@ -384,11 +444,117 @@ impl Screen {
                 | Self::ScrollGifts { .. }
                 | Self::SelectGift { .. }
                 | Self::PickMaterial { .. }
+                | Self::SelectMaterial { .. }
+                | Self::ReviewMaterials { .. }
         )
     }
 }
 
 impl Policy {
+    pub(crate) fn validate_inventory_plan(&self) -> Result<()> {
+        if let Self::Enhance {
+            target,
+            pick_materials,
+            max_pick_materials: Some(maximum),
+            ..
+        } = self
+        {
+            ensure!(
+                *pick_materials
+                    && (2..=20).contains(maximum)
+                    && !matches!(target, Target::Skill { .. }),
+                "複数素材の選択には対象の強化・自動選択・2〜20件の上限が必要です"
+            );
+        }
+        Ok(())
+    }
+
+    fn review_material_inventory(&self, screen: &Screen, state: &mut Usage) -> Result<()> {
+        let Self::Enhance {
+            target,
+            goal,
+            max_qp,
+            pick_materials: true,
+            max_pick_materials: Some(maximum),
+            ce_bomb,
+            materials,
+            ..
+        } = self
+        else {
+            bail!("複数素材の選択が無効です");
+        };
+        let (selection, candidate) = match screen {
+            Screen::SelectMaterial {
+                selection,
+                slot,
+                material,
+            } => (selection, Some((slot, material))),
+            Screen::ReviewMaterials { selection } => (selection, None),
+            _ => bail!("素材一覧の操作が不明です"),
+        };
+        let id = match target {
+            Target::Servant { id } | Target::CraftEssence { id } => id,
+            _ => bail!("スキルに素材の自動選択は使えません"),
+        };
+        ensure!(
+            (2..=20).contains(maximum)
+                && !id.trim().is_empty()
+                && *target == selection.target
+                && selection.current > 0
+                && selection.current < *goal
+                && selection.current < selection.level_cap
+                && state.redirected.is_none()
+                && state.staged.is_none()
+                && state.spent < *max_qp
+                && state.cap.is_none_or(|cap| cap == selection.level_cap)
+                && state
+                    .material_inventory
+                    .as_ref()
+                    .map_or(selection.selected.is_empty(), |saved| saved == selection),
+            "素材一覧の選択内容・対象・上限が一致しません"
+        );
+        let next = if let Some((slot, material)) = candidate {
+            selection.adding(slot, material)?
+        } else {
+            selection.clone()
+        };
+        ensure!(
+            next.selected.len() <= *maximum as usize
+                && next
+                    .selected
+                    .values()
+                    .all(|material| material.quantity == 1),
+            "素材の選択上限または数量が不正です"
+        );
+        let selected = next.selected.values().cloned().collect::<Vec<_>>();
+        if let Some(plan) = ce_bomb {
+            let duplicate = selected.iter().any(|m| m.item == *id && m.stock >= 2);
+            ensure!(
+                matches!(target, Target::CraftEssence { .. })
+                    && state.count < plan.max_bases
+                    && selection.current == 1
+                    && selected.iter().all(|m| m.item != *id || m.stock >= 2)
+                    && (duplicate || (candidate.is_some() && selected.len() < *maximum as usize)),
+                "経験値礼装の同名素材または作成上限が不一致です"
+            );
+        } else {
+            ensure!(
+                state.level.is_none_or(|level| level == selection.current),
+                "強化前のレベルが不一致です"
+            );
+        }
+        verify_materials(
+            &mut state.clone(),
+            id,
+            ce_bomb.is_some(),
+            materials,
+            selected.len() as u32,
+            &selected,
+        )?;
+        state.material_inventory = Some(next);
+        Ok(())
+    }
+
     pub(crate) fn selects_gifts(&self) -> bool {
         match self {
             Self::Gifts { select_gifts, .. } => *select_gifts,
@@ -462,6 +628,7 @@ impl Policy {
     }
 
     pub(crate) fn review(&self, screen: &Screen, state: &mut Usage) -> Result<()> {
+        self.validate_inventory_plan()?;
         ensure!(
             state.received.is_none()
                 || matches!(
@@ -474,14 +641,32 @@ impl Policy {
             "受取に移行した後は抽選・箱切替に戻れません"
         );
         if matches!(
-            self,
-            Self::Enhance {
-                pick_materials: true,
-                ..
-            }
-        ) && matches!(screen, Screen::Enhance { .. })
+            screen,
+            Screen::SelectMaterial { .. } | Screen::ReviewMaterials { .. }
+        ) {
+            return self.review_material_inventory(screen, state);
+        }
+        if let Some(selection) = &state.material_inventory {
+            ensure!(
+                matches!(screen, Screen::Enhance { .. }) && selection.matches(screen),
+                "素材一覧の選択記録と強化画面が不一致です"
+            );
+        }
+        if let Self::Enhance {
+            pick_materials: true,
+            max_pick_materials,
+            ..
+        } = self
+            && matches!(screen, Screen::Enhance { .. })
         {
-            ensure!(state.staged.is_some(), "素材の選択記録がありません");
+            ensure!(
+                if max_pick_materials.is_some() {
+                    state.material_inventory.is_some()
+                } else {
+                    state.staged.is_some()
+                },
+                "素材の選択記録がありません"
+            );
         }
         if let Some(stage) = &state.staged {
             ensure!(
@@ -546,6 +731,7 @@ impl Policy {
             (
                 Self::Enhance {
                     pick_materials: true,
+                    max_pick_materials: None,
                     target,
                     goal,
                     max_qp,
@@ -920,6 +1106,7 @@ impl Policy {
                     "強化対象またはレベル"
                 );
                 state.staged = None;
+                state.material_inventory = None;
                 let remaining = match exp {
                     Some(progress) => {
                         ensure!(
