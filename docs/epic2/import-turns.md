@@ -1,6 +1,8 @@
 # FGA の戦闘コマンドを取り込む
 
-FGA 設定の `skillCommand` の値を `fgo import-turns` に渡すと、クエスト YAML の `turns` を標準出力に表示します。
+周回モニターの「設定」から「FGAコマンドをYAMLに変換…」を開き、FGA 設定の `skillCommand` の値を貼り付けます。「YAMLをプレビュー」で変換結果を確認し、「turns をコピー」でコピーします。変換ウィンドウは設定ファイルを書き換えません。
+
+CLI では `fgo import-turns` が同じ `turns` を標準出力に表示します。
 
 ```sh
 fgo import-turns 't2a3n14,0,#,x236'

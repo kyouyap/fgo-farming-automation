@@ -16,20 +16,46 @@ enum QuestFile {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try Data(text.utf8).write(to: file, options: .withoutOverwriting)
         defer { try? FileManager.default.removeItem(at: file) }
+        return try run(command + [file.path], root: root)
+    }
+
+    static func importTurns(_ command: String, root: URL) throws -> String {
+        guard !command.utf8.contains(0) else {
+            throw CocoaError(.fileReadCorruptFile, userInfo: [
+                NSLocalizedDescriptionKey: "FGAコマンドにNUL文字が含まれています。"
+            ])
+        }
+        let yaml = try run(["import-turns", "--", command], root: root)
+        guard yaml.hasPrefix("turns:\n") else {
+            throw CocoaError(.fileReadCorruptFile, userInfo: [
+                NSLocalizedDescriptionKey: "fgo から turns のYAMLを受け取れませんでした。"
+            ])
+        }
+        return yaml
+    }
+
+    private static func run(_ arguments: [String], root: URL) throws -> String {
         let check = Process()
         let output = Pipe()
         check.executableURL = root.appendingPathComponent("target/debug/fgo")
         check.currentDirectoryURL = root
-        check.arguments = command + [file.path]
+        check.arguments = arguments
         check.standardError = output
         check.standardOutput = output
-        try check.run()
+        do {
+            try check.run()
+        } catch {
+            throw NSError(domain: "QuestFile", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "fgo を起動できませんでした。\n" + error.localizedDescription
+            ])
+        }
         let data = output.fileHandleForReading.readDataToEndOfFile()
         check.waitUntilExit()
         let message = String(decoding: data, as: UTF8.self)
         guard check.terminationStatus == 0 else {
-            throw NSError(domain: "QuestFile", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: message.trimmingCharacters(in: .whitespacesAndNewlines)
+            let detail = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw NSError(domain: "QuestFile", code: Int(check.terminationStatus), userInfo: [
+                NSLocalizedDescriptionKey: detail.isEmpty ? "fgo が終了コード \(check.terminationStatus) で停止しました。" : detail
             ])
         }
         return message
@@ -150,5 +176,72 @@ struct QuestEditor: View {
             window.center()
             window.makeKeyAndOrderFront(nil)
         } catch { NSAlert(error: error).runModal() }
+    }
+}
+
+struct TurnImporter: View {
+    let root: URL
+    @State private var command = ""
+    @State private var preview: Result<String, Error>?
+    @State private var copyStatus: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("FGAコマンドから周回YAMLを作成").font(.headline)
+            Text("FGA設定の skillCommand の値を貼り付けてください。")
+            TextEditor(text: Binding(get: { command }, set: {
+                command = $0
+                preview = nil
+                copyStatus = nil
+            }))
+            .font(.system(.body, design: .monospaced))
+            .autocorrectionDisabled()
+            .accessibilityLabel("FGAの skillCommand")
+            .frame(height: 72)
+
+            HStack {
+                Button("YAMLをプレビュー") {
+                    preview = Result { try QuestFile.importTurns(command, root: root) }
+                    copyStatus = nil
+                }
+                if let copyStatus {
+                    Text(copyStatus).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if case .success(let yaml) = preview {
+                    Button("turns をコピー") {
+                        let clipboard = NSPasteboard.general
+                        clipboard.clearContents()
+                        copyStatus = clipboard.setString(yaml, forType: .string)
+                            ? "コピーしました" : "クリップボードにコピーできませんでした"
+                    }
+                }
+            }
+
+            if case .failure(let error) = preview {
+                Text(error.localizedDescription).foregroundStyle(.red).textSelection(.enabled)
+            }
+            if case .success(let yaml) = preview {
+                Text("対象の周回YAMLで既存の turns ブロック全体を貼り替え、編成に合っているか確認してください。")
+                ScrollView {
+                    Text(yaml).font(.system(.body, design: .monospaced))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(20)
+        .frame(minWidth: 580, minHeight: 390)
+    }
+
+    static func open(root: URL) {
+        let window = NSWindow(contentViewController: NSHostingController(rootView: TurnImporter(root: root)))
+        window.isReleasedWhenClosed = true
+        window.title = "FGAコマンドの取り込み"
+        window.setContentSize(NSSize(width: 630, height: 470))
+        window.center()
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
     }
 }

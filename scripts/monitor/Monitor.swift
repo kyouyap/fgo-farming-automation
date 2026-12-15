@@ -77,6 +77,7 @@ struct Dashboard: View {
     let images: () -> Void
     let classTab: () -> Void
     let edit: () -> Void
+    let importTurns: () -> Void
     let detectMode: () -> Void
     let panelActions: () -> Void
     let quit: () -> Void
@@ -210,6 +211,7 @@ struct Dashboard: View {
                 Spacer()
                 Menu("設定") {
                     Button("周回YAMLを編集…", action: edit)
+                    Button("FGAコマンドをYAMLに変換…", action: importTurns)
                     Button("保存PNGからモードを判別…", action: detectMode)
                     Button("サポート画像を登録…", action: images)
                     Button("テンプレート画像を切り出す…") { TemplateEditor.open() }
@@ -471,6 +473,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
                              images:{ [root, profile = selection.profile] in SupportImages.open(root: root, profile: profile) },
                              classTab:{ [root, profile = selection.profile] in SupportImages.registerTab(root: root, profile: profile) },
                              edit:{ [root] in QuestEditor.open(root: root) },
+                             importTurns:{ [root] in TurnImporter.open(root: root) },
                              detectMode:{ [root] in ModeDetector.open(root: root) },
                              panelActions:{ [weak self] in self?.panelActions.open() },
                              quit:{ NSApp.terminate(nil) })

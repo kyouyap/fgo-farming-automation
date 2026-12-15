@@ -9,11 +9,63 @@ struct Roundtrip {
         switch CommandLine.arguments.dropFirst().first {
         case "--mock-mirror": try mirrorFixture(root)
         case "--panel-preview": try await panelPreview(root)
+        case "--import-turns": try importTurns(root)
         case nil:
+            try importTurns(root)
             try questRoundtrip(root)
             try await panelEditorAndDetection(root)
         default: fatalError("Unknown smoke test command")
         }
+    }
+
+    private static func importTurns(_ root: URL) throws {
+        let source = root.appendingPathComponent("source.yaml")
+        let original = try Data(contentsOf: source)
+        let before = try FileManager.default.contentsOfDirectory(atPath: root.path).sorted()
+        let yaml = try QuestFile.importTurns("t2a3n14,0,#,x236", root: root)
+        precondition(yaml == """
+        turns:
+        - wave: 1
+          actions:
+          - enemy_target: 2
+          - skill:
+              servant: 1
+              slot: 1
+              target: 3
+          - np: 1
+          cards_before_np: 1
+        - wave: 1
+          actions: []
+        - wave: 2
+          actions:
+          - master_skill:
+              slot: 3
+              order_change:
+                front: 2
+                back: 6
+          - np: 3
+
+        """, yaml)
+        let empty = try QuestFile.importTurns("", root: root)
+        precondition(empty == "turns:\n- wave: 1\n  actions: []\n")
+        for (command, diagnostic) in [("ao", "skillCommand byte 2"), ("--help", "skillCommand byte 1"), ("a\0o", "NUL")] {
+            do {
+                _ = try QuestFile.importTurns(command, root: root)
+                fatalError("Invalid FGA command produced a preview")
+            } catch {
+                precondition(error.localizedDescription.contains(diagnostic), error.localizedDescription)
+            }
+        }
+        do {
+            _ = try QuestFile.importTurns("a", root: root.appendingPathComponent("missing"))
+            fatalError("Missing CLI produced a preview")
+        } catch {
+            precondition(error.localizedDescription.contains("fgo を起動できません"), error.localizedDescription)
+        }
+        let after = try FileManager.default.contentsOfDirectory(atPath: root.path).sorted()
+        let saved = try Data(contentsOf: source)
+        precondition(before == after && saved == original)
+        print("FGA conversion returned the expected turns, reported input errors, and left the workspace untouched")
     }
 
     private static func questRoundtrip(_ root: URL) throws {
