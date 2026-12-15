@@ -483,7 +483,12 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
                 .and_then(|ev| ev.button)
                 .context("令呪の対象不明")?;
             let [w, h] = crate::config::FLOW_SIZE;
-            ensure!(x < w && y < h, "令呪の位置が不正です");
+            ensure!(
+                x < w
+                    && y < h
+                    && (stage != Stage::Target || crate::command_spell::target_point(slot, [x, y])),
+                "令呪の位置が不正です"
+            );
             Point(x as f64 / w as f64, y as f64 / h as f64)
         }
         ("support", Pick(i)) => Point(0.4, now.rows.get(i).context("support")?.y),

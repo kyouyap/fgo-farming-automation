@@ -24,12 +24,13 @@ support: {}
 turns: [{wave: 1, actions: [{command_spell_np: 2}, {np: 2}]}]
 command_spell:
   limit: 1
+  before_count: 3
   slot: 2
   open: {anchor: [4,20,32,12], proof: [4,50,32,12], button: [4,80,32,12]}
   charge: {anchor: [4,100,32,12], proof: [4,130,32,12], button: [4,160,32,12]}
   confirm: {anchor: [4,190,32,12], proof: [4,220,32,12], button: [4,250,32,12]}
-  target: {anchor: [4,280,32,12], proof: [4,310,32,12], button: [4,340,32,12]}
-  spent: {anchor: [4,20,32,12], proof: [4,50,32,12]}
+  target: {anchor: [4,280,32,12], proof: [330,173,32,12], button: [330,240,32,12]}
+  spent: {anchor: [4,50,32,12], proof: [280,300,32,12]}
 "#;
 fn frame(id: u64, stage: fgo::command_spell::Stage) -> Observation {
     let mut o:Observation=serde_json::from_str(r#"{"screen":"battle","wave":1,"turn":1,"master_open":false,"ready":[2],"capture_origins":{"skills":43,"master":117,"cards":86},"geometry":{"window":1,"pixels":[868,440],"points_size":[868,440],"rect":[98,39,697,392]}}"#).unwrap();
@@ -40,7 +41,11 @@ fn frame(id: u64, stage: fgo::command_spell::Stage) -> Observation {
     o.spell = Some(Evidence {
         slot: 2,
         stage,
-        button: (stage != Spent).then_some([20, 80]),
+        button: (stage != Spent).then_some(if stage == Target {
+            [346, 246]
+        } else {
+            [20, 80]
+        }),
     });
     o
 }
@@ -65,7 +70,11 @@ fn spell_is_never_implicit_in_an_import() {
         ("confirm_departure: true", "confirm_departure: false"),
         ("mirrored: true", "mirrored: false"),
         ("proof: [4,50", "proof: [4,20"),
-        ("button: [4,340", "button: [700,340"),
+        ("button: [330,240", "button: [700,240"),
+        ("button: [330,240", "button: [177,240"),
+        ("proof: [330,173", "proof: [500,173"),
+        ("before_count: 3", "before_count: 0"),
+        ("{np: 2}", "{np: 3}"),
         ("{np: 2}", "{command_spell_np: 2}"),
     ] {
         assert!(parse(&YAML.replace(a, b)).is_err(), "{a}");
@@ -105,7 +114,7 @@ fn a_single_reservation_survives_delayed_dialogs_until_two_postconditions() {
             "{stage:?}"
         );
         assert_eq!(r.run.spell_slot, (i >= 4).then_some(2));
-        assert_eq!(r.run.spell_verified, i == 9);
+        assert!(!r.run.spell_verified);
         if let Act(intent) = expected {
             let mut newer = o.clone();
             newer.id += 1;
@@ -115,6 +124,16 @@ fn a_single_reservation_survives_delayed_dialogs_until_two_postconditions() {
             assert!(checked.verify_latest(&newer).is_err());
         }
     }
+    let mut cards = frame(12, Spent);
+    cards.screen = "cards".into();
+    cards.spell = None;
+    cards.nps = vec![2];
+    cards.cards = [Some(fgo::config::Color::Arts); 5];
+    assert_eq!(
+        r.step(&cards, Duration::ZERO, &mut j).unwrap(),
+        Act(fgo::Intent::Np(2))
+    );
+    assert!(r.run.spell_verified);
     assert!(j.apply(&r.run.id, Event::ReserveSpell(2)).is_err());
 }
 #[test]
@@ -142,6 +161,18 @@ fn unconfirmed_spend_blocks_restart_replay_and_victory() {
         r.step(&wrong, Duration::ZERO, &mut j).unwrap(),
         Stop(_)
     ));
+    let mut win = frame(8, Spent);
+    win.screen = "win".into();
+    win.spell = None;
+    let mut recovered = Runner::new(parse(YAML).unwrap(), j.get(&r.run.id).unwrap(), None);
+    assert!(recovered.recover_results(&mut j, &win).is_err());
+    assert!(j.get(&r.run.id).unwrap().active);
+    assert!(j.resolve_battle(&r.run.id, 2, true).is_err());
+    let closed = j.resolve_battle(&r.run.id, 1, true).unwrap();
+    assert!(closed.finished && !closed.active && !closed.spell_verified);
+    assert_eq!((closed.spell_slot, closed.wins), (Some(2), 1));
+    assert!(j.resolve_battle(&r.run.id, 1, true).is_err());
+    assert!(j.start(Path::new("other"), "other").is_ok());
 }
 #[test]
 fn registered_confirmation_requires_separate_marks_pinned_to_the_same_slot() {
@@ -169,7 +200,11 @@ fn registered_confirmation_requires_separate_marks_pinned_to_the_same_slot() {
             n += 1;
             let bytes = noise(n);
             std::fs::write(
-                root.join(format!("templates/spell-2-{key}-{suffix}.png")),
+                root.join(match (key, suffix) {
+                    ("open", "proof") => "templates/spell-count-3.png".into(),
+                    ("spent", "anchor") => "templates/spell-count-2.png".into(),
+                    _ => format!("templates/spell-2-{key}-{suffix}.png"),
+                }),
                 png([32, 12], &bytes),
             )
             .unwrap();

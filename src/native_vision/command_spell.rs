@@ -45,7 +45,12 @@ impl Reader {
         let mut panels = vec![];
         for (stage, name, spec) in profile.panels() {
             let mark = |suffix: &str, area| {
-                Mark::read(root, &format!("{}-{name}-{suffix}", profile.slot), area)
+                let id = match (stage, suffix) {
+                    (Stage::Open, "proof") => format!("count-{}", profile.before_count),
+                    (Stage::Spent, "anchor") => format!("count-{}", profile.before_count - 1),
+                    _ => format!("{}-{name}-{suffix}", profile.slot),
+                };
+                Mark::read(root, &id, area)
             };
             panels.push(Panel {
                 stage,
@@ -54,6 +59,25 @@ impl Reader {
                 button: spec.button.map(|b| mark("button", b)).transpose()?,
             });
         }
+        let before = &panels[0].proof;
+        let after = &panels[4].anchor;
+        let first = Pixels::read(File::open(
+            root.join(format!("spell-count-{}.png", profile.before_count)),
+        )?)?;
+        let second = Pixels::read(File::open(
+            root.join(format!("spell-count-{}.png", profile.before_count - 1)),
+        )?)?;
+        ensure!(
+            before
+                .1
+                .locate(&second, Rect(0, 0, second.width, second.height), 0.95)
+                .is_none()
+                && after
+                    .1
+                    .locate(&first, Rect(0, 0, first.width, first.height), 0.95)
+                    .is_none(),
+            "令呪の残数を区別できません"
+        );
         Ok(Self {
             slot: profile.slot,
             panels,

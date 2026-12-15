@@ -258,7 +258,7 @@ impl Journal {
                 && r.usage.selection.is_none(),
             "未確定の出撃番号と一致しません"
         );
-        self.apply(id, if won { Event::Victory } else { Event::Abort })
+        self.apply_inner(id, if won { Event::Victory } else { Event::Abort }, true)
     }
     pub fn record_manual_refill(
         &mut self,
@@ -320,8 +320,14 @@ impl Journal {
         Ok(run)
     }
     pub fn apply(&mut self, id: &str, event: Event) -> Result<Run> {
+        self.apply_inner(id, event, false)
+    }
+    fn apply_inner(&mut self, id: &str, event: Event, manual_battle: bool) -> Result<Run> {
         let mut r = self.get(id)?;
         ensure!(!r.finished, "終了済み");
+        let close_spell = manual_battle
+            && r.spell_slot.is_some()
+            && matches!(event, Event::Abort | Event::Victory);
         let label = match &event {
             Event::LootPage(p) => format!("LootPage({}, last={})", p.index, p.drag.is_none()),
             _ => format!("{event:?}"),
@@ -333,6 +339,7 @@ impl Journal {
         ensure!(
             r.spell_slot.is_none()
                 || r.spell_verified
+                || close_spell
                 || matches!(event, Event::Stop(_) | Event::SpellVerified),
             "令呪の消費が未確定です"
         );
@@ -559,6 +566,15 @@ impl Journal {
                 }
                 r.finished = true;
             }
+        }
+        if close_spell {
+            r.finished = true;
+            r.reason = if r.spell_verified {
+                "勝敗を手動照合。令呪1画を確認済み"
+            } else {
+                "勝敗を手動照合。令呪1画は消費未確定のまま予約を維持"
+            }
+            .into();
         }
         if u.pending.is_none() {
             u.pending_quantity = None;

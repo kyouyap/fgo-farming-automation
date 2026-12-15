@@ -14,6 +14,7 @@ use serde::Deserialize;
 #[serde(deny_unknown_fields)]
 pub struct Profile {
     pub limit: u8,
+    pub before_count: u8,
     pub slot: u8,
     pub open: FlowPanel,
     pub charge: FlowPanel,
@@ -76,6 +77,7 @@ pub(crate) fn validate(q: &Quest) -> Result<()> {
         p.limit == 1
             && (1..=3).contains(&p.slot)
             && count == 1
+            && q.skill_choice_dialogs.is_empty()
             && q.mirrored
             && q.confirm_departure
             && matches!(q.runs, Runs::Count(1))
@@ -84,6 +86,23 @@ pub(crate) fn validate(q: &Quest) -> Result<()> {
                 .iter()
                 .all(|r| r.actions.is_none() && r.party.is_none()),
         "令呪には1回限定の固定編成、固定手順、出撃確認と対象が必要です"
+    );
+    ensure!(
+        (1..=3).contains(&p.before_count)
+            && p.open.proof == Some(p.spent.anchor)
+            && p.spent.anchor[1] < 110,
+        "令呪の使用前後で同じ残数領域を指定してください"
+    );
+    ensure!(
+        q.turns
+            .iter()
+            .any(|turn| turn.actions.windows(2).any(|pair| matches!(pair,
+        [Action::CommandSpell{..}, Action::Np{np}] if *np==p.slot))
+                && turn.auto_casts.skills.is_empty()
+                && turn.cards_before_np == 0
+                && !q.spam_active(turn.wave)
+                && q.shuffle.is_none_or(|rule| rule.wave != turn.wave)),
+        "令呪の直後は同じ枠の宝具を指定し、自動発動とシャッフルを無効にしてください"
     );
     for (stage, _, panel) in p.panels() {
         ensure!(
@@ -108,7 +127,26 @@ pub(crate) fn validate(q: &Quest) -> Result<()> {
             marks.push(area);
         }
     }
+    let [x, y, w, h] = p.target.proof.unwrap();
+    let [bx, by, bw, bh] = p.target.button.unwrap();
+    ensure!(
+        target_point(p.slot, [x + w / 2, y + h / 2])
+            && target_point(p.slot, [bx + bw / 2, by + bh / 2]),
+        "令呪の対象画像とボタンは同じ前衛枠に登録してください"
+    );
     Ok(())
+}
+
+// FGA BattleScreenLocations (2560 wide), mapped to the centered game crop.
+// Exclude the two-person positions halfway between the three normal slots.
+pub(crate) fn target_point(slot: u8, [x, y]: [usize; 2]) -> bool {
+    let center: usize = match slot {
+        1 => 191,
+        2 => 349,
+        3 => 528,
+        _ => return false,
+    };
+    x.abs_diff(center) <= 54 && (145..=295).contains(&y)
 }
 
 pub(crate) struct Cast {

@@ -44,6 +44,7 @@ pub struct Runner {
     party_switch: Option<PartySwitch>,
     search: Search,
     battle: Battle,
+    awaiting_spell_np: bool,
     last: Option<String>,
     last_id: Option<u64>,
     bond_retry: Option<u64>,
@@ -84,6 +85,7 @@ impl Runner {
                 ..Default::default()
             },
             battle: Battle::default(),
+            awaiting_spell_np: false,
             last: None,
             last_id: None,
             bond_retry: None,
@@ -166,7 +168,15 @@ impl Runner {
                     && self.valid_results_resume(o),
                 "勝敗未確定。勝利後の絆・経験値・報酬・連続出撃確認で再開してください"
             );
-            self.run = j.resolve_battle(&self.run.id, self.run.departure, true)?;
+            if self.run.spell_slot.is_some() {
+                anyhow::ensure!(
+                    self.run.spell_verified,
+                    "令呪の予約が未確定です。勝敗を手動で照合してください"
+                );
+                self.record(j, Event::Victory)?;
+            } else {
+                self.run = j.resolve_battle(&self.run.id, self.run.departure, true)?;
+            }
         }
         self.resume_results(o)
     }
@@ -733,12 +743,32 @@ impl Runner {
         }
         if self.battle.spell.is_some() {
             let d = battle::next(&self.q, &mut self.battle, o);
-            if self.battle.spell.is_none() {
-                self.record(j, Event::SpellVerified)?;
+            self.awaiting_spell_np = self.battle.spell.is_none();
+            if self.awaiting_spell_np && d != Act(Attack) {
+                return Ok(Stop("令呪使用後に宝具選択へ進めません"));
             }
             return Ok(d);
         }
-        if self.run.spell_slot.is_some() && !self.run.spell_verified {
+        if let Some(slot) = self.run.spell_slot
+            && !self.run.spell_verified
+        {
+            if self.phase == Phase::Playing && self.awaiting_spell_np {
+                if matches!(o.screen.as_str(), "battle" | "loading" | "unknown") {
+                    return Ok(Wait);
+                }
+                if o.screen == "cards" && !o.screen_overlap && o.picks == 0 && o.nps.contains(&slot)
+                {
+                    let decision = battle::next(&self.q, &mut self.battle, o);
+                    if decision == Act(Np(slot)) {
+                        self.record(j, Event::SpellVerified)?;
+                        self.awaiting_spell_np = false;
+                        return Ok(decision);
+                    }
+                    if decision == Wait {
+                        return Ok(Wait);
+                    }
+                }
+            }
             return Ok(Stop("令呪の消費を確認してください。自動再送はしません"));
         }
         if o.screen == "command_spell" {
