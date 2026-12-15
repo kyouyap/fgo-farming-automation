@@ -177,7 +177,8 @@ fn reached(policy: &Policy, usage: &Usage) -> bool {
             ce_bomb,
             ..
         } => {
-            usage.spent >= *max_qp
+            usage.redirected.is_some()
+                || usage.spent >= *max_qp
                 || match ce_bomb {
                     Some(plan) => usage.count >= plan.max_bases,
                     None => usage.level.is_some_and(|level| level >= *goal),

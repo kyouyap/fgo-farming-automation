@@ -10,6 +10,7 @@ private enum PanelKey: String, CodingKey {
     case resetWhen, prizeClaimed, remaining, resetAvailable, row, item, quantity, target, current, after, levelCap, qp, selected, selectedTotal
     case maxDraws, maxPoints, firstBox, maxBoxes, maxCurrency, maxStack, maxTotal, goal, maxQp, materials
     case allowDailyFree, free, exp, gain
+    case stage, nextCap, redirect, destination, ascendTo
     case ceBomb, rarity, maxBases, baseRarity, duplicateRarity, duplicateLevel, duplicateId
 }
 
@@ -59,9 +60,14 @@ struct PanelMaterial: Decodable {
     let protected, equipped: Bool
 }
 
+enum PanelDestination: String, Decodable {
+    case ascension, grail
+    var label: String { self == .ascension ? "霊基再臨" : "聖杯転臨" }
+}
+
 struct PanelConfirmation: Decodable {
     private enum Screen: String, Decodable {
-        case friendPoints = "friend_points", dailyFree = "daily_free", lottery, reset, gift, enhance
+        case friendPoints = "friend_points", dailyFree = "daily_free", lottery, reset, gift, enhance, redirect, ascend
     }
 
     let mode: PanelPolicy.Mode
@@ -114,6 +120,23 @@ struct PanelConfirmation: Decodable {
                           values.field(.item, "受取対象", String.self),
                           values.field(.quantity, "今回受け取る個数", UInt32.self),
                           values.field(.freeSlots, "空き枠", UInt32.self)]
+        case .redirect, .ascend:
+            mode = .enhance
+            let current = try values.decode(PanelTarget.self, forKey: .target).fields
+                + [values.field(.current, "現在のレベル", UInt32.self),
+                   values.field(.levelCap, "レベル上限", UInt32.self),
+                   values.field(.stage, "現在の再臨段階", UInt32.self)]
+            if screen == .redirect {
+                let dest = try values.decode(PanelDestination.self, forKey: .destination)
+                title = dest.label + "画面へ移動"
+                fields = current + [PanelField(label: "操作", value: "移動後に停止。素材・聖杯の消費なし")]
+            } else {
+                title = "霊基再臨を実行"
+                fields = try current + [values.field(.nextCap, "再臨後のレベル上限", UInt32.self),
+                                        values.field(.selectedTotal, "選択素材の総数", UInt32.self),
+                                        values.field(.cost, "今回消費するQP", UInt32.self),
+                                        values.field(.qp, "QP残高", UInt32.self)]
+            }
         case .enhance:
             mode = .enhance
             title = "強化"
@@ -138,7 +161,7 @@ struct PanelConfirmation: Decodable {
                    values.field(.cost, "今回消費するQP", UInt32.self),
                    values.field(.qp, "QP残高", UInt32.self)] + progress
         }
-        materials = screen == .enhance ? try values.decode([PanelMaterial].self, forKey: .selected) : []
+        materials = (screen == .enhance || screen == .ascend) ? try values.decode([PanelMaterial].self, forKey: .selected) : []
     }
 }
 
@@ -146,6 +169,8 @@ struct PanelUsage: Decodable {
     let count, spent, resets: UInt32
     let level: UInt32?
     let remainingExp: UInt32?
+    let stage, cap: UInt32?
+    let redirected: PanelDestination?
     let materials: [String: UInt32]
     let dailyFree: Bool?
 }
@@ -207,6 +232,12 @@ struct PanelPolicy: Decodable {
                 let count = try bomb.decode(UInt32.self, forKey: .maxBases)
                 bases = [PanelLimit(label: "経験値礼装の作成数", maximum: count, used: { $0.count })]
                 bombFields = try [bomb.field(.rarity, "作成する礼装の星", UInt32.self)]
+            }
+            if let destination = try values.decodeIfPresent(PanelDestination.self, forKey: .redirect) {
+                bombFields.append(PanelField(label: "上限時の移動先", value: destination.label))
+            }
+            if values.contains(.ascendTo) {
+                bombFields.append(try values.field(.ascendTo, "素材消費を許可する再臨段階の上限", UInt32.self))
             }
             limits = try bases + [limit(.maxQp, "QP", \.spent)] + materialLimits.sorted { $0.key < $1.key }.map { item, maximum in
                 PanelLimit(label: "素材 \(item)", maximum: maximum, used: { $0.materials[item, default: 0] })

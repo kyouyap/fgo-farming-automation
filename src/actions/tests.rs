@@ -454,3 +454,51 @@ fn ce_bomb_requires_a_second_allowed_level_one_copy_per_base() {
     }
     assert_eq!(journal.usage().unwrap().spent, 180);
 }
+
+#[test]
+fn redirect_is_not_an_ascension_or_permission_to_spend_a_grail() {
+    let plan = "mode: enhance, target: {kind: servant, id: unit}, goal: 80, max_qp: 200, materials: {gem: 2}";
+    let menu = "screen: redirect, target: {kind: servant, id: unit}, current: 60, level_cap: 60, stage: 1, destination: ascension";
+    let asc = "screen: ascend, target: {kind: servant, id: unit}, current: 60, level_cap: 60, stage: 1, next_cap: 70, qp: 300, cost: 90, selected_total: 2, selected: [{item: gem, quantity: 2, stock: 2, equipped: false, protected: false}]";
+    let redirect = format!("{plan}, redirect: ascension");
+    assert!(check(plan, menu).is_err());
+    assert!(check(&redirect, asc).is_err());
+    assert!(check(&redirect, &menu.replace("ascension", "grail")).is_err());
+    assert!(check(&redirect, &menu.replace("stage: 1", "stage: 4")).is_err());
+    let both = format!("{redirect}, ascend_to: 2");
+    for (a, b) in [
+        ("stage: 1", "stage: 2"),
+        ("next_cap: 70", "next_cap: 60"),
+        ("stock: 2", "stock: 1"),
+        ("cost: 90", "cost: 201"),
+        ("current: 60", "current: 59"),
+        ("item: gem", "item: grail"),
+    ] {
+        assert!(check(&both, &asc.replace(a, b)).is_err());
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("trial");
+    let policy = serde_yaml_ng::from_str(&format!("{{{both}}}")).unwrap();
+    let mut journal = Journal::open(&db, &policy).unwrap();
+    let parse = |value: &str| serde_yaml_ng::from_str::<Screen>(&format!("{{{value}}}")).unwrap();
+    let m = parse(menu);
+    assert_eq!(
+        journal.reserve("menu", &m, &m).unwrap(),
+        Reservation::Reserved
+    );
+    assert_eq!(journal.confirm("menu").unwrap().spent, 0);
+    drop(journal);
+    let mut journal = Journal::open(&db, &policy).unwrap();
+    assert!(journal.reserve("menu2", &m, &m).is_err());
+    let a = parse(asc);
+    assert_eq!(
+        journal.reserve("asc", &a, &a).unwrap(),
+        Reservation::Reserved
+    );
+    let progress = journal.confirm("asc").unwrap();
+    assert_eq!(
+        (progress.spent, progress.stage, progress.cap),
+        (90, Some(2), Some(70))
+    );
+    assert!(journal.reserve("again", &a, &a).is_err());
+}

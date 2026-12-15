@@ -199,7 +199,9 @@ private struct PanelOfferDetails: View {
                     Text("設定の範囲内で、無料召喚からフレンドポイントを使う召喚に進むことがあります。召喚画面からは確認画面を開く操作も含みます。")
                 case .lottery:
                     Text("設定の範囲内で、抽選と箱の切替を行うことがあります。")
-                case .gifts, .enhance:
+                case .enhance:
+                    Text("再臨段階の上限がある場合、連続処理には霊基再臨による素材とQPの消費も含みます。聖杯は使用しません。")
+                case .gifts:
                     EmptyView()
                 }
                 Divider()
@@ -246,6 +248,12 @@ private struct PanelBudgetView: View {
                 }
             }
             PanelFields(fields: summary.policy.fields)
+            if let dest = summary.usage.redirected {
+                LabeledContent("移動先", value: dest.label)
+            }
+            if let stage = summary.usage.stage, let cap = summary.usage.cap {
+                LabeledContent("再臨段階 / レベル上限", value: "\(stage) / \(cap)")
+            }
             if let remaining = summary.usage.remainingExp {
                 LabeledContent("次のレベルまでの記録値", value: remaining.formatted())
             }

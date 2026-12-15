@@ -77,6 +77,13 @@ fn panel_mode(reading: &Reading, policy: &Policy) -> Result<Mode> {
         {
             Mode::Gifts
         }
+        (
+            Some("redirect" | "redirect_result" | "ascend_ready" | "ascend" | "ascend_result"),
+            Policy::Enhance {
+                target: target @ Target::Servant { .. },
+                ..
+            },
+        ) if data["target"] == serde_json::to_value(target)? => Mode::ServantEnhance,
         (Some("enhance_ready" | "enhance" | "enhance_result"), Policy::Enhance { target, .. })
             if data["target"] == serde_json::to_value(target)? =>
         {

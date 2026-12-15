@@ -22,6 +22,13 @@ pub enum ResetWhen {
     Never,
 }
 
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Destination {
+    Ascension,
+    Grail,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Policy {
@@ -52,6 +59,10 @@ pub enum Policy {
         max_qp: u32,
         #[serde(skip_serializing_if = "Option::is_none")]
         ce_bomb: Option<BombPlan>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        redirect: Option<Destination>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ascend_to: Option<u8>,
         materials: BTreeMap<String, u32>,
     },
 }
@@ -147,6 +158,24 @@ pub enum Screen {
         quantity: u32,
         free_slots: u32,
     },
+    Redirect {
+        target: Target,
+        current: u32,
+        level_cap: u32,
+        stage: u8,
+        destination: Destination,
+    },
+    Ascend {
+        target: Target,
+        current: u32,
+        level_cap: u32,
+        stage: u8,
+        next_cap: u32,
+        qp: u32,
+        cost: u32,
+        selected_total: u32,
+        selected: Vec<Material>,
+    },
     Enhance {
         target: Target,
         current: u32,
@@ -173,6 +202,12 @@ pub struct Usage {
     pub resets: u32,
     pub level: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cap: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub redirected: Option<Destination>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub remaining_exp: Option<u32>,
     pub materials: BTreeMap<String, u32>,
 }
@@ -184,6 +219,61 @@ fn debit(total: &mut u32, amount: u32, limit: u32) -> Result<()> {
     );
     *total += amount;
     Ok(())
+}
+
+fn verify_materials(
+    state: &mut Usage,
+    id: &str,
+    allow_same: bool,
+    materials: &BTreeMap<String, u32>,
+    selected_total: u32,
+    selected: &[Material],
+) -> Result<()> {
+    ensure!(!selected.is_empty(), "素材がありません");
+    let mut seen = std::collections::BTreeSet::new();
+    ensure!(
+        selected
+            .iter()
+            .try_fold(0u32, |sum, m| sum.checked_add(m.quantity))
+            == Some(selected_total),
+        "素材の選択総数が不一致です"
+    );
+    for m in selected {
+        ensure!(
+            !m.item.trim().is_empty()
+                && (m.item != id || allow_same)
+                && seen.insert(&m.item)
+                && !m.protected
+                && !m.equipped
+                && m.quantity <= m.stock,
+            "素材の保護・重複・装備・在庫"
+        );
+        debit(
+            state.materials.entry(m.item.clone()).or_default(),
+            m.quantity,
+            materials.get(&m.item).copied().unwrap_or(0),
+        )?;
+    }
+    Ok(())
+}
+
+fn at_cap(
+    state: &Usage,
+    target: &Target,
+    shown: &Target,
+    current: u32,
+    cap: u32,
+    stage: u8,
+) -> bool {
+    matches!(target,Target::Servant{id} if !id.trim().is_empty())
+        && target == shown
+        && current > 0
+        && current == cap
+        && stage <= 4
+        && state.level.is_none_or(|n| n == current)
+        && state.cap.is_none_or(|n| n == cap)
+        && state.stage.is_none_or(|n| n == stage)
+        && state.remaining_exp.is_none()
 }
 
 impl Policy {
@@ -335,9 +425,85 @@ impl Policy {
                 Self::Enhance {
                     target,
                     goal,
+                    redirect: Some(redirect),
+                    ce_bomb: None,
+                    ..
+                },
+                Screen::Redirect {
+                    target: shown,
+                    current,
+                    level_cap,
+                    stage,
+                    destination,
+                },
+            ) => {
+                ensure!(
+                    at_cap(state, target, shown, *current, *level_cap, *stage)
+                        && current <= goal
+                        && state.redirected.is_none()
+                        && redirect == destination
+                        && match destination {
+                            Destination::Ascension => *stage < 4,
+                            Destination::Grail => *stage == 4,
+                        },
+                    "遷移先または再臨段階が不一致です"
+                );
+                state.redirected = Some(*destination);
+                state.level = Some(*current);
+                state.stage = Some(*stage);
+                state.cap = Some(*level_cap);
+            }
+            (
+                Self::Enhance {
+                    target,
+                    goal,
+                    ascend_to: Some(limit),
+                    max_qp,
+                    materials,
+                    ce_bomb: None,
+                    ..
+                },
+                Screen::Ascend {
+                    target: shown,
+                    current,
+                    level_cap,
+                    stage,
+                    next_cap,
+                    qp,
+                    cost,
+                    selected_total,
+                    selected,
+                },
+            ) => {
+                ensure!(
+                    at_cap(state, target, shown, *current, *level_cap, *stage)
+                        && state.redirected != Some(Destination::Grail)
+                        && current < goal
+                        && stage < limit
+                        && *limit <= 4
+                        && next_cap > level_cap
+                        && *next_cap <= 90
+                        && cost <= qp,
+                    "再臨の対象・段階・上限・QPが不一致です"
+                );
+                let Target::Servant { id } = target else {
+                    bail!("再臨対象が不正です")
+                };
+                debit(&mut state.spent, *cost, *max_qp)?;
+                verify_materials(state, id, false, materials, *selected_total, selected)?;
+                state.stage = Some(*stage + 1);
+                state.level = Some(*current);
+                state.cap = Some(*next_cap);
+                state.redirected = None;
+            }
+            (
+                Self::Enhance {
+                    target,
+                    goal,
                     max_qp,
                     ce_bomb,
                     materials,
+                    ..
                 },
                 Screen::Enhance {
                     target: shown,
@@ -354,6 +520,8 @@ impl Policy {
             ) => {
                 ensure!(
                     target == shown
+                        && state.redirected.is_none()
+                        && state.cap.is_none_or(|cap| cap == *level_cap)
                         && *current > 0
                         && current < goal
                         && current < level_cap
@@ -422,30 +590,14 @@ impl Policy {
                     _ => bail!("経験値礼装の設定と画面が一致しません"),
                 }
                 debit(&mut state.spent, *cost, *max_qp)?;
-                let mut seen = std::collections::BTreeSet::new();
-                ensure!(
-                    selected
-                        .iter()
-                        .try_fold(0u32, |sum, m| sum.checked_add(m.quantity))
-                        == Some(*selected_total),
-                    "素材の選択総数が不一致です"
-                );
-                for m in selected {
-                    ensure!(
-                        !m.item.trim().is_empty()
-                            && (m.item != *id || ce_bomb.is_some())
-                            && seen.insert(&m.item)
-                            && !m.protected
-                            && !m.equipped
-                            && m.quantity <= m.stock,
-                        "素材の保護・重複・装備・在庫"
-                    );
-                    debit(
-                        state.materials.entry(m.item.clone()).or_default(),
-                        m.quantity,
-                        materials.get(&m.item).copied().unwrap_or(0),
-                    )?;
-                }
+                verify_materials(
+                    state,
+                    id,
+                    ce_bomb.is_some(),
+                    materials,
+                    *selected_total,
+                    selected,
+                )?;
                 state.level = Some(*after);
                 state.remaining_exp = remaining;
             }

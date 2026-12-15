@@ -171,6 +171,26 @@ fn expected_result(screen: &crate::actions::Screen) -> Option<Value> {
             row,
             ..
         } => json!({"screen":"gift_result","item":item,"quantity":quantity,"row":row}),
+        Redirect {
+            target,
+            current,
+            level_cap,
+            stage,
+            destination,
+        } => {
+            json!({"screen":"redirect_result","target":target,"level":current,"level_cap":level_cap,"stage":stage,"destination":destination})
+        }
+        Ascend {
+            target,
+            current,
+            stage,
+            next_cap,
+            qp,
+            cost,
+            ..
+        } => {
+            json!({"screen":"ascend_result","target":target,"level":current,"level_cap":next_cap,"stage":stage.checked_add(1)?,"qp":qp.checked_sub(*cost)?})
+        }
         Enhance {
             current,
             ce_bomb,
@@ -455,6 +475,7 @@ fn exact_dialog(before: &crate::actions::Screen) -> Option<&'static str> {
     use crate::actions::Screen;
     match before {
         Screen::Enhance { .. } => Some("enhance"),
+        Screen::Ascend { .. } => Some("ascend"),
         Screen::Reset { .. } => Some("reset"),
         Screen::Lottery { .. } => Some("lottery"),
         _ => None,
@@ -477,7 +498,13 @@ impl Reading {
     pub(crate) fn opens_dialog(&self) -> bool {
         matches!(
             self.fields["screen"].as_str(),
-            Some("friend_points_home" | "enhance_ready" | "reset_ready" | "lottery_ready")
+            Some(
+                "friend_points_home"
+                    | "enhance_ready"
+                    | "ascend_ready"
+                    | "reset_ready"
+                    | "lottery_ready"
+            )
         )
     }
     pub(crate) fn confirm_dialog(&self, before: &crate::actions::Screen) -> Result<()> {
@@ -529,6 +556,7 @@ impl Reading {
             fields["screen"] = match fields["screen"].as_str() {
                 Some("friend_points_home") => "friend_points",
                 Some("enhance_ready") => "enhance",
+                Some("ascend_ready") => "ascend",
                 Some("reset_ready") => "reset",
                 Some("lottery_ready") => "lottery",
                 _ => anyhow::bail!("未対応の確認画面"),

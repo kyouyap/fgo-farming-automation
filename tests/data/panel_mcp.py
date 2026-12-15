@@ -221,6 +221,30 @@ def exercise_lottery_and_enhancement(root, run):
         confirm(cwd, "before", "success", dict(usage, spent=90, level=9, materials={"material": 2}),
                 wrong_result="other", wrong_target="last")
 
+        if kind == "servant":
+            for dest, stage in [("ascension", 1), ("grail", 4)]:
+                route = workspace(dest)
+                prompt = dict(target=target, current=60, level_cap=60, stage=stage, destination=dest)
+                arrived = dict(target=target, level=60, level_cap=60, stage=stage, destination=dest)
+                task(route, dict(policy, redirect=dest, goal=70), panel("redirect", "before", prompt),
+                     panel("redirect_result", "success", arrived))
+                confirm(route, "before", "success",
+                        dict(usage, level=60, cap=60, stage=stage, redirected=dest))
+            asc = workspace("ascend")
+            ascend = dict(target=target, current=60, level_cap=60, stage=1, next_cap=70, qp=100,
+                          cost=90, selected_total=2, selected=[material])
+            asc_result = dict(target=target, level=60, level_cap=70, stage=2, qp=10)
+            asc_plan = dict(policy, goal=70, ascend_to=2)
+            task(asc, policy, panel("ascend", "before", ascend), panel("ascend_result", "success", asc_result))
+            reject(asc, "before", "許可されていない操作")
+            task(asc, asc_plan, panel("ascend", "before", ascend),
+                 panel("ascend_result", "success", asc_result),
+                 panel("ascend_result", "other", dict(asc_result, level_cap=60)))
+            confirm(asc, "before", "success",
+                    dict(usage, spent=90, level=60, stage=2, cap=70, materials={"material": 2}),
+                    wrong_result="other")
+            double_check("ascend", asc_plan, ascend, dict(ascend, stage=2), asc_result)
+
         if kind == "craft_essence":
             double_check("enhance", policy, before, dict(before, selected=[dict(material, protected=True)]), result)
             bomb = workspace("bomb")
