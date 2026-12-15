@@ -106,7 +106,7 @@ impl LiveReader {
             let Rect(x, y, width, height) = SUPPORT_VIEW;
             out.geometry.rect = [x, y, width, height].map(|v| v as u32);
             let frame = mirror_size(raw);
-            let rgb = Pixels::rgb(&info, &bytes, area, [868, 440])?;
+            let rgb = || Pixels::rgb(&info, &bytes, area, [868, 440]);
             let battle = if let Some(path) = catalog
                 .battle_templates
                 .as_ref()
@@ -123,7 +123,7 @@ impl LiveReader {
             } else {
                 reader
             };
-            reader.mirrored(&frame, &rgb, catalog, battle, &mut out)?;
+            reader.mirrored(&frame, rgb, catalog, battle, &mut out)?;
             let choices = catalog
                 .battle_choice_dialogs
                 .as_deref()
@@ -261,7 +261,7 @@ impl Recognizer {
     fn mirrored(
         &self,
         frame: &Pixels,
-        rgb: &[u8],
+        rgb: impl FnOnce() -> Result<Vec<u8>>,
         catalog: &Catalog,
         battle: &Recognizer,
         out: &mut Observation,
@@ -351,7 +351,7 @@ impl Recognizer {
             .unwrap_or(&catalog.templates);
         let mut ordinary_mark = hits > 0 && !defeat;
         if support {
-            rows::observe(frame, rgb, catalog, out)?;
+            rows::observe(frame, &rgb()?, catalog, out)?;
         } else if party {
             out.screen = "party".into();
             let primary = catalog.battle_party.as_ref().unwrap_or(&catalog.party);
@@ -380,6 +380,8 @@ impl Recognizer {
                 out.repeat_ap = Self::read_repeat_ap(&viewport);
             }
         } else {
+            let rgb = rgb()?;
+            let rgb = rgb.as_slice();
             combat::observe(frame, rgb, battle, &viewport, catalog, out)?;
             if out.screen == "unknown" {
                 ordinary_mark =
