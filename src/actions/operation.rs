@@ -177,13 +177,15 @@ pub fn run(yaml: &Path, approve_once: Option<&str>) -> Result<serde_json::Value>
     let pin = reader.pin(&data)?;
     let folder = root.join("actions");
     std::fs::create_dir_all(&folder)?;
-    let mut journal = Journal::live(
-        &folder.join(format!("{}.sqlite3", task.job)),
-        &task.policy,
-        &pin,
-    )?;
+    let path = folder.join(format!("{}.sqlite3", task.job));
+    Journal::require_settled_siblings(&path)?;
+    let mut journal = Journal::live(&path, &task.policy, &pin)?;
     let mut mirror = Mirror::open(approve_once.is_some() && journal.pending()?.is_none())?;
     let stop = mirror.cancel.clone();
     ctrlc::set_handler(move || stop.store(true, Ordering::SeqCst))?;
-    step(&mut mirror, &mut reader, &mut journal, &pin, approve_once)
+    let mut response = step(&mut mirror, &mut reader, &mut journal, &pin, approve_once)?;
+    response["job"] = task.job.into();
+    response["policy"] = serde_json::to_value(task.policy)?;
+    response["usage"] = serde_json::to_value(journal.usage()?)?;
+    Ok(response)
 }

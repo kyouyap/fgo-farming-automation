@@ -27,6 +27,32 @@ impl Journal {
         Self::initialize(Connection::open_in_memory()?, policy, None)
     }
 
+    /// Called under the workspace device lock. Another job must not
+    /// sidestep an interrupted transaction by changing the YAML job name.
+    pub(super) fn require_settled_siblings(path: &Path) -> Result<()> {
+        for item in std::fs::read_dir(
+            path.parent()
+                .ok_or_else(|| anyhow::anyhow!("台帳の保存先不明"))?,
+        )? {
+            let sibling = item?.path();
+            if sibling == path || sibling.extension().is_none_or(|v| v != "sqlite3") {
+                continue;
+            }
+            let db =
+                Connection::open_with_flags(&sibling, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let pending: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM action_receipts WHERE confirmed=0)",
+                [],
+                |r| r.get(0),
+            )?;
+            ensure!(
+                !pending,
+                "別の操作の結果が未確認です。先に {} を照合してください",
+                sibling.file_stem().unwrap_or_default().to_string_lossy()
+            );
+        }
+        Ok(())
+    }
     pub(super) fn live(path: &Path, policy: &Policy, profile: &str) -> Result<Self> {
         Self::initialize(Connection::open(path)?, policy, Some(profile))
     }

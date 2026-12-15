@@ -81,13 +81,20 @@ def exercise(binary, root):
     for n, case in enumerate(["lost", "normal", "move"], 1):
         Path("task.yaml").write_text(f"job: job-{n}\n" + profile)
         Path("screen").write_text("before")
-        token = run("preview")["approve_once"]
+        preview = run("preview")
+        assert preview["job"] == f"job-{n}" and preview["policy"]["max_total"] == 10
+        assert preview["usage"]["count"] == 0 and preview["projected"]["count"] == 5
+        token = preview["approve_once"]
         run("change", token, False)
         run("stale", "x" * 64, False)
         assert len(Path("touches").read_text().splitlines()) == n - 1
         res = run(case, token, case == "normal")
         run(case, token, False)
         if case == "lost":
+            Path("task.yaml").write_text("job: another\n" + profile)
+            run("preview", ok=False)
+            assert not (local / "actions/another.sqlite3").exists()
+            Path("task.yaml").write_text(f"job: job-{n}\n" + profile)
             res = run("reconcile")
             assert res["sent"] is False
         if case != "move":
