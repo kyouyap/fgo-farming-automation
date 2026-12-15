@@ -103,6 +103,7 @@ impl LiveReader {
                     &frame,
                     root,
                     catalog.use_card_owner_templates,
+                    catalog.use_flexible_owner_templates,
                     &mut out,
                 );
                 if let (Some(faces), Some(portraits)) = (&mut self.faces, portraits) {

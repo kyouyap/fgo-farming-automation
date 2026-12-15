@@ -40,6 +40,38 @@ pub(crate) struct CardPolicy<'a> {
     pub chains: &'a [Chain],
     pub rearrange: bool,
     pub brave: BraveChain,
+    pub servants: Option<&'a [ServantTarget]>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Hash)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum ServantTarget {
+    Front(u8),
+    Named { actor: String },
+}
+
+fn read_servant_priority<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<Vec<ServantTarget>>, D::Error> {
+    Vec::deserialize(deserializer).map(Some)
+}
+
+fn validate_servant_priority(list: Option<&[ServantTarget]>, mirrored: bool) -> Result<()> {
+    let list = list.unwrap_or_default();
+    ensure!(
+        list.is_empty() || (mirrored && list.len() <= 6),
+        "servant_priority: ミラーリングで6件以内を指定してください"
+    );
+    let mut seen = HashSet::new();
+    ensure!(
+        list.iter().all(|target| seen.insert(target)
+            && match target {
+                ServantTarget::Front(slot) => (1..=3).contains(slot),
+                ServantTarget::Named { actor } => valid_actor_id(actor),
+            }),
+        "servant_priority: 枠番号1〜3または有効な actor を重複なく指定してください"
+    );
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
@@ -287,6 +319,8 @@ pub struct Follow {
     pub card_priority: Option<Priority>,
     pub rearrange_cards: Option<bool>,
     pub brave_chain: Option<BraveChain>,
+    #[serde(default, deserialize_with = "read_servant_priority")]
+    pub servant_priority: Option<Vec<ServantTarget>>,
     pub chain_priority: Option<Vec<Chain>>,
     #[serde(default)]
     pub auto_casts: AutoCasts,
@@ -297,6 +331,8 @@ pub struct WaveCards {
     pub card_priority: Option<Priority>,
     pub rearrange_cards: Option<bool>,
     pub brave_chain: Option<BraveChain>,
+    #[serde(default, deserialize_with = "read_servant_priority")]
+    pub servant_priority: Option<Vec<ServantTarget>>,
     #[serde(default)]
     pub chain_priority: Vec<Chain>,
 }
@@ -354,14 +390,16 @@ pub struct AutoCondition {
     pub actor: Option<String>,
 }
 
+fn valid_actor_id(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
 impl AutoCondition {
     fn valid(&self) -> bool {
-        self.actor.as_ref().is_none_or(|name| {
-            (1..=64).contains(&name.len())
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        })
+        self.actor.as_deref().is_none_or(valid_actor_id)
     }
 }
 
@@ -486,6 +524,8 @@ pub struct Turn {
     pub card_priority: Option<Priority>,
     pub rearrange_cards: Option<bool>,
     pub brave_chain: Option<BraveChain>,
+    #[serde(default, deserialize_with = "read_servant_priority")]
+    pub servant_priority: Option<Vec<ServantTarget>>,
     pub chain_priority: Option<Vec<Chain>>,
     #[serde(default)]
     pub cards_before_np: u8,
@@ -755,6 +795,8 @@ pub struct Quest {
     pub rearrange_cards: bool,
     #[serde(default)]
     pub brave_chain: BraveChain,
+    #[serde(default, deserialize_with = "read_servant_priority")]
+    pub servant_priority: Option<Vec<ServantTarget>>,
     #[serde(default)]
     pub card_owner_priority: Vec<u8>,
     #[serde(default)]
@@ -808,6 +850,7 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
                     == q.card_owner_priority.len()),
         "card_owner_priority: ミラーリングで前衛の枠番号1〜3を重複なく指定してください"
     );
+    validate_servant_priority(q.servant_priority.as_deref(), q.mirrored)?;
     let mirrored_recovery = q.mirrored && q.apples.iter().any(|a| a.limit > 0);
     ensure!(
         q.ap_cap.is_none_or(|cap| (1..=999).contains(&cap))
@@ -1079,7 +1122,11 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
             t.chain_priority.as_deref().is_none_or(distinct_chains),
             "turns[{i}].chain_priority に重複があります"
         );
+        validate_servant_priority(t.servant_priority.as_deref(), q.mirrored)
+            .with_context(|| format!("turns[{i}]"))?;
         if let Some(f) = &t.if_enemies_remain {
+            validate_servant_priority(f.servant_priority.as_deref(), q.mirrored)
+                .with_context(|| format!("turns[{i}].if_enemies_remain"))?;
             ensure!(
                 f.max_turns > 0
                     && f.card_priority.is_none_or(Priority::valid)
@@ -1113,6 +1160,8 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
         );
     }
     for (&n, cards) in &q.wave_cards {
+        validate_servant_priority(cards.servant_priority.as_deref(), q.mirrored)
+            .with_context(|| format!("wave_cards[{n}]"))?;
         ensure!(
             (1..=wave).contains(&n)
                 && cards.card_priority.is_none_or(Priority::valid)
@@ -1172,10 +1221,36 @@ impl Quest {
         })
     }
 
+    fn servant_targets(&self) -> impl Iterator<Item = &ServantTarget> {
+        self.servant_priority
+            .iter()
+            .flatten()
+            .chain(
+                self.wave_cards
+                    .values()
+                    .flat_map(|wave| wave.servant_priority.iter().flatten()),
+            )
+            .chain(self.turns.iter().flat_map(|turn| {
+                turn.servant_priority.iter().flatten().chain(
+                    turn.if_enemies_remain
+                        .iter()
+                        .flat_map(|follow| follow.servant_priority.iter().flatten()),
+                )
+            }))
+    }
+
+    pub(crate) fn uses_servant_priority(&self) -> bool {
+        self.servant_targets().next().is_some()
+    }
+
     pub(crate) fn cast_actors(&self) -> std::collections::BTreeSet<String> {
         self.automatic_casts()
             .flat_map(AutoCasts::conditions)
             .filter_map(|condition| condition.actor.clone())
+            .chain(self.servant_targets().filter_map(|target| match target {
+                ServantTarget::Named { actor } => Some(actor.clone()),
+                ServantTarget::Front(_) => None,
+            }))
             .collect()
     }
 
@@ -1227,6 +1302,7 @@ impl Quest {
         chains: Option<&'a [Chain]>,
         rearrange: Option<bool>,
         brave: Option<BraveChain>,
+        servants: Option<&'a [ServantTarget]>,
     ) -> CardPolicy<'a> {
         let wave_cards = self.wave_cards.get(&wave);
         CardPolicy {
@@ -1242,6 +1318,9 @@ impl Quest {
             brave: brave
                 .or(wave_cards.and_then(|w| w.brave_chain))
                 .unwrap_or(self.brave_chain),
+            servants: servants
+                .or(wave_cards.and_then(|w| w.servant_priority.as_deref()))
+                .or(self.servant_priority.as_deref()),
         }
     }
 

@@ -72,10 +72,10 @@ struct OwnerTemplate {
     portrait: Template,
 }
 
-pub(crate) struct OwnerTemplates([OwnerTemplate; 3]);
+pub(crate) struct OwnerTemplates(Vec<OwnerTemplate>);
 
 impl OwnerTemplates {
-    pub(crate) fn open(root: &Path) -> Result<Self> {
+    pub(crate) fn open(root: &Path, allow_reserves: bool) -> Result<Self> {
         let slot = |n| -> Result<OwnerTemplate> {
             let load = |part, size| -> Result<Template> {
                 let path = root.join(format!("card-owner-{n}-{part}.png"));
@@ -95,7 +95,18 @@ impl OwnerTemplates {
                 portrait: load("face", [23, 25])?,
             })
         };
-        Ok(Self([slot(1)?, slot(2)?, slot(3)?]))
+        let mut entries = vec![slot(1)?, slot(2)?, slot(3)?];
+        if allow_reserves {
+            for n in 4..=6 {
+                if ["name", "face"]
+                    .iter()
+                    .any(|part| root.join(format!("card-owner-{n}-{part}.png")).exists())
+                {
+                    entries.push(slot(n)?);
+                }
+            }
+        }
+        Ok(Self(entries))
     }
 
     fn match_roster(self, frame: &Pixels, areas: &[Rect; 3]) -> Option<[Template; 3]> {
@@ -107,7 +118,29 @@ impl OwnerTemplates {
                 return None;
             }
         }
-        Some(self.0.map(|entry| entry.portrait))
+        self.0
+            .into_iter()
+            .map(|entry| entry.portrait)
+            .collect::<Vec<_>>()
+            .try_into()
+            .ok()
+    }
+
+    fn match_flexible_roster(self, frame: &Pixels, areas: &[Rect; 3]) -> Option<[Template; 3]> {
+        let mut portraits: [Option<Template>; 3] = Default::default();
+        for entry in self.0 {
+            let mut matches = areas.iter().enumerate().filter_map(|(i, &area)| {
+                Some((i, entry.name.locate_best(frame, area, 0.77)?.score))
+            });
+            if let Some((i, score)) = matches.next() {
+                if matches.next().is_some() || score < 0.94 || portraits[i].is_some() {
+                    return None;
+                }
+                portraits[i] = Some(entry.portrait);
+            }
+        }
+        let [a, b, c] = portraits;
+        Some([a?, b?, c?])
     }
 }
 
@@ -136,6 +169,7 @@ impl Faces {
         frame: &Pixels,
         root: &Path,
         registered: bool,
+        flexible: bool,
         out: &mut Observation,
     ) -> Option<Self> {
         let origins = out.capture_origins.as_ref()?;
@@ -147,11 +181,20 @@ impl Faces {
             let [a, b, c] = FIELD_CENTERS.map(|x| {
                 Template::new(&frame.patch(Rect(skills + x - 17, 407, 82, 12))?.dimmed(70))
             });
-            let portraits = if registered {
-                let templates = OwnerTemplates::open(root).ok()?;
-                Portraits::Registered(templates.match_roster(frame, &name_search)?)
-            } else {
-                Portraits::ReadyNp(Default::default())
+            let matched = (registered || flexible)
+                .then(|| OwnerTemplates::open(root, flexible).ok())
+                .flatten()
+                .and_then(|templates| {
+                    if flexible {
+                        templates.match_flexible_roster(frame, &name_search)
+                    } else {
+                        templates.match_roster(frame, &name_search)
+                    }
+                });
+            let portraits = match matched {
+                Some(portraits) => Portraits::Registered(portraits),
+                None if !registered => Portraits::ReadyNp(Default::default()),
+                None => return None,
             };
             return Some(Self {
                 roster: [a?, b?, c?],
@@ -170,7 +213,7 @@ impl Faces {
             || root != hand.root
             || out.id <= hand.id
             || out.picks < hand.picks
-            || registered != matches!(hand.portraits, Portraits::Registered(_))
+            || (!flexible && registered != matches!(hand.portraits, Portraits::Registered(_)))
         {
             return None;
         }
@@ -603,4 +646,125 @@ turns: [{wave: 1, actions: [{np: 1}]}]",
         assert_eq!(observe("karna", "melu-cards").card_owners, [None; 5]);
         assert_eq!(observe("karna", "k-cards").card_owners, [None; 5]);
     }
+}
+
+#[test]
+fn registered_reserve_priority_follows_actor_across_front_positions() {
+    use crate::{
+        Decision::Act,
+        Intent::{Attack, Card},
+        battle::{Battle, next},
+        config::{Color::Buster, parse},
+    };
+    use std::{
+        collections::BTreeSet,
+        io::{Cursor, Write},
+    };
+
+    fn png(dst: impl Write, [w, h]: [usize; 2], data: &[u8]) {
+        let mut encoder = png::Encoder::new(dst, w as u32, h as u32);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(data)
+            .unwrap();
+    }
+
+    fn pixels(seed: usize, size: usize) -> Vec<u8> {
+        let mut seed = seed as u32;
+        std::iter::repeat_with(|| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 24) as u8
+        })
+        .take(size)
+        .collect()
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let names = [1, 2, 3, 4].map(|n| pixels(n, 82 * 12));
+    let portraits = [5, 6, 7, 8].map(|n| pixels(n, 23 * 25));
+    for n in 1..=4 {
+        let name = File::create(root.join(format!("card-owner-{n}-name.png"))).unwrap();
+        let face = File::create(root.join(format!("card-owner-{n}-face.png"))).unwrap();
+        png(name, [82, 12], &names[n - 1]);
+        png(face, [23, 25], &portraits[n - 1]);
+    }
+    let actor = File::create(root.join("cast-actor-reserve.png")).unwrap();
+    png(actor, [82, 12], &names[3]);
+
+    let origins = CaptureOrigins {
+        skills: 98,
+        master: 98,
+        cards: 98,
+    };
+    let frame = |roster: [usize; 3], dealt: Option<[usize; 5]>| {
+        let mut image = vec![52; 868 * 440];
+        let mut paste = |x, y, w, pattern: &[u8]| {
+            for (row, line) in pattern.chunks_exact(w).enumerate() {
+                let start = (y + row) * 868 + x;
+                image[start..start + w].copy_from_slice(line);
+            }
+        };
+        for (slot, actor) in roster.into_iter().enumerate() {
+            let mut name = names[actor - 1].clone();
+            if dealt.is_some() {
+                for byte in &mut name {
+                    *byte = ((u16::from(*byte) * 70 + 50) / 100) as u8;
+                }
+            }
+            paste(98 + FIELD_CENTERS[slot] - 17, 407, 82, &name);
+        }
+        if let Some(dealt) = dealt {
+            for (i, actor) in dealt.into_iter().enumerate() {
+                paste(98 + i * 697 / 5 + 48, 265, 23, &portraits[actor - 1]);
+            }
+        }
+        let mut encoded = Vec::new();
+        png(&mut encoded, [868, 440], &image);
+        Pixels::read(Cursor::new(encoded)).unwrap()
+    };
+
+    let q = parse(
+        "version: 1\nquest: q\nparty: p\nruns: 1\nmirrored: true\nsupport: {}\nwave_cards: {1: {servant_priority: [{actor: reserve}]}}\nturns: [{wave: 1, actions: []}]",
+    )
+    .unwrap();
+    for (roster, dealt, reserve_slot, expected_card) in [
+        ([4, 2, 3], [4, 2, 3, 4, 2], 1, 1),
+        ([2, 4, 3], [2, 4, 3, 2, 4], 2, 2),
+    ] {
+        let image = frame(roster, None);
+        let mut hud = Observation {
+            id: 1,
+            screen: "battle".into(),
+            wave: Some(1),
+            turn: Some(1),
+            master_open: Some(false),
+            capture_origins: Some(origins.clone()),
+            ..Default::default()
+        };
+        let faces = Faces::observe(None, &image, root, false, true, &mut hud);
+        let mut hand = Observation {
+            id: 2,
+            screen: "cards".into(),
+            cards: [Some(Buster); 5],
+            capture_origins: Some(origins.clone()),
+            ..Default::default()
+        };
+        let image = frame(roster, Some(dealt));
+        observe_cast_actors(&image, root, &BTreeSet::from(["reserve".into()]), &mut hand).unwrap();
+        Faces::observe(faces, &image, root, false, true, &mut hand).unwrap();
+        assert_eq!(
+            hand.front_actors[reserve_slot - 1].as_deref(),
+            Some("reserve")
+        );
+        assert_eq!(hand.card_owners, [1, 2, 3, 1, 2].map(Some));
+        let mut battle = Battle::default();
+        assert_eq!(next(&q, &mut battle, &hud), Act(Attack));
+        assert_eq!(next(&q, &mut battle, &hand), Act(Card(expected_card)));
+    }
+    std::fs::remove_file(root.join("card-owner-4-face.png")).unwrap();
+    assert!(OwnerTemplates::open(root, true).is_err());
+    assert!(OwnerTemplates::open(root, false).is_ok());
 }

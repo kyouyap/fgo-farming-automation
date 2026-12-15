@@ -1,5 +1,37 @@
 use super::FacePick;
-use crate::config::{BraveChain, CardPolicy, Chain, Color};
+use crate::config::{BraveChain, CardPolicy, Chain, Color, ServantTarget};
+
+pub(super) fn servant_slots(
+    targets: &[ServantTarget],
+    roster: &[Option<String>; 3],
+) -> Option<Vec<u8>> {
+    let distinct_roster = roster
+        .iter()
+        .enumerate()
+        .all(|(i, actor)| actor.is_some() && !roster[..i].contains(actor));
+    let mut slots = Vec::new();
+    for target in targets {
+        let slot = match target {
+            ServantTarget::Front(slot) => *slot,
+            ServantTarget::Named { actor } => {
+                let mut matches = roster
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, name)| (name.as_ref() == Some(actor)).then_some(i as u8 + 1));
+                match (matches.next(), matches.next()) {
+                    (Some(slot), None) => slot,
+                    (None, None) if distinct_roster => continue,
+                    _ => return None,
+                }
+            }
+        };
+        if slots.contains(&slot) || !(1..=3).contains(&slot) {
+            return None;
+        }
+        slots.push(slot);
+    }
+    Some(slots)
+}
 
 pub(super) struct Selection {
     pub faces: Vec<FacePick>,

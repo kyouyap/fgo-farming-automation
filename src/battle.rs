@@ -52,6 +52,7 @@ struct FacePick {
 struct CardPlan {
     faces: Vec<FacePick>,
     np_colors: [Option<Color>; 3],
+    roster: Option<[Option<String>; 3]>,
 }
 
 #[derive(Default)]
@@ -285,6 +286,7 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
                 t.chain_priority.as_deref(),
                 t.rearrange_cards,
                 t.brave_chain,
+                t.servant_priority.as_deref(),
             ),
         )
     } else {
@@ -310,6 +312,7 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
                 f.chain_priority.as_deref(),
                 f.rearrange_cards,
                 f.brave_chain,
+                f.servant_priority.as_deref(),
             ),
         )
     };
@@ -382,6 +385,13 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
     let remaining = &planned[nps_picked..];
     let faces_picked = s.picks - nps_picked;
     if let Some(plan) = &s.card_plan {
+        if plan
+            .roster
+            .as_ref()
+            .is_some_and(|roster| roster != &o.front_actors)
+        {
+            return Stop("カード選択中に優先する前衛の本人照合が変化");
+        }
         if plan.faces[faces_picked..].iter().any(|card| {
             let i = usize::from(card.slot - 1);
             o.cards[i] != Some(card.color)
@@ -402,7 +412,10 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
         }
     }
     let next_np = remaining.first().filter(|_| s.picks >= cards_before_np);
-    let need_owner = !q.card_owner_priority.is_empty();
+    let servant_priority = policy.servants.unwrap_or_default();
+    let ranked = !servant_priority.is_empty();
+    let only_listed_owners = policy.servants.is_none() && !q.card_owner_priority.is_empty();
+    let need_owner = ranked || only_listed_owners;
     let need_affinity = policy.priority.uses_affinity();
     let needed = 3 - planned.len();
     let rearrange = policy.rearrange && planned.len() <= 1 && cards_before_np <= 1;
@@ -416,7 +429,15 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
             || rearrange
             || next_np.is_none())
     {
-        let owner_rank = |owner| q.card_owner_priority.iter().position(|n| Some(*n) == owner);
+        let Some(resolved_slots) = cards::servant_slots(servant_priority, &o.front_actors) else {
+            return Stop("優先する前衛の本人または枠を一意に確認できません");
+        };
+        let owner_order = if only_listed_owners {
+            q.card_owner_priority.as_slice()
+        } else {
+            &resolved_slots
+        };
+        let owner_rank = |owner| owner_order.iter().position(|&slot| Some(slot) == owner);
         let mut known: Vec<_> = o
             .cards
             .into_iter()
@@ -424,7 +445,7 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
             .filter_map(|(i, color)| {
                 let color = color?;
                 let owner = o.card_owners[i].filter(|n| (1..=3).contains(n));
-                (!need_owner || owner_rank(owner).is_some()).then_some(FacePick {
+                (!only_listed_owners || owner_rank(owner).is_some()).then_some(FacePick {
                     slot: i as u8 + 1,
                     color,
                     owner,
@@ -439,13 +460,21 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
                 "必要な通常カードを識別できません"
             });
         }
+        if ranked && known.iter().any(|card| card.owner.is_none()) {
+            return Stop("優先順に必要な通常カードの前衛枠を確認できません");
+        }
         if need_affinity && known.iter().any(|card| card.affinity.is_none()) {
             return Stop("通常カードの相性を確認できません");
         }
         known.sort_by_key(|card| {
+            let owner_rank = owner_rank(card.owner);
             (
-                owner_rank(card.owner),
-                policy.priority.rank(card.color, card.affinity),
+                owner_rank.unwrap_or(owner_order.len()),
+                if ranked && owner_rank.is_none() {
+                    None
+                } else {
+                    policy.priority.rank(card.color, card.affinity)
+                },
             )
         });
         let Some(cards::Selection {
@@ -472,7 +501,15 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
                 np_colors[i] = o.np_colors[i];
             }
         }
-        s.card_plan = Some(CardPlan { faces, np_colors });
+        let roster = servant_priority
+            .iter()
+            .any(|target| matches!(target, ServantTarget::Named { .. }))
+            .then(|| o.front_actors.clone());
+        s.card_plan = Some(CardPlan {
+            faces,
+            np_colors,
+            roster,
+        });
     }
     let pick = match next_np {
         Some(n) => Intent::Np(*n),
