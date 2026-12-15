@@ -1,6 +1,7 @@
 //! Read a calibrated confirmation panel. A partial reading can be inspected but
 //! never authorizes an action. Every scalar comes from a positive visual match.
 mod gifts;
+mod materials;
 use super::{Pixels, Rect, Template, ocr};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -30,6 +31,8 @@ struct Panel {
     reject: Vec<Mark>,
     #[serde(default)]
     gift_rows: Vec<gifts::RowSpec>,
+    #[serde(default)]
+    material_slots: Vec<[usize; 4]>,
     fields: BTreeMap<String, Field>,
 }
 #[derive(Deserialize)]
@@ -328,6 +331,7 @@ impl Reader<'_> {
                 "invalid panel"
             );
             panel.validate_rows(&mut marks, size)?;
+            panel.validate_material_slots(size)?;
             collect(&panel.fields, &mut marks, size)?;
         }
         let mut hash = Sha256::new().chain_update(Sha256::digest(yaml));
