@@ -11,3 +11,4 @@ ts	phase	decision	why	evidence	result
 2026-12-15T13:57:48Z	#10	確認画面の矛盾を拒否	回復の誤送信を防ぐ	tests/data/verify_ap_rejections.py	9/9 unknown without tap coordinates
 2026-12-15T13:57:48Z	#6	登録名をプレビューに表示	複数名への一致で自動選択しない	tests/data/SupportImagesTest.swift	1x and 2x passed
 2026-12-15T13:57:48Z	#17 #18	既存予算だけをモニターから再開	重複起動と古いPIDを拒否	scripts/monitor/test_farm_status.py	18 passed, mock runner only
+2026-12-15T14:34:16Z	#5 #7	周回の画像認識とOCRをRustプロセスに統合	Pythonワーカーと外部OCRコマンドへの依存を解消	tests/live_vision.rs	41 saved frames matched, 9 AP negatives rejected, no device input

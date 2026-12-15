@@ -1,6 +1,6 @@
 # FGO周回ツール（日本版・macOS）
 
-Mac標準のiPhoneミラーリングに映ったサポート選択画面から、クエストごとの[YAML](examples/quest.yaml)を実行するRust CLIです。画面認識にはMashのPython処理、入力にはmirroir-mcpを使います。Kotlin、JVM、ADB、Tauriは不要です。
+Mac標準のiPhoneミラーリングに映ったサポート選択画面から、クエストごとの[YAML](examples/quest.yaml)を実行するRust CLIです。周回中の画面認識はRustで行い、入力にはmirroir-mcpを使います。Kotlin、JVM、ADB、Tauriは不要です。
 
 実機と保存画像それぞれの[検証範囲](docs/verification.md)を参照してください。[FGO利用規約第12条・第15条](https://www.fate-go.jp/info/userpolicy/index.html)を確認してください。自動操作の明示的な許可は確認できておらず、アカウントの制限・停止などの可能性があります。
 
@@ -21,6 +21,12 @@ cp examples/quest.yaml .local/quest.yaml
 
 [固定版一覧](upstream.lock.json)の[Mash](https://github.com/ZaiZheTingDun/mash-app/tree/8a8ea31626ba65e88f23d1d7493f536c7bf524e8)と[mirroir-mcp](https://github.com/jfarcand/mirroir-mcp/tree/065777deb497f4f2b2da018e0cb7ebfc30a34d47)を `.local/upstream/` に取得します。先にprepareを実行してください。Rustのビルド時にMashの条件判定と座標を参照します。画像・モデルの利用条件は上流のLICENSEと[個別の通知](https://github.com/ZaiZheTingDun/mash-app/tree/8a8ea31626ba65e88f23d1d7493f536c7bf524e8/THIRD_PARTY_NOTICES)を確認してください。ローカルの手本・履歴・権限ファイルはGit対象外です。
 
+### 周回中の画像認識
+
+`fgo run`、`inspect`、`replay` は同じRustの認識処理を使います。OCRはMashのPP-OCRv6認識モデルと辞書を読み、RustからネイティブのONNX Runtimeを呼び出します。初回ビルド時に `ort` が対応するランタイムを取得します。ゲーム画面の認識にPythonプロセスやTesseractは使いません。モデルや端末固有の手本は引き続き必要です。
+
+Pythonは初期準備、任意の起動スクリプト、旧版との比較テストで使います。旧版に自動で切り替わる経路はありません。[保存画像での検証記録](docs/epic2/results.md) に確認範囲を記載しています。
+
 ### 高速版の座標タップ
 
 通常の準備後、次のコマンドで固定版のソースを一時ディレクトリに展開し、[差分](scripts/mirror-fast.patch)を適用します。元のソースと実行ファイルはそのまま残ります。テストは模擬入力を使い、ビルドとテストのどちらも端末に接続しません。
@@ -33,7 +39,7 @@ cargo build --locked
 
 `.local/mirroir-mcp-fast` があれば、操作を伴う実行時に自動で使います。標準版に戻すには起動前に `export FGO_STOCK_MIRROR=1`、高速版に戻すには `unset FGO_STOCK_MIRROR` を実行します。タップエラー時に別の実行ファイルで再送することはありません。
 
-戦闘操作とサポート一覧のスクロールに限り、mirroir-mcp が返答を書くために取る前後のOCRと待ち時間を省きます。送信直前の画面・ウインドウ確認は残ります。サポート選択、出撃、連続出撃、回復は標準の報告を使います。サポート欄の文字認識は前回と入力画像が一致した箇所だけ再利用し、AP回復時の個数認識には使いません。
+戦闘操作とサポート一覧のスクロールに限り、mirroir-mcp が返答を書くために取る前後のOCRと待ち時間を省きます。送信直前の画面・ウインドウ確認は残ります。サポート選択、出撃、連続出撃、回復は標準の報告を使います。AP回復時は複数の倍率で数字を読み直し、読み取り結果が矛盾する場合は確定しません。
 
 ## 最初の1クエスト
 
@@ -249,7 +255,7 @@ cargo run --locked -- resume 実行ID --close
 
 ### Mac の周回モニター
 
-リポジトリ直下で `scripts/monitor/install.sh` を実行すると、`~/Applications/FGO 周回モニター.app` を作成して開きます。Swift コンパイラとこのリポジトリの `.venv` が必要です。再ビルド前に「モニターを終了」してください。リポジトリを移動した場合は再インストールします。
+リポジトリ直下で `scripts/monitor/install.sh` を実行すると、`~/Applications/FGO 周回モニター.app` を作成して開きます。Swift コンパイラと準備済みのMash資材が必要です。再ビルド前に「モニターを終了」してください。リポジトリを移動した場合は再インストールします。
 
 - GUIから再開するには「FGO 周回モニター」に画面収録とアクセシビリティの許可が必要です。未許可の項目はモニターから設定を開けます。許可後はモニターを終了して開き直してください。ローカル署名のため、再ビルド後に再許可が必要になることがあります。
 - メニューバーの「FGO 3勝 停止」などの表示をクリックすると、詳細画面を開閉できます。画面をドラッグして移動できます。モニターを閉じても周回には影響しません。

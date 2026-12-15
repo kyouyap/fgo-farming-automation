@@ -3,6 +3,8 @@
 - [Mash](https://github.com/ZaiZheTingDun/mash-app) — original code under MIT. See `.local/upstream/mash/LICENSE` and `.local/upstream/mash/THIRD_PARTY_NOTICES` for third-party resources. The Rust integration compiles selected source from the pinned checkout. Keep its notices with any compiled distribution.
 - [mirroir-mcp](https://github.com/jfarcand/mirroir-mcp) — Apache-2.0. See `.local/upstream/mirror/LICENSE`. Built separately, invoked as a subprocess.
 
+- [ort](https://github.com/pykeio/ort) provides Rust bindings for [ONNX Runtime](https://github.com/microsoft/onnxruntime). Preserve the runtime license and third-party notices with any distribution. The PP-OCRv6 model and dictionary are loaded from the pinned Mash checkout.
+
 This project targets personal local use. No redistribution rights to game content, catalog data or models are assumed. User screenshots, templates, models and upstream checkouts stay outside Git.
 
 ## Mash license
