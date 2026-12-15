@@ -54,7 +54,7 @@ pub struct Runner {
     party_switch: Option<PartySwitch>,
     search: Search,
     battle: Battle,
-    awaiting_spell_np: Option<crate::command_spell::TurnView>,
+    awaiting_spell_np: Option<crate::vision::TurnView>,
     last: Option<String>,
     last_id: Option<u64>,
     bond_retry: Option<u64>,

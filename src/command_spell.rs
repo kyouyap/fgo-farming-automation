@@ -4,8 +4,7 @@ use crate::{
     Decision::{self, *},
     Intent,
     config::{Action, FLOW_SIZE, FlowPanel, Quest, Runs},
-    mirror::Geometry,
-    vision::{CaptureOrigins, Observation},
+    vision::{Observation, TurnView},
 };
 use anyhow::{Result, ensure};
 use serde::Deserialize;
@@ -153,26 +152,6 @@ pub(crate) fn target_point(slot: u8, [x, y]: [usize; 2]) -> bool {
     x.abs_diff(center) <= 54 && (145..=295).contains(&y)
 }
 
-#[derive(Clone)]
-pub(crate) struct TurnView {
-    geometry: Geometry,
-    origins: CaptureOrigins,
-    canvas: Option<[u32; 4]>,
-    wave: u8,
-    turn: u32,
-}
-
-impl TurnView {
-    pub(crate) fn continues(&self, o: &Observation) -> bool {
-        !o.screen_overlap
-            && self.geometry == o.geometry
-            && o.capture_origins.as_ref() == Some(&self.origins)
-            && o.mirror_canvas == self.canvas
-            && o.wave.is_none_or(|wave| wave == self.wave)
-            && o.turn.is_none_or(|turn| turn == self.turn)
-    }
-}
-
 pub(crate) struct Cast {
     sent: Stage,
     slot: u8,
@@ -196,13 +175,7 @@ impl Cast {
         Some(Self {
             sent: Stage::Open,
             slot,
-            view: TurnView {
-                geometry: o.geometry.clone(),
-                origins: o.capture_origins.clone()?,
-                canvas: o.mirror_canvas,
-                wave: o.wave?,
-                turn: o.turn?,
-            },
+            view: TurnView::capture(o)?,
             spent_seen: false,
         })
     }
@@ -239,8 +212,8 @@ impl Cast {
             (Stage::Target, Stage::Spent)
                 if o.screen == "battle"
                     && o.master_open == Some(false)
-                    && o.wave == Some(self.view.wave)
-                    && o.turn == Some(self.view.turn)
+                    && o.wave.is_some()
+                    && o.turn.is_some()
                     && ev.button.is_none() =>
             {
                 if std::mem::replace(&mut self.spent_seen, true) {

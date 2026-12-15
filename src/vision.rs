@@ -219,6 +219,38 @@ pub struct Observation {
     pub bronze_required: Option<u32>,
     pub confirm_at: Option<[f64; 2]>,
 }
+#[derive(Clone)]
+pub(crate) struct TurnView {
+    geometry: crate::mirror::Geometry,
+    origins: CaptureOrigins,
+    canvas: Option<[u32; 4]>,
+    wave: u8,
+    turn: u32,
+}
+
+impl TurnView {
+    pub(crate) fn capture(o: &Observation) -> Option<Self> {
+        if o.geometry.window == 0 || o.screen_overlap {
+            return None;
+        }
+        Some(Self {
+            geometry: o.geometry.clone(),
+            origins: o.capture_origins.clone()?,
+            canvas: o.mirror_canvas,
+            wave: o.wave?,
+            turn: o.turn?,
+        })
+    }
+    pub(crate) fn continues(&self, o: &Observation) -> bool {
+        !o.screen_overlap
+            && self.geometry == o.geometry
+            && o.capture_origins.as_ref() == Some(&self.origins)
+            && o.mirror_canvas == self.canvas
+            && o.wave.is_none_or(|wave| wave == self.wave)
+            && o.turn.is_none_or(|turn| turn == self.turn)
+    }
+}
+
 impl Observation {
     pub(crate) fn verified_party_selection(&self, target: u8) -> Option<PartySelection> {
         self.party_selection.filter(|selection| {
