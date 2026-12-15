@@ -920,11 +920,7 @@ impl Mirror {
         );
         // Do not place status or settle calls between the last image and tap.
         verify(self.capture_at(status, id, true)?)?;
-        ensure!(
-            !self.cancel.load(std::sync::atomic::Ordering::SeqCst),
-            "手動停止"
-        );
-        arm()?;
+        arm_unless_stopped(&self.cancel, arm)?;
         self.tool("tap", json!({"x":x,"y":y}))?;
         Ok(())
     }
@@ -1004,11 +1000,40 @@ impl Drop for Mirror {
     }
 }
 
+fn arm_unless_stopped(
+    cancel: &std::sync::atomic::AtomicBool,
+    arm: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    use std::sync::atomic::Ordering;
+    ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
+    arm()?;
+    // SQLite FULL can block. Do not emit a tap if Stop arrived during fsync.
+    ensure!(
+        !cancel.load(Ordering::SeqCst),
+        "記録中に手動停止。送信を中止し、予約を保留します"
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod report_tests {
     use super::*;
     use crate::config::Fruit;
     use crate::vision::Row;
+
+    #[test]
+    fn stop_while_arming_prevents_dispatch() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let cancel = AtomicBool::new(false);
+        assert!(
+            arm_unless_stopped(&cancel, || {
+                cancel.store(true, Ordering::SeqCst);
+                Ok(())
+            })
+            .is_err()
+        );
+        assert!(arm_unless_stopped(&cancel, || panic!("stopped before arming")).is_err());
+    }
 
     #[test]
     fn calibrated_crop_maps_back_to_window_points_and_rejects_drift() {

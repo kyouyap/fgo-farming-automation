@@ -28,7 +28,7 @@ def server():
                 Path("screen").write_text("other")
             if case == "ledger":
                 raise AssertionError("settled query must not access the device")
-            moved = case == "move" and statuses >= 4
+            moved = case == "relocated" or (case == "move" and statuses >= 4)
             moved |= case == "after-move" and Path("screen").read_text() == "success"
             x = 26 if moved else 20
             status = f"Connected — mirroring active (window: 320x180 pt, pos=({x},40), landscape)"
@@ -340,6 +340,8 @@ def exercise(binary, root):
     assert not (local / "actions/edit.sqlite3").exists()
     Path("task.yaml").write_text("job: edit\n" + profile)
     assert run("preview")["approve_once"] == offered
+    run("relocated", offered, ok=False, error="承認時の画面")
+    assert not Path("touches").read_text()
     assert run("ledger")["settled_count"] == 0
     for n, case in enumerate(["lost", "normal", "move"], 1):
         Path("task.yaml").write_text(f"job: job-{n}\n" + profile)
