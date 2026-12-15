@@ -308,11 +308,13 @@ def exercise(binary, root):
     os.chdir(root)
     Path("touches").touch()
 
-    def run(case, token=None, ok=True, limit=None, *, cwd=root, error=None):
+    def run(case, token=None, ok=True, limit=None, *, cwd=root, error=None, check=False, accept=None):
         (cwd / "case").write_text(case)
         args = [binary, "task.yaml"]
-        if case == "ledger":
+        if case == "ledger" or check:
             args += ["--check-result"]
+        if accept:
+            args += ["--accept-relocation",accept]
         if limit is not None:
             args += ["--batch-limit", str(limit)]
         if token:
@@ -379,7 +381,18 @@ def exercise(binary, root):
     Path("screen").write_text("before")
     run("after-move", run("preview")["approve_once"], ok=False, error="結果画面の位置")
     run("after-move", ok=False, error="結果画面の位置")
-    assert run("reconcile")["confirmed"]
+    offer = run("relocated", check=True)
+    assert offer["sent"] is False and "confirmed" not in offer
+    value = offer["relocation"]["token"]
+    run("relocated", check=True, accept="0"*64, ok=False)
+    run("normal", check=True, accept=value, ok=False)
+    Path("screen").write_text("other")
+    run("relocated", check=True, accept=value, ok=False)
+    Path("screen").write_text("success")
+    assert run("relocated", check=True, accept=value)["confirmed"]
+    run("relocated", check=True, accept=value, ok=False)
+    with sqlite3.connect(local / "actions/after-move.sqlite3") as db:
+        assert db.execute("select count(*) from action_relocations").fetchone() == (1,)
     Path("task.yaml").write_text("job: same\n" + profile)
     for expected in [5, 10]:
         Path("screen").write_text("before")

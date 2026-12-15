@@ -18,6 +18,12 @@ struct Cli {
     check_result: bool,
     #[arg(
         long,
+        requires = "check_result",
+        help = "再接続後に再照合した結果を、別ウィンドウでの確認値を指定して確定。入力なし"
+    )]
+    accept_relocation: Option<String>,
+    #[arg(
+        long,
         conflicts_with_all = ["approve_once", "approve_batch", "batch_limit", "check_result"],
         help = "標準入力のYAMLと参照画像を検証。画像はYAML引数のディレクトリを基準に読む"
     )]
@@ -39,7 +45,8 @@ fn main() -> anyhow::Result<()> {
             &args.yaml,
             args.approve_once.or(args.approve_batch).as_deref(),
             args.batch_limit.unwrap_or(1),
-            args.check_result
+            args.check_result,
+            args.accept_relocation.as_deref()
         )?
     );
     Ok(())

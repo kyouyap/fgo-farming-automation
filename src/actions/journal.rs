@@ -115,6 +115,10 @@ impl Journal {
             CREATE TABLE IF NOT EXISTS action_attempts (
                 receipt TEXT PRIMARY KEY NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS action_relocations (
+                receipt TEXT PRIMARY KEY NOT NULL REFERENCES action_receipts(receipt),
+                geometry TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS action_dispatch (
                 receipt TEXT PRIMARY KEY NOT NULL REFERENCES action_receipts(receipt),
                 geometry TEXT NOT NULL
@@ -239,15 +243,22 @@ impl Journal {
 
     /// Record independent evidence that the action succeeded.
     pub fn confirm(&mut self, receipt: &str) -> Result<Usage> {
-        self.confirm_result(receipt, None)
+        self.confirm_result(receipt, None, None)
     }
     pub(super) fn confirm_result(
         &mut self,
         receipt: &str,
         proof: Option<&[u8; 32]>,
+        relocated: Option<&crate::mirror::Geometry>,
     ) -> Result<Usage> {
         let tx = self.db.transaction_with_behavior(Immediate)?;
         bind_proof(&tx, receipt, proof)?;
+        if let Some(geometry) = relocated {
+            tx.execute(
+                "INSERT INTO action_relocations(receipt, geometry) VALUES(?,?)",
+                params![receipt, serde_json::to_string(geometry)?],
+            )?;
+        }
         let rows = tx.execute(
             "UPDATE action_receipts SET confirmed = 1 WHERE receipt = ?",
             [receipt],

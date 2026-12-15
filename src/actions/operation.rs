@@ -148,14 +148,69 @@ fn result(
         first.recheck(&second)?;
         // Distinct live transitions may have pixel-identical acknowledgements.
         // Only this device-generated reservation can be settled by this read.
-        let proof = Sha256::new()
-            .chain_update(receipt.as_bytes())
-            .chain_update(second.proof)
-            .finalize()
-            .into();
-        return Ok((journal.confirm_result(&receipt, Some(&proof))?, second));
+        let proof = result_proof(&receipt, &second);
+        return Ok((
+            journal.confirm_result(&receipt, Some(&proof), None)?,
+            second,
+        ));
     }
     bail!("結果未確認。再送を保留")
+}
+
+// Reconnection never grants permission to send. A changed window needs
+// a new human attestation and another pair of matching result frames.
+fn reconcile(
+    input: &mut impl Input,
+    reader: &mut Reader<'_>,
+    journal: &mut Journal,
+    job: &str,
+    acceptance: Option<&str>,
+) -> Result<serde_json::Value> {
+    use serde_json::json;
+    let (receipt, screen) = journal.pending()?.context("未確定の記録なし")?;
+    let saved = journal.dispatched_to(&receipt)?;
+    let first = Sample::read(input.next()?, reader)?;
+    ensure!(first.panel.proves(&screen), "結果未確認。再送を保留");
+    let second = Sample::read(input.next()?, reader)?;
+    first.recheck(&second)?;
+    let mut data = json!({"job":job,"policy":journal.policy,"usage":journal.usage()?,"sent":false});
+    let relocated = saved != second.mapping;
+    if relocated {
+        let token = format!(
+            "{:x}",
+            Sha256::new()
+                .chain_update(b"relocation-v1")
+                .chain_update(serde_json::to_vec(&(
+                    job,
+                    &receipt,
+                    &saved,
+                    &second.mapping,
+                    &second.panel.fields
+                ))?)
+                .finalize()
+        );
+        if let Some(value) = acceptance {
+            ensure!(value == token, "移動後の照合値が変更されました");
+        } else {
+            data["relocation"] =
+                json!({"token":token,"previous":saved,"current":second.mapping,"action":screen});
+            return Ok(data);
+        }
+    } else {
+        ensure!(acceptance.is_none(), "元のウィンドウで再度照合してください");
+    }
+    let proof = result_proof(&receipt, &second);
+    journal.confirm_result(&receipt, Some(&proof), relocated.then_some(&second.mapping))?;
+    data["confirmed"] = true.into();
+    Ok(data)
+}
+
+fn result_proof(receipt: &str, sample: &Sample) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(receipt.as_bytes())
+        .chain_update(sample.proof)
+        .finalize()
+        .into()
 }
 
 fn reached(policy: &Policy, usage: &Usage) -> bool {
@@ -332,7 +387,12 @@ pub fn run(
     token: Option<&str>,
     limit: u8,
     check_result: bool,
+    relocation: Option<&str>,
 ) -> Result<serde_json::Value> {
+    ensure!(
+        relocation.is_none() || check_result,
+        "移動後の結果は照合専用です"
+    );
     ensure!(
         !check_result || (limit == 1 && token.is_none()),
         "結果照合と実行指定は併用できません"
@@ -356,6 +416,7 @@ pub fn run(
         Journal::live(&path, &task.policy, &pin)?
     };
     if check_result && journal.pending()?.is_none() {
+        ensure!(relocation.is_none(), "未確定の記録なし");
         return Ok(
             serde_json::json!({"settled_count":journal.sequence()?,"job":task.job,"policy":task.policy,"usage":journal.usage()?,"sent":false}),
         );
@@ -363,6 +424,15 @@ pub fn run(
     let mut mirror = Mirror::open(token.is_some() && journal.pending()?.is_none())?;
     let stop = mirror.cancel.clone();
     ctrlc::set_handler(move || stop.store(true, Ordering::SeqCst))?;
+    if check_result {
+        return reconcile(
+            &mut mirror,
+            &mut reader,
+            &mut journal,
+            &task.job,
+            relocation,
+        );
+    }
     let start = journal.sequence()?;
     let prior_pending = journal.pending()?.is_some();
     let mut response = step(
