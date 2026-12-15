@@ -118,19 +118,45 @@ impl Pixels {
         }
     }
 
-    pub fn pgm(&self, scale: usize, invert: bool) -> Vec<u8> {
+    pub fn pgm(&self, scale: usize) -> Vec<u8> {
         let (width, height) = (self.width * scale + 16, self.height * scale + 16);
         let mut bytes = format!("P5\n{width} {height}\n255\n").into_bytes();
-        for y in 0..height {
-            for x in 0..width {
-                let value = if (8..width - 8).contains(&x) && (8..height - 8).contains(&y) {
-                    self.pixel((x - 8) / scale, (y - 8) / scale)
-                } else {
-                    self.pixel(0, 0)
-                };
-                bytes.push(if invert { 255 - value } else { value });
+        let edge = self.pixel(0, 0);
+        let samples = |length: usize| {
+            (0..length * scale)
+                .map(|i| {
+                    let pos = (i as f64 + 0.5) / scale as f64 - 0.5;
+                    let base = pos.floor() as isize;
+                    [-1, 0, 1, 2].map(|delta| {
+                        let source = base + delta;
+                        let distance = (pos - source as f64).abs();
+                        let weight = if distance <= 1.0 {
+                            ((1.25 * distance - 2.25) * distance) * distance + 1.0
+                        } else {
+                            ((-0.75 * distance + 3.75) * distance - 6.0) * distance + 3.0
+                        };
+                        (source.clamp(0, length as isize - 1) as usize, weight)
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        let (xs, ys) = (samples(self.width), samples(self.height));
+        bytes.extend(std::iter::repeat_n(edge, width * 8));
+        for py in ys {
+            bytes.extend(std::iter::repeat_n(edge, 8));
+            for px in &xs {
+                let value: f64 = py
+                    .iter()
+                    .flat_map(|&(y, yw)| {
+                        px.iter()
+                            .map(move |&(x, xw)| f64::from(self.pixel(x, y)) * xw * yw)
+                    })
+                    .sum();
+                bytes.push(value.round().clamp(0.0, 255.0) as u8);
             }
+            bytes.extend(std::iter::repeat_n(edge, 8));
         }
+        bytes.extend(std::iter::repeat_n(edge, width * 8));
         bytes
     }
 }

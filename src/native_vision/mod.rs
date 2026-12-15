@@ -1,4 +1,5 @@
 pub mod support;
+mod ocr;
 mod pixels;
 
 use anyhow::{Result, ensure};
@@ -6,15 +7,20 @@ use pixels::{Match, Pixels, Rect, Template};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
 
 #[derive(Debug, Default, Serialize)]
 pub struct Recognition {
     pub screen: &'static str,
     pub wave: Option<u32>,
     pub turn: Option<u32>,
+    pub ap: Option<u32>,
+    pub after_ap: Option<u32>,
+    pub quantity: Option<u32>,
+    pub quantity_max: Option<u32>,
+    pub selected: Option<&'static str>,
+    pub bronze_required: Option<u32>,
+    pub confirm_at: Option<[f64; 2]>,
     pub stock: BTreeMap<&'static str, u32>,
     pub items: BTreeMap<&'static str, [f64; 2]>,
 }
@@ -64,6 +70,13 @@ const NEXT: Anchor = anchor("preview-result-next", 515, 317, 170, 60);
 const RESULT: Anchor = anchor("preview-result-title", 209, 0, 245, 55);
 const EXP: Anchor = anchor("preview-result-exp", 306, 74, 205, 72);
 const BOND_UP: Anchor = anchor("preview-bond-up", 313, 39, 378, 83);
+const WIN: Anchor = Anchor {
+    threshold: 0.90,
+    ..anchor("upstream-jp-bond", 38, 82, 175, 40)
+};
+const CONFIRM_BUTTON: Anchor = anchor("confirm-ok", 370, 294, 148, 43);
+const CONFIRM_BRONZE: Anchor = anchor("preview-kind-bronze", 145, 53, 192, 80);
+const CONFIRM_SILVER: Anchor = anchor("preview-kind-silver", 145, 53, 192, 80);
 const FRUIT_DIALOG: Anchor = anchor("preview-fruit-dialog", 233, 15, 212, 40);
 const REFILL_TOP: Anchor = anchor("preview-refill-top", 525, 53, 30, 177);
 const REFILL_LIST: Anchor = anchor("preview-refill-list", 140, 222, 202, 72);
@@ -73,6 +86,7 @@ const BRONZE: Anchor = anchor("item-bronze", 148, 237, 184, 69);
 
 #[derive(Deserialize)]
 struct CountRegions {
+    ap: Option<[f64; 4]>,
     silver: [f64; 4],
     bronze: [f64; 4],
 }
@@ -97,7 +111,9 @@ impl Recognizer {
                 continue;
             };
             if path.extension().and_then(|extension| extension.to_str()) != Some("png")
-                || !(name.starts_with("preview-") || name.starts_with("item-"))
+                || !(name.starts_with("preview-")
+                    || name.starts_with("item-")
+                    || name == "confirm-ok")
             {
                 continue;
             }
@@ -105,6 +121,18 @@ impl Recognizer {
             if let Some(template) = Template::new(&pixels) {
                 templates.insert(name.to_owned(), template);
             }
+        }
+        // Mash compares this JP template after scaling from its static reference width of 2560.
+        let bond = Pixels::read(std::io::Cursor::new(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/.local/upstream/mash/src-tauri/resources/servers/jp/templates/battle-result/text_battle_result_bond.png"
+        ))))?;
+        let bond = bond.resize_area(
+            (bond.width * 697 + 1280) / 2560,
+            (bond.height * 697 + 1280) / 2560,
+        );
+        if let Some(template) = Template::new(&bond) {
+            templates.insert(WIN.label.to_owned(), template);
         }
         let count_regions = match fs::read(root.join("counts.json")) {
             Ok(bytes) => Some(serde_json::from_slice(&bytes)?),
@@ -178,7 +206,8 @@ impl Recognizer {
         let refresh = has(&REFRESH);
         let repeat = has(&REPEAT);
         let loot = has(&LOOT);
-        let result = has(&RESULT);
+        let win = has(&WIN);
+        let result = has(&RESULT) || win;
         let fruit = has(&FRUIT_DIALOG);
         let top = has(&REFILL_TOP) && has(&REFILL_LIST);
         let bottom = has(&REFILL_BOTTOM);
@@ -210,11 +239,13 @@ impl Recognizer {
             _ if refresh && has(&REFRESH_YES) => "refresh_confirm",
             _ if repeat && has(&REPEAT_BUTTON) => "repeat",
             _ if loot && has(&NEXT) => "loot",
-            _ if result => match (has(&EXP), has(&BOND_UP)) {
-                (true, false) => "exp",
-                (false, true) => "bond_up",
+            _ if result => match (has(&EXP), has(&BOND_UP), win) {
+                (true, false, false) => "exp",
+                (false, true, false) => "bond_up",
+                (false, false, true) => "win",
                 _ => return None,
             },
+            _ if fruit => return self.read_confirmation(frame),
             _ if top => "refill_top",
             _ if bottom => return self.read_refill(frame),
             _ => return None,
@@ -233,71 +264,75 @@ impl Recognizer {
             ("bronze", BRONZE, regions.bronze),
         ] {
             self.locate(frame, &anchor)?;
-            let [x, y, w, h] = region;
-            let values = [x, y, x + w, y + h];
-            if !values.iter().all(|v| (0.0..=1.0).contains(v)) || w <= 0.0 || h <= 0.0 {
-                return None;
-            }
-            let [left, top, right, bottom] = [
-                (x * 697.0).round() as usize,
-                (y * 392.0).round() as usize,
-                ((x + w) * 697.0).round() as usize,
-                ((y + h) * 392.0).round() as usize,
-            ];
-            let patch = frame.patch(Rect(left, top, right - left, bottom - top))?;
-            result.stock.insert(kind, read_number(&patch)?);
+            result
+                .stock
+                .insert(kind, ocr::number(&count_patch(frame, region)?)?);
             let y = if kind == "silver" { 110.0 } else { 271.0 };
             result.items.insert(kind, [191.0 / 697.0, y / 392.0]);
         }
+        result.bronze_required = ocr::japanese(&frame.patch(Rect(235, 277, 34, 20))?, |text| {
+            let first = text.strip_suffix("個消")?;
+            ocr::count(first).filter(|value| (1..=4).contains(value))
+        });
+        result.bronze_required?;
         Some(result)
     }
-}
 
-fn read_number(image: &Pixels) -> Option<u32> {
-    let read = |scale, invert| {
-        let mut child = Command::new("tesseract")
-            .args([
-                "stdin",
-                "stdout",
-                "-l",
-                "eng",
-                "--psm",
-                "7",
-                "-c",
-                "tessedit_char_whitelist=0123456789",
-                "tsv",
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
-        let written = child
-            .stdin
-            .take()?
-            .write_all(&image.pgm(scale, invert))
-            .is_ok();
-        let output = child.wait_with_output().ok()?;
-        if !written || !output.status.success() {
-            return None;
-        }
-        let text = std::str::from_utf8(&output.stdout).ok()?;
-        let mut words = text.lines().filter_map(|line| {
-            let columns: Vec<_> = line.split('\t').collect();
-            (columns.len() == 12 && columns[0] == "5").then(|| (columns[10], columns[11]))
-        });
-        let (confidence, digits) = words.next()?;
-        if words.next().is_some()
-            || confidence.parse::<f64>().ok()? < 85.0
-            || !(1..=5).contains(&digits.len())
-            || !digits.bytes().all(|b| b.is_ascii_digit())
+    fn read_confirmation(&self, frame: &Pixels) -> Option<Recognition> {
+        let button = self.locate(frame, &CONFIRM_BUTTON)?;
+        let (kind, name, recovered) = match (
+            self.locate(frame, &CONFIRM_BRONZE).is_some(),
+            self.locate(frame, &CONFIRM_SILVER).is_some(),
+        ) {
+            (true, false) => ("bronze", "赤銅", 10),
+            (false, true) => ("silver", "白銀", 71),
+            _ => return None,
+        };
+        let count_regions = self.count_regions.as_ref()?;
+        let ap = ocr::ap(&count_patch(frame, count_regions.ap?)?).or_else(|| {
+            ocr::japanese(&frame.patch(Rect(246, 209, 189, 21))?, |text| {
+                ocr::ap_ratio(text.strip_prefix("現在のAP:")?)
+            })
+        })?;
+        let after_ap = ocr::ap(&frame.patch(Rect(345, 244, 81, 20))?)?;
+        let quantity = ocr::japanese(&frame.patch(Rect(236, 191, 200, 19))?, |text| {
+            let prefix = format!("{name}の果実の消費数:");
+            ocr::count(text.strip_prefix(&prefix)?.strip_suffix('個')?)
+                .filter(|value| (1..=15).contains(value))
+        })?;
+        let stock = ocr::number(&frame.patch(Rect(427, 60, 47, 24))?)?;
+        let quantity_max = ocr::number(&frame.patch(Rect(518, 150, 32, 24))?)?;
+        if !(quantity..=15).contains(&quantity_max)
+            || quantity > stock
+            || after_ap != (ap + quantity * recovered).min(999)
         {
             return None;
         }
-        Some(digits.to_owned())
-    };
-    let digits = read(4, false)?;
-    (digits == read(5, true)?)
-        .then(|| digits.parse().ok())
-        .flatten()
+        let [x, y] = button.point;
+        Some(Recognition {
+            screen: "confirm",
+            ap: Some(ap),
+            after_ap: Some(after_ap),
+            quantity: Some(quantity),
+            quantity_max: Some(quantity_max),
+            selected: Some(kind),
+            confirm_at: Some([x as f64 / 697.0, y as f64 / 392.0]),
+            stock: [(kind, stock)].into(),
+            ..Default::default()
+        })
+    }
+}
+
+fn count_patch(frame: &Pixels, [x, y, w, h]: [f64; 4]) -> Option<Pixels> {
+    let values = [x, y, x + w, y + h];
+    if !values.iter().all(|v| (0.0..=1.0).contains(v)) || w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    let [left, top, right, bottom] = [
+        (x * 697.0).round() as usize,
+        (y * 392.0).round() as usize,
+        ((x + w) * 697.0).round() as usize,
+        ((y + h) * 392.0).round() as usize,
+    ];
+    frame.patch(Rect(left, top, right - left, bottom - top))
 }
