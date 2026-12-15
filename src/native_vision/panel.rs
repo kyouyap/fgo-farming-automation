@@ -286,6 +286,23 @@ impl Reader<'_> {
         }
         Ok(format!("{:x}", hash.finalize()))
     }
+    pub(crate) fn require_dialog(&self, before: &crate::actions::Screen) -> Result<()> {
+        let expected = dialog_values(before).context("確認画面への遷移対象が不正です")?;
+        ensure!(
+            self.profile.panels.iter().any(|p| {
+                p.screen == "friend_points"
+                    && expected
+                        .iter()
+                        .all(|(key, value)| p.fields.get(key).is_some_and(|f| f.accepts(value)))
+                    && p.fields.keys().all(|k| {
+                        expected.contains_key(k) || matches!(k.as_str(), "draws" | "free_slots")
+                    })
+            }),
+            "同じ召喚先とポイント消費を再確認できる手本がありません"
+        );
+        Ok(())
+    }
+
     pub(crate) fn require_result(&self, screen: &crate::actions::Screen) -> Result<()> {
         let expected = expected_result(screen).context("操作後の残高・状態が不明です")?;
         ensure!(
@@ -370,10 +387,49 @@ struct Images {
     receipt: String,
     before: PathBuf,
     recheck: PathBuf,
+    dialog: Option<PathBuf>,
+    dialog_recheck: Option<PathBuf>,
     result: Option<PathBuf>,
 }
 
+// The FP dialog may hide capacity and number of draws. Only these two
+// fields may be carried forward from the just-observed home screen.
+fn dialog_values(before: &crate::actions::Screen) -> Option<Map<String, Value>> {
+    let crate::actions::Screen::FriendPoints {
+        pool, points, cost, ..
+    } = before
+    else {
+        return None;
+    };
+    Some(serde_json::json!({"pool":pool,"points":points,"cost":cost,"balance_after":points.checked_sub(*cost)?}).as_object()?.clone())
+}
+
 impl Reading {
+    pub(crate) fn opens_dialog(&self) -> bool {
+        self.fields["screen"] == "friend_points_home"
+    }
+    pub(crate) fn confirm_dialog(&self, before: &crate::actions::Screen) -> Result<()> {
+        let expected = dialog_values(before).context("想定外の確認画面")?;
+        ensure!(
+            self.fields["screen"] == "friend_points"
+                && expected.iter().all(|(k, v)| self.fields.get(k) == Some(v)),
+            "召喚先または消費前後のポイントが変わりました"
+        );
+        let mut actual = self.fields.clone();
+        let initial = serde_json::to_value(before)?;
+        for key in ["draws", "free_slots"] {
+            if actual.get(key).is_none() {
+                actual[key] = initial[key].clone();
+            }
+        }
+        actual
+            .as_object_mut()
+            .context("確認画面不明")?
+            .remove("balance_after");
+        ensure!(actual == initial, "召喚回数または枠が変わりました");
+        Ok(())
+    }
+
     pub fn checked(&self) -> Result<crate::actions::Screen> {
         use crate::actions::Screen;
         let mut fields = self.fields.clone();
@@ -381,6 +437,14 @@ impl Reading {
             .as_object_mut()
             .context("invalid panel")?
             .remove("balance_after");
+        if self.opens_dialog() {
+            ensure!(
+                projected.is_none(),
+                "召喚後残高は確認画面に指定してください"
+            );
+            fields["screen"] = "friend_points".into();
+            return Ok(serde_json::from_value(fields)?);
+        }
         let screen = serde_json::from_value(fields).context("操作条件をすべて読み取れません")?;
         match &screen {
             Screen::FriendPoints { points, cost, .. } => {
@@ -420,6 +484,18 @@ impl Playback {
             let second = read(step.recheck)?;
             ensure!(first == second, "直前の画面が変化しました");
             let before = first.checked()?;
+            match (first.opens_dialog(), step.dialog, step.dialog_recheck) {
+                (true, Some(path), Some(again)) => {
+                    let dialog = read(path)?;
+                    ensure!(
+                        dialog.size == first.size && dialog == read(again)?,
+                        "確認画面が変化しました"
+                    );
+                    dialog.confirm_dialog(&before)?;
+                }
+                (false, None, None) => {}
+                _ => anyhow::bail!("確認画面の画像指定が不正です"),
+            }
             let proof = step.result.and_then(|path| {
                 let png = std::fs::read(root.join(path)).ok()?;
                 let (result, digest) = reader.read_evidence(&png).ok()?;

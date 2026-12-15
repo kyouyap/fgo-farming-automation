@@ -45,6 +45,9 @@ def server():
                 print(json.dumps(msg["params"]["arguments"]), file=f)
             if Path("next-screen").is_file():
                 Path("screen").write_text(Path("next-screen").read_text())
+            elif case.startswith("dialog-"):
+                Path("screen").write_text({"before": "success" if case == "dialog-ok" else "last",
+                                           "success": "other"}[Path("screen").read_text()])
             elif case.startswith("fp"):
                 Path("screen").write_text({"before": "success", "success": "other", "other": "last"}[Path("screen").read_text()])
             elif case.startswith("batch") and Path("screen").read_text() == "success":
@@ -350,6 +353,41 @@ def exercise(binary, root):
         Path("screen").write_text("before")
         run(case, token, ok=False, limit=3)
         assert len(Path("touches").read_text().splitlines()) == 2*expected-1
+
+    for suffix, wrong in [("ok", {}), ("wrong", {"pool": "limited"}), ("count", {"draws": 100})]:
+        # Test-only input and journal isolated for each interrupted navigation.
+        name = "dialog-" + suffix
+        home = dict(pool="regular", points=4000, draws=10, cost=2000, free_slots=12)
+        dialog = dict(pool="regular", points=4000, cost=2000, balance_after=2000)
+        text = (f"job: {name}\npolicy: {{mode: friend_points, pool: regular, max_draws: 10, max_points: 2000}}\n"
+                "profile:\n  size: [320,180]\n  panels:\n"
+                + panel("friend_points_home", "before", home)
+                + panel("friend_points", "success", dialog)
+                + panel("friend_points", "last", dict(dialog, **wrong))
+                + fp_panel("other", 2000, True))
+        Path("task.yaml").write_text(text)
+        Path("screen").write_text("before")
+        Path("touches").write_text("")
+        offer = run("preview")
+        assert offer["opens_dialog"] and not offer["sent"]
+        token = offer["approve_once"]
+        res = run(name, token, ok=not wrong)
+        if wrong:
+            assert len(Path("touches").read_text().splitlines()) == 1
+            run(name, token, ok=False)
+            assert len(Path("touches").read_text().splitlines()) == 1
+            (local / "actions").rename(local / name)
+        else:
+            assert res["confirmed"] and res["usage"]["spent"] == 2000
+            assert run("ledger")["settled_count"] == 1
+            assert len(Path("touches").read_text().splitlines()) == 2
+            playback = (text.split("\n", 1)[1] + "observations:\n  - {receipt: round, before: before, recheck: before, "
+                        "dialog: success, dialog_recheck: success, result: other}\n")
+            for sample, accepted in [("success", True), ("other", False), ("before", False)]:
+                Path("offline.yaml").write_text(playback.replace("dialog_recheck: success", "dialog_recheck: "+sample))
+                review = subprocess.run([str(Path(binary).with_name("review-actions")), "offline.yaml", "--frames"],
+                                        capture_output=True, text=True, env=env, timeout=10)
+                assert (review.returncode == 0) == accepted, review.stderr
 
     exercise_lottery_and_enhancement(root, run)
     assert not list(root.rglob("runs.sqlite3"))

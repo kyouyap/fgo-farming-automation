@@ -186,7 +186,7 @@ private struct PanelOfferDetails: View {
                 Text("照合した結果画面で、設定が許可するボタンを自動で押します。次の確認画面で条件と累計予算を照合してから進みます。")
                 switch offer.summary.policy.mode {
                 case .friendPoints:
-                    Text("設定の範囲内で、無料召喚からフレンドポイントを使う召喚に進むことがあります。")
+                    Text("設定の範囲内で、無料召喚からフレンドポイントを使う召喚に進むことがあります。召喚画面からは確認画面を開く操作も含みます。")
                 case .lottery:
                     Text("設定の範囲内で、抽選と箱の切替を行うことがあります。")
                 case .gifts, .enhance:
@@ -194,6 +194,9 @@ private struct PanelOfferDetails: View {
                 }
                 Divider()
                 Text("初回の確認内容").font(.headline)
+            }
+            if offer.opensDialog {
+                Text("召喚の確認画面を開き、召喚先と残高を再照合してから決定します。1回の召喚につき2回タップします。").foregroundStyle(.orange)
             }
             Text(offer.confirmation.title).font(.headline)
             PanelFields(fields: offer.confirmation.fields)

@@ -226,6 +226,7 @@ struct PanelOffer {
     let projected: PanelUsage
     let run: PanelRun
     let token: String
+    let opensDialog: Bool
 }
 
 enum PanelResponse: Decodable {
@@ -235,7 +236,7 @@ enum PanelResponse: Decodable {
     case sent(PanelSummary, completed: Int?)
 
     private enum CodingKeys: String, CodingKey {
-        case settledCount, job, policy, usage, confirmation, projected, approveOnce, approveBatch, batchLimit, sent, confirmed, completed
+        case opensDialog, settledCount, job, policy, usage, confirmation, projected, approveOnce, approveBatch, batchLimit, sent, confirmed, completed
     }
 
     init(from decoder: Decoder) throws {
@@ -291,6 +292,7 @@ enum PanelResponse: Decodable {
             throw DecodingError.dataCorruptedError(forKey: tokenKey, in: values, debugDescription: "承認用データが不正")
         }
         self = .offer(try PanelOffer(summary: summary, confirmation: confirmation,
-                                     projected: values.decode(PanelUsage.self, forKey: .projected), run: run, token: token))
+                                     projected: values.decode(PanelUsage.self, forKey: .projected), run: run, token: token,
+                                     opensDialog: values.decodeIfPresent(Bool.self, forKey: .opensDialog) ?? false))
     }
 }

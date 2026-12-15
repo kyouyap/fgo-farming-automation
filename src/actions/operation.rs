@@ -1,4 +1,4 @@
-//! One positively identified confirmation at a time. Navigation is separate.
+//! One positively identified operation at a time, including its optional dialog.
 //! A pending debit only permits reading a result, including after restart.
 use super::{Journal, Policy, Reservation, Usage};
 use crate::{
@@ -162,6 +162,10 @@ fn step(
         }
         let first = Sample::read(input.next()?, reader)?;
         let before = first.panel.checked()?;
+        let opens = first.panel.opens_dialog();
+        if opens {
+            reader.require_dialog(&before)?;
+        }
         reader.require_result(&before)?;
         let mut projected = journal.usage()?;
         journal.policy.review(&before, &mut projected)?;
@@ -172,6 +176,7 @@ fn step(
             Sha256::new()
                 .chain_update(pin)
                 .chain_update(journal.sequence()?.to_be_bytes())
+                .chain_update([u8::from(opens)])
                 .chain_update(serde_json::to_vec(&before)?)
                 .finalize()
         );
@@ -194,7 +199,7 @@ fn step(
                 )
             };
             let Some(token) = token else {
-                let mut preview = json!({"confirmation":before,"projected":projected,"sent":false});
+                let mut preview = json!({"confirmation":before,"projected":projected,"sent":false,"opens_dialog":opens});
                 if limit == 1 {
                     preview["approve_once"] = approval.into();
                 } else {
@@ -226,6 +231,20 @@ fn step(
         final_frame.recheck(&dispatch)?;
         input.send(&dispatch, reader)?;
 
+        if opens {
+            // A single reservation covers opening and confirming. Interruption
+            // cannot cause either tap to be retried on restart.
+            std::thread::sleep(Duration::from_millis(350));
+            let dialog = Sample::read(input.next()?, reader)?;
+            ensure!(
+                dispatch.mapping == dialog.mapping && dispatch.id < dialog.id,
+                "召喚確認中に画面位置が変わりました"
+            );
+            dialog.panel.confirm_dialog(&before)?;
+            let checked = Sample::read(input.next()?, reader)?;
+            dialog.recheck(&checked)?;
+            input.send(&checked, reader)?;
+        }
         let (usage, ack) = result(input, reader, journal, 16)?;
         if round == limit || reached(&journal.policy, &usage) || !ack.panel.advance {
             return Ok(json!({"confirmed":true,"usage":usage,"sent":true,"completed":round}));
