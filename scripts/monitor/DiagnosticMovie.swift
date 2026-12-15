@@ -1,3 +1,4 @@
+#if compiler(>=6.2)
 import AppKit
 import AVFoundation
 import AVKit
@@ -330,3 +331,4 @@ struct DiagnosticMovieWindow: View {
         }
     }
 }
+#endif

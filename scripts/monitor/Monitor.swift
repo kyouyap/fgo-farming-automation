@@ -294,9 +294,11 @@ struct Dashboard: View {
                     }
                     Button("FGAコマンドをYAMLに変換…", action: importTurns)
                     Button("モードを判別…", action: detectMode)
+                    #if compiler(>=6.2)
                     if #available(macOS 26.0, *) {
                         Button("診断画像から動画を作成…", action: diagnosticMovie)
                     }
+                    #endif
                     Button("サポート画像を登録…", action: images).disabled(working || profile == nil)
                     Button("テンプレート画像を切り出す…") { TemplateEditor.open() }
                     Button("クラスの選択状態を登録…", action: classTab).disabled(working || profile == nil)
@@ -631,7 +633,9 @@ final class Monitor: NSObject, NSApplicationDelegate {
                                  }
                              },
                              diagnosticMovie:{ [root] in
+                                 #if compiler(>=6.2)
                                  if #available(macOS 26.0, *) { DiagnosticMovieWindow.open(root: root) }
+                                 #endif
                              },
                              panelActions:{ [weak self] in self?.panelActions.open() },
                              quit:{ NSApp.terminate(nil) })

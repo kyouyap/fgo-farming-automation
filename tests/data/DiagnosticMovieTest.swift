@@ -1,3 +1,4 @@
+#if compiler(>=6.2)
 import AVFoundation
 import CoreGraphics
 import Foundation
@@ -7,7 +8,10 @@ import UniformTypeIdentifiers
 @main
 enum DiagnosticMovieTest {
     static func main() async throws {
-        guard #available(macOS 26.0, *) else { return }
+        guard #available(macOS 26.0, *) else {
+            print("Skipped diagnostic movie test. Requires macOS 26 or later.")
+            return
+        }
         let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true).resolvingSymlinksInPath()
         let data = root.appendingPathComponent(".local", isDirectory: true)
         let diagnostics = data.appendingPathComponent("diagnostics", isDirectory: true)
@@ -119,3 +123,11 @@ enum DiagnosticMovieTest {
         return rgba
     }
 }
+#else
+@main
+enum DiagnosticMovieTest {
+    static func main() {
+        print("Skipped diagnostic movie test. Requires Swift 6.2 or later and the macOS 26 SDK or later.")
+    }
+}
+#endif
