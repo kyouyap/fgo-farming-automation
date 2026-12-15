@@ -15,3 +15,5 @@
 - `cargo test --test stop_after_run` で、模擬画面から停止、勝利と戦利品の記帳、送信直前の停止、即時停止、再開を検査します。
 - `.venv/bin/python -m pytest -q scripts/monitor/test_farm_status.py` で、模擬プロセスへの停止要求と、古い実行、異なる設定、置き換えられた停止先の拒否を検査します。`FARM_STATUS_BIN` で検査するバイナリを指定できます。
 - `tests/native_runtime.sh` で、SwiftモニターとRustの状態取得を一時環境で実行します。新しいボタンの操作と実機での周回は未検証です。
+
+固定版FGAでは [Battle.resetState](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/Battle.kt#L36-L50) が周回の切り替わりで停止要求を取り消し、戦闘を終了する。この設定の対象は戦闘周回に限られる。

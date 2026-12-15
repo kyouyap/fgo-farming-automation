@@ -202,3 +202,5 @@ end_mark: {image: bottom.png, rect: [300, 120, 14, 30]}
 該当行が残っていなければ受け取らず終了する。
 一覧の判定が不確実な場合は自動再送しない。応答が途切れた場合は
 `--check-result` で移動先を照合する。移動の予約も上限に含める。
+
+[固定版FGAの聖杯転臨への移動](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/entrypoints/AutoServantLevel.kt#L203-L212) は移動先の確認で終了する。Rustでも聖杯を消費する操作は行わない。
