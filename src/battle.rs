@@ -26,6 +26,7 @@ enum Pending {
     Enemy(u8),
     OrderChange {
         change: OrderChange,
+        after_actor: Option<String>,
         stage: SwapStage,
         geometry: crate::mirror::Geometry,
         origins: Option<crate::vision::CaptureOrigins>,
@@ -81,6 +82,7 @@ enum SkillUse {
 
 #[derive(Default)]
 pub struct Battle {
+    swapped: Option<(u8, String)>,
     last_id: Option<u64>,
     wave: u8,
     turn: u32,
@@ -208,6 +210,14 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
         return Wait;
     }
     s.last_id = Some(o.id);
+    // A verified cooldown proves a cast, not who now occupies the slot.
+    // Bind all remaining actions in this turn to the replacement's nameplate.
+    if let Some((slot, actor)) = &s.swapped
+        && (o.screen == "cards" || (o.screen == "battle" && o.turn == Some(s.turn)))
+        && (o.screen_overlap || actor_slot(o, actor) != Some(*slot))
+    {
+        return Stop("交代後の前衛を再確認できません");
+    }
     if let Some(spell) = &mut s.spell {
         if let Some(decision) = spell.advance(o) {
             return decision;
@@ -666,6 +676,7 @@ fn advance_order_change(s: &mut Battle, o: &Observation) -> Option<Decision> {
 
     let Some(Pending::OrderChange {
         change,
+        after_actor,
         stage,
         geometry,
         origins,
@@ -688,6 +699,12 @@ fn advance_order_change(s: &mut Battle, o: &Observation) -> Option<Decision> {
         return match stage {
             Dialog if !o.master_spent.contains(&3) => Some(Wait),
             Return => {
+                if let Some(actor) = after_actor {
+                    if o.screen_overlap || actor_slot(o, actor) != Some(change.front()) {
+                        return Some(Stop("交代先の前衛が一致しません"));
+                    }
+                    s.swapped = Some((change.front(), actor.clone()));
+                }
                 s.pending = Some(Pending::Master {
                     slot: 3,
                     target: None,
@@ -1019,8 +1036,16 @@ fn prepare(
                     return Stop("マスタースキル使用不可");
                 }
                 if let Some(change) = m.order_change {
+                    if let Some(actor) = m.after_actor.as_ref()
+                        && (o.screen_overlap
+                            || o.capture_origins.is_none()
+                            || o.front_actors.iter().flatten().any(|id| id == actor))
+                    {
+                        return Stop("交代前に控えと前衛を区別できません");
+                    }
                     s.pending = Some(Pending::OrderChange {
                         change,
+                        after_actor: m.after_actor.clone(),
                         stage: SwapStage::Dialog,
                         geometry: o.geometry.clone(),
                         origins: o.capture_origins.clone(),

@@ -325,6 +325,11 @@ fn resolve_in(
                 all_actions(),
                 automatic_target,
             )?);
+            sub.cast_actors.extend(
+                all_actions()
+                    .filter_map(Action::after_actor)
+                    .map(str::to_owned),
+            );
             sub.planned_skills = all_actions()
                 .filter_map(Action::servant_skill_key)
                 .chain(
@@ -460,6 +465,7 @@ impl Catalog {
         if !self.variants.is_empty() {
             let sub = self.variants.get(party).context("戦闘手本が未登録です")?;
             self.planned_skills = sub.planned_skills.clone();
+            self.cast_actors.clone_from(&sub.cast_actors);
             self.transformation_forms
                 .clone_from(&sub.transformation_forms);
             self.battle_party = Some(sub.party.clone());

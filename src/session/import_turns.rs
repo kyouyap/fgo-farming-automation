@@ -180,6 +180,7 @@ fn parse_turn(wave: u8, turn: usize, text: &str, start: usize) -> Result<Importe
                 };
                 Action::MasterSkill {
                     master_skill: MasterSkill {
+                        after_actor: None,
                         slot: code as u8 - b'j' + 1,
                         choice,
                         target,
@@ -195,6 +196,7 @@ fn parse_turn(wave: u8, turn: usize, text: &str, start: usize) -> Result<Importe
                 let sub = read_digit(input.next(), start, text.len(), 1..=3, "reserve slot")?;
                 Action::MasterSkill {
                     master_skill: MasterSkill {
+                        after_actor: None,
                         slot: 3,
                         choice: None,
                         target: None,

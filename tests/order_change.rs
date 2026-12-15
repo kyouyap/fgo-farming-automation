@@ -381,3 +381,184 @@ fn named_spam_follows_the_reserve_after_the_registered_swap() {
         }
     }
 }
+
+#[test]
+fn required_reserve_is_proven_before_scripted_skills_and_on_the_hand() {
+    let action = ACTION.replace("order_change:", "after_actor: reserve, order_change:");
+    let text = format!(
+        "{}\nmirrored: true",
+        yaml(&format!(
+            "{action}, {{skill: {{servant: 2, slot: 1}}}}, {{np: 2}}"
+        ))
+    );
+    let q = parse(&text).unwrap();
+    let (_, change) = quest();
+    assert!(parse(&text.replace("reserve", "../bad")).is_err());
+    assert!(parse(&text.replace("mirrored: true", "mirrored: false")).is_err());
+    assert!(parse(&text.replace(", order_change: {front: 2, back: 4}", "")).is_err());
+    for actors in [
+        json!([null, "reserve", null]),
+        json!([null, "initial", null]),
+        json!([null, null, null]),
+        json!(["reserve", "reserve", null]),
+        json!(["reserve", null, null]),
+    ] {
+        let mut state = Battle::default();
+        for (id, (data, want)) in [
+            (
+                json!({"master_open":true,"master_ready":[3]}),
+                Act(OrderChangeSkill),
+            ),
+            (picker(None, None), Act(OrderChangeSelect(change, Front))),
+            (picker(Some(2), None), Act(OrderChangeSelect(change, Back))),
+            (picker(Some(2), Some(4)), Act(OrderChangeConfirm(change))),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(next(&q, &mut state, &frame(id as u64 + 1, data)), want);
+        }
+        let result = next(
+            &q,
+            &mut state,
+            &frame(
+                5,
+                json!({"ready":[4],"master_spent":[3],"front_actors":actors}),
+            ),
+        );
+        if actors != json!([null, "reserve", null]) {
+            assert!(matches!(result, Stop(_)), "{actors} {result:?}");
+            continue;
+        }
+        assert_eq!(result, Act(Skill(2, 1)));
+        assert_eq!(
+            next(
+                &q,
+                &mut state,
+                &frame(6, json!({"spent":[4],"front_actors":actors}))
+            ),
+            Act(Attack)
+        );
+        assert!(matches!(
+            next(
+                &q,
+                &mut state,
+                &frame(
+                    7,
+                    json!({"screen":"cards","nps":[2],"front_actors":[null,"initial",null]})
+                )
+            ),
+            Stop(_)
+        ));
+    }
+    let mut state = Battle::default();
+    assert!(matches!(
+        next(
+            &q,
+            &mut state,
+            &frame(
+                1,
+                json!({"master_open":true,"master_ready":[3],"front_actors":[null,"reserve",null]})
+            )
+        ),
+        Stop(_)
+    ));
+}
+
+#[test]
+fn three_waves_keep_verified_swap_target_and_stop_after_bounded_np_checks() {
+    let text = r#"version: 1
+quest: q
+party: p
+support: {}
+runs: 1
+mirrored: true
+turns:
+  - wave: 1
+    actions: [{np: 1}, {np: 2}, {np: 3}]
+  - wave: 2
+    actions:
+      - {enemy_target: 2}
+      - {master_skill: {slot: 3, order_change: {front: 2, back: 4}, after_actor: reserve}}
+      - {skill: {servant: 2, slot: 1}}
+      - {np: 2}
+      - {np: 1}
+      - {np: 3}
+  - wave: 3
+    actions: [{np: 1}]
+"#;
+    let q = parse(text).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("preview.json"), "{}").unwrap();
+    let cat = Catalog {
+        templates: dir.path().into(),
+        ..Default::default()
+    };
+    let err = cat.preflight(&q).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("cast-actor-reserve.png"),
+        "{err:#}"
+    );
+    let (_, swap) = quest();
+    let mut s = Battle::default();
+    let mut id = 0;
+    let mut step = |wave: u8, data: Value| {
+        id += 1;
+        let mut o = frame(id, data);
+        o.turn = Some(wave.into());
+        o.wave = Some(wave);
+        next(&q, &mut s, &o)
+    };
+    for wave in [1, 2] {
+        if wave == 2 {
+            for (data, want) in [
+                (
+                    json!({"enemies":[2,3],"enemy_target":3}),
+                    Act(EnemyTarget(2)),
+                ),
+                (
+                    json!({"enemies":[2,3],"enemy_target":2}),
+                    Act(MasterMenu(true)),
+                ),
+                (
+                    json!({"enemies":[2,3],"enemy_target":2,"master_open":true,"master_ready":[3]}),
+                    Act(OrderChangeSkill),
+                ),
+                (picker(None, None), Act(OrderChangeSelect(swap, Front))),
+                (picker(Some(2), None), Act(OrderChangeSelect(swap, Back))),
+                (picker(Some(2), Some(4)), Act(OrderChangeConfirm(swap))),
+                (
+                    json!({"enemies":[2,3],"enemy_target":2,"master_spent":[3],"ready":[4],"front_actors":[null,"reserve",null]}),
+                    Act(Skill(2, 1)),
+                ),
+            ] {
+                assert_eq!(step(wave, data), want);
+            }
+        }
+        assert_eq!(
+            step(
+                wave,
+                json!({"enemies":[2,3],"enemy_target":2,"spent":[4],"front_actors":[null,"reserve",null]})
+            ),
+            Act(Attack)
+        );
+        let nps = if wave == 1 { [1, 2, 3] } else { [2, 1, 3] };
+        for (i, &slot) in nps.iter().enumerate() {
+            assert_eq!(
+                step(
+                    wave,
+                    json!({"screen":"cards","picks":i,"nps":&nps[i..],"front_actors":[null,"reserve",null]})
+                ),
+                Act(Np(slot))
+            );
+        }
+    }
+    assert_eq!(step(3, json!({})), Act(Attack));
+    for _ in 0..4 {
+        assert_eq!(step(3, json!({"screen":"cards","nps":[2]})), Wait);
+    }
+    assert!(matches!(
+        step(3, json!({"screen":"cards","nps":[2]})),
+        Stop(_)
+    ));
+}

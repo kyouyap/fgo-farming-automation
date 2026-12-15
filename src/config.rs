@@ -827,6 +827,8 @@ pub struct MasterSkill {
     pub target: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub order_change: Option<OrderChange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_actor: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
@@ -897,6 +899,14 @@ pub enum Action {
 impl Action {
     pub(crate) fn targets_enemy(&self) -> bool {
         matches!(self, Self::EnemyTarget { .. } | Self::AutoTarget { .. })
+    }
+
+    pub(crate) fn after_actor(&self) -> Option<&str> {
+        if let Self::MasterSkill { master_skill } = self {
+            master_skill.after_actor.as_deref()
+        } else {
+            None
+        }
     }
 
     pub(crate) fn servant_skill_key(&self) -> Option<u8> {
@@ -1974,6 +1984,9 @@ fn validate_actions(q: &Quest, t: &Turn, actions: &[Action], path: &str) -> Resu
                             && q.skill_choice_dialogs
                                 .get(choice.dialog())
                                 .is_some_and(|layout| layout.accepts(choice)))
+                        && m.after_actor.as_ref().is_none_or(|name| q.mirrored
+                            && m.order_change.is_some()
+                            && valid_actor_id(name))
                         && (m.order_change.is_none() || (m.slot == 3 && m.target.is_none())),
                 Action::EnemyTarget { enemy_target } =>
                     nps.is_empty() && (1..=6).contains(enemy_target),
@@ -2058,6 +2071,21 @@ impl Quest {
             .flat_map(AutoCasts::conditions)
             .filter_map(|condition| condition.actor.clone())
             .chain(self.spam.keys().cloned())
+            .chain(
+                self.turns
+                    .iter()
+                    .flat_map(|t| &t.actions)
+                    .chain(
+                        self.support
+                            .routes
+                            .iter()
+                            .filter(|r| r.party.is_none())
+                            .filter_map(|r| r.actions.as_ref())
+                            .flatten(),
+                    )
+                    .filter_map(Action::after_actor)
+                    .map(str::to_owned),
+            )
             .chain(self.servant_targets().filter_map(|target| match target {
                 ServantTarget::Named { actor } => Some(actor.clone()),
                 ServantTarget::Front(_) => None,
