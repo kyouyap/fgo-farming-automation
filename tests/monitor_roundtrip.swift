@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 
 @main
 @MainActor
@@ -120,6 +121,10 @@ struct Roundtrip {
                      "refresh", "repeat", "loot", "defeat", "win", "result", "hud", "cards", "attack", "start", "prompt"]
         let allChecks = roles.map { support.merging(["role": $0]) { _, new in new } }
         let withEveryCheck = try diagram(with: allChecks)
+        let host = NSHostingView(rootView: FarmRegionsDiagram(area: withEveryCheck)
+            .frame(width: FarmRegionsWindow.contentSize.width - 36).fixedSize(horizontal: false, vertical: true))
+        // Header, spacing and both outer insets must fit even when all roles are present.
+        precondition(host.fittingSize.height + 68 <= FarmRegionsWindow.contentSize.height)
         precondition(withEveryCheck.checks.map(\.role.rawValue) == roles)
         for invalid: Any in [
             NSNull(), support, [support, support], allChecks + [cards],

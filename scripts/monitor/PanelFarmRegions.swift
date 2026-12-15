@@ -215,6 +215,7 @@ enum FarmRecognitionDisplay: Equatable {
 
 @MainActor
 final class FarmRegionsWindow: NSObject, ObservableObject, NSWindowDelegate {
+    static let contentSize = NSSize(width: 510, height: 470)
     @Published private(set) var display = FarmRecognitionDisplay.noProfile
     private(set) var pollToken: UUID?
     private var window: NSWindow?
@@ -227,7 +228,7 @@ final class FarmRegionsWindow: NSObject, ObservableObject, NSWindowDelegate {
             opened.title = "周回中の認識範囲"
             opened.isReleasedWhenClosed = false
             opened.delegate = self
-            opened.setContentSize(NSSize(width: 510, height: 430))
+            opened.setContentSize(Self.contentSize)
             opened.center()
             window = opened
         }
@@ -270,11 +271,11 @@ private struct FarmRegionsView: View {
             }
         }
         .padding(18)
-        .frame(width: 510, height: 430, alignment: .topLeading)
+        .frame(width: FarmRegionsWindow.contentSize.width, height: FarmRegionsWindow.contentSize.height, alignment: .topLeading)
     }
 }
 
-private struct FarmRegionsDiagram: View {
+struct FarmRegionsDiagram: View {
     let area: FarmRecognitionArea
     @State private var selectedRole: FarmRecognitionArea.Check.Role?
 
