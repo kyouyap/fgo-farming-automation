@@ -1,6 +1,7 @@
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")/../.."
+cargo build --locked --target-dir target --bin fgo --bin farm-status --bin support-crops
 app="$HOME/Applications/FGO 周回モニター.app"
 contents="$app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources"

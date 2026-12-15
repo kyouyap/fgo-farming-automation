@@ -220,15 +220,15 @@ final class Monitor: NSObject, NSApplicationDelegate {
         let base = root
         DispatchQueue.global(qos:.utility).async {
             let p = Process(), pipe = Pipe()
-            p.executableURL = base.appendingPathComponent(".venv/bin/python")
-            p.arguments = [base.appendingPathComponent("scripts/monitor/status.py").path]
+            p.executableURL = base.appendingPathComponent("target/debug/farm-status")
+            p.arguments = ["--root", base.path]
             p.standardOutput = pipe
             let result: Snapshot?
             do {
                 try p.run()
                 let data = pipe.fileHandleForReading.readDataToEndOfFile()
                 p.waitUntilExit()
-                result = try JSONDecoder().decode(Snapshot.self, from:data)
+                result = p.terminationStatus == 0 ? try JSONDecoder().decode(Snapshot.self, from:data) : nil
             } catch { result = nil }
             DispatchQueue.main.async { self.render(result); self.busy = false }
         }
