@@ -71,7 +71,7 @@ def server():
             elif case == "checkbox-two":
                 frame = Path("screen").read_text()
                 Path("screen").write_text({"checkbox-base": "checkbox-wrong", "checkbox-wrong": "checkbox-two",
-                                           "checkbox-two": "success"}[frame])
+                                           "checkbox-two": "checkbox-receipt"}[frame])
             elif case.startswith("checkbox"):
                 frame = Path("screen").read_text()
                 next_frame = {
@@ -538,7 +538,7 @@ def exercise_checkboxes(root, run):
     assert result["usage"] == offer["projected"] and "previous_gifts" not in result["usage"]
     assert touches(cwd) == [{"x":230, "y":62}, click, receive_click]
 
-    cwd = file("checkbox-combined", both, listing=many, receipt=dict(rows=[previous, expected]))
+    cwd = file("checkbox-combined", both, listing=many, result_panel=proof)
     (cwd / "screen").write_text("checkbox-base")
     offer = run("preview", limit=3, cwd=cwd)
     assert offer["confirmation"]["gift_plan"] == [previous, expected]
