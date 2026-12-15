@@ -284,9 +284,10 @@ impl Device for Mock {
         run: &fgo::journal::Run,
         kind: fgo::session::confirmation::Kind,
         _: &Observation,
-    ) -> Result<()> {
+    ) -> Result<fgo::session::confirmation::Outcome> {
         self.approval_kinds.push(kind);
         self.accept_departure(quest, run.wins)
+            .map(|()| fgo::session::confirmation::Outcome::Approved)
     }
 
     fn observe(&mut self) -> Result<Observation> {

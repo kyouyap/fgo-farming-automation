@@ -143,12 +143,14 @@ pub trait Device {
     fn send_guarded(
         &mut self,
         input: CheckedIntent,
+        stop_at_boundary: bool,
         admit: impl FnOnce(Option<Request>) -> Result<()>,
     ) -> Result<()>
     where
         Self: Sized,
     {
         admit(self.stop_request()?)?;
+        verify_stop_after_reservation(self.stop_request()?, stop_at_boundary)?;
         self.send(input)
     }
     fn save_loot(&self, _run: &Run, _frame_id: u64, _page: Option<usize>) -> Result<()> {
@@ -173,8 +175,9 @@ pub trait Device {
         run: &Run,
         _kind: confirmation::Kind,
         _before: &Observation,
-    ) -> Result<()> {
+    ) -> Result<confirmation::Outcome> {
         self.accept_departure(quest, run.wins)
+            .map(|()| confirmation::Outcome::Approved)
     }
     fn now(&self) -> Instant {
         Instant::now()
@@ -262,7 +265,7 @@ impl Device for Live {
         }
     }
     fn send(&mut self, input: CheckedIntent) -> Result<()> {
-        self.send_guarded(input, |request| {
+        self.send_guarded(input, false, |request| {
             ensure!(request != Some(Request::Immediate), "手動停止");
             Ok(())
         })
@@ -278,9 +281,11 @@ impl Device for Live {
         run: &Run,
         kind: confirmation::Kind,
         before: &Observation,
-    ) -> Result<()> {
+    ) -> Result<confirmation::Outcome> {
         let Some(channel) = &self.confirmations else {
-            return self.accept_departure(quest, run.wins);
+            return self
+                .accept_departure(quest, run.wins)
+                .map(|()| confirmation::Outcome::Approved);
         };
         let pending = channel.publish(&run.id, kind)?;
         let mut check = Instant::now();
@@ -288,11 +293,11 @@ impl Device for Live {
             ensure!(!self.cancel.load(Ordering::SeqCst), "手動停止");
             match self.stop_request()? {
                 Some(Request::Immediate) => bail!("手動停止"),
-                Some(Request::AfterRun) => bail!(monitor_stop::BEFORE_DEPARTURE),
+                Some(Request::AfterRun) => return Ok(confirmation::Outcome::StoppedAfterRun),
                 None => {}
             }
             match pending.answer()? {
-                Some(confirmation::Answer::Approve) => return Ok(()),
+                Some(confirmation::Answer::Approve) => return Ok(confirmation::Outcome::Approved),
                 Some(confirmation::Answer::Reject) => bail!("出撃確認を取り消しました"),
                 None => {}
             }
@@ -308,6 +313,7 @@ impl Device for Live {
     fn send_guarded(
         &mut self,
         input: CheckedIntent,
+        stop_at_boundary: bool,
         admit: impl FnOnce(Option<Request>) -> Result<()>,
     ) -> Result<()> {
         unchanged(&self.path, &self.root, &self.digest)?;
@@ -317,7 +323,7 @@ impl Device for Live {
             &mut self.vision,
             &self.catalog,
             &self.cancel,
-            || admit_with_stop_check(monitor_stop, admit),
+            || admit_with_stop_check(monitor_stop, stop_at_boundary, admit),
         )?;
         if let Some(observation) = observation
             && observation.screen != "loot"
@@ -759,8 +765,20 @@ pub fn drive(
             guard(&before, &now, action.clone())?
         };
         if let Some(kind) = r.confirmation_for(&action) {
-            d.confirm_input(&r.q, &r.run, kind, &now)?;
+            let answer = d.confirm_input(&r.q, &r.run, kind, &now)?;
             ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
+            if answer == confirmation::Outcome::StoppedAfterRun {
+                let reason = stop_reason.unwrap_or(monitor_stop::BEFORE_DEPARTURE);
+                if reason == monitor_stop::AFTER_RESULTS {
+                    checked.verify_latest(&d.observe()?)?;
+                }
+                ensure!(
+                    !cancel.load(Ordering::SeqCst) && d.stop_request()? != Some(Request::Immediate),
+                    "手動停止"
+                );
+                r.record(j, Event::Stop(reason.into()))?;
+                return Ok(());
+            }
             checked.verify_latest(&d.observe()?)?;
             last = d.now();
         }
@@ -771,7 +789,7 @@ pub fn drive(
                 Intent::Start | Intent::Pick(_) | Intent::PickFirst(_) | Intent::MasterSkill(_)
             );
         }
-        let sent = d.send_guarded(checked, |request| {
+        let sent = d.send_guarded(checked, stop_reason.is_some(), |request| {
             ensure!(
                 !cancel.load(Ordering::SeqCst) && request != Some(Request::Immediate),
                 "手動停止"
@@ -933,15 +951,21 @@ fn print_ap_budget(q: &Quest, run: &Run) {
 
 fn admit_with_stop_check(
     file: Option<&fs::File>,
+    stop_at_boundary: bool,
     admit: impl FnOnce(Option<Request>) -> Result<()>,
 ) -> Result<()> {
     admit(read_stop(file)?)?;
-    // The polling watcher may not yet have observed the GUI's immediate stop.
-    ensure!(
-        read_stop(file)? != Some(Request::Immediate),
-        "記録中に手動停止。送信を中止し、予約を保留します"
-    );
-    Ok(())
+    verify_stop_after_reservation(read_stop(file)?, stop_at_boundary)
+}
+
+fn verify_stop_after_reservation(request: Option<Request>, stop_at_boundary: bool) -> Result<()> {
+    match request {
+        Some(Request::Immediate) => bail!("記録中に手動停止。送信を中止し、予約を保留します"),
+        Some(Request::AfterRun) if stop_at_boundary => {
+            bail!("記録中に周回終了後の停止。送信を中止し、予約を保留します")
+        }
+        _ => Ok(()),
+    }
 }
 
 fn read_stop(file: Option<&fs::File>) -> Result<Option<Request>> {
@@ -1327,7 +1351,7 @@ mod tests {
     fn immediate_file_stop_during_reservation_needs_no_watcher() {
         let file = tempfile::tempfile().unwrap();
         let mut armed = false;
-        let result = super::admit_with_stop_check(Some(&file), |request| {
+        let result = super::admit_with_stop_check(Some(&file), true, |request| {
             assert!(request.is_none());
             armed = true;
             super::Request::Immediate.write(&file)?;
@@ -1335,11 +1359,33 @@ mod tests {
         });
         assert!(armed && result.unwrap_err().to_string().contains("手動停止"));
         let deferred = tempfile::tempfile().unwrap();
-        super::admit_with_stop_check(Some(&deferred), |_| {
+        super::admit_with_stop_check(Some(&deferred), false, |_| {
             super::Request::AfterRun.write(&deferred)?;
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn deferred_file_stop_during_departure_reservation_blocks_dispatch() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let file = tempfile::tempfile()?;
+        let mut journal = Journal::open(tmp.path())?;
+        let run = journal.start(Path::new("q.yaml"), "digest")?;
+        let mut sent = false;
+        let result = admit_with_stop_check(Some(&file), true, |request| {
+            assert!(request.is_none());
+            journal.apply(&run.id, Event::Depart)?;
+            Request::AfterRun.write(&file)?;
+            Ok(())
+        })
+        .map(|()| sent = true);
+        assert!(result.unwrap_err().to_string().contains("送信を中止"));
+        assert!(!sent);
+        let reserved = journal.get(&run.id)?;
+        assert!(reserved.active);
+        assert_eq!((reserved.departure, reserved.wins), (1, 0));
+        Ok(())
     }
 
     #[test]

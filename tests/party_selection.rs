@@ -85,6 +85,7 @@ impl Device for Sequence {
     fn send_guarded(
         &mut self,
         input: CheckedIntent,
+        _stop_at_boundary: bool,
         admit: impl FnOnce(Option<Request>) -> Result<()>,
     ) -> Result<()> {
         input.verify_latest(&self.observe()?)?;

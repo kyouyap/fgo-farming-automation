@@ -5,7 +5,9 @@ use fgo::{
     mirror::{CheckedIntent, Geometry},
     runner::Runner,
     session::{
-        Device, drive,
+        Device,
+        confirmation::{Kind as PromptKind, Outcome},
+        drive,
         monitor_stop::{AFTER_RESULTS, BEFORE_DEPARTURE, Request},
     },
     vision::{CaptureOrigins, Observation, Row},
@@ -82,6 +84,7 @@ struct Sequence {
     request: Option<Request>,
     sent: Vec<String>,
     fail_after_admit: bool,
+    stop_at_prompt: Option<PromptKind>,
 }
 
 impl Sequence {
@@ -96,11 +99,24 @@ impl Sequence {
             requests: requests.iter().copied().collect(),
             sent: Vec::new(),
             fail_after_admit: false,
+            stop_at_prompt: None,
         }
     }
 }
 
 impl Device for Sequence {
+    fn confirm_input(
+        &mut self,
+        _: &fgo::config::Quest,
+        _: &fgo::journal::Run,
+        kind: PromptKind,
+        _: &Observation,
+    ) -> Result<Outcome> {
+        assert_eq!(self.stop_at_prompt, Some(kind));
+        self.request = Some(Request::AfterRun);
+        Ok(Outcome::StoppedAfterRun)
+    }
+
     fn observe(&mut self) -> Result<Observation> {
         let mut o = self
             .frames
@@ -118,12 +134,13 @@ impl Device for Sequence {
     }
 
     fn send(&mut self, input: CheckedIntent) -> Result<()> {
-        self.send_guarded(input, |_| Ok(()))
+        self.send_guarded(input, false, |_| Ok(()))
     }
 
     fn send_guarded(
         &mut self,
         input: CheckedIntent,
+        _stop_at_boundary: bool,
         admit: impl FnOnce(Option<Request>) -> Result<()>,
     ) -> Result<()> {
         let latest = self.observe()?;
@@ -319,6 +336,32 @@ fn verified_repeat_is_required_for_the_deferred_results_resume() -> Result<()> {
     let mut resumed = Runner::new(runner.q, run, None);
     assert!(resumed.resume_results(&frame("win", false)).is_err());
     resumed.resume_results(&frame("repeat", false))?;
+    Ok(())
+}
+
+#[test]
+fn deferred_stop_at_repeat_approval_keeps_results_as_the_resume_point() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let confirmed = format!("{MIRRORED}confirm_departure: true\n");
+    let (mut runner, mut journal) = setup(temp.path(), &confirmed);
+    runner.record(&mut journal, Event::Depart)?;
+    runner.record(&mut journal, Event::Victory)?;
+    runner.resume_results(&frame("repeat", true))?;
+    let mut mock = Sequence::new(true, &[("repeat", 3)], &[]);
+    mock.stop_at_prompt = Some(PromptKind::Repeat);
+
+    drive(
+        &mut mock,
+        &mut runner,
+        &mut journal,
+        &AtomicBool::new(false),
+    )?;
+
+    assert!(mock.sent.is_empty());
+    let run = journal.get(&runner.run.id)?;
+    assert_eq!((run.departure, run.wins), (1, 1));
+    assert_eq!(run.reason, AFTER_RESULTS);
+    assert!(!run.repeat_support_pending);
     Ok(())
 }
 

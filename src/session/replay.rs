@@ -89,12 +89,13 @@ impl Device for Replay {
     }
 
     fn send(&mut self, input: CheckedIntent) -> Result<()> {
-        self.send_guarded(input, |_| Ok(()))
+        self.send_guarded(input, false, |_| Ok(()))
     }
 
     fn send_guarded(
         &mut self,
         input: CheckedIntent,
+        _stop_at_boundary: bool,
         admit: impl FnOnce(Option<super::Request>) -> Result<()>,
     ) -> Result<()> {
         if let Some(verified) = input.verify_for_send(|| self.observe())? {

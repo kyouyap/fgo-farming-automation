@@ -33,6 +33,12 @@ pub enum Answer {
     Reject,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Approved,
+    StoppedAfterRun,
+}
+
 pub(super) struct Channel(TempDir);
 
 pub(super) struct Pending {
