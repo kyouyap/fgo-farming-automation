@@ -30,6 +30,7 @@ def project(result):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--strict", action="store_true", help="Fail on differences, errors or unknown screens")
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--templates", type=Path, required=True)
     parser.add_argument("--catalog", type=Path, help="Optional existing recognition catalog JSON")
@@ -44,6 +45,7 @@ def main():
         text=True,
     )
     rows = [json.loads(line) for line in native.stdout.splitlines()]
+    failed = False
     reader = Recognizer()
     try:
         for frame, rust in zip(args.frames, rows, strict=True):
@@ -66,9 +68,16 @@ def main():
                 "different": [key for key in sorted(python_result.keys() | rust_result.keys())
                               if python_result.get(key) != rust_result.get(key)],
             }
+            if comparison["different"] or any(
+                "error" in result or result["screen"] == "unknown"
+                for result in (python_result, rust_result)
+            ):
+                failed = True
             print(json.dumps(comparison, ensure_ascii=False))
     finally:
         reader.close()
+    if args.strict and failed:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
