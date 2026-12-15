@@ -99,6 +99,10 @@ impl Geometry {
             && (rh * 440).abs_diff(h * 392) <= 220
     }
     pub fn points(&self, xy: [f64; 2]) -> Result<[u32; 2]> {
+        ensure!(self.pixels[0] > 0, "invalid game area");
+        // Mirroir uses the screenshot width for both axes, even when the
+        // capture includes extra vertical pixels.
+        let points_per_pixel = f64::from(self.points_size[0]) / f64::from(self.pixels[0]);
         let mut out = [0; 2];
         for i in 0..2 {
             let offset = self.rect[i];
@@ -111,10 +115,10 @@ impl Geometry {
                         .is_some_and(|n| n <= self.pixels[i]),
                 "invalid game area"
             );
-            out[i] = ((offset as f64 + xy[i] * length as f64) * self.points_size[i] as f64
-                / self.pixels[i] as f64)
-                .round() as u32;
-            ensure!(out[i] < self.points_size[i], "outside window");
+            let point =
+                ((f64::from(offset) + xy[i] * f64::from(length)) * points_per_pixel).round();
+            ensure!(point < f64::from(self.points_size[i]), "outside window");
+            out[i] = point as u32;
         }
         Ok(out)
     }

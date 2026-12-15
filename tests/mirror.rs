@@ -16,6 +16,53 @@ fn retina_once() {
     assert_eq!(g.points([0.25, 0.5]).unwrap(), [330, 300]);
     assert!(g.points([-1., 0.5]).is_err());
 }
+
+#[test]
+fn taller_capture_uses_width_for_both_axes() {
+    let status = "Connected — mirroring active (window: 1200x600 pt, pos=(12,50), landscape)";
+    let summary = "Screenshot: 2400x1280 px showing the whole 1200x600 pt window (2 px per point).";
+    let mut g = Geometry::parse(status, summary, 42).unwrap();
+    assert_eq!(g.points([0.25, 0.5]).unwrap(), [300, 320]);
+    assert!(g.points([0.25, 0.95]).is_err());
+    assert!(g.points([0.25, 1199.0 / 1280.0]).is_err());
+
+    g.rect = [120, 60, 2160, 1200];
+    assert_eq!(g.points([0.25, 0.5]).unwrap(), [330, 330]);
+    g.rect[3] += 30;
+    assert!(g.points([0.25, 0.5]).is_err());
+}
+
+#[test]
+fn taller_capture_taps_and_swipes_use_window_points_once() {
+    let mut g = geometry();
+    g.pixels[1] = 1280;
+    g.rect[1] = 40;
+    let before = Observation {
+        id: 1,
+        screen: "support".into(),
+        geometry: g,
+        rows: vec![Row {
+            y: 0.4,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut next = before.clone();
+    next.id += 1;
+    let tap = guard(&before, &next, Intent::Pick(0)).unwrap();
+    assert_eq!(tap.arguments(), &serde_json::json!({"x":492,"y":260}));
+    let swipe = guard(&before, &next, Intent::Scroll).unwrap();
+    assert_eq!(
+        swipe.arguments(),
+        &serde_json::json!({
+            "from_x":578,"from_y":506,"to_x":578,"to_y":254,"duration_ms":470,"expect_change":true
+        })
+    );
+    next.id += 1;
+    next.geometry.pixels[1] += 1;
+    assert!(tap.verify_latest(&next).is_err());
+    assert!(swipe.verify_latest(&next).is_err());
+}
 #[test]
 fn stale_capture() {
     let a = Observation {
