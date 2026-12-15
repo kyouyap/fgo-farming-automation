@@ -95,6 +95,7 @@ pub struct Observation {
     pub card_owners: [Option<u8>; 5],
     pub party_ok: bool,
     pub caster_tab: Option<bool>,
+    pub class_tab: Option<(crate::config::SupportClass, bool)>,
     pub end: bool,
     pub scroll_position: Option<u32>,
     pub last_level: Option<u32>,

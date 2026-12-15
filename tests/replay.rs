@@ -417,3 +417,38 @@ fn replay_cli_plans_from_real_pngs_without_a_device() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn class_switch_never_picks_an_old_or_ambiguous_row() {
+    use config::SupportClass::{Caster, Rider};
+    let t = tempfile::tempdir().unwrap();
+    let (mut r, mut j) = setup(t.path());
+    r.q.support.class_tab = Some(Caster);
+    let mut frame: Observation=serde_json::from_str(r#"{"screen":"support","rows":[{"y":0.41,"fingerprint":"old"}],"geometry":{"rect":[0,0,1280,720],"window":1,"points_size":[1280,720],"pixels":[1280,720]}}"#).unwrap();
+    for (observed, expected) in [
+        (None, Decision::Wait),
+        (Some((Rider, true)), Decision::Wait),
+        (
+            Some((Caster, false)),
+            Decision::Act(Intent::SupportTab(Caster)),
+        ),
+        (Some((Caster, false)), Decision::Wait),
+        (None, Decision::Wait),
+        (Some((Caster, true)), Decision::Act(Intent::Pick(0))),
+    ] {
+        frame.id += 1;
+        frame.class_tab = observed;
+        assert_eq!(
+            r.step(&frame, Duration::from_secs(1), &mut j).unwrap(),
+            expected
+        );
+        let mut new = frame.clone();
+        new.id += 1;
+        assert_eq!(
+            mirror::guard(&frame, &new, Intent::SupportTab(Caster)).is_ok(),
+            observed == Some((Caster, false))
+        );
+        new.class_tab = Some((Caster, true));
+        assert!(mirror::guard(&frame, &new, Intent::SupportTab(Caster)).is_err());
+    }
+}

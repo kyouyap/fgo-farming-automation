@@ -313,6 +313,7 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
         card_owners,
         party_ok,
         caster_tab,
+        class_tab,
         end,
         scroll_position,
         last_level,
@@ -448,6 +449,10 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
                 0.989,
                 f64::from(crate::support::FIRST_SCROLL_POSITION) / 392.,
             )
+        }
+        ("support", SupportTab(tab)) if now.class_tab == Some((tab, false)) => {
+            let [x, y] = tab.center();
+            Point(x as f64 / 1920., y as f64 / 1080.)
         }
         ("support", CasterTab) if now.caster_tab == Some(false) => SUPPORT_TAB_CASTER,
         ("support", intent @ (Scroll | ScrollBack(_))) if calibrated => {

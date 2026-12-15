@@ -38,6 +38,8 @@ pub struct Catalog {
     pub read_details: bool,
     #[serde(skip)]
     pub registration: Option<std::sync::Arc<crate::native_vision::support::Registration>>,
+    #[serde(skip)]
+    pub class_tab: Option<crate::config::SupportClass>,
     pub keep_unmatched_supports: bool,
     pub mirrored: bool,
     #[serde(skip)]
@@ -128,6 +130,15 @@ fn resolve_in(
             }
         }
     }
+    // Registering a tab must not invalidate unrelated ongoing quests.
+    if let Some(tab) = q.support.class_tab {
+        for on in [true, false] {
+            let path = templates.join(format!("{}.png", tab.mark(on)));
+            if path.is_file() {
+                files.push(path);
+            }
+        }
+    }
     files.sort();
     files.dedup();
     for p in files {
@@ -138,7 +149,11 @@ fn resolve_in(
             if p == party {
                 fs::write(dir.join("party.png"), &bytes)?;
             }
-            if p.parent() == Some(templates.as_path()) {
+            if p.starts_with(templates.join("class-tabs")) {
+                let base = dir.join("templates/class-tabs");
+                fs::create_dir_all(&base)?;
+                fs::write(base.join(p.file_name().context("class tab")?), &bytes)?;
+            } else if p.parent() == Some(templates.as_path()) {
                 fs::write(
                     dir.join("templates")
                         .join(p.file_name().context("template name")?),
@@ -228,6 +243,7 @@ fn resolve_in(
         natural_ap_wait: q.natural_ap_wait_secs.is_some(),
         loot: q.loot.clone(),
         min_level: q.support.min_level,
+        class_tab: q.support.class_tab,
         keep_unmatched_supports: q.support.mode == crate::config::SupportMode::First
             || q.support.fallback == Some(crate::config::SupportFallback::First),
         read_details: q.support.grand
@@ -299,6 +315,10 @@ impl Catalog {
         let mut add = |name: &str| {
             files.insert(self.templates.join(format!("{name}.png")));
         };
+        if let Some(tab) = q.support.class_tab {
+            add(&tab.mark(true));
+            add(&tab.mark(false));
+        }
         if q.mirrored {
             ensure!(
                 self.templates.join("preview.json").is_file(),

@@ -58,12 +58,9 @@ impl LiveReader {
                     .clone()
                     .context("missing battle calibration")?,
             );
-            out.geometry.rect = [98, 39, 697, 392];
-            let frame = match (w, h) {
-                (868, 440) => raw,
-                (1736, 880) => raw.half_size(),
-                _ => raw.resize_area(868, 440),
-            };
+            let Rect(x, y, width, height) = SUPPORT_VIEW;
+            out.geometry.rect = [x, y, width, height].map(|v| v as u32);
+            let frame = mirror_size(raw);
             let rgb = Pixels::rgb(&info, &bytes, Rect(0, 0, w, h), [868, 440])?;
             let battle = if let Some(path) = catalog
                 .battle_templates
@@ -362,4 +359,13 @@ fn read_loot(game: &Pixels, catalog: &Catalog) -> Result<Option<BTreeMap<String,
         }
     }
     Ok(Some(found))
+}
+
+pub(super) const SUPPORT_VIEW: Rect = Rect(98, 39, 697, 392);
+pub(super) fn mirror_size(raw: Pixels) -> Pixels {
+    match (raw.width, raw.height) {
+        (868, 440) => raw,
+        (1736, 880) => raw.half_size(),
+        _ => raw.resize_area(868, 440),
+    }
 }

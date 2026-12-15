@@ -23,6 +23,7 @@ pub enum Intent {
     ScrollTop,
     ScrollBack(u32),
     CasterTab,
+    SupportTab(config::SupportClass),
     Refresh,
     RefreshConfirm,
     Start,

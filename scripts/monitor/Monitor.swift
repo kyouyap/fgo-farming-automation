@@ -72,6 +72,7 @@ struct Dashboard: View {
     let chooseRun: (String) -> Void
     let close: () -> Void
     let images: () -> Void
+    let classTab: () -> Void
     let edit: () -> Void
     let quit: () -> Void
     static let labels = [
@@ -192,6 +193,7 @@ struct Dashboard: View {
                 Menu("設定") {
                     Button("周回YAMLを編集…", action: edit)
                     Button("サポート画像を登録…", action: images)
+                    Button("クラスの選択状態を登録…", action: classTab).disabled(working)
                 }.fixedSize().controlSize(.small)
                 Button("モニターを終了", action: quit).controlSize(.small)
                     .help("周回は停止しません")
@@ -428,6 +430,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
                                  self.choose(Selection(profile:self.selection.profile, run:id))
                              }, close:{ [weak self] in self?.panel.orderOut(nil) },
                              images:{ [root] in SupportImages.open(root: root) },
+                             classTab:{ [root, profile = selection.profile] in SupportImages.registerTab(root: root, profile: profile) },
                              edit:{ [root] in QuestEditor.open(root: root) }, quit:{ NSApp.terminate(nil) })
         let first = host == nil
         if let host { host.rootView = view }

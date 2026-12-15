@@ -311,3 +311,50 @@ fn match_crop(
         (None, _) => MatchStatus::Unmatched,
     }
 }
+
+/// Register only the requested diamond from a confirmed support page.
+/// The source is decoded from the same bytes as the recognizer inspected.
+pub fn save_tab(source: &Path, yaml: &Path, selected: bool) -> Result<std::path::PathBuf> {
+    use crate::vision::{Frame, Vision};
+    let quest = crate::config::parse(&fs::read_to_string(yaml)?)?;
+    let mut catalog = crate::catalog::resolve(&quest, Path::new(".local"))?;
+    let tab = catalog
+        .class_tab
+        .take()
+        .context("support.class_tab を指定してください")?;
+    let frame = Frame {
+        id: 1,
+        png: fs::read(source)?,
+        ..Default::default()
+    };
+    let observed = Vision::open()?.observe(&frame, &catalog)?;
+    ensure!(observed.screen == "support", "サポート画面を確認できません");
+    let raw = Pixels::read(std::io::Cursor::new(frame.png))?;
+    let (frame, area) = if catalog.mirrored {
+        (super::live::mirror_size(raw), super::live::SUPPORT_VIEW)
+    } else {
+        let [x, y, w, h] = observed.geometry.rect.map(|p| p as usize);
+        (raw, Rect(x, y, w, h))
+    };
+    let [x, y] = tab.center();
+    let icon = frame
+        .patch(area)
+        .context("ゲーム領域不明")?
+        .resize_cubic(1920, 1080)
+        .patch(Rect(x - 48, y - 48, 96, 96))
+        .context("タブ位置不明")?;
+    ensure!(Template::new(&icon).is_some(), "クラス画像が空です");
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, 96, 96);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.write_header()?.write_image_data(icon.bytes())?;
+    let path = catalog
+        .templates
+        .join(format!("{}.png", tab.mark(selected)));
+    let folder = catalog.templates.join("class-tabs");
+    fs::create_dir_all(&folder)?;
+    let mut file = tempfile::NamedTempFile::new_in(&folder)?;
+    std::io::Write::write_all(&mut file, &bytes)?;
+    file.persist_noclobber(&path)?;
+    Ok(path)
+}

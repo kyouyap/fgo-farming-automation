@@ -40,6 +40,25 @@ pub(crate) fn observe(
         .patch(Rect(rect[0], rect[1], rect[2], rect[3]))
         .context("empty game viewport")?
         .resize_cubic(SIZE[0], SIZE[1]);
+    if let Some(tab) = catalog.class_tab {
+        let [x, y] = tab.center();
+        let area = Rect(x - 55, y - 55, 110, 110);
+        let read = |on: bool| -> Result<bool> {
+            let sample = Pixels::read(File::open(
+                catalog.templates.join(format!("{}.png", tab.mark(on))),
+            )?)?;
+            ensure!(
+                sample.width == 96 && sample.height == 96,
+                "クラス画像は96×96で登録してください"
+            );
+            Ok(Template::new(&sample)
+                .context("空のクラス画像")?
+                .locate(&game, area, 0.96)
+                .is_some())
+        };
+        let (on, off) = (read(true)?, read(false)?);
+        out.class_tab = (on != off).then_some((tab, on));
+    }
     let native = rgb;
     let rgb = Pixels::resize_rgb(
         rgb,

@@ -137,6 +137,33 @@ def exercise(binary):
             changed = save(f"thumb-{offset}.png", altered)
             result, blocked = replay([frame(changed)] * 3)
             assert result.returncode != 0 and not blocked, (result.stderr, blocked)
+        # Caster is selected in the JP fixture. Simulate an unselected
+        # diamond by substituting a crop from an adjacent class.
+        configure("{class_tab: caster}")
+        page = cv2.resize(cv2.imread(str(support)), (1920, 1080), interpolation=cv2.INTER_CUBIC)
+        on = page[144:240, 596:692].copy()
+        off = page[144:240, 192:288].copy()
+        page[144:240, 596:692] = off
+        changed = save("tab-off.png", page)
+        def register(png, state):
+            return subprocess.run(
+                [str(Path(binary).with_name("support-crops")), str(png),
+                 "--tab-yaml", "q.yaml", "--tab-state", state],
+                cwd=root, capture_output=True, text=True, timeout=30,
+                env={"PATH": "/nonexistent", "HOME": str(root)},
+            )
+        assert register(party, "on").returncode != 0
+        for source, state in [(support, "on"), (changed, "off")]:
+            registered = register(source, state)
+            assert registered.returncode == 0, registered.stderr
+        assert register(changed, "on").returncode != 0
+        result, chosen = replay([frame(changed)] * 3 + [frame(support)] * 3)
+        assert result.returncode == 0, (result.stderr, chosen)
+        assert [a["intent"] for a in chosen[:-1]] == ["SupportTab(Caster)", "Pick(0)"], chosen
+        assert chosen[0]["arguments"] == {"x": 429, "y": 128}, chosen
+        save(templates / "class-tabs/tab-caster-off.png", on)
+        result, ambiguous = replay([frame(support)] * 3)
+        assert not any("intent" in row for row in ambiguous), ambiguous
         configure("{mode: manual}")
         result, manual = replay([frame(support)] * 3)
         assert result.returncode != 0 and "手動で選択" in result.stderr, result.stderr

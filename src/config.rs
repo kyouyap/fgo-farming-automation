@@ -67,9 +67,51 @@ pub enum SupportFallback {
     First,
     Manual,
 }
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SupportClass {
+    All,
+    Saber,
+    Archer,
+    Lancer,
+    Rider,
+    Caster,
+    Assassin,
+    Berserker,
+    Extra,
+    Mix,
+}
+impl SupportClass {
+    pub(crate) fn index(self) -> usize {
+        match self {
+            Self::All => 0,
+            Self::Saber => 1,
+            Self::Archer => 2,
+            Self::Lancer => 3,
+            Self::Rider => 4,
+            Self::Caster => 5,
+            Self::Assassin => 6,
+            Self::Berserker => 7,
+            Self::Extra => 8,
+            Self::Mix => 9,
+        }
+    }
+    pub(crate) fn mark(self, enabled: bool) -> String {
+        format!(
+            "class-tabs/tab-{}-{}",
+            format!("{self:?}").to_ascii_lowercase(),
+            if enabled { "on" } else { "off" }
+        )
+    }
+    // Centers of the ten JP header diamonds in the 1920×1080 viewport.
+    pub(crate) fn center(self) -> [usize; 2] {
+        [139 + 101 * self.index(), 192]
+    }
+}
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Support {
+    pub class_tab: Option<SupportClass>,
     #[serde(default)]
     pub mode: SupportMode,
     #[serde(default)]
@@ -363,6 +405,10 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
                     .iter()
                     .any(|k| s.images.contains_key(k))),
         "通常礼装と冠位の画像は併用できません"
+    );
+    ensure!(
+        s.mode != SupportMode::Manual || s.class_tab.is_none(),
+        "manual support cannot select a class tab"
     );
     ensure!(
         s.fallback.is_none() || s.mode == SupportMode::Preferred,

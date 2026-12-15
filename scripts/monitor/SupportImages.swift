@@ -133,3 +133,53 @@ struct SupportImages: View {
         } catch { NSAlert(error: error).runModal() }
     }
 }
+
+extension SupportImages {
+    static func registerTab(root: URL, profile: URL) {
+        let picker = NSOpenPanel()
+        picker.allowedContentTypes = [.png]
+        picker.directoryURL = root.appendingPathComponent(".local/calibration")
+        picker.message = "サポート一覧全体が写ったPNGを選んでください"
+        NSApp.activate(ignoringOtherApps: true)
+        guard picker.runModal() == .OK, let file = picker.url,
+              let image = NSImage(contentsOf: file) else { return }
+        let prompt = NSAlert()
+        prompt.messageText = "指定クラスは選択されていますか？"
+        prompt.informativeText = profile.lastPathComponent + " の support.class_tab に指定したアイコンだけを登録します。既存の手本は上書きしません。"
+        let preview = NSImageView(frame: NSRect(x: 0, y: 0, width: 560, height: 315))
+        preview.imageScaling = .scaleProportionallyUpOrDown
+        preview.image = image
+        prompt.accessoryView = preview
+        prompt.addButton(withTitle: "キャンセル")
+        prompt.addButton(withTitle: "選択中として保存")
+        prompt.addButton(withTitle: "未選択として保存")
+        let state: String
+        switch prompt.runModal() {
+        case .alertSecondButtonReturn: state = "on"
+        case .alertThirdButtonReturn: state = "off"
+        default: return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let process = Process(), output = Pipe()
+            process.currentDirectoryURL = root
+            process.executableURL = root.appendingPathComponent("target/debug/support-crops")
+            process.arguments = [file.path, "--tab-yaml", profile.path, "--tab-state", state]
+            process.standardError = output
+            process.standardOutput = output
+            do {
+                try process.run()
+                let message = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                process.waitUntilExit()
+                let ok = process.terminationStatus == 0
+                DispatchQueue.main.async {
+                    let note = NSAlert()
+                    note.messageText = ok ? "クラス画像を保存しました" : "クラス画像を保存できません"
+                    note.informativeText = message
+                    note.runModal()
+                }
+            } catch {
+                DispatchQueue.main.async { NSAlert(error: error).runModal() }
+            }
+        }
+    }
+}

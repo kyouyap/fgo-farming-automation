@@ -33,6 +33,7 @@ pub struct Runner {
     scroll_from: Option<u32>,
     correcting: Option<u32>,
     scroll_retries: u8,
+    class_sent: bool,
     adjusting_from: Option<u32>,
     natural_wait: recovery::NaturalWait,
 }
@@ -68,6 +69,7 @@ impl Runner {
             scroll_from: None,
             correcting: None,
             scroll_retries: 0,
+            class_sent: false,
             adjusting_from: None,
             natural_wait: Default::default(),
         }
@@ -210,6 +212,14 @@ impl Runner {
     // A repeated quest may enter battle directly on choosing support.
     // Gate it before entering the repeat flow, not on the next party screen.
     pub(crate) fn visible_support(&self, o: &Observation) -> Option<Choice> {
+        if self
+            .q
+            .support
+            .class_tab
+            .is_some_and(|tab| o.class_tab != Some((tab, true)))
+        {
+            return Some(Choice::Wait);
+        }
         if let Some(previous) = self.scroll_from
             && !o
                 .scroll_position
@@ -458,6 +468,21 @@ impl Runner {
                     return Ok(Stop("未確定の選択"));
                 }
                 self.phase = Phase::Search;
+                if let Some(tab) = self.q.support.class_tab {
+                    match o.class_tab {
+                        Some((seen, true)) if seen == tab => self.class_sent = false,
+                        Some((seen, false))
+                            if seen == tab && !self.class_sent && self.scroll_from.is_none() =>
+                        {
+                            self.class_sent = true;
+                            return Ok(Act(SupportTab(tab)));
+                        }
+                        _ if elapsed >= Duration::from_secs(10) => {
+                            return Ok(Stop("クラス選択を確認できません"));
+                        }
+                        _ => return Ok(Wait),
+                    }
+                }
                 if let Some(previous) = self.scroll_from {
                     let Some(y) = o.scroll_position else {
                         return Ok(Wait);
