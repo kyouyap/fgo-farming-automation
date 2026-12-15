@@ -299,6 +299,27 @@ impl Sample {
             squares += value * value;
             cross += value * reference;
         }
+        self.finish(sum, squares, cross, full)
+    }
+
+    // Advance four adjacent candidates together. Each lane retains the scalar
+    // accumulation order, including masked samples and low-contrast rejection.
+    fn neighbors(&self, pixels: &[u8], offsets: &[(usize, f64)]) -> [f64; 4] {
+        let mut sums = [0.; 4];
+        let mut squares = [0.; 4];
+        let mut cross = [0.; 4];
+        for &(index, reference) in offsets {
+            let chunk = &pixels[index..index + 4];
+            for lane in 0..4 {
+                let value = f64::from(chunk[lane]);
+                sums[lane] += value;
+                squares[lane] += value * value;
+                cross[lane] += value * reference;
+            }
+        }
+        std::array::from_fn(|i| self.finish(sums[i], squares[i], cross[i], false))
+    }
+    fn finish(&self, sum: f64, squares: f64, cross: f64, full: bool) -> f64 {
         let n = self.pixels.len() as f64;
         let energy = squares - sum * sum / n;
         // A dimmed or blank HUD must not qualify through correlation alone.
@@ -403,25 +424,33 @@ impl Template {
         });
         let mut matches = Vec::new();
         for y in area.1..=bottom - height {
-            for x in area.0..=right - width {
-                if uses_rough {
-                    let score = if let Some(offsets) = &rough_offsets {
-                        let pixels = &image.data[y * image.width + x..];
-                        self.rough
-                            .score(offsets.iter().map(|&(i, value)| (pixels[i], value)), false)
-                    } else {
-                        self.rough.score_at(image, x, y, false)
-                    };
-                    if score < min_score - 0.19 {
-                        continue;
-                    }
-                }
+            let mut check = |x| {
                 let score = self.full.score_at(image, x, y, true);
                 if score >= min_score {
                     matches.push(Match {
                         point: [x + width / 2, y + height / 2],
                         score,
                     });
+                }
+            };
+            let mut x = area.0;
+            let end = right - width + 1;
+            if let Some(offsets) = &rough_offsets {
+                while end - x >= 4 {
+                    let scores = self
+                        .rough
+                        .neighbors(&image.data[y * image.width + x..], offsets);
+                    for score in scores {
+                        if score >= min_score - 0.19 {
+                            check(x);
+                        }
+                        x += 1;
+                    }
+                }
+            }
+            for x in x..end {
+                if !uses_rough || self.rough.score_at(image, x, y, false) >= min_score - 0.19 {
+                    check(x);
                 }
             }
         }
@@ -548,6 +577,35 @@ pub(crate) fn validate_template(path: &std::path::Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neighboring_scores_match_scalar_even_at_last_column() {
+        let image = Pixels {
+            width: 41,
+            height: 25,
+            data: (0..41 * 25)
+                .map(|i| ((i * i * 13 + i * 19) % 251) as u8)
+                .collect(),
+        };
+        let patch = image.patch(Rect(3, 0, 19, 20)).unwrap();
+        let mask = patch.map(|v| if v % 5 == 0 { 0 } else { 255 });
+        let sample = Sample::new(&patch, 2, Some(&mask));
+        let offsets = sample
+            .pixels
+            .iter()
+            .map(|&(x, y, v)| (y * image.width + x, v))
+            .collect::<Vec<_>>();
+        for x in 0..=19 {
+            let scores = sample.neighbors(&image.data[5 * 41 + x..], &offsets);
+            for (i, score) in scores.into_iter().enumerate() {
+                assert_eq!(
+                    score.to_bits(),
+                    sample.score_at(&image, x + i, 5, false).to_bits()
+                );
+            }
+        }
+        assert_eq!(sample.neighbors(&vec![32; 41 * 25], &offsets), [0.; 4]);
+    }
 
     #[test]
     fn template_search_preserves_scores_and_rejects_separated_duplicates() {
