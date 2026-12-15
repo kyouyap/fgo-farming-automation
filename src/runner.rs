@@ -34,6 +34,7 @@ pub struct Runner {
     correcting: Option<u32>,
     scroll_retries: u8,
     adjusting_from: Option<u32>,
+    natural_wait: recovery::NaturalWait,
 }
 impl Runner {
     // step marks the page before the independent pre-send checks. If the
@@ -68,6 +69,7 @@ impl Runner {
             correcting: None,
             scroll_retries: 0,
             adjusting_from: None,
+            natural_wait: Default::default(),
         }
     }
     pub(crate) fn enter_refill(&mut self) -> Result<()> {
@@ -262,6 +264,13 @@ impl Runner {
             && self.run.last_loot != Some(self.run.departure)
     }
 
+    pub(crate) fn natural_wait_limit(&self) -> Option<Duration> {
+        self.q
+            .natural_ap_wait_secs
+            .filter(|_| self.natural_wait.polling())
+            .map(|seconds| Duration::from_secs(seconds.get().into()))
+    }
+
     pub fn step(
         &mut self,
         o: &Observation,
@@ -278,14 +287,21 @@ impl Runner {
             || (!self.awaiting_loot() && matches!(self.q.runs,Runs::Count(n) if self.run.wins>=n))
         {
             Done
-        } else if elapsed >= Duration::from_secs(120) {
+        } else if self.natural_wait_limit().is_none() && elapsed >= Duration::from_secs(120) {
             if self.run.active {
                 Stop("勝敗未確定。画面待機タイムアウト")
             } else {
                 Stop("画面待機タイムアウト")
             }
         } else if self.last_id.is_some_and(|id| id >= o.id) {
-            Wait
+            if self
+                .natural_wait_limit()
+                .is_some_and(|limit| elapsed >= limit)
+            {
+                Stop(recovery::NATURAL_AP_TIMEOUT)
+            } else {
+                Wait
+            }
         } else {
             self.last_id = Some(o.id);
             self.decide(o, j, elapsed)?
@@ -332,6 +348,15 @@ impl Runner {
             )
         {
             return Ok(Stop("勝敗未確定。AP回復・次の出撃を保留しました"));
+        }
+        if self.phase == Phase::Repeating
+            && !self.run.active
+            && !self.awaiting_loot()
+            && let Some(decision) = self
+                .natural_wait
+                .decide(&self.q, &self.run.usage, o, elapsed)
+        {
+            return Ok(decision);
         }
         if o.screen == "loading"
             || (self.q.mirrored
@@ -573,6 +598,7 @@ impl Runner {
             "friend_request" if self.phase == Phase::Results => Act(SkipFriend),
             "repeat" if self.phase == Phase::Results => {
                 self.phase = Phase::Repeating;
+                self.natural_wait = Default::default();
                 self.repeat = true;
                 self.battle = Battle::default();
                 self.search.refreshes = 0;

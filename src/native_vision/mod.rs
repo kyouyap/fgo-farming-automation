@@ -112,6 +112,7 @@ const FRUIT_DIALOG: Anchor = anchor("preview-fruit-dialog", 233, 15, 212, 40);
 const REFILL_TOP: Anchor = anchor("preview-refill-top", 525, 53, 30, 177);
 const REFILL_LIST: Anchor = anchor("preview-refill-list", 140, 222, 202, 72);
 const REFILL_BOTTOM: Anchor = anchor("preview-refill-bottom", 525, 143, 30, 174);
+const REFILL_CLOSE: Anchor = anchor("preview-refill-close", 267, 314, 138, 45);
 const SILVER: Anchor = anchor("item-silver", 148, 76, 184, 69);
 const BRONZE: Anchor = anchor("item-bronze", 148, 237, 184, 69);
 
@@ -319,6 +320,13 @@ impl Recognizer {
             _ => return None,
         };
         Some(observation)
+    }
+
+    fn read_repeat_ap(frame: &Pixels) -> Option<crate::recovery::RepeatAp> {
+        let (current, cap) = ocr::ap(&frame.patch(Rect(322, 178, 110, 21))?)?;
+        let cost = ocr::number(&frame.patch(Rect(365, 156, 53, 22))?)?;
+        let ap = crate::recovery::RepeatAp { current, cap, cost };
+        ap.valid().then_some(ap)
     }
 
     fn read_refill(&self, frame: &Pixels) -> Option<Recognition> {

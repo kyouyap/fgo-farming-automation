@@ -101,6 +101,8 @@ pub struct Observation {
     pub refresh_ready: bool,
     pub ap: Option<u32>,
     pub ap_cap: Option<u32>,
+    pub repeat_ap: Option<crate::recovery::RepeatAp>,
+    pub refill_close_at: Option<[f64; 2]>,
     pub stock: std::collections::HashMap<crate::config::Fruit, u32>,
     pub items: std::collections::HashMap<crate::config::Fruit, [f64; 2]>,
     pub selected: Option<crate::config::Fruit>,

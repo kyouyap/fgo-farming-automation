@@ -200,6 +200,13 @@ impl Recognizer {
             if has(&HUD) || has(&CARDS) {
                 return Ok(());
             }
+            if !fruit
+                && catalog.natural_ap_wait
+                && let Some(close) = self.locate(&viewport, &REFILL_CLOSE)
+            {
+                let [x, y] = close.point;
+                out.refill_close_at = Some([x as f64 / 697.0, y as f64 / 392.0]);
+            }
             let recovery = if fruit {
                 self.read_confirmation(&viewport)
             } else if bottom {
@@ -222,6 +229,8 @@ impl Recognizer {
                 out.quantity_max = r.quantity_max;
                 out.bronze_required = r.bronze_required;
                 out.confirm_at = r.confirm_at;
+            } else if bottom && out.refill_close_at.is_some() {
+                out.screen = "refill".into();
             }
             return Ok(());
         }
@@ -250,6 +259,9 @@ impl Recognizer {
                 _ => "unknown",
             }
             .into();
+            if catalog.natural_ap_wait && out.screen == "repeat" {
+                out.repeat_ap = Self::read_repeat_ap(&viewport);
+            }
         } else {
             combat::observe(frame, rgb, battle, &viewport, out)?;
             if out.screen == "unknown" && !has(&HUD) && !has(&CARDS) {

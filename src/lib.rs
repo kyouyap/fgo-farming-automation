@@ -31,6 +31,8 @@ pub enum Intent {
     Loot,
     SkipFriend,
     Repeat,
+    CloseRefill,
+    RetryRepeat,
     RefillBottom,
     Apple(config::Fruit),
     IncreaseFruit(u32),

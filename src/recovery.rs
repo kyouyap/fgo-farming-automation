@@ -2,12 +2,118 @@ use crate::{
     Decision,
     Decision::*,
     Intent,
-    config::{Fruit, Quest},
+    config::{Apple, Fruit, Quest},
     mash::{self, ApRecoveryItem},
-    vision::Observation,
+    mirror::Geometry,
+    vision::{CaptureOrigins, Observation},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
+
+pub(crate) const NATURAL_AP_TIMEOUT: &str = "AP自然回復の待機上限";
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub struct RepeatAp {
+    pub current: u32,
+    pub cap: u32,
+    pub cost: u32,
+}
+
+impl RepeatAp {
+    pub(crate) fn valid(self) -> bool {
+        (1..=999).contains(&self.cap) && (1..=self.cap).contains(&self.cost) && self.current <= 9999
+    }
+}
+
+#[derive(Default)]
+pub(crate) enum NaturalWait {
+    #[default]
+    Ready,
+    Polling {
+        geometry: Geometry,
+        origins: CaptureOrigins,
+        cap: Option<u32>,
+    },
+    Recovered,
+    TimedOut,
+}
+
+impl NaturalWait {
+    pub(crate) fn polling(&self) -> bool {
+        matches!(self, Self::Polling { .. })
+    }
+
+    pub(crate) fn decide(
+        &mut self,
+        q: &Quest,
+        used: &Usage,
+        o: &Observation,
+        elapsed: Duration,
+    ) -> Option<Decision> {
+        let timeout = Duration::from_secs(q.natural_ap_wait_secs?.get().into());
+        let shortage = matches!(o.screen.as_str(), "refill_top" | "refill");
+        match self {
+            Self::Ready if shortage && used.pending.is_none() && used.selection.is_none() => {
+                if o.geometry.window == 0 || o.refill_close_at.is_none() {
+                    return Some(Stop("AP回復の閉じるボタン不明"));
+                }
+                let Some(origins) = o.capture_origins.clone() else {
+                    return Some(Stop("AP回復の画面位置不明"));
+                };
+                *self = Self::Polling {
+                    geometry: o.geometry.clone(),
+                    origins,
+                    cap: q.ap_cap,
+                };
+                Some(Act(Intent::CloseRefill))
+            }
+            Self::Polling {
+                geometry,
+                origins,
+                cap,
+            } => {
+                if o.geometry != *geometry || o.capture_origins.as_ref() != Some(origins) {
+                    return Some(Stop("AP自然回復待機中に画面位置が変わりました"));
+                }
+                let ap = match o.screen.as_str() {
+                    "refill_top" | "refill" | "loading" | "unknown" => None,
+                    "repeat" => o.repeat_ap.filter(|ap| ap.valid()),
+                    _ => return Some(Stop("AP自然回復待機中に連続出撃画面から変わりました")),
+                };
+                let Some(ap) = ap else {
+                    return Some(if elapsed >= timeout {
+                        Stop(NATURAL_AP_TIMEOUT)
+                    } else {
+                        Wait
+                    });
+                };
+                if q.ap_cost != Some(ap.cost) || cap.is_some_and(|cap| cap != ap.cap) {
+                    return Some(Stop("連続出撃画面のAP消費量・上限が不一致"));
+                }
+                *cap = Some(ap.cap);
+                if ap.current >= ap.cost {
+                    *self = Self::Recovered;
+                    Some(Act(Intent::RetryRepeat))
+                } else if elapsed < timeout {
+                    Some(Wait)
+                } else if q.apples.iter().any(|apple| remaining(apple, used) > 0) {
+                    *self = Self::TimedOut;
+                    Some(Act(Intent::RetryRepeat))
+                } else {
+                    Some(Stop(NATURAL_AP_TIMEOUT))
+                }
+            }
+            Self::Recovered if shortage => Some(Stop("連続出撃の再試行後もAPが不足しています")),
+            _ => None,
+        }
+    }
+}
+
+fn remaining(apple: &Apple, used: &Usage) -> u32 {
+    apple
+        .limit
+        .saturating_sub(used.counts.get(&apple.kind).copied().unwrap_or_default())
+}
 #[derive(Default, Clone, Debug, Serialize, Deserialize)]
 pub struct Usage {
     pub counts: HashMap<Fruit, u32>,
@@ -78,10 +184,6 @@ pub fn next(q: &Quest, used: &Usage, o: &Observation) -> Decision {
     if used.pending.is_some() {
         return Wait;
     }
-    let remaining = |a: &crate::config::Apple| {
-        a.limit
-            .saturating_sub(used.counts.get(&a.kind).copied().unwrap_or_default())
-    };
     if o.screen == "confirm" {
         let Some(kind) = o.selected.filter(|kind| Some(*kind) == used.selection) else {
             return Stop("回復対象不一致");
@@ -90,7 +192,8 @@ pub fn next(q: &Quest, used: &Usage, o: &Observation) -> Decision {
             return Stop("未許可の回復対象");
         };
         if !q.mirrored {
-            return if o.quantity == Some(1) && o.confirm_at.is_some() && remaining(apple) > 0 {
+            return if o.quantity == Some(1) && o.confirm_at.is_some() && remaining(apple, used) > 0
+            {
                 Act(Intent::Confirm(kind))
             } else {
                 Stop("回復確認不一致")
@@ -109,7 +212,7 @@ pub fn next(q: &Quest, used: &Usage, o: &Observation) -> Decision {
         let batch_max = apple
             .batch_max
             .map_or(if q.batch_refill { max } else { minimum }, |v| v.get());
-        let target = remaining(apple).min(max).min(batch_max);
+        let target = remaining(apple, used).min(max).min(batch_max);
         if target < minimum {
             return Stop("必要なりんごが回復上限を超過");
         }
@@ -125,7 +228,7 @@ pub fn next(q: &Quest, used: &Usage, o: &Observation) -> Decision {
     if used.selection.is_some() {
         return Wait;
     }
-    for a in q.apples.iter().filter(|a| remaining(a) > 0) {
+    for a in q.apples.iter().filter(|a| remaining(a, used) > 0) {
         if q.mirrored {
             let required = match a.kind {
                 Fruit::Bronze => match (o.bronze_required, q.ap_cost) {
@@ -138,7 +241,7 @@ pub fn next(q: &Quest, used: &Usage, o: &Observation) -> Decision {
             let Some(&stock) = o.stock.get(&a.kind) else {
                 return Stop("りんご在庫不明");
             };
-            if required > stock.min(remaining(a))
+            if required > stock.min(remaining(a, used))
                 || a.batch_max.is_some_and(|max| required > max.get())
             {
                 continue;

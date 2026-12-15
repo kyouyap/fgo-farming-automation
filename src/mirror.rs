@@ -319,6 +319,8 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
         refresh_ready,
         ap,
         ap_cap,
+        repeat_ap,
+        refill_close_at,
         stock,
         items,
         selected,
@@ -398,7 +400,7 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
             Skill(..) => layout.skills,
             MasterMenu(_) | MasterSkill(_) | OrderChangeSkill | Attack => layout.master,
             OrderChangeSelect(..) | OrderChangeConfirm(_) => layout.cards,
-            Card(_) | Np(_) | Bond | Exp | Loot | Repeat | SkipFriend => layout.cards,
+            Card(_) | Np(_) | Bond | Exp | Loot | Repeat | RetryRepeat | SkipFriend => layout.cards,
             _ => g.rect[0],
         };
     }
@@ -528,6 +530,21 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
         ("loot", Loot) => BATTLE_RESULT_LOOT_NEXT,
         ("friend_request", SkipFriend) => BATTLE_RESULT_FRIEND_SKIP,
         ("repeat", Repeat) => BATTLE_RESULT_CONTINUE_REPEAT,
+        ("repeat", RetryRepeat)
+            if calibrated
+                && now.geometry.calibrated_viewport()
+                && now.repeat_ap.is_some_and(|ap| ap.valid()) =>
+        {
+            BATTLE_RESULT_CONTINUE_REPEAT
+        }
+        ("refill_top" | "refill", CloseRefill) if calibrated && g.calibrated_viewport() => {
+            let [x, y] = now.refill_close_at.context("AP回復の閉じるボタン不明")?;
+            ensure!(
+                (0.43..=0.53).contains(&x) && (0.83..=0.89).contains(&y),
+                "AP回復の閉じるボタン位置が不一致"
+            );
+            Point(x, y)
+        }
         ("refill_top", RefillBottom) if calibrated && g.calibrated_viewport() => {
             Point(541. / 697., 278. / 392.)
         }

@@ -244,6 +244,7 @@ pub struct Quest {
     #[serde(default)]
     pub ap_cost: Option<u32>,
     pub ap_cap: Option<u32>,
+    pub natural_ap_wait_secs: Option<std::num::NonZeroU32>,
     #[serde(default)]
     pub batch_refill: bool,
     pub support: Support,
@@ -296,10 +297,15 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
     let mirrored_recovery = q.mirrored && q.apples.iter().any(|a| a.limit > 0);
     ensure!(
         q.ap_cap.is_none_or(|cap| (1..=999).contains(&cap))
-            && (!mirrored_recovery
+            && (!(mirrored_recovery || q.natural_ap_wait_secs.is_some())
                 || q.ap_cost
                     .is_some_and(|cost| (1..=q.ap_cap.unwrap_or(999)).contains(&cost))),
         "ap_cost must be positive and at most ap_cap for mirrored recovery"
+    );
+    ensure!(
+        q.natural_ap_wait_secs
+            .is_none_or(|seconds| q.mirrored && seconds.get() <= 86_400),
+        "natural_ap_wait_secs requires mirrored mode and a timeout of 1–86400 seconds"
     );
     ensure!(
         !(q.batch_refill || q.apples.iter().any(|a| a.batch_max.is_some()))
@@ -564,6 +570,7 @@ impl Quest {
         q.apples.clear();
         q.loot = None;
         q.batch_refill = false;
+        q.natural_ap_wait_secs = None;
         Some(q)
     }
 }

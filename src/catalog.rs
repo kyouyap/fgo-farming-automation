@@ -42,6 +42,8 @@ pub struct Catalog {
     pub mirrored: bool,
     #[serde(skip)]
     pub track_card_owners: bool,
+    #[serde(skip)]
+    pub natural_ap_wait: bool,
     pub loot: Option<crate::config::LootPolicy>,
     pub min_level: Option<u32>,
     pub party: PathBuf,
@@ -223,6 +225,7 @@ fn resolve_in(
         reward_ce,
         mirrored: q.mirrored,
         track_card_owners: !q.card_owner_priority.is_empty(),
+        natural_ap_wait: q.natural_ap_wait_secs.is_some(),
         loot: q.loot.clone(),
         min_level: q.support.min_level,
         keep_unmatched_supports: q.support.mode == crate::config::SupportMode::First
@@ -384,6 +387,18 @@ impl Catalog {
                 "refill-bottom",
                 "fruit-dialog",
                 "fruit-amount",
+            ] {
+                add(&format!("preview-{icon}"));
+            }
+        }
+        if q.natural_ap_wait_secs.is_some() {
+            for icon in [
+                "refill-top",
+                "refill-list",
+                "refill-bottom",
+                "refill-close",
+                "repeat",
+                "repeat-button",
             ] {
                 add(&format!("preview-{icon}"));
             }

@@ -165,6 +165,24 @@ impl Device for Live {
 
 fn report(o: &Observation, q: &Quest, ce: Option<u32>) {
     println!("画面 {} / Wave {:?} / AP {:?}", o.screen, o.wave, o.ap);
+    if q.natural_ap_wait_secs.is_some() {
+        if let Some(ap) = o.repeat_ap {
+            println!(
+                "連続出撃　現在AP {}/{} / 消費AP {}",
+                ap.current, ap.cap, ap.cost
+            );
+        }
+        if matches!(o.screen.as_str(), "refill_top" | "refill") {
+            println!(
+                "AP回復の閉じるボタン {}",
+                if o.refill_close_at.is_some() {
+                    "一致"
+                } else {
+                    "未確認"
+                }
+            );
+        }
+    }
     if let Some(loot) = &o.loot {
         println!("照合した戦利品 {loot:?}");
     }
@@ -410,11 +428,22 @@ pub fn drive(
                 return Ok(());
             }
             Decision::Wait => {
-                d.pause(Duration::from_millis(250));
+                let delay = r
+                    .natural_wait_limit()
+                    .map_or(Duration::from_millis(250), |limit| {
+                        limit
+                            .saturating_sub(d.now().duration_since(last))
+                            .min(Duration::from_secs(1))
+                    });
+                d.pause(delay);
                 continue;
             }
             Decision::Act(intent) => intent,
         };
+        if action == Intent::RetryRepeat && r.q.confirm_departure {
+            d.accept_departure(&r.q, r.run.wins)?;
+            ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
+        }
         if let Intent::Pick(index) = action
             && let Some(rank) = support::eligible_route(&before.rows[index], &r.q, r.ce(), r.repeat)
         {
@@ -487,6 +516,11 @@ pub fn drive(
                 continue;
             }
             return Err(err);
+        }
+        if action == Intent::CloseRefill
+            && let Some(seconds) = r.q.natural_ap_wait_secs
+        {
+            println!("AP自然回復待ち（最大{seconds}秒）");
         }
         if action == Intent::Bond && now.screen == "bond_up" {
             eprintln!("絆レベルアップ確認済み");
@@ -810,7 +844,7 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         ensure!(
             q.mirrored
                 && !q.confirm_departure
-                && !q.apples.is_empty()
+                && (!q.apples.is_empty() || q.natural_ap_wait_secs.is_some())
                 && matches!(q.runs, config::Runs::Unlimited)
                 && first.capture_origins.is_some()
                 && matches!(first.screen.as_str(), "refill_top" | "refill"),
