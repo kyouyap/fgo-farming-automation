@@ -261,7 +261,7 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
             );
             if multi {
                 ensure!(
-                    q.turns.len() == 1
+                    !q.turns.is_empty()
                         && route.party.as_ref().is_some_and(|p| !p.trim().is_empty())
                         && route.actions.as_ref().is_some_and(|a| !a.is_empty()),
                     "分岐ごとの編成・戦闘手順が必要です"

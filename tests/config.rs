@@ -94,3 +94,19 @@ fn battle_actions_validate_slots_and_order() {
         assert!(parse_actions(bad).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn route_changes_only_the_opening_actions_and_keeps_later_waves() {
+    let yaml = include_str!("../examples/lancer-vi.yaml").replace(
+        "\nsupport:",
+        "\n  - wave: 2\n    actions: [{np: 2}]\nsupport:",
+    );
+    let quest = parse(&yaml).unwrap();
+    let variant = quest.battle_variant(1).unwrap();
+    assert_eq!(variant.turns.len(), 2);
+    assert_eq!(variant.turns[1].wave, 2);
+    assert!(matches!(
+        variant.turns[1].actions[..],
+        [fgo::config::Action::Np { np: 2 }]
+    ));
+}

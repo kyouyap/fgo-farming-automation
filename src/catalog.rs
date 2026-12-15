@@ -180,6 +180,7 @@ fn resolve_in(
                 .filter(|r| r.party.as_ref() == Some(&variant.party))
                 .filter_map(|r| r.actions.as_ref())
                 .flatten()
+                .chain(q.turns.iter().skip(1).flat_map(|turn| &turn.actions))
                 .filter_map(|a| match a {
                     crate::config::Action::Skill { skill } => {
                         Some((skill.servant - 1) * 3 + skill.slot)
@@ -289,13 +290,15 @@ impl Catalog {
                 "cards",
                 "hud",
                 "turn-1",
-                "wave-1",
                 "attack",
                 "master",
                 "menu",
                 "master-cooldown",
             ] {
                 add(&format!("preview-{icon}"));
+            }
+            for turn in &q.turns {
+                add(&format!("preview-wave-{}", turn.wave));
             }
             if q.support.max_refreshes > 0 {
                 for icon in ["refresh", "refresh-dialog", "refresh-yes"] {

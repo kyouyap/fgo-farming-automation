@@ -26,3 +26,9 @@ python3 scripts/fga_audit.py --log .local/verify2/vi.log --run 49 | diff - docs/
 [MIT 表示](../../THIRD_PARTY_NOTICES.md) を保持する。Mash の THIRD_PARTY_NOTICES は PaddleOCR v4 由来の認識資源に Apache-2.0 を記載している。現行ログの PP-OCRv6 は別途出所と配布条件を確認するまで同梱しない。上流のゲーム画像、個人の保存画面、フレンド情報、学習済みモデルもコミットしない。
 
 [判断と証跡](decisions.tsv)
+
+## 複数 Wave の登録
+
+各編成の手本ディレクトリに、戦闘 HUD の Wave 表示を分母ごと切り出した `preview-wave-1.png`、`preview-wave-2.png` などを置く。既存の 868×440 補正なら左上 (621,44) から幅35、高さ15が目安。1/1 と 1/3 は別の手本を使う。設定した全 Wave の手本を起動時に検査する。複数の数字に一致する画面では操作しない。
+
+サポートごとの `routes[].actions` は初手を置き換える。2ターン目以降は編成ごとに登録した画像と共通の `turns` を使う。ターン数は戦闘開始からの通算。演出を短縮する場合は該当ターンの `preview-turn-N.png` も置く。画像がなければ演出の終了を待つ。途中再開は引き続き初手の確認が取れた場合に限る。

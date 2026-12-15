@@ -1,2 +1,3 @@
 ts	phase	decision	why	evidence	result
 2026-12-15T13:23:19Z	#3	移植前の周回を固定	追撃と停止の両方を含む	docs/epic2/baseline.txt	22 actions, 2 stops
+2026-12-15T13:25:37Z	#1 #8	Wave番号を画像から特定	複数一致なら入力を保留	vision/tests/test_preview.py	18 passed, synthetic HUD

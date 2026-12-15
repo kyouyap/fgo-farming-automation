@@ -11,11 +11,19 @@ from vision.mirrored_ap import detect as detect_ap
 from vision.scenes import match, skill_icons, command_cards, RESULTS, scene
 
 
-def animation_digits(image, root, key, top, threshold):
+def registered_number(root, key, matches):
+    numbers = {int(m[1]) for file in root.glob(f"preview-{key}-*.png")
+               if (m := re.fullmatch(rf"preview-{key}-([1-9][0-9]{{0,2}})(?:-2x)?[.]png", file.name))
+               and int(m[1]) <= 255}
+    hits = [number for number in numbers if matches(number)]
+    return hits[0] if len(hits) == 1 else None
+
+
+def animation_digits(image, root, key, top, threshold, number=1):
     # FGO removes the opaque HUD background during skills. Compare bright glyphs.
     area = cv2.cvtColor(image[top:top+30, 600:686], cv2.COLOR_BGR2GRAY)
     for suffix in ("-2x", ""):
-        path = root / f"preview-{key}-1{suffix}.png"
+        path = root / f"preview-{key}-{number}{suffix}.png"
         if not path.is_file():
             continue
         ref = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
@@ -31,7 +39,7 @@ def animation_digits(image, root, key, top, threshold):
                 return True
             # At 1x the suffix is blurred. Require the numeral itself at
             # the same match location before accepting the softer text.
-            if key == "turn" and cutoff == 135 and ref.shape == (18, 37) and score >= .82:
+            if key == "turn" and number == 1 and cutoff == 135 and ref.shape == (18, 37) and score >= .82:
                 if cv2.matchTemplate(area[y+2:y+16, x+5:x+14], ref[2:16, 5:14],
                                      cv2.TM_CCOEFF_NORMED).max() >= .80:
                     return True
@@ -207,16 +215,23 @@ def preview(reader, image, catalog):
                 and match(image[325:350, 395:665], Path(__file__).with_name("skill-level.png"),
                           threshold=.84)
                 and not badge("attack", .78, .73, 1.01, .95, .65)
-                and badge("hud", .64, 0, .85, .17, .60)
-                and animation_digits(image, root, "wave", 39, .93)
-                and animation_digits(image, root, "turn", 76, .85)):
-            result.update(screen="skill_animation", wave=1, turn=1)
+                and badge("hud", .64, 0, .85, .17, .60)):
+            wave = registered_number(root, "wave", lambda n: animation_digits(
+                image, root, "wave", 39, .93, n))
+            turn = registered_number(root, "turn", lambda n: animation_digits(
+                image, root, "turn", 76, .85, n))
+            if wave and turn and wave <= turn:
+                result.update(screen="skill_animation", wave=wave, turn=turn)
             return result
         # The original 89x44 HUD includes enemy count and turn digits.
         # Use only the static labels for later turns, still requiring both OCR reads.
+        wave = None
+        if mirrored and not cards:
+            wave = registered_number(root, "wave", lambda n: badge(
+                f"wave-{n}", .72, 0, .84, .075, .985))
         later_hud = False
         if (mirrored and not battle and not cards and (width, height) == (868, 440)
-                and badge("wave-1", .72, 0, .84, .075, .985)
+                and wave
                 and badge("attack", .78, .73, 1.01, .95, .65)):
             for suffix in ("", "-2x"):
                 path = root / f"preview-hud{suffix}.png"
@@ -229,20 +244,20 @@ def preview(reader, image, catalog):
             result.update(command_cards(reader, view("cards"), root, mirrored=mirrored))
         elif (battle or later_hud) and not cards:
             if mirrored:
-                if not (badge("wave-1", .72, 0, .84, .075, .985)
+                if not (wave
                         and badge("attack", .78, .73, 1.01, .95, .65)):
                     return result
                 if later_hud and badge("turn-1", .72, .09, .84, .17, .985):
                     return result
                 turn = (1 if battle and badge("turn-1", .72, .09, .84, .17, .985)
                         else later_turn(reader, image))
-                if turn is None:
+                if turn is None or wave > turn:
                     return result
             icons = skill_icons(view("skills"), root)
             if mirrored:
                 if not (icons["ready"] or icons["spent"]):
                     return result
-                result.update(wave=1, turn=turn)
+                result.update(wave=wave, turn=turn)
             result.update(screen="battle", **icons)
             menu = badge("menu", .75, .37, .85, .50)
             closed = (badge("master", .90, .37, 1.03, .50) or

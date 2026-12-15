@@ -329,3 +329,27 @@ def test_zero_enemy_requires_calibrated_undimmed_number(tmp_path):
     assert not enemy_clear(frame // 2, tmp_path, viewport)
     frame[62:80, 644:659] = 255 - frame[62:80, 644:659]
     assert not enemy_clear(frame, tmp_path, viewport)
+
+
+def test_mirrored_wave_requires_one_distinct_registered_badge(tmp_path, monkeypatch):
+    import vision.preview as preview
+    image = np.random.default_rng(33).integers(0, 230, (440, 868, 3), dtype=np.uint8)
+    cfg = {"size": [868, 440], "viewport": [98, 39, 697, 392],
+           "battle": {"skills": 43, "master": 117, "cards": 86}}
+    (tmp_path / "preview.json").write_text(json.dumps(cfg))
+    wave = image[43:60, 620:650]
+    for key, crop in [('hud', image[42:94, 568:618]), ('wave-2', wave),
+                      ('attack', image[345:383, 703:775])]:
+        cv2.imwrite(str(tmp_path / f"preview-{key}.png"), crop)
+    monkeypatch.setattr(preview, "skill_icons", lambda *a: dict(ready=[2], spent=[1]))
+    monkeypatch.setattr(preview, "later_turn", lambda *a: 3)
+
+    def read():
+        return preview.preview(None, image, dict(templates=str(tmp_path), mirrored=True))
+
+    result = read()
+    assert (result["screen"], result["wave"], result["turn"]) == ("battle", 2, 3)
+    cv2.imwrite(str(tmp_path / "preview-wave-1.png"), wave)
+    assert read()["screen"] == "unknown"
+    wave[:] = 0
+    assert read()["screen"] == "unknown"
