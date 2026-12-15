@@ -969,7 +969,8 @@ impl Mirror {
         verify: impl FnOnce(Frame) -> Result<()>,
         arm: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
-        let (geometry, [x, y]) = tap.parts();
+        let (geometry, [x, y], to_y) = tap.parts();
+        ensure!(to_y.is_none_or(|ty| ty < y), "一覧の移動量が不足しています");
         let ((status, id), waited) = self.status()?;
         ensure!(
             !waited
@@ -980,7 +981,11 @@ impl Mirror {
         // Do not place status or settle calls between the last image and tap.
         verify(self.capture_at(status, id, true)?)?;
         arm_unless_stopped(&self.cancel, arm)?;
-        self.tool("tap", json!({"x":x,"y":y}))?;
+        if let Some(ty) = to_y {
+            self.tool("swipe",json!({"from_x":x,"from_y":y,"to_x":x,"to_y":ty,"duration_ms":470,"expect_change":true}))?;
+        } else {
+            self.tool("tap", json!({"x":x,"y":y}))?;
+        }
         Ok(())
     }
     pub fn send(

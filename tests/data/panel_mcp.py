@@ -42,6 +42,14 @@ def server():
                 {"text": "Screenshot: 320x180 px showing the whole 320x180 pt window (1 px per point)."},
                 {"mimeType": "image/png", "data": base64.b64encode(Path(file).read_bytes()).decode()},
             ]}
+        elif name == "swipe":
+            assert case.startswith("scroll")
+            with open("touches","a") as f:
+                print(json.dumps(msg["params"]["arguments"]),file=f)
+            Path("screen").write_text("last" if case=="scroll-wrong" else "before")
+            if case=="scroll-lost":
+                return
+            data={"content":[]}
         elif name == "tap":
             with open("touches", "a") as f:
                 print(json.dumps(msg["params"]["arguments"]), file=f)
@@ -639,6 +647,50 @@ def exercise(binary, root):
     assert run("normal", run("preview")["approve_once"])["usage"]["count"] == 5
     Path("screen").write_text("other")
     assert run("preview")["confirmation"]["quantity"] == 5
+
+    # First page: r3(6), r2(6). Second page: r2(6), r1(5).
+    top = listing[listing.index("    - screen: gift_list"):listing.index("    - screen: gift_result")]
+    top = top.replace("image: before","image: other").replace("value: r2","value: r3").replace("value: r1","value: r2").replace("value: 5","value: 6")
+    top = top.replace("      gift_rows:", "      scroll: {x: 76, thumb: {image: other, rect: [300,40,14,30]}}\n      gift_rows:")
+    scroll = listing.replace("job: sorted","job: scrolling").replace("max_total: 10","max_total: 10, max_scrolls: 1")+top
+    Path("touches").write_text("")
+    Path("screen").write_text("other")
+    for invalid in [scroll.replace("x: 76","x: 220"),scroll.replace("max_scrolls: 1","max_scrolls: 0"),
+                    scroll.replace("max_scrolls: 1","max_scrolls: 101"),scroll.replace("thumb: {image: other","thumb: {image: last"),
+                    scroll.replace("max_total: 10","max_total: 0")]:
+        Path("task.yaml").write_text(invalid)
+        run("preview",ok=False)
+    assert not Path("touches").read_text()
+    Path("task.yaml").write_text(scroll)
+    offer=run("preview",limit=2)
+    assert offer["confirmation"]["screen"]=="scroll_gifts" and offer["projected"]["scrolls"]==1
+    res=run("scroll",offer["approve_batch"],limit=2)
+    assert res["usage"]["count"]==5 and res["usage"]["scrolls"]==1 and res["completed"]==2
+    gesture=dict(from_x=76,from_y=130,to_x=76,to_y=65,duration_ms=470,expect_change=True)
+    assert list(map(json.loads,Path("touches").read_text().splitlines()))==[gesture,dict(x=230,y=132)]
+    Path("screen").write_text("other")
+    run("preview",ok=False,error="累積上限")
+    bad_page=listing[listing.index("    - screen: gift_list"):listing.index("    - screen: gift_result")].replace("image: before","image: last").replace("value: r2","value: r4")
+    for case in ["scroll-wrong","scroll-lost"]:
+        Path("screen").write_text("other")
+        Path("touches").write_text("")
+        Path("task.yaml").write_text(scroll.replace("job: scrolling","job: "+case)+bad_page)
+        run(case,run("preview")["approve_once"],ok=False)
+        Path("screen").write_text("last")
+        run("preview",ok=False,error="結果未確認")
+        Path("screen").write_text("before")
+        assert run("normal",check=True)["confirmed"]
+        assert json.loads(Path("touches").read_text())==gesture
+        assert run("ledger")["usage"]["count"]==0
+
+    end = bad_page.replace("value: r4","value: r2").replace("value: 5","value: 9")
+    end = end.replace("      gift_rows:","      end_mark: {image: last, rect: [300,120,14,30]}\n      gift_rows:")
+    Path("task.yaml").write_text(scroll.replace("job: scrolling","job: scroll-end")+end)
+    Path("screen").write_text("other")
+    Path("touches").write_text("")
+    res=run("scroll-wrong",run("preview",limit=3)["approve_batch"],limit=3)
+    assert res["completed"]==1 and res["usage"]["count"]==0
+    assert json.loads(Path("touches").read_text())==gesture
 
     exercise_lottery_and_enhancement(root, run)
     assert not list(root.rglob("runs.sqlite3"))

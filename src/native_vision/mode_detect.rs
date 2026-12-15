@@ -79,6 +79,20 @@ fn panel_mode(reading: &Reading, policy: &Policy) -> Result<Mode> {
                 ..
             },
         ) if data["item"].as_str() == Some(&plan.item) => Mode::Gifts,
+        (
+            Some("scroll_gifts"),
+            Policy::Gifts {
+                max_scrolls: 1..=100,
+                ..
+            },
+        ) => Mode::Gifts,
+        (
+            Some("scroll_gifts"),
+            Policy::Lottery {
+                on_full: Some(plan),
+                ..
+            },
+        ) if (1..=100).contains(&plan.max_scrolls) => Mode::Gifts,
         (Some("gift" | "gift_result"), Policy::Gifts { item, .. })
             if data["item"].as_str() == Some(item) =>
         {

@@ -1,6 +1,19 @@
 //! Regions in a single gift row cannot borrow an item or a count from another.
 use super::*;
-use crate::actions::Policy;
+use crate::actions::{GiftRow, Policy};
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ScrollSpec {
+    thumb: Mark,
+    x: usize,
+}
+
+#[derive(Default, Debug, PartialEq, Eq)]
+pub(super) struct Page {
+    pub rows: Vec<GiftRow>,
+    pub to_y: Option<usize>,
+}
+
 use std::collections::BTreeSet;
 
 #[derive(Deserialize)]
@@ -17,7 +30,15 @@ impl Panel {
         marks: &mut Vec<&'a Mark>,
         [width, height]: [usize; 2],
     ) -> Result<()> {
+        ensure!(
+            !matches!(self.screen.as_str(), "scroll_gifts" | "gift_end"),
+            "一覧移動は gift_list で登録してください"
+        );
         if self.screen != "gift_list" {
+            ensure!(
+                self.scroll.is_none() && self.end_mark.is_none(),
+                "受取スクロールは gift_list 専用です"
+            );
             ensure!(self.gift_rows.is_empty(), "gift_rows は gift_list 専用です");
             return Ok(());
         }
@@ -27,6 +48,22 @@ impl Panel {
                 && self.fields.contains_key("free_slots"),
             "受取一覧の空き枠または行が未登録です"
         );
+        if let Some(spec) = &self.scroll {
+            ensure!(
+                self.gift_rows.len() >= 2
+                    && spec.x >= 8
+                    && spec.x < width.saturating_sub(8)
+                    && self.gift_rows.iter().all(|r| {
+                        let [x, _, w, _] = r.button.rect;
+                        spec.x + 8 < x || x.saturating_add(w).saturating_add(8) < spec.x
+                    }),
+                "受取ボタンから離れた移動位置と2行以上が必要です"
+            );
+            marks.push(&spec.thumb);
+        }
+        if let Some(end) = &self.end_mark {
+            marks.push(end);
+        }
         let mut end = 0;
         for row in &self.gift_rows {
             let [top, bottom] = row.band;
@@ -90,6 +127,7 @@ impl Reader<'_> {
                 item,
                 max_stack,
                 max_total,
+                ..
             } => Some((
                 item.clone(),
                 (*max_stack).min(max_total.saturating_sub(received)),
@@ -103,6 +141,7 @@ impl Reader<'_> {
         image: &Pixels,
         panel: &Panel,
         common: Value,
+        page: &mut Page,
     ) -> Result<(Value, [usize; 4])> {
         let (wanted, limit) = self.gifts.clone().context("受取条件がありません")?;
         let capacity = common["free_slots"].as_u64().context("受取枠が不明です")?;
@@ -122,12 +161,47 @@ impl Reader<'_> {
             let item = data["item"].as_str().context("受取品が不明です")?;
             let quantity = data["quantity"].as_u64().context("受取数が不明です")?;
             ensure!(quantity > 0, "受取数が0です");
+            page.rows.push(serde_json::from_value(data.clone())?);
             if choice.is_none() && item == wanted && quantity <= u64::from(limit).min(capacity) {
                 data["screen"] = "gift".into();
                 data["free_slots"] = capacity.into();
                 choice = Some((data, row.button.rect));
             }
         }
-        choice.context("対象の受取行が見つかりません")
+        if let Some(selected) = choice {
+            return Ok(selected);
+        }
+        let end = panel
+            .end_mark
+            .as_ref()
+            .map(|m| m.matches(self, image))
+            .transpose()?
+            .unwrap_or(false);
+        let scroll = panel
+            .scroll
+            .as_ref()
+            .map(|s| s.thumb.matches(self, image))
+            .transpose()?
+            .unwrap_or(false);
+        ensure!(!(scroll && end), "一覧の末尾と移動位置が重複しています");
+        if end {
+            return Ok((
+                serde_json::json!({"screen":"gift_end","free_slots":capacity}),
+                panel.button.rect,
+            ));
+        }
+        let spec = panel
+            .scroll
+            .as_ref()
+            .filter(|_| scroll)
+            .context("対象の受取行が見つかりません")?;
+        let center = |row: &RowSpec| row.band[0] + (row.band[1] - row.band[0]) / 2;
+        let top = panel.gift_rows.first().context("先頭行がありません")?;
+        let last = panel.gift_rows.last().context("末尾行がありません")?;
+        page.to_y = Some(center(top));
+        Ok((
+            serde_json::json!({"screen":"scroll_gifts","rows":page.rows,"free_slots":capacity}),
+            [spec.x, center(last), 0, 0],
+        ))
     }
 }

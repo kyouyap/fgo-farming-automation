@@ -50,10 +50,11 @@ pub fn validate(yaml: &Path, data: &[u8]) -> Result<()> {
 pub(crate) struct PanelTap {
     mapping: Geometry,
     point: [u32; 2],
+    to_y: Option<u32>,
 }
 impl PanelTap {
-    pub(crate) fn parts(self) -> (Geometry, [u32; 2]) {
-        (self.mapping, self.point)
+    pub(crate) fn parts(self) -> (Geometry, [u32; 2], Option<u32>) {
+        (self.mapping, self.point, self.to_y)
     }
 }
 
@@ -87,7 +88,21 @@ impl Sample {
     fn intent(&self) -> Result<PanelTap> {
         let [x, y] = self.panel.button;
         let [w, h] = self.panel.size;
+        let to_y = self
+            .panel
+            .swipe_to_y
+            .map(|to| {
+                self.mapping
+                    .points([x as f64 / w as f64, to as f64 / h as f64])
+                    .map(|p| p[1])
+            })
+            .transpose()?;
+        ensure!(
+            to_y.is_some() == (self.panel.fields["screen"] == "scroll_gifts"),
+            "受取一覧の移動先が不明です"
+        );
         Ok(PanelTap {
+            to_y,
             mapping: self.mapping.clone(),
             point: self
                 .mapping
@@ -127,7 +142,9 @@ impl Input for Mirror {
 fn is_transfer(screen: &super::Screen) -> bool {
     matches!(
         screen,
-        super::Screen::LotteryFull { .. } | super::Screen::PickMaterial { .. }
+        super::Screen::LotteryFull { .. }
+            | super::Screen::ScrollGifts { .. }
+            | super::Screen::PickMaterial { .. }
     )
 }
 
@@ -139,6 +156,12 @@ fn validate_arrival(
     before: &super::Screen,
     panel: &Reading,
 ) -> Result<()> {
+    if matches!(before, super::Screen::ScrollGifts { .. })
+        && (panel.fields["screen"] == "gift_end" || panel.fields["screen"] == "scroll_gifts")
+    {
+        // Arrival is proven by the overlap even if the next move exceeds the budget.
+        return Ok(());
+    }
     if is_transfer(before) {
         let next = panel.checked()?;
         if panel.opens_dialog() {
@@ -297,6 +320,7 @@ fn step(
     let report = token.is_some()
         && std::env::var_os("FGO_PANEL_PROGRESS").as_deref() == Some(std::ffi::OsStr::new("1"));
     let mut mapping = None;
+    let mut landing: Option<Sample> = None;
     for round in 1..=limit {
         if round > 1 {
             std::thread::sleep(Duration::from_millis(350));
@@ -320,6 +344,9 @@ fn step(
         );
         reader.material_budget(&journal.policy, &projected);
         let first = Sample::read(input.next()?, reader)?;
+        if let Some(last) = landing.take() {
+            last.recheck(&first)?;
+        }
         let before = first.panel.checked()?;
         let opens = first.panel.opens_dialog();
         if opens {
@@ -415,11 +442,12 @@ fn step(
             // device changed. Reserve the zero-cost move before dispatch.
             input.send(&dispatch, reader, &mut reserve)?;
             std::thread::sleep(Duration::from_millis(350));
-            let (usage, _) = result(input, reader, journal, 1)?;
+            let (usage, arrived) = result(input, reader, journal, 1)?;
             progress("confirmed", &usage);
-            if round == limit {
+            if round == limit || arrived.panel.fields["screen"] == "gift_end" {
                 return Ok(json!({"confirmed":true,"usage":usage,"sent":true,"completed":round}));
             }
+            landing = Some(arrived);
             continue;
         }
         // Only *_ready and friend_points_home may declare a non-consuming
@@ -497,6 +525,9 @@ pub fn run(
             serde_json::json!({"settled_count":journal.sequence()?,"job":task.job,"policy":task.policy,"usage":journal.usage()?,"sent":false}),
         );
     }
+    let usage = journal.usage()?;
+    reader.remaining_gifts(&journal.policy, usage.received.unwrap_or(usage.count));
+    reader.material_budget(&journal.policy, &usage);
     let mut mirror = Mirror::open(token.is_some() && journal.pending()?.is_none())?;
     let stop = mirror.cancel.clone();
     ctrlc::set_handler(move || stop.store(true, Ordering::SeqCst))?;

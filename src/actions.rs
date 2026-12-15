@@ -25,9 +25,23 @@ pub enum ResetWhen {
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct GiftPlan {
+    #[serde(default, skip_serializing_if = "zero")]
+    pub max_scrolls: u32,
     pub item: String,
     pub max_stack: u32,
     pub max_total: u32,
+}
+
+fn zero(n: &u32) -> bool {
+    *n == 0
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct GiftRow {
+    pub row: String,
+    pub item: String,
+    pub quantity: u32,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +73,8 @@ pub enum Policy {
         on_full: Option<GiftPlan>,
     },
     Gifts {
+        #[serde(default, skip_serializing_if = "zero")]
+        max_scrolls: u32,
         item: String,
         max_stack: u32,
         max_total: u32,
@@ -170,6 +186,10 @@ pub enum Screen {
         gift_slots: u32,
         full: bool,
     },
+    ScrollGifts {
+        rows: Vec<GiftRow>,
+        free_slots: u32,
+    },
     Gift {
         row: String,
         item: String,
@@ -227,6 +247,8 @@ pub struct Staged {
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Usage {
+    #[serde(default, skip_serializing_if = "zero")]
+    pub scrolls: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub staged: Option<Staged>,
     #[serde(default)]
@@ -315,7 +337,8 @@ fn at_cap(
 impl Policy {
     pub(crate) fn review(&self, screen: &Screen, state: &mut Usage) -> Result<()> {
         ensure!(
-            state.received.is_none() || matches!(screen, Screen::Gift { .. }),
+            state.received.is_none()
+                || matches!(screen, Screen::Gift { .. } | Screen::ScrollGifts { .. }),
             "受取に移行した後は抽選・箱切替に戻れません"
         );
         if matches!(
@@ -334,6 +357,43 @@ impl Policy {
                 if *current==stage.current && *level_cap==stage.level_cap && selected.as_slice()==std::slice::from_ref(&stage.material)),
                 "選択した素材と強化画面の素材・レベルが不一致です"
             );
+        }
+        if let Screen::ScrollGifts { rows, free_slots } = screen {
+            let (item, stack, total, max, received) = match self {
+                Self::Gifts {
+                    item,
+                    max_stack,
+                    max_total,
+                    max_scrolls,
+                } => (item, *max_stack, *max_total, *max_scrolls, state.count),
+                Self::Lottery {
+                    on_full: Some(g), ..
+                } => (
+                    &g.item,
+                    g.max_stack,
+                    g.max_total,
+                    g.max_scrolls,
+                    state
+                        .received
+                        .ok_or_else(|| anyhow::anyhow!("満杯画面からの移動が未確認です"))?,
+                ),
+                _ => anyhow::bail!("受取一覧の移動が許可されていません"),
+            };
+            let limit = stack.min(total.saturating_sub(received)).min(*free_slots);
+            let mut seen = std::collections::BTreeSet::new();
+            ensure!(
+                !item.trim().is_empty()
+                    && limit > 0
+                    && (1..=100).contains(&max)
+                    && rows.len() >= 2
+                    && rows.iter().all(|r| !r.row.trim().is_empty()
+                        && seen.insert(&r.row)
+                        && !r.item.trim().is_empty()
+                        && r.quantity > 0
+                        && (&r.item != item || r.quantity > limit)),
+                "受取対象・空き枠・移動条件が不正です"
+            );
+            return debit(&mut state.scrolls, 1, max);
         }
         match (self, screen) {
             (
@@ -576,6 +636,7 @@ impl Policy {
                     item,
                     max_stack,
                     max_total,
+                    ..
                 },
                 Screen::Gift {
                     row,

@@ -33,6 +33,10 @@ struct Panel {
     #[serde(default)]
     gift_rows: Vec<gifts::RowSpec>,
     #[serde(default)]
+    scroll: Option<gifts::ScrollSpec>,
+    #[serde(default)]
+    end_mark: Option<Mark>,
+    #[serde(default)]
     candidates: Vec<picker::Candidate>,
     #[serde(default)]
     material_slots: Vec<[usize; 4]>,
@@ -61,6 +65,8 @@ enum Field {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Reading {
+    gift_page: gifts::Page,
+    pub(crate) swipe_to_y: Option<usize>,
     pub fields: Value,
     pub(crate) advance: bool,
     pub button: [usize; 2],
@@ -401,7 +407,10 @@ impl Reader<'_> {
             );
             return Ok(());
         }
-        if matches!(screen, crate::actions::Screen::LotteryFull { .. }) {
+        if matches!(
+            screen,
+            crate::actions::Screen::LotteryFull { .. } | crate::actions::Screen::ScrollGifts { .. }
+        ) {
             ensure!(
                 self.profile.panels.iter().any(|p| p.screen == "gift_list")
                     && self
@@ -466,8 +475,9 @@ impl Reader<'_> {
         let mut data = fields(self, &normalized, &panel.fields)?;
         ensure!(data.get("screen").is_none(), "unexpected screen field");
         data["screen"] = Value::String(panel.screen.clone());
+        let mut gift_page = gifts::Page::default();
         let (data, [x, y, bw, bh]) = if panel.screen == "gift_list" {
-            self.choose_gift(&normalized, panel, data)?
+            self.choose_gift(&normalized, panel, data, &mut gift_page)?
         } else if panel.screen == "material_list" {
             self.choose_material(&normalized, panel, data)?
         } else {
@@ -481,6 +491,8 @@ impl Reader<'_> {
             .into();
         Ok((
             Reading {
+                swipe_to_y: gift_page.to_y.map(|y| y * size[1] / h),
+                gift_page,
                 advance: panel.advance,
                 fields: data,
                 button: [(x + bw / 2) * size[0] / w, (y + bh / 2) * size[1] / h],
@@ -631,8 +643,27 @@ impl Reading {
         {
             return matches!(self.checked(),Ok(crate::actions::Screen::Enhance{target:t,current:c,level_cap:l,selected_total:1,selected,..}) if target==&t && *current==c && *level_cap==l && selected.as_slice()==std::slice::from_ref(material));
         }
-        if matches!(screen, crate::actions::Screen::LotteryFull { .. }) {
-            return matches!(self.checked(), Ok(crate::actions::Screen::Gift { .. }));
+        use crate::actions::Screen;
+        if let Screen::ScrollGifts { rows, free_slots } = screen {
+            let next = &self.gift_page.rows;
+            return rows.len() >= 2
+                && next.len() >= 2
+                && rows.last() == next.first()
+                && self.fields["free_slots"] == *free_slots
+                && next[1..]
+                    .iter()
+                    .all(|r| rows.iter().all(|old| r.row != old.row))
+                && (self.fields["screen"] == "gift_end"
+                    || matches!(
+                        self.checked(),
+                        Ok(Screen::Gift { .. } | Screen::ScrollGifts { .. })
+                    ));
+        }
+        if matches!(screen, Screen::LotteryFull { .. }) {
+            return matches!(
+                self.checked(),
+                Ok(Screen::Gift { .. } | Screen::ScrollGifts { .. })
+            );
         }
         expected_result(screen).is_some_and(|expected| {
             expected
