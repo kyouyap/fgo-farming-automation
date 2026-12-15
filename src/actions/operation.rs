@@ -3,7 +3,7 @@
 use super::{Journal, Policy, Reservation, Screen, Usage};
 use crate::{
     mirror::{Geometry, Mirror},
-    native_vision::panel::{Profile, Reader, Reading},
+    native_vision::panel::{NoPanel, Profile, Reader, Reading},
     vision::Frame,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -370,6 +370,51 @@ fn returned_ce_base(
     Ok(None)
 }
 
+// A registered intermediate screen may offer a separate return button after
+// the receipt is closed. Tap that button once, and require the same servant's
+// level panel before the batch may enter another spending round.
+fn returned_after_ascension(
+    input: &mut impl Input,
+    reader: &mut Reader<'_>,
+    ascension: &Screen,
+    mut source: Sample,
+) -> Result<Option<Sample>> {
+    let mut last_id = source.id;
+    for _ in 0..8 {
+        std::thread::sleep(Duration::from_millis(350));
+        let frame = input.next()?;
+        ensure!(
+            frame.geometry == source.mapping && frame.id > last_id,
+            "再臨から戻る途中で画面位置が変わりました"
+        );
+        last_id = frame.id;
+        let next = match Sample::read(frame, reader) {
+            Ok(next) => next,
+            Err(error) if error.is::<NoPanel>() => continue,
+            Err(_) => return Ok(None),
+        };
+        if next.panel == source.panel {
+            continue;
+        }
+        if next.panel.matches_level_after_ascension(ascension) {
+            let recheck = Sample::read(input.next()?, reader)?;
+            next.recheck(&recheck)?;
+            return Ok(Some(recheck));
+        }
+        if source.panel.fields["screen"] != "ascend_result"
+            || !next.panel.matches_ascension_return(ascension)
+        {
+            return Ok(None);
+        }
+        let recheck = Sample::read(input.next()?, reader)?;
+        next.recheck(&recheck)?;
+        input.send(&recheck, reader, || Ok(()))?;
+        last_id = recheck.id;
+        source = recheck;
+    }
+    Ok(None)
+}
+
 // The one-shot GUI never grants permission to advance a result. A batch
 // requires both a separately scoped token and explicit per-result opt-in.
 fn step(
@@ -610,7 +655,15 @@ fn step(
         let close = Sample::read(input.next()?, reader)?;
         ack.recheck(&close)?;
         input.send(&close, reader, || Ok(()))?;
-        if journal.policy.discovers_ce_bases() && matches!(before, Screen::Enhance { .. }) {
+        if matches!(before, Screen::Ascend { .. }) && reader.has_ascension_return() {
+            landing = returned_after_ascension(input, reader, &before, close)?;
+            if landing.is_none() {
+                return Ok(json!({
+                    "confirmed": true, "usage": usage, "sent": true, "completed": round,
+                    "ascension_return_unverified": true,
+                }));
+            }
+        } else if journal.policy.discovers_ce_bases() && matches!(before, Screen::Enhance { .. }) {
             reader.material_budget(&journal.policy, &usage);
             landing = returned_ce_base(input, reader, &close.mapping)?;
             if landing.is_none() {

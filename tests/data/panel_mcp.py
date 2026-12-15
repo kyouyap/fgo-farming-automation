@@ -52,6 +52,8 @@ def server():
                     file = "before"
             if (case, captures) in {("change", 3), ("late", 4)}:
                 file = "other"
+            if case == "asc-return-late" and captures == 12:
+                file = "last"
             data = {"content": [
                 {"text": "Screenshot: 320x180 px showing the whole 320x180 pt window (1 px per point)."},
                 {"mimeType": "image/png", "data": base64.b64encode(Path(file).read_bytes()).decode()},
@@ -78,6 +80,16 @@ def server():
                     "slot1-lv7": "slot1-result8", "slot1-result8": "slot1-lv8",
                     "slot1-lv8": "slot1-result9", "slot1-result9": "slot2-lv8",
                 }[frame])
+            elif case.startswith("asc-return"):
+                frame = Path("screen").read_text()
+                Path("screen").write_text({
+                    "before": "success",
+                    "success": "last" if case in ("asc-return-direct", "asc-return-legacy") else "other",
+                    "other": "other" if case == "asc-return-stuck" else "last",
+                    "last": "level-result",
+                }[frame])
+                if case == "asc-return-lost" and frame == "other":
+                    return
             elif case.startswith("ce-repeat"):
                 frame = Path("screen").read_text()
                 next_frame = {
@@ -1569,6 +1581,95 @@ def exercise_material_inventory(root, run, *, ce_base=False, pages_only=False, c
     print("Multiple material previews honor level and QP; exact blocked reviews reconcile without spending")
 
 
+def exercise_ascension_return(root, run):
+    target = dict(kind="servant", id="servant")
+    policy = dict(mode="enhance", target=target, goal=70, max_qp=100,
+                  ascend_to=2, materials={"piece": 1, "ember": 1})
+    piece = dict(item="piece", quantity=1, stock=2, protected=False, equipped=False)
+    ember = dict(piece, item="ember")
+    ascend = dict(target=target, current=60, level_cap=60, stage=1, next_cap=70,
+                  qp=100, cost=90, selected_total=1, selected=[piece])
+    receipt = dict(target=target, level=60, level_cap=70, stage=2, qp=10)
+    enhance = dict(target=target, current=60, level_cap=70, after=70,
+                   qp=10, cost=10, selected_total=1, selected=[ember])
+    result = dict(target=target, level=70, qp=0)
+    for case, tap_count, completed in [
+        ("asc-return-ok", 4, 2),
+        ("asc-return-direct", 3, 2),
+        ("asc-return-legacy", 3, 2),
+        ("asc-return-once", 1, 1),
+        ("asc-return-wrong-stage", 2, 1),
+        ("asc-return-wrong-qp", 3, 1),
+        ("asc-return-wrong-level", 3, 1),
+        ("asc-return-stuck", 3, 1),
+        ("asc-return-late", 2, 1),
+        ("asc-return-lost", 3, 1),
+    ]:
+        cwd = root / case
+        (cwd / ".local").mkdir(parents=True)
+        for name in ["upstream", "window-id"]:
+            (cwd / ".local" / name).symlink_to(root / ".local" / name)
+        for name in (*FRAMES, "upstream.lock.json"):
+            (cwd / name).symlink_to(root / name)
+        rng = random.Random(928)
+        write_png(cwd / "level-result", b"".join(
+            b"\0" + rng.randbytes(320) for _ in range(180)
+        ))
+        (cwd / "screen").write_text("before")
+        (cwd / "touches").touch()
+        return_proof = dict(receipt, stage=3) if case.endswith("wrong-stage") else receipt
+        landing = enhance
+        if case.endswith("wrong-qp"):
+            landing = dict(enhance, qp=11)
+        if case.endswith("wrong-level"):
+            landing = dict(enhance, current=61)
+        return_panel = panel("ascend_return", "other", return_proof).replace(
+            "rect: [200,120,60,25]", "rect: [270,120,40,28]"
+        )
+        level_panel = panel("enhance", "last", landing).replace(
+            "rect: [200,120,60,25]", "rect: [120,122,48,24]"
+        )
+        panels = [
+            panel("ascend", "before", ascend),
+            panel("ascend_result", "success", receipt, advance=True),
+            *([] if case.endswith("legacy") else [return_panel]),
+            level_panel,
+            panel("enhance_result", "level-result", result),
+        ]
+        yaml = f"job: {case}\npolicy: {json.dumps(policy)}\nprofile:\n  size: [320,180]\n  panels:\n"
+        (cwd / "task.yaml").write_text(yaml + "".join(panels))
+        if case == "asc-return-ok":
+            overlapping = return_panel.replace("rect: [270,120,40,28]", "rect: [10,0,40,32]")
+            (cwd / "task.yaml").write_text(yaml + "".join(panels).replace(return_panel, overlapping))
+            run("preview", ok=False, cwd=cwd, validate=True, error="再臨から戻るボタン")
+            assert not (cwd / "touches").read_text()
+            (cwd / "task.yaml").write_text(yaml + "".join(panels))
+        limit = None if case.endswith("once") else 2
+        approval = run("preview", cwd=cwd, limit=limit)[
+            "approve_once" if limit is None else "approve_batch"
+        ]
+        succeeded = not case.endswith(("late", "lost"))
+        response = run(case, approval, ok=succeeded, cwd=cwd, limit=limit)
+        if succeeded:
+            assert response["completed"] == completed, (case, response)
+            assert bool(response.get("ascension_return_unverified")) == case.endswith(
+                ("wrong-stage", "wrong-level", "wrong-qp", "stuck")
+            ), (case, response)
+        taps = [{"x": 230, "y": 132.5}] * min(2, tap_count)
+        if tap_count >= 3 and not case.endswith(("direct", "legacy")):
+            taps.append({"x": 290, "y": 134})
+        if completed == 2:
+            taps.append({"x": 144, "y": 134})
+        assert len(taps) == tap_count
+        assert [json.loads(line) for line in (cwd / "touches").read_text().splitlines()] == taps, case
+        ledger = run("ledger", cwd=cwd)
+        assert ledger["settled_count"] == completed, (case, ledger)
+        assert ledger["usage"]["spent"] == (100 if completed == 2 else 90), (case, ledger)
+        assert ledger["usage"]["materials"] == (
+            {"piece": 1, "ember": 1} if completed == 2 else {"piece": 1}
+        ), (case, ledger)
+
+
 def exercise_enhancement_outcomes(root, run):
     material = dict(item="ember", quantity=2, stock=3, protected=False, equipped=False)
     servant = dict(kind="servant", id="servant")
@@ -2017,6 +2118,9 @@ def exercise(binary, root, *, only=None):
         return
     if only == "enhancement-outcomes":
         exercise_enhancement_outcomes(root, run)
+        return
+    if only == "ascension-return":
+        exercise_ascension_return(root, run)
         return
     if only == "locked-skills":
         exercise_locked_skills(root, run)

@@ -521,6 +521,7 @@ impl Reader<'_> {
             panel.validate_gift_result(size)?;
             panel.validate_enhancement_result()?;
             panel.validate_reset_draw()?;
+            panel.validate_ascension_return()?;
             collect(&panel.fields, &mut marks, size)?;
         }
         let mut hash = Sha256::new().chain_update(Sha256::digest(yaml));

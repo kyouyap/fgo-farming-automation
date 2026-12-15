@@ -119,6 +119,11 @@ fn enhancement_outcomes_keep_gross_debits_and_resume_actual_progress() {
 }
 
 #[test]
+fn ascension_returns_once_to_the_verified_level_screen_before_the_batch_continues() {
+    mock_panel_actions(Some("ascension-return"));
+}
+
+#[test]
 fn ce_bomb_allowlist_repeats_only_from_a_verified_base_list() {
     mock_panel_actions(Some("ce-repeat"));
 }

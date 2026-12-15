@@ -1,9 +1,16 @@
-use super::{Field, Panel, Reader, Reading, materials};
+use super::{Field, Panel, Reader, Reading, expected_result, materials};
 use crate::actions::{Screen, Target, enhancement::EnhancementResult};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
 impl Reader<'_> {
+    pub(crate) fn has_ascension_return(&self) -> bool {
+        self.profile
+            .panels
+            .iter()
+            .any(|panel| panel.screen == "ascend_return")
+    }
+
     pub(crate) fn validate_result_advances(&self) -> Result<()> {
         ensure!(
             self.profile
@@ -17,6 +24,30 @@ impl Reader<'_> {
 }
 
 impl Panel {
+    pub(super) fn validate_ascension_return(&self) -> Result<()> {
+        if self.screen != "ascend_return" {
+            return Ok(());
+        }
+        ensure!(
+            self.fields.len() == 5
+                && ["target", "level", "level_cap", "stage", "qp"]
+                    .iter()
+                    .all(|name| self.fields.contains_key(*name)),
+            "再臨から戻る画面には対象、現在Lv、新上限Lv、段階、QPが必要です"
+        );
+        let title = materials::rect(self.title.rect);
+        let button = materials::rect(self.button.rect);
+        ensure!(
+            !materials::overlaps(title, button),
+            "再臨から戻るボタンは見出しと別の画面範囲に登録してください",
+        );
+        let mut occupied = vec![title, button];
+        for field in self.fields.values() {
+            occupy(field, &mut occupied)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn validate_enhancement_result(&self) -> Result<()> {
         if !self.has_enhancement_evidence() {
             return Ok(());
@@ -144,6 +175,34 @@ fn occupy(field: &Field, occupied: &mut Vec<super::Rect>) -> Result<()> {
 }
 
 impl Reading {
+    pub(crate) fn matches_ascension_return(&self, ascension: &Screen) -> bool {
+        expected_result(ascension).is_some_and(|mut proof| {
+            proof["screen"] = "ascend_return".into();
+            self.fields == proof
+        })
+    }
+
+    pub(crate) fn matches_level_after_ascension(&self, ascension: &Screen) -> bool {
+        let Screen::Ascend {
+            target,
+            current,
+            next_cap,
+            qp,
+            cost,
+            ..
+        } = ascension
+        else {
+            return false;
+        };
+        matches!(
+            self.fields["screen"].as_str(),
+            Some("enhance" | "enhance_ready")
+        ) && matches!(self.checked(), Ok(Screen::Enhance {
+                target: shown, current: level, level_cap: cap, qp: balance, ..
+            }) if &shown == target && level == *current && cap == *next_cap
+                && Some(balance) == qp.checked_sub(*cost))
+    }
+
     pub(super) fn has_enhancement_evidence(&self) -> bool {
         self.fields["screen"] == "enhance_result"
             && (self.fields.get("success").is_some() || self.fields.get("refund").is_some())
