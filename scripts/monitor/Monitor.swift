@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct Snapshot: Decodable {
     let state, detail, victory, updated, quest: String
     let runId: String
+    let processToken: String?
     let modes: [String]
     let wins, departures, refresh, pid: Int
     let profile: String
@@ -138,7 +139,10 @@ struct Dashboard: View {
                 } else if s.state == "実行中" || s.state == "応答確認" {
                     Button { control("stop") } label: {
                         Label("周回を停止", systemImage: "stop.fill").frame(maxWidth:.infinity)
-                    }.controlSize(.large).accessibilityLabel("周回を停止")
+                    }.controlSize(.large).accessibilityLabel("周回を停止").disabled(s.processToken == nil)
+                    if s.processToken == nil {
+                        Text("この周回は起動元で停止してください。").font(.caption)
+                    }
                 } else if s.canStart {
                     Button { control("start") } label: {
                         Label("新しい周回を開始…", systemImage: "play.fill")
@@ -348,6 +352,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
         let base = root
         let arguments = target.arguments + ["control", snapshot.runId, String(snapshot.pid), mode]
             + (digest.map { ["--digest", $0] } ?? [])
+            + (mode == "stop" ? snapshot.processToken.map { ["--process-token", $0] } ?? [] : [])
         DispatchQueue.global(qos:.userInitiated).async {
             var notice = ""
             do { _ = try Self.request(root: base, arguments: arguments) }

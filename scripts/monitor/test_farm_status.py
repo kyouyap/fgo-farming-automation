@@ -6,6 +6,9 @@ import re
 from pathlib import Path
 import sqlite3
 import subprocess
+import shutil
+import time
+import unicodedata
 
 import pytest
 import yaml
@@ -56,14 +59,62 @@ fi
 """
 
 
+@pytest.fixture(scope='module')
+def native_runner(tmp_path_factory):
+    folder = tmp_path_factory.mktemp('monitor-runner')
+    source = folder / 'runner.c'
+    source.write_text(r"""
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+    char line[128];
+    if (argc == 4 && !strcmp(argv[1], "check") && !strcmp(argv[3], "--print-digest")) {
+        FILE *checks = fopen(".local/checks", "a");
+        if (!checks) return 1;
+        fputs("check\n", checks);
+        fclose(checks);
+        FILE *digest = fopen(".local/digest", "r");
+        if (!digest || !fgets(line, sizeof(line), digest)) return 1;
+        fputs(line, stdout);
+        return fclose(digest);
+    }
+    FILE *launch = fopen(".local/mock-launching", "w");
+    if (!launch) return 1;
+    for (int i = 1; i < argc; ++i) fprintf(launch, "%s\n", argv[i]);
+    if (fclose(launch) || rename(".local/mock-launching", ".local/mock-launches")) return 1;
+    const char *request = getenv("FGO_MONITOR_STOP_FILE");
+    for (int i = 0; i < 500 && !access(".local/hold", F_OK); ++i) {
+        struct stat st;
+        if (request && !stat(request, &st) && st.st_size) {
+            FILE *stopped = fopen(".local/mock-stopped", "w");
+            if (!stopped) return 1;
+            fputs("stop requested", stopped);
+            return fclose(stopped);
+        }
+        usleep(10000);
+    }
+    return 0;
+}
+""")
+    runner = folder / 'runner'
+    subprocess.run(['cc', str(source), '-o', str(runner)], check=True)
+    return runner
+
+
 @pytest.fixture
-def fake_process(tmp_path):
-    # Keep a harmless process with the same argv that the launcher gives fgo.
-    (tmp_path / 'resume').write_text('read -r stop\n')
-    with subprocess.Popen(['fgo', 'resume', 'test'], executable='/bin/sh',
-                          cwd=tmp_path, stdin=subprocess.PIPE) as process:
+def fake_process(repo, native_runner):
+    exe = repo / 'target/debug/fgo'
+    exe.parent.mkdir(parents=True)
+    shutil.copy(native_runner, exe)
+    hold = repo / '.local/hold'
+    hold.touch()
+    with subprocess.Popen(['fgo', 'resume', 'test'], executable=exe, cwd=repo) as process:
         yield process.pid
-        process.stdin.close()
+        hold.unlink()
 
 
 @pytest.mark.parametrize('contract', [
@@ -100,6 +151,7 @@ def test_snapshot_contract(repo, default_profile, binary, fake_process, monkeypa
         comparison = {key: actual[key] for key in expected if key not in ('modes', 'detail', 'updated')}
         assert comparison == {key: expected[key] for key in comparison}
         assert actual['modes'] == []
+        assert 'processToken' not in actual
         assert actual['canCheckResume'] == (not check(None, None) and bool(expected['modes']))
         return actual
 
@@ -187,23 +239,23 @@ def test_control_rechecks_locks_history_and_display(repo, control):
     assert not (repo / '.local/verify2/vi.log').exists()
 
 
-def test_control_stop_only_current_mock(repo, control, tmp_path):
-    import signal
-    (tmp_path / 'resume').write_text('read -r stop\n')
+def test_control_refuses_an_unrelated_executable_with_the_same_arguments(repo, control):
+    (repo / 'resume').write_text('read -r stop\n')
     with subprocess.Popen(['fgo', 'resume', 'test'], executable='/bin/sh',
-                          cwd=tmp_path, stdin=subprocess.PIPE) as mock:
+                          cwd=repo, stdin=subprocess.PIPE) as mock:
         (repo / '.local/verify2/vi.pid').write_text(str(mock.pid))
         assert control('stop', pid=0).returncode
-        assert control('support', pid=mock.pid).returncode
-        assert mock.poll() is None
-        result = control('stop', pid=mock.pid)
-        assert not result.returncode, result.stderr
-        assert mock.wait(timeout=3) in (-signal.SIGINT, 128 + signal.SIGINT)
+        try:
+            assert mock.poll() is None
+            result = control('stop', pid=mock.pid)
+            assert result.returncode != 0
+            assert mock.poll() is None
+        finally:
+            mock.stdin.close()
 
 
 @pytest.fixture
-def profiles(repo, binary):
-    import time
+def profiles(repo, binary, native_runner):
 
     yaml = '''version: 1
 quest: 三波テスト
@@ -224,9 +276,7 @@ turns: [{wave: 1, actions: [{np: 1}]}]
     launches = local / 'mock-launches'
     mock = repo / 'target/debug/fgo'
     mock.parent.mkdir(parents=True)
-    mock.write_text('#!/bin/sh\n' + mock_check() + """printf '%s\\n' "$@" >> .local/mock-launches
-""")
-    mock.chmod(0o700)
+    shutil.copy(native_runner, mock)
 
     def invoke(*arguments, selected=profile, run=None, ok=True):
         cmd = [binary, '--root', repo, '--profile', selected]
@@ -418,37 +468,106 @@ def test_uninitialized_or_invalid_profile_does_not_create_ledger(repo, profiles)
     assert not ledger.exists()
 
 
-def test_explicit_stop_checks_profile_run_and_process(repo, profiles):
-    import signal
+@pytest.fixture
+def hold_runner(repo):
+    hold = repo / '.local/hold'
+    hold.touch()
+    yield
+    hold.unlink()
 
+
+def assert_stop_received(repo):
+    stopped = repo / '.local/mock-stopped'
+    for _ in range(100):
+        if stopped.exists() and stopped.read_text() == 'stop requested':
+            return
+        time.sleep(.01)
+    pytest.fail('runner did not receive a stop request')
+
+
+def test_explicit_stop_checks_profile_run_and_process(repo, profiles, hold_runner):
     invoke, add_run, profile, other, _, _, read_launch = profiles
     update_run(repo, finished=True)
     add_run('stoppable')
     invoke('control', 'stoppable', '0', 'support')
-    read_launch()
+    assert read_launch() == ['resume', 'stoppable']
     pid_file, = (repo / '.local/monitor').glob('*/run.pid')
-    log_file = pid_file.with_suffix('.log')
-    (repo / 'resume').write_text('read -r stop\n')
-    with subprocess.Popen(['fgo', 'resume', 'stoppable'], executable='/bin/sh',
-                          cwd=repo, stdin=subprocess.PIPE) as runner:
-        pid_file.write_text(str(runner.pid))
-        with log_file.open('a') as log:
-            log.write('stoppable / 2周 / Wave None / Scroll / 使用・予約 {}\n')
-        assert invoke()['state'] == '実行中'
-        assert '一覧を下へ' in invoke()['detail']
-        invoke('control', 'stoppable', str(runner.pid), 'stop', selected=other, ok=False)
-        invoke('control', 'different', str(runner.pid), 'stop', ok=False)
-        invoke('control', 'stoppable', '0', 'stop', ok=False)
-        assert runner.poll() is None
-        profile.write_text('quest: 不十分\n')
-        assert invoke()['state'] == '実行中'
-        invoke('control', 'stoppable', str(runner.pid), 'stop')
-        assert runner.wait(timeout=3) in (-signal.SIGINT, 128 + signal.SIGINT)
+    with pid_file.with_suffix('.log').open('a') as log:
+        log.write('stoppable / 2周 / Wave None / Scroll / 使用・予約 {}\n')
+    snapshot = invoke()
+    assert snapshot['state'] == '実行中'
+    assert '一覧を下へ' in snapshot['detail']
+    pid = str(snapshot['pid'])
+    token = ['--process-token', snapshot['processToken']]
+    invoke('control', 'stoppable', pid, 'stop', *token, selected=other, ok=False)
+    invoke('control', 'different', pid, 'stop', *token, ok=False)
+    invoke('control', 'stoppable', '0', 'stop', *token, ok=False)
+    invoke('control', 'stoppable', pid, 'stop', ok=False)
+    invoke('control', 'stoppable', pid, 'stop', '--process-token', 'older-generation', ok=False)
+    assert not (repo / '.local/mock-stopped').exists()
+
+    record = pid_file.with_suffix('.process.json')
+    original = record.read_text()
+    stale = json.loads(original)
+    stale['identity']['started'] = 'unknown-start-time'
+    record.write_text(json.dumps(stale))
+    assert 'processToken' not in invoke()
+    invoke('control', 'stoppable', pid, 'stop', *token, ok=False)
+    assert not (repo / '.local/mock-stopped').exists()
+
+    record.write_text(original)
+    profile.write_text('quest: 不十分\n')
+    assert invoke()['state'] == '実行中'
+    invoke('control', 'stoppable', pid, 'stop', *token)
+    assert_stop_received(repo)
 
 
-def test_starting_process_can_stop_before_creating_run_id(repo, profiles):
+def test_explicit_stop_refuses_the_same_runner_in_another_workspace(repo, profiles, binary, tmp_path):
+    invoke, add_run, profile, *_ = profiles
+    update_run(repo, finished=True)
+    add_run('stoppable')
+
+    other_root = tmp_path / 'other-workspace'
+    shutil.copytree(repo, other_root, ignore=shutil.ignore_patterns('target'))
+    exe_dir = other_root / 'target/debug'
+    exe_dir.mkdir(parents=True)
+    (exe_dir / 'fgo').symlink_to(repo / 'target/debug/fgo')
+    with sqlite3.connect(other_root / '.local/runs.sqlite3') as db:
+        rowid, state = db.execute('SELECT rowid, state FROM runs ORDER BY rowid DESC LIMIT 1').fetchone()
+        state = {**json.loads(state), 'path': str(other_root / profile.name)}
+        db.execute('UPDATE runs SET state=? WHERE rowid=?', (json.dumps(state), rowid))
+    hold = other_root / '.local/hold'
+    hold.touch()
+
+    def other(*arguments):
+        return subprocess.check_output(
+            [binary, '--root', other_root, '--profile', profile.name, *arguments],
+            text=True, timeout=5,
+        )
+
+    try:
+        other('control', 'stoppable', '0', 'support')
+        snapshot = json.loads(other())
+        other_pid, = (other_root / '.local/monitor').glob('*/run.pid')
+        identity = unicodedata.normalize('NFC', str(profile.resolve()))
+        profile_key = hashlib.sha256(identity.encode()).hexdigest()
+        folder = repo / '.local/monitor' / profile_key
+        folder.mkdir(parents=True)
+        pid, token = str(snapshot['pid']), snapshot['processToken']
+        for source in (other_pid, other_pid.with_suffix('.process.json')):
+            shutil.copy(source, folder / source.name)
+        os.link(other_pid.parent / token, folder / token)
+        assert invoke()['state'] == '停止'
+        invoke('control', 'stoppable', pid, 'stop', '--process-token', token, ok=False)
+        assert not (other_root / '.local/mock-stopped').exists()
+        other('control', 'stoppable', pid, 'stop', '--process-token', token)
+        assert_stop_received(other_root)
+    finally:
+        hold.unlink()
+
+
+def test_starting_process_can_stop_before_creating_run_id(repo, profiles, hold_runner):
     import fcntl
-    import signal
 
     invoke, _, profile, _, digest_file, _, read_launch = profiles
     (repo / '.local/runs.sqlite3').unlink()
@@ -457,18 +576,13 @@ def test_starting_process_can_stop_before_creating_run_id(repo, profiles):
         fcntl.flock(lock, fcntl.LOCK_EX)
         assert invoke()['state'] == '実行を確認'
         assert not invoke()['canStart']
-        invoke('control', '', '0', 'start', '--digest', digest, ok=False)
+        invoke('control', '', '0', 'start', ok=False)
 
     invoke('control', '', '0', 'start', '--digest', invoke('preflight')['digest'])
-    read_launch()
-    pid_file, = (repo / '.local/monitor').glob('*/run.pid')
-    (repo / 'run').write_text('read -r stop\n')
-    with subprocess.Popen(['fgo', 'run', str(profile), '--expected-digest', digest],
-                          executable='/bin/sh', cwd=repo, stdin=subprocess.PIPE) as runner:
-        pid_file.write_text(str(runner.pid))
-        snapshot = invoke()
-        assert snapshot['runId'] == '' and snapshot['state'] == '実行中'
-        assert snapshot['pid'] == runner.pid and not snapshot['canStart']
-        invoke('control', '', str(runner.pid), 'stop')
-        assert runner.wait(timeout=3) in (-signal.SIGINT, 128 + signal.SIGINT)
+    assert read_launch() == ['run', str(profile), '--expected-digest', digest]
+    snapshot = invoke()
+    assert snapshot['runId'] == '' and snapshot['state'] == '実行中'
+    assert snapshot['pid'] > 1 and not snapshot['canStart']
+    invoke('control', '', str(snapshot['pid']), 'stop', '--process-token', snapshot['processToken'])
+    assert_stop_received(repo)
     assert not (repo / '.local/runs.sqlite3').exists()

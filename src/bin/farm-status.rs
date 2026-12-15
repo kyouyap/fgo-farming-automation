@@ -14,10 +14,13 @@ use std::{
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use unicode_normalization::UnicodeNormalization;
+
+#[path = "farm-status/process.rs"]
+mod process;
+use process::{Running, StopRequest};
 
 #[derive(Parser)]
 #[command(about = "周回状態を取得します。control 指定時のみ開始・再開・停止します")]
@@ -40,6 +43,8 @@ enum Action {
         mode: String,
         #[arg(long)]
         digest: Option<String>,
+        #[arg(long)]
+        process_token: Option<String>,
     },
     Preflight,
     ResumeOptions,
@@ -84,6 +89,10 @@ struct Snapshot {
     finished: bool,
     run_id: String,
     pid: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    process_token: Option<String>,
+    #[serde(skip)]
+    stop_request: Option<StopRequest>,
     modes: Vec<&'static str>,
     state: &'static str,
     detail: String,
@@ -221,26 +230,7 @@ fn read_runs(db: &Connection, selection: &Selection) -> Result<(Vec<Run>, bool)>
     Ok((runs, pending))
 }
 
-fn process_matches(pid: i32, id: Option<&str>, selection: &Selection) -> Result<bool> {
-    if pid <= 1 {
-        return Ok(false);
-    }
-    let mut process = Command::new("/bin/ps")
-        .args(["-ww", "-p", &pid.to_string(), "-o", "command="])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let deadline = Instant::now() + Duration::from_secs(1);
-    while process.try_wait()?.is_none() {
-        if Instant::now() >= deadline {
-            let _ = process.kill();
-            process.wait()?;
-            bail!("周回プロセスの確認がタイムアウトしました");
-        }
-        thread::sleep(Duration::from_millis(5));
-    }
-    let output = process.wait_with_output()?;
-    let command = std::str::from_utf8(&output.stdout)?.trim();
+fn command_matches(command: &str, id: Option<&str>, selection: &Selection) -> bool {
     let resume = id.is_some_and(|id| {
         let resume = format!("fgo resume {id}");
         command == resume
@@ -257,7 +247,7 @@ fn process_matches(pid: i32, id: Option<&str>, selection: &Selection) -> Result<
                 .strip_prefix(" --expected-digest ")
                 .is_some_and(valid_digest)
     });
-    Ok(resume || start)
+    resume || start
 }
 
 fn valid_digest(digest: &str) -> bool {
@@ -506,7 +496,18 @@ fn read_snapshot(
         }
         start = Some(file.metadata()?.modified()?);
     }
-    let live = process_matches(pid, selected.map(|run| run.id.as_str()), selection)?;
+    let running = Running::inspect(pid, &selection.root)?;
+    let live = running.as_ref().is_some_and(|running| {
+        command_matches(
+            &running.command,
+            selected.map(|run| run.id.as_str()),
+            selection,
+        )
+    });
+    let stop_request = running
+        .filter(|_| live)
+        .and_then(|running| running.recorded(&selection.pid_file));
+    let process_token = stop_request.as_ref().map(|request| request.token.clone());
     let started = match start.filter(|_| live) {
         Some(start) => {
             let epoch = i64::try_from(start.duration_since(UNIX_EPOCH)?.as_secs())?;
@@ -755,6 +756,8 @@ fn read_snapshot(
         finished: run.finished,
         run_id: run.id.clone(),
         pid,
+        process_token,
+        stop_request,
         modes,
         state,
         detail,
@@ -838,6 +841,7 @@ fn control(
     expected_pid: i32,
     mode: &str,
     digest: Option<&str>,
+    process_token: Option<&str>,
 ) -> Result<()> {
     use std::os::unix::process::CommandExt;
 
@@ -867,18 +871,16 @@ fn control(
     );
     if mode == "stop" {
         ensure!(
-            snapshot.live
-                && !snapshot.finished
-                && process_matches(expected_pid, (!id.is_empty()).then_some(id), selection)?,
+            snapshot.live && !snapshot.finished,
             "対象プロセスを確認できません"
         );
-        ensure!(
-            Command::new("/bin/kill")
-                .args(["-INT", &expected_pid.to_string()])
-                .status()?
-                .success(),
-            "停止要求を送信できません"
-        );
+        let request = snapshot
+            .stop_request
+            .filter(|request| Some(request.token.as_str()) == process_token)
+            .context("対象プロセスを確認できません。画面を再確認してください")?;
+        request
+            .send(&selection.pid_file)
+            .context("停止要求を送信できません")?;
         return Ok(());
     }
 
@@ -929,7 +931,12 @@ fn control(
         writeln!(log, "周回モニター起動")?;
     }
     let mut pid = tempfile::NamedTempFile::new_in(folder)?;
+    let request = tempfile::Builder::new()
+        .prefix("stop-")
+        .rand_bytes(16)
+        .tempfile_in(folder)?;
     command
+        .env("FGO_MONITOR_STOP_FILE", request.path())
         .current_dir(&selection.root)
         .arg0("fgo")
         .process_group(0)
@@ -940,6 +947,9 @@ fn control(
     drop(runner);
     let mut child = command.spawn().context("周回プログラムを開始できません")?;
     let publish = || -> Result<()> {
+        if let Some(running) = Running::inspect(i32::try_from(child.id())?, &selection.root)? {
+            running.publish(&selection.pid_file, request)?;
+        }
         write!(pid, "{}", child.id())?;
         pid.persist(&selection.pid_file)?;
         Ok(())
@@ -953,7 +963,14 @@ fn control(
 }
 
 #[cfg(not(unix))]
-fn control(_: &Selection, _: &str, _: i32, _: &str, _: Option<&str>) -> Result<()> {
+fn control(
+    _: &Selection,
+    _: &str,
+    _: i32,
+    _: &str,
+    _: Option<&str>,
+    _: Option<&str>,
+) -> Result<()> {
     bail!("この環境ではモニターから操作できません")
 }
 
@@ -966,7 +983,15 @@ fn main() -> Result<()> {
             pid,
             mode,
             digest,
-        }) => control(&selection, &run_id, pid, &mode, digest.as_deref()),
+            process_token,
+        }) => control(
+            &selection,
+            &run_id,
+            pid,
+            &mode,
+            digest.as_deref(),
+            process_token.as_deref(),
+        ),
         Some(Action::Preflight) => {
             println!("{}", serde_json::to_string(&preflight(&selection)?)?);
             Ok(())

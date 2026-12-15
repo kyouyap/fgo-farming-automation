@@ -630,6 +630,22 @@ fn print_ap_budget(q: &Quest, run: &Run) {
     }
 }
 
+fn watch_monitor_stop(file: fs::File, cancel: Arc<AtomicBool>) {
+    if file.metadata().is_ok_and(|metadata| metadata.len() != 0) {
+        cancel.store(true, Ordering::SeqCst);
+        return;
+    }
+    std::thread::spawn(move || {
+        while !cancel.load(Ordering::SeqCst) {
+            if file.metadata().is_ok_and(|metadata| metadata.len() != 0) {
+                cancel.store(true, Ordering::SeqCst);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+}
+
 pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
     if let Command::Replay { yaml, manifest } = &cmd {
         replay::execute(yaml, manifest, root)?;
@@ -770,6 +786,13 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
     let cancel = Arc::new(AtomicBool::new(false));
     let flag = cancel.clone();
     ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))?;
+    if journal.is_some()
+        && let Some(path) = std::env::var_os("FGO_MONITOR_STOP_FILE")
+        && let Ok(file) = fs::File::open(path)
+    {
+        watch_monitor_stop(file, cancel.clone());
+    }
+    ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
     let mut vision = Vision::with_cancel(cancel.clone())?;
     if let Command::Inspect {
         image: Some(ref image),
@@ -909,6 +932,22 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn monitor_stop_cancels_the_runner() {
+        use std::io::Write;
+
+        let mut request = tempfile::NamedTempFile::new().unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        watch_monitor_stop(request.reopen().unwrap(), cancel.clone());
+        assert!(!cancel.load(Ordering::SeqCst));
+        request.write_all(b"1").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < deadline && !cancel.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(cancel.load(Ordering::SeqCst));
+    }
+
     #[test]
     fn departure_is_opt_in_and_fails_closed() {
         for reply in ["", "\n", "yes\n", "出撃する\n"] {
