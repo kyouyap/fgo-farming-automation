@@ -63,6 +63,7 @@ pub(super) fn observe(
     }
     if local("loading") || local("animation") {
         out.screen = "loading".into();
+        catalog.flow.observe(game, out, true);
         return Ok(());
     }
     let mut kinds = FRUITS.into_iter().filter(|(key, _)| {
@@ -81,16 +82,19 @@ pub(super) fn observe(
             out.quantity = Some(1);
             out.confirm_at = Some([x, y]);
         }
+        catalog.flow.observe(game, out, true);
         return Ok(());
     }
     if order_change::observe(game, out) {
+        catalog.flow.observe(game, out, true);
         return Ok(());
     }
     if local("target") {
         out.screen = "target".into();
+        catalog.flow.observe(game, out, true);
         return Ok(());
     }
-    classic::observe(game, rgb, catalog, out)?;
+    let ordinary_mark = classic::observe(game, catalog, out);
     match out.screen.as_str() {
         "battle" => super::controls::observe(game, rgb, catalog, out)?,
         "support" => {
@@ -101,6 +105,7 @@ pub(super) fn observe(
                 0.85,
             ) {
                 out.screen = "refresh_confirm".into();
+                catalog.flow.observe(game, out, true);
                 return Ok(());
             }
             rows::observe(game, rgb, catalog, out)?;
@@ -160,5 +165,6 @@ pub(super) fn observe(
             }
         }
     }
+    catalog.flow.observe(game, out, ordinary_mark);
     Ok(())
 }

@@ -2,6 +2,7 @@ mod animation;
 mod classic;
 mod combat;
 mod controls;
+pub mod flow;
 mod layout;
 mod live;
 mod order_change;

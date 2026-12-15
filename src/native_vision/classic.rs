@@ -7,7 +7,6 @@
 
 use super::{Pixels, Rect, Template};
 use crate::{catalog::Catalog, vision::Observation};
-use anyhow::Result;
 use std::{fs::File, path::Path};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -28,20 +27,11 @@ enum Scene {
 
 const UPSTREAM: &str = ".local/upstream/mash/src-tauri/resources/servers/jp/templates";
 
-/// Adds a normal-viewport scene only when exactly one independent template
-/// agrees.  `rgb` is intentionally part of the boundary because combat
-/// readers use it for colour checks.  The scene reader itself is grayscale.
-pub(super) fn observe(
-    game: &Pixels,
-    _rgb: &[u8],
-    catalog: &Catalog,
-    out: &mut Observation,
-) -> Result<()> {
+pub(super) fn observe(game: &Pixels, catalog: &Catalog, out: &mut Observation) -> bool {
     if game.width * 9 != game.height * 16 || game.width < 320 || game.height < 180 {
-        return Ok(());
+        return false;
     }
-    classify(game, catalog, out, false);
-    Ok(())
+    classify(game, catalog, out, false)
 }
 
 pub(super) fn classify(
@@ -49,7 +39,7 @@ pub(super) fn classify(
     catalog: &Catalog,
     out: &mut Observation,
     results_only: bool,
-) {
+) -> bool {
     let mut scenes = PROBES
         .iter()
         .filter_map(|probe| matches(game, probe).then_some(probe.scene))
@@ -58,10 +48,10 @@ pub(super) fn classify(
     scenes.dedup();
     if !results_only && (scenes.is_empty() || scenes == [Scene::Battle]) && command_cards(game) {
         out.screen = "cards".into();
-        return;
+        return true;
     }
     let Some(scene) = (scenes.len() == 1).then(|| scenes[0]) else {
-        return;
+        return !scenes.is_empty();
     };
     if results_only
         && matches!(
@@ -69,9 +59,10 @@ pub(super) fn classify(
             Scene::Party | Scene::Battle | Scene::Refill | Scene::Support
         )
     {
-        return;
+        return true;
     }
     apply(scene, game, catalog, out);
+    true
 }
 
 struct Probe {
@@ -331,7 +322,7 @@ mod tests {
         }
         let image = png(2560, 1440, &image);
         let mut observation = Observation::default();
-        observe(&image, &[], &Catalog::default(), &mut observation).unwrap();
+        assert!(observe(&image, &Catalog::default(), &mut observation));
         assert_eq!(observation.screen, "win");
     }
 
@@ -349,7 +340,7 @@ mod tests {
         ] {
             let image = Pixels::read(File::open(root.join(path)).unwrap()).unwrap();
             let mut observation = Observation::default();
-            observe(&image, &[], &Catalog::default(), &mut observation).unwrap();
+            assert!(observe(&image, &Catalog::default(), &mut observation));
             assert_eq!(observation.screen, expected, "{path}");
         }
     }

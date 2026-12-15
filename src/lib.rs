@@ -31,6 +31,7 @@ pub enum Intent {
     Exp,
     Loot,
     SkipFriend,
+    Flow(config::FlowScreen),
     Repeat,
     CloseRefill,
     RetryRepeat,

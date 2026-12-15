@@ -1,6 +1,6 @@
 use crate::{
     battle::Battle,
-    config::{Quest, Runs, SupportMode},
+    config::{FlowScreen, Quest, Runs, SupportMode},
     journal::{Event, Journal, Run},
     support::{Choice, Search},
     vision::Observation,
@@ -9,7 +9,7 @@ use crate::{
 use Decision::*;
 use Intent::*;
 use anyhow::Result;
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 #[derive(Debug, PartialEq, Eq)]
 enum Phase {
     Search,
@@ -29,6 +29,7 @@ pub struct Runner {
     last: Option<String>,
     last_id: Option<u64>,
     bond_retry: Option<u64>,
+    flow_sent: BTreeSet<FlowScreen>,
     pub(crate) repeat: bool,
     scroll_from: Option<u32>,
     correcting: Option<u32>,
@@ -65,6 +66,7 @@ impl Runner {
             last: None,
             last_id: None,
             bond_retry: None,
+            flow_sent: BTreeSet::new(),
             repeat: false,
             scroll_from: None,
             correcting: None,
@@ -332,6 +334,19 @@ impl Runner {
         if o.screen == "defeat" {
             return Ok(Stop("敗北。出撃結果を照合してください"));
         }
+        if o.screen == "flow_uncertain" {
+            return Ok(Stop("中断画面とボタンを照合できません"));
+        }
+        if self.last.as_deref() == Some(FlowScreen::StorySkip.label()) {
+            match o.screen.as_str() {
+                "unknown" | "loading" => return Ok(Wait),
+                "story_skip" | "story_confirm" => {}
+                _ => return Ok(Stop("ストーリースキップの確認画面が見つかりません")),
+            }
+        }
+        if let Some(screen) = self.q.flow.keys().copied().find(|s| s.label() == o.screen) {
+            return Ok(self.interruption(screen, o));
+        }
         if o.screen == "unknown" && self.run.active && !self.q.mirrored {
             return Ok(Stop("勝敗未確定。画面を照合できません"));
         }
@@ -581,11 +596,13 @@ impl Runner {
             "party" if self.phase == Phase::Picked && self.q.mirrored && !o.party_ok => Wait,
             "party" if self.phase == Phase::Picked && o.party_ok => {
                 self.record(j, Event::Depart)?;
+                self.flow_sent.clear();
                 self.phase = Phase::Playing;
                 Act(Start)
             }
             "battle" if self.phase == Phase::Picked && self.repeat => {
                 self.record(j, Event::Depart)?;
+                self.flow_sent.clear();
                 self.phase = Phase::Playing;
                 battle::next(&self.q, &mut self.battle, o)
             }
@@ -636,5 +653,66 @@ impl Runner {
             }
             _ => Stop("画面・編成・進行が一致しません"),
         })
+    }
+
+    fn interruption(&mut self, screen: FlowScreen, o: &Observation) -> Decision {
+        use FlowScreen::*;
+        let last = self.last.as_deref();
+        let results = self.phase == Phase::Results && self.run.just_won();
+        let allowed = match screen {
+            StorySkip => {
+                self.q
+                    .flow
+                    .get(&StoryConfirm)
+                    .is_some_and(|p| p.button.is_some())
+                    && (results
+                        || (self.phase == Phase::Playing
+                            && self.run.active
+                            && last == Some("party")))
+            }
+            StoryConfirm => last == Some(StorySkip.label()),
+            NetworkRetry => {
+                results
+                    && matches!(
+                        last,
+                        Some(
+                            "win"
+                                | "bond_up"
+                                | "exp"
+                                | "exp_up"
+                                | "master_up"
+                                | "loot"
+                                | "friend_request"
+                                | "quest_reward"
+                                | "bond_reward"
+                                | "ce_details"
+                        )
+                    )
+            }
+            QuestReward | BondReward | CeDetails => results,
+            Defeat => false,
+        };
+        if self.run.usage.pending.is_some()
+            || self.run.usage.selection.is_some()
+            || self.adjusting_from.is_some()
+        {
+            return Stop("中断画面で未確定の操作があります");
+        }
+        if self.flow_sent.contains(&screen) {
+            return if last == Some(screen.label()) {
+                Wait
+            } else {
+                Stop("同じ中断画面を再確認してください")
+            };
+        }
+        if !allowed || o.flow_button.is_none() {
+            return if screen == NetworkRetry {
+                Stop("通信エラー。直前の操作結果を照合してください")
+            } else {
+                Stop("中断画面に対応する進行を確認できません")
+            };
+        }
+        self.flow_sent.insert(screen);
+        Act(Flow(screen))
     }
 }

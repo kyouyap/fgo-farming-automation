@@ -293,6 +293,7 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
     }
     changed_if!(
         bond_prompt,
+        flow_button,
         capture_origins,
         geometry,
         screen,
@@ -403,6 +404,7 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
             MasterMenu(_) | MasterSkill(_) | OrderChangeSkill | Attack => layout.master,
             OrderChangeSelect(..) | OrderChangeConfirm(_) => layout.cards,
             Card(_) | Np(_) | Bond | Exp | Loot | Repeat | RetryRepeat | SkipFriend => layout.cards,
+            Flow(_) => layout.cards,
             _ => g.rect[0],
         };
     }
@@ -535,6 +537,14 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
         ("exp" | "master_up" | "exp_up", Exp) => BATTLE_RESULT_EXP_NEXT,
         ("loot", Loot) => BATTLE_RESULT_LOOT_NEXT,
         ("friend_request", SkipFriend) => BATTLE_RESULT_FRIEND_SKIP,
+        (screen, Flow(flow))
+            if flow != crate::config::FlowScreen::Defeat
+                && screen == flow.label()
+                && (!calibrated || now.geometry.calibrated_viewport()) =>
+        {
+            let [x, y] = now.flow_button.context("中断画面のボタン不明")?;
+            Point(x, y)
+        }
         ("repeat", Repeat) => BATTLE_RESULT_CONTINUE_REPEAT,
         ("repeat", RetryRepeat)
             if calibrated

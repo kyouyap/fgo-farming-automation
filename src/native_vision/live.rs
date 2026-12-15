@@ -170,6 +170,7 @@ impl Recognizer {
             .patch(Rect(left, 39, 697, 392))
             .context("invalid centered viewport")?;
         if order_change::observe(&centered, out) {
+            catalog.flow.observe(&centered, out, true);
             return Ok(());
         }
         let has = |rule| self.locate(&viewport, rule).is_some();
@@ -191,10 +192,12 @@ impl Recognizer {
         .filter(|v| *v)
         .count();
         if hits > 1 {
+            catalog.flow.observe(&centered, out, true);
             return Ok(());
         }
         if fruit || bottom || top {
             if has(&HUD) || has(&CARDS) {
+                catalog.flow.observe(&centered, out, true);
                 return Ok(());
             }
             if !fruit
@@ -229,12 +232,14 @@ impl Recognizer {
             } else if bottom && out.refill_close_at.is_some() {
                 out.screen = "refill".into();
             }
+            catalog.flow.observe(&centered, out, true);
             return Ok(());
         }
         let root = catalog
             .battle_templates
             .as_ref()
             .unwrap_or(&catalog.templates);
+        let mut ordinary_mark = hits > 0;
         if support {
             rows::observe(frame, rgb, catalog, out)?;
         } else if party {
@@ -261,29 +266,23 @@ impl Recognizer {
             }
         } else {
             combat::observe(frame, rgb, battle, &viewport, out)?;
-            if out.screen == "unknown" && !has(&HUD) && !has(&CARDS) {
-                let left = out.capture_origins.as_ref().context("result origin")?.cards as usize;
-                let crop = frame
-                    .patch(Rect(left, 39, 697, 392))
-                    .context("invalid result viewport")?;
-                classic::classify(&crop, catalog, out, true);
+            if out.screen == "unknown" {
+                ordinary_mark =
+                    has(&HUD) || has(&CARDS) || classic::classify(&centered, catalog, out, true);
             }
             if out.screen == "cards" {
-                let left = out.capture_origins.as_ref().context("cards origin")?.cards as usize;
-                let crop = frame
-                    .patch(Rect(left, 39, 697, 392))
-                    .context("invalid card viewport")?;
-                (out.nps, out.picks) = cards::selection(&crop, root)?;
+                (out.nps, out.picks) = cards::selection(&centered, root)?;
                 if catalog.track_np_colors {
-                    out.np_colors = cards::np_colors(&crop, rgb, left, root, &out.nps);
+                    out.np_colors = cards::np_colors(&centered, rgb, left, root, &out.nps);
                 }
                 out.cards = cards::read_suits(868, 440, 3, rgb, left)?;
-                cards::exclude_disabled(&crop, &mut out.cards)?;
+                cards::exclude_disabled(&centered, &mut out.cards)?;
             }
         }
         if out.screen == "win" {
             out.bond_prompt = has(&PROMPT);
         }
+        catalog.flow.observe(&centered, out, ordinary_mark);
         Ok(())
     }
 }

@@ -271,6 +271,41 @@ pub struct LootPolicy {
     pub save_png: bool,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowScreen {
+    StorySkip,
+    StoryConfirm,
+    NetworkRetry,
+    QuestReward,
+    BondReward,
+    CeDetails,
+    Defeat,
+}
+
+impl FlowScreen {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::StorySkip => "story_skip",
+            Self::StoryConfirm => "story_confirm",
+            Self::NetworkRetry => "network_retry",
+            Self::QuestReward => "quest_reward",
+            Self::BondReward => "bond_reward",
+            Self::CeDetails => "ce_details",
+            Self::Defeat => "defeat",
+        }
+    }
+}
+
+pub(crate) const FLOW_SIZE: [usize; 2] = [697, 392];
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlowPanel {
+    pub anchor: [usize; 4],
+    pub button: Option<[usize; 4]>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Quest {
@@ -292,6 +327,8 @@ pub struct Quest {
     pub batch_refill: bool,
     pub support: Support,
     pub loot: Option<LootPolicy>,
+    #[serde(default)]
+    pub flow: BTreeMap<FlowScreen, FlowPanel>,
     #[serde(default = "priority")]
     pub card_priority: Priority,
     #[serde(default)]
@@ -374,6 +411,34 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
                         && quantities.iter().collect::<HashSet<_>>().len() == quantities.len()
                 }),
             "loot の手本・数量・停止条件が不正です"
+        );
+    }
+    ensure!(
+        q.flow.contains_key(&FlowScreen::StorySkip)
+            == q.flow.contains_key(&FlowScreen::StoryConfirm),
+        "flow の story_skip と story_confirm は両方登録してください"
+    );
+    for (&screen, panel) in &q.flow {
+        let valid = |[x, y, w, h]: [usize; 4]| {
+            (8..=FLOW_SIZE[0]).contains(&w)
+                && (8..=FLOW_SIZE[1]).contains(&h)
+                && x <= FLOW_SIZE[0] - w
+                && y <= FLOW_SIZE[1] - h
+        };
+        let [ax, ay, aw, ah] = panel.anchor;
+        ensure!(
+            valid(panel.anchor)
+                && if screen == FlowScreen::Defeat {
+                    panel.button.is_none()
+                } else {
+                    panel.button.is_none_or(|button| {
+                        let [x, y, w, h] = button;
+                        valid(button)
+                            && (ax + aw <= x || x + w <= ax || ay + ah <= y || y + h <= ay)
+                    })
+                },
+            "flow {} の画面・ボタンの位置が不正です",
+            screen.label()
         );
     }
     ensure!(colors(q.card_priority), "card_priority");
@@ -608,9 +673,10 @@ impl Quest {
         q.turns.first_mut()?.actions = route.actions.clone()?;
         q.support.servant = route.servant.clone();
         q.support.routes.clear();
-        // AP and support recognition always use the parent catalog.
+        // AP, interruptions and support recognition use the parent catalog.
         q.apples.clear();
         q.loot = None;
+        q.flow.clear();
         q.batch_refill = false;
         q.natural_ap_wait_secs = None;
         Some(q)

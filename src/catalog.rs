@@ -49,6 +49,8 @@ pub struct Catalog {
     #[serde(skip)]
     pub track_np_colors: bool,
     pub loot: Option<crate::config::LootPolicy>,
+    #[serde(skip)]
+    pub flow: std::sync::Arc<crate::native_vision::flow::Reader>,
     pub min_level: Option<u32>,
     pub party: PathBuf,
     pub templates: PathBuf,
@@ -235,8 +237,13 @@ fn resolve_in(
                     .flatten(),
             )
         }));
+    let flow_root = copy_to.map_or_else(|| templates.clone(), |dir| dir.join("templates"));
+    let flow = std::sync::Arc::new(crate::native_vision::flow::Reader::open(
+        &flow_root, &q.flow,
+    )?);
     Ok(Catalog {
         registration,
+        flow,
         candidates,
         variants,
         planned_skills: Default::default(),

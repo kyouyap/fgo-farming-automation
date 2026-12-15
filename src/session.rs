@@ -505,10 +505,12 @@ pub fn drive(
             r.run.id, r.run.wins, now.wave, action, r.run.usage.counts
         );
         ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
-        entering = matches!(
-            action,
-            Intent::Start | Intent::Pick(_) | Intent::PickFirst(_) | Intent::MasterSkill(_)
-        );
+        if !matches!(action, Intent::Flow(_)) {
+            entering = matches!(
+                action,
+                Intent::Start | Intent::Pick(_) | Intent::PickFirst(_) | Intent::MasterSkill(_)
+            );
+        }
         if let Err(err) = d.send(checked) {
             if action == Intent::Bond && err.is::<crate::mirror::BondTransition>() {
                 r.bond_not_sent();

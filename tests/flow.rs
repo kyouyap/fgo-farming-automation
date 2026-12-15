@@ -1,0 +1,421 @@
+use anyhow::Result;
+use fgo::{
+    Intent,
+    catalog::{Catalog, resolve},
+    config::{FlowScreen, Fruit, Quest, parse},
+    journal::{Event, Journal},
+    mirror::{CheckedIntent, Geometry, guard},
+    runner::Runner,
+    session::{Device, drive},
+    vision::{Frame, Observation, Row, Vision},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::VecDeque,
+    fs,
+    path::Path,
+    sync::atomic::AtomicBool,
+    time::{Duration, Instant},
+};
+
+const BASE: &str =
+    "version: 1\nquest: q\nparty: p\nruns: 2\nsupport: {}\nturns: [{wave: 1, actions: []}]\n";
+const SCREENS: [FlowScreen; 7] = [
+    FlowScreen::StorySkip,
+    FlowScreen::StoryConfirm,
+    FlowScreen::NetworkRetry,
+    FlowScreen::QuestReward,
+    FlowScreen::BondReward,
+    FlowScreen::CeDetails,
+    FlowScreen::Defeat,
+];
+const W: usize = 16;
+const H: usize = 12;
+
+fn png(pixels: &[u8], [w, h]: [usize; 2]) -> Vec<u8> {
+    let mut result = vec![];
+    {
+        let mut encoder = png::Encoder::new(&mut result, w as u32, h as u32);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(pixels)
+            .unwrap();
+    }
+    result
+}
+
+fn marker(screen: FlowScreen, button: bool) -> Vec<u8> {
+    let mut seed = screen as u32 * 10000 + u32::from(button);
+    (0..W * H)
+        .map(|_| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 24) as u8
+        })
+        .collect()
+}
+
+fn setup(root: &Path, mirrored: bool) -> (Quest, Catalog) {
+    let templates = root.join("templates");
+    fs::create_dir(&templates).unwrap();
+    fs::write(
+        root.join("catalog.json"),
+        r#"{"parties":{"p":"party.png"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("party.png"),
+        png(&marker(FlowScreen::StorySkip, false), [W, H]),
+    )
+    .unwrap();
+    fs::write(
+        templates.join("preview.json"),
+        r#"{"size":[868,440],"viewport":[98,39,697,392],"battle":{"skills":98,"master":98,"cards":86}}"#,
+    ).unwrap();
+    let mut yaml = format!("{BASE}mirrored: {mirrored}\nflow:\n");
+    for (i, screen) in SCREENS.into_iter().enumerate() {
+        let label = screen.label();
+        yaml += &format!(
+            "  {label}:\n    anchor: [{}, 110, {W}, {H}]\n",
+            100 + i * 40
+        );
+        fs::write(
+            templates.join(format!("flow-{label}-anchor.png")),
+            png(&marker(screen, false), [W, H]),
+        )
+        .unwrap();
+        if screen != FlowScreen::Defeat {
+            yaml += &format!("    button: [501, {}, {W}, {H}]\n", 275 + i * 9);
+            fs::write(
+                templates.join(format!("flow-{label}-button.png")),
+                png(&marker(screen, true), [W, H]),
+            )
+            .unwrap();
+        }
+    }
+    let q = parse(&yaml).unwrap();
+    let catalog = resolve(&q, root).unwrap();
+    (q, catalog)
+}
+
+fn frame(catalog: &Catalog, scale: usize, marks: &[(FlowScreen, bool)]) -> Frame {
+    let (size, origin) = if catalog.mirrored {
+        ([868, 440], [86, 39])
+    } else {
+        ([697, 392], [0, 0])
+    };
+    let mut pixels = vec![24; size[0] * size[1]];
+    for &(screen, button) in marks {
+        let [x, y] = if button {
+            [501, 275 + screen as usize * 9]
+        } else {
+            [100 + screen as usize * 40, 110]
+        };
+        for (r, values) in marker(screen, button).chunks_exact(W).enumerate() {
+            let offset = (r + origin[1] + y) * size[0] + origin[0] + x;
+            pixels[offset..offset + W].copy_from_slice(values);
+        }
+    }
+    let image_size = size.map(|n| n * scale);
+    let pixels: Vec<_> = (0..image_size[0] * image_size[1])
+        .map(|i| pixels[i / image_size[0] / scale * size[0] + i % image_size[0] / scale])
+        .collect();
+    Frame {
+        id: 1,
+        png: png(&pixels, image_size),
+        geometry: Geometry {
+            window: 1,
+            points_size: size.map(|n| n as u32),
+            pixels: image_size.map(|n| n as u32),
+            ..Default::default()
+        },
+    }
+}
+
+fn flow_frame(reader: &mut Vision, catalog: &Catalog, screen: FlowScreen) -> Observation {
+    reader
+        .observe(
+            &frame(catalog, 1, &[(screen, false), (screen, true)]),
+            catalog,
+        )
+        .unwrap()
+}
+
+#[test]
+fn flow_requires_both_marks_and_taps_the_verified_button_at_both_scales() {
+    use FlowScreen::{Defeat, NetworkRetry, QuestReward};
+    for mirrored in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let (_, catalog) = setup(temp.path(), mirrored);
+        let mut reader = Vision::open().unwrap();
+        for scale in [1, 2] {
+            let mut read = |marks| {
+                reader
+                    .observe(&frame(&catalog, scale, marks), &catalog)
+                    .unwrap()
+            };
+            let both = [(NetworkRetry, false), (NetworkRetry, true)];
+            let before = read(&both);
+            let mut later = read(&both);
+            later.id = 2;
+            let checked = guard(&before, &later, Intent::Flow(NetworkRetry)).unwrap();
+            let x = if mirrored { 595 } else { 509 };
+            let y = if mirrored { 338 } else { 299 };
+            assert_eq!(checked.arguments(), &json!({"x": x, "y": y}));
+            assert!(guard(&before, &later, Intent::Flow(QuestReward)).is_err());
+
+            for marks in [
+                &both[..1],
+                &both[1..],
+                &[(NetworkRetry, false), (QuestReward, true)],
+                &[
+                    (NetworkRetry, false),
+                    (NetworkRetry, true),
+                    (QuestReward, false),
+                ],
+            ] {
+                let mut changed = read(marks);
+                changed.id = 3;
+                assert_eq!(changed.screen, "flow_uncertain");
+                assert_eq!(changed.flow_button, None);
+                assert!(checked.verify_latest(&changed).is_err());
+            }
+            let mut defeat = both.to_vec();
+            defeat.push((Defeat, false));
+            let read_defeat = read(&defeat);
+            assert_eq!(read_defeat.screen, "defeat");
+            assert_eq!(read_defeat.flow_button, None);
+        }
+    }
+}
+
+#[test]
+fn local_registration_can_detect_and_stop_without_enabling_input() {
+    use FlowScreen::NetworkRetry;
+    let temp = tempfile::tempdir().unwrap();
+    let (mut quest, enabled) = setup(temp.path(), false);
+    let png = frame(&enabled, 1, &[(NetworkRetry, false), (NetworkRetry, true)]);
+    let mut reader = Vision::open().unwrap();
+    quest.flow.get_mut(&NetworkRetry).unwrap().button = None;
+    let detection = resolve(&quest, temp.path()).unwrap();
+    let o = reader.observe(&png, &detection).unwrap();
+    assert_eq!(o.screen, "network_retry");
+    assert_eq!(o.flow_button, None);
+    let mut fresh = o.clone();
+    fresh.id += 1;
+    assert!(guard(&o, &fresh, Intent::Flow(NetworkRetry)).is_err());
+    quest.flow.clear();
+    let disabled = resolve(&quest, temp.path()).unwrap();
+    assert_eq!(reader.observe(&png, &disabled).unwrap().screen, "unknown");
+}
+
+#[test]
+fn unresolved_ap_dialog_blocks_a_matching_retry() {
+    use FlowScreen::NetworkRetry;
+    let temp = tempfile::tempdir().unwrap();
+    let (_, catalog) = setup(temp.path(), false);
+    let image = frame(&catalog, 1, &[(NetworkRetry, false), (NetworkRetry, true)]);
+    fs::write(
+        catalog.templates.join("confirm-bronze-one.png"),
+        png(&marker(NetworkRetry, false), [W, H]),
+    )
+    .unwrap();
+    let mut reader = Vision::open().unwrap();
+    let o = reader.observe(&image, &catalog).unwrap();
+    assert_eq!(o.screen, "flow_uncertain");
+    assert_eq!(o.flow_button, None);
+    assert_eq!(o.quantity, None);
+}
+
+struct Mock {
+    frames: VecDeque<Observation>,
+    next_id: u64,
+    taps: Vec<Value>,
+    time: Instant,
+}
+
+impl Mock {
+    fn new() -> Self {
+        Self {
+            frames: VecDeque::new(),
+            next_id: 0,
+            taps: vec![],
+            time: Instant::now(),
+        }
+    }
+    fn push(&mut self, frame: &Observation, count: usize) {
+        self.frames
+            .extend(std::iter::repeat_n(frame.clone(), count));
+    }
+}
+
+impl Device for Mock {
+    fn observe(&mut self) -> Result<Observation> {
+        let mut frame = self.frames.pop_front().expect("unexpected frame read");
+        self.next_id += 1;
+        frame.id = self.next_id;
+        Ok(frame)
+    }
+
+    fn send(&mut self, input: CheckedIntent) -> Result<()> {
+        input.verify_latest(&self.observe()?)?;
+        input.deliver(|method, params| {
+            assert_eq!(method, "tap");
+            self.taps.push(params);
+            Ok(())
+        })
+    }
+
+    fn now(&self) -> Instant {
+        self.time
+    }
+
+    fn pause(&mut self, duration: Duration) {
+        self.time += duration;
+    }
+
+    fn exhausted(&self) -> bool {
+        self.frames.is_empty()
+    }
+}
+
+fn ordinary(screen: &str) -> Observation {
+    Observation {
+        screen: screen.into(),
+        rows: if screen == "support" {
+            vec![Row {
+                y: 0.4,
+                ..Default::default()
+            }]
+        } else {
+            vec![]
+        },
+        party_ok: screen == "party",
+        wave: (screen == "battle").then_some(1),
+        turn: (screen == "battle").then_some(1),
+        geometry: Geometry {
+            window: 1,
+            points_size: [697, 392],
+            pixels: [697, 392],
+            rect: [0, 0, 697, 392],
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+fn runner(path: &Path, quest: Quest) -> (Journal, Runner) {
+    let mut journal = Journal::open(path).unwrap();
+    let run = journal.start(Path::new("a"), "q").unwrap();
+    let runner = Runner::new(quest, run, None);
+    (journal, runner)
+}
+
+#[test]
+fn guarded_story_and_results_flow_uses_one_retry_and_one_victory_per_departure() {
+    use FlowScreen::*;
+    let tmp = tempfile::tempdir().unwrap();
+    let (q, catalog) = setup(tmp.path(), false);
+    let (mut journal, mut runner) = runner(tmp.path(), q);
+    let mut reader = Vision::open().unwrap();
+    let mut mock = Mock::new();
+    mock.push(&ordinary("support"), 3);
+    mock.push(&ordinary("party"), 3);
+    let skip = flow_frame(&mut reader, &catalog, StorySkip);
+    mock.push(&skip, 4);
+    mock.push(&ordinary("unknown"), 1);
+    mock.push(&flow_frame(&mut reader, &catalog, StoryConfirm), 3);
+    mock.push(&ordinary("win"), 3);
+    let retry = flow_frame(&mut reader, &catalog, NetworkRetry);
+    mock.push(&retry, 4);
+    mock.push(&ordinary("bond_up"), 3);
+    mock.push(&ordinary("bond_up"), 3);
+    for screen in [BondReward, QuestReward, CeDetails] {
+        mock.push(&flow_frame(&mut reader, &catalog, screen), 3);
+    }
+    for screen in [
+        "exp",
+        "loot",
+        "friend_request",
+        "repeat",
+        "support",
+        "battle",
+    ] {
+        mock.push(&ordinary(screen), 3);
+    }
+    mock.push(&ordinary("win"), 1);
+    drive(
+        &mut mock,
+        &mut runner,
+        &mut journal,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    let run = journal.get(&runner.run.id).unwrap();
+    assert_eq!((run.departure, run.wins), (2, 2));
+    assert!(run.finished);
+    assert!(run.usage.counts.is_empty());
+    let interrupts: Vec<_> = mock
+        .taps
+        .iter()
+        .enumerate()
+        .filter(|(_, tap)| tap["x"] == 509)
+        .map(|(i, tap)| (i, tap["y"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(
+        interrupts,
+        [(2, 281), (3, 290), (5, 299), (8, 317), (9, 308), (10, 326)]
+    );
+}
+
+#[test]
+fn failure_changes_no_win_or_usage_and_dispatches_no_recovery() {
+    use FlowScreen::*;
+    for (screen, after_departure, reserved, reason) in [
+        (NetworkRetry, true, false, "通信エラー"),
+        (NetworkRetry, false, true, "未確定"),
+        (StoryConfirm, true, false, "進行"),
+        (QuestReward, true, false, "進行"),
+        (Defeat, true, false, "敗北"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (q, catalog) = setup(tmp.path(), false);
+        let (mut journal, mut runner) = runner(tmp.path(), q);
+        let mut mock = Mock::new();
+        if after_departure {
+            mock.push(&ordinary("support"), 3);
+            mock.push(&ordinary("party"), 3);
+        }
+        if reserved {
+            runner
+                .record(&mut journal, Event::Select(Fruit::Bronze, Some(2), 5))
+                .unwrap();
+            runner
+                .record(&mut journal, Event::Reserve(Fruit::Bronze))
+                .unwrap();
+        }
+        let mut reader = Vision::open().unwrap();
+        mock.push(&flow_frame(&mut reader, &catalog, screen), 1);
+        let error = drive(
+            &mut mock,
+            &mut runner,
+            &mut journal,
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains(reason), "{error}");
+        assert_eq!(mock.taps.len(), usize::from(after_departure) * 2);
+        let after = journal.get(&runner.run.id).unwrap();
+        assert_eq!(after.wins, 0);
+        assert_eq!(after.active, after_departure);
+        assert_eq!(after.usage.pending.is_some(), reserved);
+        assert_eq!(after.usage.counts.len(), usize::from(reserved));
+        if after_departure {
+            let mut fresh = Runner::new(runner.q.clone(), after, None);
+            let o = ordinary(screen.label());
+            assert!(fresh.recover_results(&mut journal, &o).is_err());
+            assert_eq!(journal.get(&runner.run.id).unwrap().wins, 0);
+        }
+    }
+}

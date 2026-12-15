@@ -73,6 +73,7 @@ impl OrderChangeSelection {
 #[serde(default)]
 pub struct Observation {
     pub bond_prompt: bool,
+    pub flow_button: Option<[f64; 2]>,
     pub loot: Option<std::collections::BTreeMap<String, u32>>,
     pub capture_origins: Option<CaptureOrigins>,
     pub id: u64,
