@@ -320,18 +320,20 @@ fn repeat_never_chooses_a_party() -> Result<()> {
         step(&mut runner, &mut journal, party(1, false), 2),
         Decision::Stop(_)
     ));
-    assert_eq!(runner.run.departure, 1);
+    // Picking on repeat is the departure. An unexpected party view cannot undo it.
+    assert_eq!(runner.run.departure, 2);
     assert!(!runner.run.party_switch_reserved);
 
     let mut resumed = Runner::new(runner.q, journal.get(&runner.run.id)?, None);
-    resumed.resume_repeat_support(&frame("support"))?;
-    step(&mut resumed, &mut journal, frame("support"), 1);
+    assert!(resumed.resume_repeat_support(&frame("support")).is_err());
     let battle = Observation {
+        ready: vec![1],
         wave: Some(1),
         turn: Some(1),
         master_open: Some(false),
         ..frame("battle")
     };
+    resumed.resume_turn_one(&battle)?;
     assert_ne!(
         step(&mut resumed, &mut journal, battle, 2),
         Decision::Act(Intent::SelectParty(3))

@@ -235,9 +235,11 @@ fn vi_routes_select_and_restore_the_borrowed_servants_actions() {
             r.step(&o, Duration::ZERO, &mut j).unwrap(),
             Decision::Act(Intent::Pick(0))
         );
-        assert!(!r.run.active);
+        assert!(r.run.active && r.run.repeat_support_pending);
         assert_eq!(r.run.battle_route, Some(index));
-        let run = j.apply(&id, Event::Depart).unwrap();
+        assert!(j.apply(&id, Event::Depart).is_err());
+        let run = j.get(&id).unwrap();
+        assert_eq!(run.departure, 2);
         assert_eq!(run.battle_route, Some(index));
         let mut resumed = Runner::new(q.clone(), run, Some(48));
         let mut battle = frame("battle");
