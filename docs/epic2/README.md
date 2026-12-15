@@ -38,3 +38,18 @@ python3 scripts/fga_audit.py --log .local/verify2/vi.log --run 49 | diff - docs/
 [3 Wave の設定例](../../examples/multiwave.yaml) では、各ターンの `card_priority` で全体設定を上書きする。`chain_priority` は先頭から、成立する組を優先する。Arts、Buster、Quick は同色3枚、Mighty は3色、Avoid は2色を選ぶ。成立しなければ通常の色順を使う。例の手札が Arts 3枚、Buster 1枚、Quick 1枚の順なら、タップする列は順に 1・2・3、4・1・5、5・1・2 になる。
 
 チェイン指定時は最初に3枚を確定し、未選択カードの色が変われば停止する。宝具を含むターンでは宝具の色をまだ判定できないため、チェイン指定を拒否する。
+
+## 周回外の消費条件を検査する
+
+```sh
+cargo run --locked --bin review-actions -- examples/review-actions.yaml
+cargo test --locked --bin review-actions
+```
+
+`review-actions` は記録された観測値を入力にして、消費条件と累計を再計算する。実機入力と画像認識は行わない。例の正常時は10回分、2000ポイントを報告する。実際のゲーム内残高とは独立したテストデータである。
+
+- `policy.mode` は `friend_points`、`lottery`、`gifts`、`enhance` のいずれか。強化対象は `servant`、`skill`、`craft_essence`。各モードの入力例は [テスト](../../src/bin/review-actions.rs) にある。
+- `before` と `recheck` は操作前と送信直前の観測値。画面種別・数量・残高・対象の不一致で停止する。BOXの切り替えは空の箱に限る。強化素材は種類ごとに合算した数量を渡す。
+- `receipt` は一連の記録で操作を識別する。同じ確定記録は一度だけ数える。結果が不明な操作は `confirmed: false` とし、そこで検査を停止する。途中からの差分だけを渡すと過去の使用量を復元できない。検証には全履歴が必要。
+
+日本版の実画面で未確認の項目は、フレンドポイント召喚と石召喚の区別、箱の切替条件、プレゼントの行と数量、各強化の対象・素材・保護表示・QP。これらの画面を認識して実行する機能と、再起動後の自動復帰は未実装。

@@ -1,0 +1,13 @@
+# 認識後の観測値を使うオフライン検証。ゲームには接続しません。
+policy: {mode: friend_points, pool: regular, max_draws: 10, max_points: 2000}
+observations:
+  - receipt: fp-1
+    before: &fp
+      screen: friend_points
+      pool: regular
+      draws: 10
+      cost: 2000
+      points: 3000
+      free_slots: 10
+    recheck: *fp
+    confirmed: true
