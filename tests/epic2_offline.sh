@@ -9,7 +9,10 @@ fi
 : "${CARGO_TARGET_DIR:=$PWD/.local/epic2-target}"
 mkdir -p "$CARGO_TARGET_DIR"
 CARGO_TARGET_DIR="$(cd "$CARGO_TARGET_DIR" && pwd -P)"
-export CARGO_TARGET_DIR CARGO_NET_OFFLINE=true
+export CARGO_TARGET_DIR
+# ort-sys skips even its pinned local cache when CARGO_NET_OFFLINE is set.
+# Use Cargo flags instead, and deny network access to the build below.
+unset CARGO_NET_OFFLINE
 if [[ "$CARGO_TARGET_DIR" == "$(pwd -P)/target" ]]; then
     echo 'Choose a separate build directory for offline tests' >&2
     exit 2
@@ -38,6 +41,7 @@ archived() {
 revision="$(git rev-parse HEAD)"
 echo "Offline tests starting at $revision"
 cargo fmt --check
+/usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network*)' cargo build --offline --locked --bins
 cargo clippy --offline --locked --all-targets -- -D warnings
 cargo test --offline --locked --no-fail-fast
 if [[ $# -eq 1 ]]; then
