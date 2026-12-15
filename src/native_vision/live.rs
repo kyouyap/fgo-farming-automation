@@ -460,7 +460,7 @@ fn party_matches(viewport: &Pixels, primary: &Path, root: &Path) -> Result<bool>
 
 pub(super) const SUPPORT_VIEW: Rect = Rect(98, 39, 697, 392);
 pub(super) fn mirrored_dimensions(width: usize, height: usize) -> bool {
-    (330..=1320).contains(&height) && (width * 440).abs_diff(height * 868) <= 868
+    (330..=1320).contains(&height) && crate::config::mirror_aspect(width as u64, height as u64)
 }
 
 pub(super) fn normal_view(raw: &Pixels) -> Result<Rect> {
@@ -545,6 +545,7 @@ mod tests {
         for (w, h, scale, left, top) in [
             (868, 440, 1, 0, 0),
             (650, 330, 1, 31, 18),
+            (650, 330, 2, 31, 18),
             (868, 440, 2, 76, 32),
         ] {
             let tmp = tempfile::tempdir()?;
@@ -650,7 +651,7 @@ mod tests {
             loot: quest(true, true)?.loot,
             ..Default::default()
         };
-        let size = [1424, 732];
+        let size = [1424, 735];
         let frame = Frame {
             id: 5,
             geometry: Geometry {

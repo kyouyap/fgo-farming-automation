@@ -1186,6 +1186,16 @@ impl Timing {
     }
 }
 
+// A 2x display doubles any rounding in the point-sized source, too.
+// Only admit the extra pixel for an exact double of a valid source.
+pub(crate) fn mirror_aspect(w: u64, h: u64) -> bool {
+    if w > u64::from(u32::MAX) || h > u64::from(u32::MAX) {
+        return false;
+    }
+    let error = (w * 440).abs_diff(h * 868);
+    error <= 868 || (w.is_multiple_of(2) && h.is_multiple_of(2) && h >= 660 && error <= 1736)
+}
+
 /// Outer window and calibrated canvas in the same reference pixels.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -1199,9 +1209,7 @@ impl MirrorCanvas {
         let rect = self.resolve_window(size)?;
         let [_, _, width, height] = rect.map(u64::from);
         ensure!(
-            (cw * 440).abs_diff(ch * 868) <= 868
-                && (330..=1320).contains(&height)
-                && (width * 440).abs_diff(height * 868) <= 868,
+            mirror_aspect(cw, ch) && (330..=1320).contains(&height) && mirror_aspect(width, height),
             "mirror_canvas: 画像の範囲または倍率が未対応です"
         );
         Ok(rect)

@@ -92,7 +92,7 @@ impl Geometry {
         }
         let (x, y) = (x - left, y - top);
         (330..=1320).contains(&h)
-            && (w * 440).abs_diff(h * 868) <= 868
+            && crate::config::mirror_aspect(w, h)
             && (x * 868).abs_diff(w * 98) <= 434
             && (y * 440).abs_diff(h * 39) <= 220
             && (rw * 868).abs_diff(w * 697) <= 434
@@ -1286,6 +1286,26 @@ mod report_tests {
             obs.geometry.rect[0] += 2;
             assert!(prepare(&obs, Intent::ScrollTop).is_err());
         }
+    }
+
+    #[test]
+    fn calibrated_retina_preserves_small_point_size_and_rejects_drift() {
+        let mut obs: Observation = serde_json::from_str(r#"{"id":1,"screen":"support","scroll_position":200,"capture_origins":{"skills":43,"master":117,"cards":86},"geometry":{"rect":[73,29,522,294],"window":1,"points_size":[650,330],"pixels":[650,330]}}"#).unwrap();
+        let base = prepare(&obs, Intent::ScrollTop).unwrap();
+        obs.geometry.pixels = [1300, 660];
+        obs.geometry.rect = [147, 58, 1044, 588];
+        // Integer crops start at 73pt on 1x and 73.5pt on 2x. Both must
+        // land within one point of the ideal unrounded scrollbar center.
+        let retina = prepare(&obs, Intent::ScrollTop).unwrap();
+        let ideal = (98.0 + 697.0 * 0.989) * 650.0 / 868.0;
+        for tap in [base, retina] {
+            assert!((tap.args["x"].as_f64().unwrap() - ideal).abs() < 1.0);
+            assert_eq!(tap.args["y"], 101);
+        }
+        obs.geometry.pixels = [1299, 660];
+        assert!(prepare(&obs, Intent::ScrollTop).is_err());
+        obs.geometry.pixels = [1300, 662];
+        assert!(prepare(&obs, Intent::ScrollTop).is_err());
     }
 
     #[test]
