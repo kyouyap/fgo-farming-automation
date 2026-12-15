@@ -359,15 +359,14 @@ def exercise(binary, root):
             Path("screen").write_text("before")
             run("stale", token, False)
         else:
-            Path("screen").write_text("success")
-            run("reconcile", ok=False, error="決定操作の送信記録なし")
+            assert run("ledger")["settled_count"] == 0
+            assert run("preview")["approve_once"] != token
         assert [json.loads(x) for x in Path("touches").read_text().splitlines()] == [
             {"x": 230, "y": 132}
         ] * min(n, 2)
         with sqlite3.connect(local / f"actions/job-{n}.sqlite3") as db:
-            assert db.execute("SELECT confirmed FROM action_receipts").fetchall() == [(int(case != "move"),)]
-    # Isolate the next simulated workspace from the unconfirmed move.
-    (local / "actions").rename(local / "move-fixture")
+            assert db.execute("SELECT confirmed FROM action_receipts").fetchall() == ([(1,)] if case != "move" else [])
+    # The next job must start without manually moving or editing the journal.
     Path("task.yaml").write_text("job: after-move\n" + profile)
     Path("screen").write_text("before")
     run("after-move", run("preview")["approve_once"], ok=False, error="結果画面の位置")
@@ -386,10 +385,11 @@ def exercise(binary, root):
     run("late", token, ok=False)
     run("normal", token, ok=False)
     assert len(Path("touches").read_text().splitlines()) == 5
-    (local / "actions").rename(local / "late-fixture")
+    assert run("ledger")["usage"]["count"] == 0
+    assert run("preview")["approve_once"] != token
     run("late-status", run("preview")["approve_once"], ok=False)
     assert len(Path("touches").read_text().splitlines()) == 5
-    (local / "actions").rename(local / "late-status-fixture")
+    assert run("ledger")["settled_count"] == 0
     Path("task.yaml").write_text("job: interrupted-batch\n" + profile)
     Path("screen").write_text("before")
     token = run("preview", limit=3)["approve_batch"]

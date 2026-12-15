@@ -229,6 +229,7 @@ fn step(
             Sha256::new()
                 .chain_update(pin)
                 .chain_update(journal.sequence()?.to_be_bytes())
+                .chain_update(journal.attempt_count()?.to_be_bytes())
                 .chain_update([u8::from(opens)])
                 .chain_update(serde_json::to_vec(&first.panel.button)?)
                 .chain_update(serde_json::to_vec(&before)?)
@@ -275,20 +276,23 @@ fn step(
             ensure!(!path.try_exists()?, "実行記録が変更されました");
             *journal = Journal::live(path, &journal.policy, pin)?;
         }
-        ensure!(
-            journal.reserve(&receipt, &before, &final_frame.panel.checked()?)?
-                == Reservation::Reserved,
-            "既に処理済みです"
-        );
-        // Any failure after this line is ambiguous. Never dispatch again.
+        // Invalidate the token before the final send checks. A rejected
+        // preflight must not leave a debit for an input we never attempted.
+        journal.consume_approval(&receipt)?;
         let dispatch = Sample::read(input.next()?, reader)?;
         final_frame.recheck(&dispatch)?;
         input.send(&dispatch, reader, || {
-            if opens {
-                Ok(())
-            } else {
-                journal.arm(&receipt, &dispatch.mapping)
-            }
+            ensure!(
+                journal.reserve_checked(
+                    &receipt,
+                    &before,
+                    &dispatch.panel.checked()?,
+                    None,
+                    (!opens).then_some(&dispatch.mapping)
+                )? == Reservation::Reserved,
+                "既に処理済みです"
+            );
+            Ok(())
         })?;
 
         if opens {

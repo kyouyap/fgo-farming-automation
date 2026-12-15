@@ -61,6 +61,17 @@ impl Journal {
             .db
             .query_row("SELECT count(*) FROM action_receipts", [], |row| row.get(0))?)
     }
+    pub(super) fn attempt_count(&self) -> Result<i64> {
+        Ok(self
+            .db
+            .query_row("SELECT count(*) FROM action_attempts", [], |row| row.get(0))?)
+    }
+    pub(super) fn consume_approval(&self, receipt: &str) -> Result<()> {
+        self.db
+            .execute("INSERT INTO action_attempts(receipt) VALUES(?)", [receipt])?;
+        Ok(())
+    }
+
     fn initialize(mut db: Connection, policy: &Policy, profile: Option<&str>) -> Result<Self> {
         db.pragma_update(None, "synchronous", "FULL")?;
         let tx = db.transaction_with_behavior(Immediate)?;
@@ -101,6 +112,9 @@ impl Journal {
                 screen TEXT NOT NULL,
                 confirmed INTEGER NOT NULL DEFAULT 0 CHECK (confirmed IN (0, 1))
             );
+            CREATE TABLE IF NOT EXISTS action_attempts (
+                receipt TEXT PRIMARY KEY NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS action_dispatch (
                 receipt TEXT PRIMARY KEY NOT NULL REFERENCES action_receipts(receipt),
                 geometry TEXT NOT NULL
@@ -140,15 +154,16 @@ impl Journal {
         before: &Screen,
         recheck: &Screen,
     ) -> Result<Reservation> {
-        self.reserve_checked(receipt, before, recheck, None)
+        self.reserve_checked(receipt, before, recheck, None, None)
     }
 
-    fn reserve_checked(
+    pub(super) fn reserve_checked(
         &mut self,
         receipt: &str,
         before: &Screen,
         recheck: &Screen,
         proof: Option<&[u8; 32]>,
+        direct: Option<&crate::mirror::Geometry>,
     ) -> Result<Reservation> {
         ensure!(
             !receipt.trim().is_empty() && before == recheck,
@@ -193,6 +208,12 @@ impl Journal {
             "INSERT INTO action_receipts(receipt, screen) VALUES(?, ?)",
             params![receipt, serde_json::to_string(before)?],
         )?;
+        if let Some(mapping) = direct {
+            tx.execute(
+                "INSERT INTO action_dispatch(receipt,geometry) VALUES(?,?)",
+                params![receipt, serde_json::to_string(mapping)?],
+            )?;
+        }
         bind_proof(&tx, receipt, proof)?;
         tx.execute(
             "UPDATE action_policy SET usage = ? WHERE id = 1",
@@ -279,6 +300,7 @@ impl Journal {
                 &pair.before,
                 &pair.recheck,
                 pair.proof.as_ref(),
+                None,
             )? {
                 Reservation::AlreadyConfirmed => ensure!(pair.confirmed, "記録IDの競合"),
                 Reservation::Reserved | Reservation::Pending => {
