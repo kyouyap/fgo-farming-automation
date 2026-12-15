@@ -417,6 +417,88 @@ impl Reader<'_> {
         }
         Ok(format!("{:x}", hash.finalize()))
     }
+    pub(crate) fn validate_skill_profile(&self, policy: &crate::actions::Policy) -> Result<()> {
+        use materials::{overlaps, rect, scalar_rects};
+        use std::collections::BTreeSet;
+        let crate::actions::Policy::SkillUpgrade {
+            servant,
+            skill_goals,
+            ..
+        } = policy
+        else {
+            return Ok(());
+        };
+        let mut confirmations = BTreeSet::new();
+        let mut results = BTreeSet::new();
+        for panel in &self.profile.panels {
+            let (slots, names): (_, &[_]) = match panel.screen.as_str() {
+                "enhance" | "enhance_ready" => (
+                    &mut confirmations,
+                    &[
+                        "current",
+                        "after",
+                        "level_cap",
+                        "qp",
+                        "cost",
+                        "selected_total",
+                    ],
+                ),
+                "enhance_result" => (&mut results, &["level", "qp"]),
+                _ => continue,
+            };
+            let Some(Field::Group(target)) = panel.fields.get("target") else {
+                continue;
+            };
+            if !target
+                .get("kind")
+                .is_some_and(|kind| kind.accepts(&Value::from("skill")))
+            {
+                continue;
+            }
+            let id = target
+                .get("id")
+                .context("スキル強化のサーヴァント識別子が未登録です")?;
+            let slot = target.get("slot").context("スキル枠の番号が未登録です")?;
+            let applicable = skill_goals
+                .keys()
+                .copied()
+                .filter(|&number| {
+                    id.accepts(&Value::from(servant.as_str())) && slot.accepts(&Value::from(number))
+                })
+                .collect::<Vec<_>>();
+            if applicable.is_empty() {
+                continue;
+            }
+            let mut occupied = vec![rect(panel.title.rect), rect(panel.button.rect)];
+            let mut evidence = target.values().collect::<Vec<_>>();
+            for name in names {
+                evidence.push(
+                    panel
+                        .fields
+                        .get(*name)
+                        .with_context(|| format!("スキル強化の {name} が未登録です"))?,
+                );
+            }
+            for field in evidence {
+                let regions = scalar_rects(field)?;
+                ensure!(
+                    !regions
+                        .iter()
+                        .any(|&area| occupied.iter().any(|&other| overlaps(area, other))),
+                    "スキル枠・対象・レベル・QPは別々の領域に登録してください"
+                );
+                occupied.extend(regions);
+            }
+            slots.extend(applicable);
+        }
+        ensure!(
+            skill_goals
+                .keys()
+                .all(|slot| confirmations.contains(slot) && results.contains(slot)),
+            "目標を指定した全スキル枠の強化確認と結果の手本が必要です"
+        );
+        Ok(())
+    }
     pub(crate) fn require_dialog(&self, before: &crate::actions::Screen) -> Result<()> {
         if let Some(tag) = exact_dialog(before) {
             let mut expected = serde_json::to_value(before)?;
@@ -879,6 +961,8 @@ impl Playback {
         use crate::actions::{Pair, Review};
         let mut reader = self.profile.reader(root);
         reader.select_policy(&self.policy);
+        self.policy.validate_plan()?;
+        reader.validate_skill_profile(&self.policy)?;
         reader.pin(&[])?;
         let mut observations = Vec::new();
         let (mut usage, mut snapshots) = if let Some(db) = journal {

@@ -14,7 +14,7 @@ private enum PanelKey: String, CodingKey {
     case onFull, full
     case stage, nextCap, redirect, destination, ascendTo
     case ceBomb, rarity, maxBases, baseRarity, duplicateRarity, duplicateLevel, duplicateId
-    case base, baseSlot, selectBase, level, projection
+    case base, baseSlot, selectBase, level, projection, servant, skillGoals
 }
 
 private typealias PanelValues = KeyedDecodingContainer<PanelKey>
@@ -47,6 +47,7 @@ struct PanelTarget: Decodable, Equatable {
 
     let fields: [PanelField]
     let id: String
+    let skillSlot: Int?
     private let kind: Kind
     var isCraftEssence: Bool { kind == .craftEssence }
 
@@ -56,14 +57,17 @@ struct PanelTarget: Decodable, Equatable {
         kind = try values.decode(Kind.self, forKey: .kind)
         switch kind {
         case .servant:
+            skillSlot = nil
             fields = [PanelField(label: "サーヴァント", value: id)]
         case .skill:
-            let slot = try values.decode(UInt8.self, forKey: .slot)
+            let slot = try values.decode(Int.self, forKey: .slot)
             guard (1...3).contains(slot) else {
                 throw DecodingError.dataCorruptedError(forKey: .slot, in: values, debugDescription: "スキル枠が範囲外")
             }
+            skillSlot = slot
             fields = [PanelField(label: "サーヴァント", value: id), PanelField(label: "スキル枠", value: String(slot))]
         case .craftEssence:
+            skillSlot = nil
             fields = [PanelField(label: "概念礼装", value: id)]
         }
     }
@@ -190,10 +194,11 @@ struct PanelConfirmation: Decodable {
         case selectCEBase = "select_ce_base", openCEMaterials = "open_ce_materials"
     }
 
-    private struct EnhancementIdentity: Equatable {
+    private struct EnhancementIdentity {
         let target: PanelTarget
         let current, levelCap: UInt32
         let baseSlot: String?
+        let skillStep: PanelSkillStep?
 
         init(values: PanelValues) throws {
             baseSlot = values.contains(.ceBomb)
@@ -202,6 +207,17 @@ struct PanelConfirmation: Decodable {
             target = try values.decode(PanelTarget.self, forKey: .target)
             current = try values.decode(UInt32.self, forKey: .current)
             levelCap = try values.decode(UInt32.self, forKey: .levelCap)
+            if let slot = target.skillSlot, levelCap == 10, !values.contains(.ceBomb), !values.contains(.exp) {
+                let after = try values.decode(UInt32.self, forKey: .after)
+                let cost = try values.decode(UInt32.self, forKey: .cost)
+                let qp = try values.decode(UInt32.self, forKey: .qp)
+                let total = try values.decode(UInt32.self, forKey: .selectedTotal)
+                skillStep = (1...9).contains(current) && after == current + 1 && cost > 0 && cost <= qp
+                    ? PanelSkillStep(servant: target.id, slot: slot, current: current, after: after, cost: cost, selectedTotal: total)
+                    : nil
+            } else {
+                skillStep = nil
+            }
         }
     }
 
@@ -231,6 +247,7 @@ struct PanelConfirmation: Decodable {
     var isLegacyGift: Bool { screen == .gift }
 
     var isEnhancement: Bool { screen == .enhance }
+    var skillStep: PanelSkillStep? { enhancementIdentity?.skillStep }
     var isLotteryFull: Bool { screen == .lotteryFull }
     var isGiftScroll: Bool { giftScroll != nil }
     var hasPendingState: Bool {
@@ -474,14 +491,35 @@ struct PanelConfirmation: Decodable {
     }
 }
 
+struct PanelSkillStep {
+    let servant: String
+    let slot: Int
+    let current, after, cost, selectedTotal: UInt32
+
+    func materialCosts(_ materials: [PanelMaterial]) -> [String: UInt32]? {
+        var costs: [String: UInt32] = [:]
+        for material in materials {
+            guard !material.item.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  material.item != servant, material.quantity > 0, material.quantity <= material.stock,
+                  !material.equipped, !material.protected, costs[material.item] == nil else { return nil }
+            costs[material.item] = material.quantity
+        }
+        guard !costs.isEmpty, costs.values.reduce(UInt64(0), { $0 + UInt64($1) }) == UInt64(selectedTotal) else { return nil }
+        return costs
+    }
+}
+
 struct PanelUsage: Decodable, Equatable {
     private(set) var count: UInt32
-    let spent, resets: UInt32
+    private(set) var spent: UInt32
+    let resets: UInt32
     let level: UInt32?
+    private var skillLevels: [Int: UInt32]?
+    var skillProgress: [Int: UInt32] { skillLevels ?? [:] }
     let remainingExp: UInt32?
     let stage, cap: UInt32?
     let redirected: PanelDestination?
-    let materials: [String: UInt32]
+    private(set) var materials: [String: UInt32]
     let dailyFree: Bool?
     private(set) var received: UInt32?
     let staged: PanelMaterialSelection?
@@ -538,11 +576,25 @@ struct PanelUsage: Decodable, Equatable {
             && selectedGift == before.selectedGift && sameCounters(as: before)
     }
 
+    func matchesSkillProjection(_ step: PanelSkillStep, costs: [String: UInt32], from prior: PanelUsage) -> Bool {
+        var expected = prior
+        expected.skillLevels = prior.skillProgress.merging([step.slot: step.after]) { _, new in new }
+        let (spent, overflow) = prior.spent.addingReportingOverflow(step.cost)
+        guard !overflow else { return false }
+        expected.spent = spent
+        for (item, cost) in costs {
+            let (quantity, overflow) = expected.materials[item, default: 0].addingReportingOverflow(cost)
+            guard !overflow else { return false }
+            expected.materials[item] = quantity
+        }
+        return self == expected
+    }
+
     private func sameCounters(as before: PanelUsage) -> Bool {
         count == before.count && spent == before.spent && resets == before.resets
             && level == before.level && remainingExp == before.remainingExp && stage == before.stage && cap == before.cap
             && redirected == before.redirected && materials == before.materials && dailyFree == before.dailyFree
-            && received == before.received
+            && received == before.received && skillProgress == before.skillProgress
     }
 }
 
@@ -576,9 +628,48 @@ struct PanelLimit {
 }
 
 struct PanelPolicy: Decodable {
-    enum Mode: String, Decodable { case friendPoints = "friend_points", lottery, gifts, enhance }
+    enum Mode: String, Decodable { case friendPoints = "friend_points", lottery, gifts, enhance, skillUpgrade = "skill_upgrade" }
+
+    struct SkillPlan: Equatable {
+        let servant: String
+        let goals: [Int: UInt32]
+        let maxQP: UInt32
+        let materials: [String: UInt32]
+
+        func nextSlot(_ usage: PanelUsage) -> Int? {
+            goals.keys.sorted().first { usage.skillProgress[$0, default: 0] < goals[$0, default: 0] }
+        }
+
+        func accepts(_ usage: PanelUsage) -> Bool {
+            let next = nextSlot(usage)
+            return usage.level == nil && usage.stage == nil && usage.cap == nil && usage.remainingExp == nil
+                && usage.redirected == nil && usage.received == nil && usage.count == 0 && usage.resets == 0
+                && usage.dailyFree != true && usage.spent <= maxQP
+                && usage.materials.allSatisfy { item, used in materials[item].map { used > 0 && used <= $0 } == true }
+                && usage.skillProgress.allSatisfy { slot, level in
+                    goals[slot] != nil && (1...10).contains(level) && (next.map { slot <= $0 } ?? true)
+                }
+        }
+
+        func accepts(_ action: PanelConfirmation, usage: PanelUsage, reserved: Bool) -> Bool {
+            guard let step = action.skillStep, step.servant == servant, let goal = goals[step.slot], step.after <= goal,
+                  let costs = step.materialCosts(action.materials) else { return false }
+            if reserved {
+                return usage.skillProgress[step.slot] == step.after
+                    && goals.keys.allSatisfy { slot in
+                        if slot == step.slot { return true }
+                        if slot < step.slot { return usage.skillProgress[slot, default: 0] >= goals[slot, default: 0] }
+                        return usage.skillProgress[slot] == nil
+                    }
+                    && usage.spent >= step.cost
+                    && costs.allSatisfy { usage.materials[$0.key, default: 0] >= $0.value }
+            }
+            return nextSlot(usage) == step.slot && (usage.skillProgress[step.slot] ?? step.current) == step.current
+        }
+    }
 
     let mode: Mode
+    let skillPlan: SkillPlan?
     let pickMaterials: Bool
     let maxPickMaterials: UInt32?
     let maxSummons: UInt32?
@@ -612,7 +703,8 @@ struct PanelPolicy: Decodable {
     var selectsGifts: Bool { (gifts ?? onFull)?.selectGifts == true }
 
     func acceptsUsage(_ usage: PanelUsage) -> Bool {
-        (usage.staged == nil || (pickMaterials && maxPickMaterials == nil))
+        (skillPlan?.accepts(usage) ?? usage.skillProgress.isEmpty)
+            && (usage.staged == nil || (pickMaterials && maxPickMaterials == nil))
             && (usage.ceBase.map { acceptsCEBase($0.base) } ?? true)
             && (usage.materialInventory.map { inventory in
                 return inventory.valid && !inventory.selected.isEmpty && inventory.selected.count <= Int(maxPickMaterials ?? 0)
@@ -637,6 +729,7 @@ struct PanelPolicy: Decodable {
     }
 
     func acceptsPreview(_ action: PanelConfirmation, usage: PanelUsage) -> Bool {
+        if let skillPlan { return skillPlan.accepts(action, usage: usage, reserved: false) }
         if let base = action.ceBase { return acceptsCEBase(base) && usage.ceBase == nil }
         if action.opensCEMaterials {
             guard let stage = usage.ceBase, !stage.materialsOpen else { return false }
@@ -675,6 +768,7 @@ struct PanelPolicy: Decodable {
     }
 
     func acceptsRelocation(_ action: PanelConfirmation, usage: PanelUsage) -> Bool {
+        if let skillPlan { return skillPlan.accepts(action, usage: usage, reserved: true) }
         if let base = action.ceBase { return acceptsCEBase(base) && usage.ceBase == PanelCEBaseStage(base: base, materialsOpen: false) }
         if action.opensCEMaterials {
             guard let stage = usage.ceBase, stage.materialsOpen else { return false }
@@ -723,6 +817,24 @@ struct PanelPolicy: Decodable {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: PanelKey.self)
         mode = try values.decode(Mode.self, forKey: .mode)
+        if mode == .skillUpgrade {
+            let servant = try values.decode(String.self, forKey: .servant)
+            let goals = try values.decode([Int: UInt32].self, forKey: .skillGoals)
+            let qp = try values.decode(UInt32.self, forKey: .maxQp)
+            let materials = try values.decode([String: UInt32].self, forKey: .materials)
+            guard !servant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !goals.isEmpty,
+                  goals.allSatisfy({ (1...3).contains($0.key) && (2...10).contains($0.value) }),
+                  qp > 0, !materials.isEmpty, materials.allSatisfy({ !$0.key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.value > 0 }),
+                  ![.ceBomb, .pickMaterials, .maxPickMaterials, .goal, .target, .redirect, .ascendTo].contains(where: values.contains) else {
+                throw DecodingError.dataCorruptedError(forKey: .skillGoals, in: values, debugDescription: "スキル目標または共有予算が不正")
+            }
+            skillPlan = SkillPlan(servant: servant, goals: goals, maxQP: qp, materials: materials)
+        } else {
+            guard !values.contains(.skillGoals), !values.contains(.servant) else {
+                throw DecodingError.dataCorruptedError(forKey: .skillGoals, in: values, debugDescription: "スキル目標はスキル強化に指定できます")
+            }
+            skillPlan = nil
+        }
         let maxSummons = try values.decodeIfPresent(UInt32.self, forKey: .maxSummons)
         guard mode == .friendPoints || maxSummons == nil else {
             throw DecodingError.dataCorruptedError(forKey: .maxSummons, in: values, debugDescription: "召喚操作の上限を設定できるのはフレンドポイント召喚です")
@@ -811,7 +923,7 @@ struct PanelPolicy: Decodable {
             limits = try [limit(.maxTotal, "受取個数", \.count)] + scrolling
             fields = try [values.field(.maxStack, "1行の受取上限", UInt32.self),
                           PanelField(label: "一度に受け取る行数の上限", value: (gifts?.maxGiftRows ?? 1).formatted())]
-        case .enhance:
+        case .enhance, .skillUpgrade:
             let materialLimits = try values.decode([String: UInt32].self, forKey: .materials)
             var bases: [PanelLimit] = []
             var bombFields: [PanelField] = []
@@ -835,7 +947,11 @@ struct PanelPolicy: Decodable {
             } else if pickMaterials {
                 bombFields.append(PanelField(label: "素材の自動選択", value: "許可"))
             }
-            fields = try bombFields + [values.field(.goal, "目標レベル", UInt32.self)]
+            if let skillPlan {
+                fields = [PanelField(label: "サーヴァント", value: skillPlan.servant)]
+            } else {
+                fields = try bombFields + [values.field(.goal, "目標レベル", UInt32.self)]
+            }
         }
     }
 }
@@ -888,6 +1004,16 @@ struct PanelOffer {
     var selectsMaterialOnly: Bool { run == .once && confirmation.selectsMaterial }
     var scrollsOnly: Bool { run == .once && confirmation.isGiftScroll }
     var selectsGiftOnly: Bool { run == .once && confirmation.selectsGift }
+
+    func matchesSkillOutcome(_ result: PanelSummary, rounds: Int) -> Bool {
+        guard let plan = summary.policy.skillPlan, result.policy.skillPlan == plan, let step = confirmation.skillStep,
+              let level = result.usage.skillProgress[step.slot], let goal = plan.goals[step.slot],
+              level <= goal && UInt64(level) == UInt64(step.current) + UInt64(rounds) else { return false }
+        if rounds == 1 { return result.usage == projected }
+        return result.usage.skillProgress.filter { $0.key != step.slot } == projected.skillProgress.filter { $0.key != step.slot }
+            && result.usage.spent > projected.spent
+            && projected.materials.allSatisfy { result.usage.materials[$0.key, default: 0] >= $0.value }
+    }
 }
 
 struct PanelWindowGeometry: Decodable, Equatable {
@@ -1020,6 +1146,12 @@ enum PanelResponse: Decodable {
         let opensDialog = try values.decodeIfPresent(Bool.self, forKey: .opensDialog) ?? false
         guard policy.acceptsUsage(projected) else {
             throw DecodingError.dataCorruptedError(forKey: .projected, in: values, debugDescription: "操作後の見込みと設定が不一致")
+        }
+        if policy.skillPlan != nil {
+            guard let step = confirmation.skillStep, let costs = step.materialCosts(confirmation.materials),
+                  projected.matchesSkillProjection(step, costs: costs, from: usage) else {
+                throw DecodingError.dataCorruptedError(forKey: .projected, in: values, debugDescription: "スキル強化の見込みが不一致")
+            }
         }
         if policy.maxSummons != nil, !projected.matchesSummons(from: usage, rounds: 1) {
             throw DecodingError.dataCorruptedError(forKey: .projected, in: values, debugDescription: "召喚操作の見込み回数が不一致")

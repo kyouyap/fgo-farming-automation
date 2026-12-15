@@ -30,7 +30,7 @@ impl Task {
                 }),
             "job名は半角小文字・数字・ハイフン・下線のみ"
         );
-        task.policy.validate_inventory_plan()?;
+        task.policy.validate_plan()?;
         Ok(task)
     }
 
@@ -39,6 +39,7 @@ impl Task {
             .profile
             .reader(yaml.parent().context("設定ディレクトリ不明")?);
         reader.select_policy(&self.policy);
+        reader.validate_skill_profile(&self.policy)?;
         Ok(reader)
     }
 }
@@ -267,6 +268,9 @@ pub(super) fn reached(policy: &Policy, usage: &Usage) -> bool {
             ..
         } => usage.count >= *max_draws || usage.spent >= *max_currency,
         Policy::Gifts { max_total, .. } => usage.count >= *max_total,
+        Policy::SkillUpgrade { max_qp, .. } => {
+            usage.spent >= *max_qp || policy.next_skill(usage).is_none()
+        }
         Policy::Enhance {
             goal,
             max_qp,
@@ -469,9 +473,14 @@ fn step(
         progress("verifying", &projected);
         let (usage, ack) = result(input, reader, journal, 16)?;
         progress("confirmed", &usage);
+        let skill_slot_changed = matches!(&before, Screen::Enhance {
+            target: super::Target::Skill { slot, .. }, ..
+        } if matches!(journal.policy, Policy::SkillUpgrade { .. })
+            && journal.policy.next_skill(&usage).is_some_and(|(next, _)| next != *slot));
         if round == limit
-            || !gift_plan.is_empty()
             || reached(&journal.policy, &usage)
+            || skill_slot_changed
+            || !gift_plan.is_empty()
             || !ack.panel.advance
         {
             return Ok(json!({"confirmed":true,"usage":usage,"sent":true,"completed":round}));

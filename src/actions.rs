@@ -89,6 +89,13 @@ pub enum Policy {
         max_stack: u32,
         max_total: u32,
     },
+    SkillUpgrade {
+        servant: String,
+        #[serde(deserialize_with = "deserialize_skill_goals")]
+        skill_goals: BTreeMap<u8, u32>,
+        max_qp: u32,
+        materials: BTreeMap<String, u32>,
+    },
     Enhance {
         target: Target,
         goal: u32,
@@ -105,6 +112,36 @@ pub enum Policy {
         ascend_to: Option<u8>,
         materials: BTreeMap<String, u32>,
     },
+}
+
+fn deserialize_skill_goals<'de, D>(
+    deserializer: D,
+) -> std::result::Result<BTreeMap<u8, u32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error;
+    // YAML can use numeric slots. The saved JSON policy uses object keys.
+    #[derive(Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+    #[serde(untagged)]
+    enum Slot {
+        Number(u8),
+        Label(String),
+    }
+    let mut goals = BTreeMap::new();
+    for (slot, goal) in BTreeMap::<Slot, u32>::deserialize(deserializer)? {
+        let slot = match slot {
+            Slot::Number(slot) => slot,
+            Slot::Label(slot) if matches!(slot.as_str(), "1" | "2" | "3") => {
+                slot.as_bytes()[0] - b'0'
+            }
+            Slot::Label(_) => return Err(D::Error::custom("スキル枠は1〜3です")),
+        };
+        if goals.insert(slot, goal).is_some() {
+            return Err(D::Error::custom("スキル枠が重複しています"));
+        }
+    }
+    Ok(goals)
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
@@ -442,6 +479,8 @@ pub struct Usage {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub received: Option<u32>,
     pub level: Option<u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub skill_levels: BTreeMap<u8, u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stage: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -560,7 +599,43 @@ impl Policy {
         matches!(self, Self::Enhance { ce_bomb: Some(plan), .. } if plan.select_base)
     }
 
-    pub(crate) fn validate_inventory_plan(&self) -> Result<()> {
+    pub(crate) fn next_skill(&self, usage: &Usage) -> Option<(u8, u32)> {
+        let Self::SkillUpgrade { skill_goals, .. } = self else {
+            return None;
+        };
+        skill_goals
+            .iter()
+            .find(|(slot, goal)| {
+                usage
+                    .skill_levels
+                    .get(slot)
+                    .is_none_or(|level| level < *goal)
+            })
+            .map(|(&slot, &goal)| (slot, goal))
+    }
+
+    pub(crate) fn validate_plan(&self) -> Result<()> {
+        if let Self::SkillUpgrade {
+            servant,
+            skill_goals,
+            max_qp,
+            materials,
+        } = self
+        {
+            ensure!(
+                !servant.trim().is_empty()
+                    && !skill_goals.is_empty()
+                    && skill_goals
+                        .iter()
+                        .all(|(slot, goal)| (1..=3).contains(slot) && (2..=10).contains(goal))
+                    && *max_qp > 0
+                    && !materials.is_empty()
+                    && materials
+                        .iter()
+                        .all(|(id, limit)| !id.trim().is_empty() && *limit > 0),
+                "スキル強化にはサーヴァント、1〜3番の枠とLv.2〜10の目標、QPと素材の上限が必要です"
+            );
+        }
         if let Self::Enhance {
             target,
             pick_materials,
@@ -929,7 +1004,7 @@ impl Policy {
     }
 
     pub(crate) fn review(&self, screen: &Screen, state: &mut Usage) -> Result<()> {
-        self.validate_inventory_plan()?;
+        self.validate_plan()?;
         ensure!(
             state.received.is_none()
                 || matches!(
@@ -1387,6 +1462,48 @@ impl Policy {
                 state.level = Some(*current);
                 state.cap = Some(*next_cap);
                 state.redirected = None;
+            }
+            (
+                Self::SkillUpgrade {
+                    servant,
+                    max_qp,
+                    materials,
+                    ..
+                },
+                Screen::Enhance {
+                    target: Target::Skill { id, slot },
+                    current,
+                    after,
+                    level_cap: 10,
+                    qp,
+                    cost,
+                    ce_bomb: None,
+                    selected_total,
+                    selected,
+                    exp: None,
+                },
+            ) => {
+                let (next, goal) = self
+                    .next_skill(state)
+                    .context("スキル強化の目標に到達済みです")?;
+                ensure!(
+                    id == servant && *slot == next,
+                    "サーヴァントまたは次のスキル枠が不一致です"
+                );
+                ensure!(
+                    *current > 0
+                        && current < &goal
+                        && *after == *current + 1
+                        && state
+                            .skill_levels
+                            .get(slot)
+                            .is_none_or(|last| last == current),
+                    "スキル枠の現在値・目標・強化後レベルが不一致です"
+                );
+                ensure!(*cost <= *qp, "スキル強化のQPが不足しています");
+                debit(&mut state.spent, *cost, *max_qp)?;
+                verify_materials(state, servant, false, materials, *selected_total, selected)?;
+                state.skill_levels.insert(*slot, *after);
             }
             (
                 Self::Enhance {

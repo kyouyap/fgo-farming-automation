@@ -28,7 +28,9 @@ enum PanelSessionTest {
                         "inventory-add", "inventory-review", "inventory-enhance", "inventory-wrong", "inventory-duplicate",
                         "inventory-blocked",
                         "ce-base-pick", "ce-base-open", "ce-base-duplicate", "ce-base-wrong-slot", "ce-base-bad-result",
-                        "ce-base-confirm", "ce-base-copy-missing", "ce-base-copy-slot", "ce-base-copy-level", "ce-base-copy-rarity"]
+                        "ce-base-confirm", "ce-base-copy-missing", "ce-base-copy-slot", "ce-base-copy-level", "ce-base-copy-rarity",
+                        "skill-once", "skill-batch", "skill-wrong-slot", "skill-wrong-current", "skill-false-projection",
+                        "skill-false-result", "skill-relocation", "skill-wrong-relocation"]
         for name in fixtures {
             try "fixture: true\n".write(to: root.appendingPathComponent(name + ".yaml"), atomically: true, encoding: .utf8)
         }
@@ -166,6 +168,50 @@ enum PanelSessionTest {
         print("複数素材の選択と強化確認への移動、素材・レベルの照合を確認")
         try await verifyCEBase(root)
         print("ベース礼装と同名素材の別枠、素材一覧への移動前後、利用量の整合性を確認")
+        try await verifySkillGoals(root)
+        print("スキル枠の目標と共有予算、確定結果、移動後の結果照合を確認")
+    }
+
+    private static func verifySkillGoals(_ root: URL) async throws {
+        let session = PanelSession(root: root) { _ in nil }
+        for name in ["skill-wrong-slot", "skill-wrong-current", "skill-false-projection"] {
+            session.choose(root.appendingPathComponent(name + ".yaml"))
+            session.preview()
+            try await finish(session)
+            guard case .failed(_, requiresResult: false) = session.phase else { fatalError("Invalid skill preview armed approval") }
+        }
+        for name in ["skill-once", "skill-batch", "skill-false-result"] {
+            session.choose(root.appendingPathComponent(name + ".yaml"))
+            session.setRun(name == "skill-batch" ? .batch(3) : .once)
+            session.preview()
+            try await finish(session)
+            let preview = previewOf(session)
+            precondition(preview.offer.summary.usage.skillProgress == [1: 9, 2: 6])
+            precondition(preview.offer.projected.skillProgress == [1: 9, 2: 7])
+            precondition(preview.offer.summary.policy.limits[0].used(preview.offer.projected) == 60)
+            session.requestApproval(preview.id)
+            session.approve(preview.id, reviewed: true)
+            try await finish(session)
+            if name == "skill-false-result" {
+                guard case .failed(_, requiresResult: true) = session.phase else { fatalError("Wrong skill result accepted") }
+            } else {
+                guard case .completed(let message, let summary) = session.phase else { fatalError("No skill result") }
+                precondition(message.contains("スキル枠 3") && summary.usage.skillProgress[2] == (name == "skill-batch" ? 8 : 7))
+            }
+        }
+        session.choose(root.appendingPathComponent("skill-wrong-relocation.yaml"))
+        session.checkResult()
+        try await finish(session)
+        guard case .failed = session.phase else { fatalError("Wrong skill accepted for relocation") }
+        session.choose(root.appendingPathComponent("skill-relocation.yaml"))
+        session.checkResult()
+        try await finish(session)
+        guard case .relocation(let relocation) = session.phase else { fatalError("Valid skill relocation was not offered") }
+        session.reviewRelocation(relocation.id)
+        session.acceptRelocation(relocation.id, attested: true)
+        try await finish(session)
+        guard case .completed(_, let settled) = session.phase else { fatalError("Skill result was not recovered") }
+        precondition(settled.usage.skillProgress == [1: 9, 2: 7] && settled.usage.spent == 60)
     }
 
     private static func verifyCEBase(_ root: URL) async throws {
@@ -778,6 +824,43 @@ enum PanelSessionTest {
         policy = dict(mode="gifts", item="種火", max_stack=4, max_total=10)
         confirmation = dict(screen="gift", row="row1", item="種火", quantity=3, free_slots=9)
         projected = dict(usage, count=5)
+        if path.stem.startswith("skill-"):
+            name = path.stem
+            policy = dict(mode="skill_upgrade", servant="fixture", skill_goals={1: 9, 2: 8 if batch else 7, 3: 9},
+                          max_qp=100, materials={"石": 6})
+            usage = dict(usage, count=0, spent=40, materials={"石": 2}, skill_levels={1: 9, 2: 6})
+            material = dict(item="石", quantity=1, stock=7, protected=False, equipped=False)
+            slot = 3 if name in ("skill-wrong-slot", "skill-wrong-relocation") else 2
+            current = 5 if name == "skill-wrong-current" else 6
+            confirmation = dict(screen="enhance", target=dict(kind="skill", id="fixture", slot=slot),
+                                current=current, after=current+1, level_cap=10, qp=100, cost=20,
+                                selected_total=1, selected=[material])
+            projected = dict(usage, spent=59 if name == "skill-false-projection" else 60,
+                             materials={"石": 3}, skill_levels={1: 9, 2: 7})
+            response = dict(job="fixture", policy=policy, usage=usage, sent=False)
+            if check:
+                response["usage"] = projected
+                if accept:
+                    response["confirmed"] = True
+                else:
+                    previous = dict(window=20, origin=[-80, 25], points_size=[868, 440], pixels=[868, 440], rect=[0, 0, 868, 440])
+                    moved = dict(previous, window=25, origin=[16, 40])
+                    response["relocation"] = dict(token="c"*64, previous=previous, current=moved, action=confirmation)
+            elif approved:
+                result = projected
+                if batch:
+                    result = dict(projected, spent=80, materials={"石": 4}, skill_levels={1: 9, 2: 8})
+                if name == "skill-false-result":
+                    result = dict(projected, skill_levels={1: 10, 2: 7})
+                response.update(usage=result, sent=True, confirmed=True, completed=2 if batch else 1)
+            else:
+                response.update(confirmation=confirmation, projected=projected)
+                if batch:
+                    response.update(approve_batch=token, batch_limit=limit)
+                else:
+                    response["approve_once"] = token
+            print(json.dumps(response))
+            sys.exit()
         if path.stem.startswith("ce-base-"):
             name = path.stem
             target = dict(kind="craft_essence", id="fixture")

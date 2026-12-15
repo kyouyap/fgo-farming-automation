@@ -283,6 +283,8 @@ private struct PanelOfferDetails: View {
                     if offer.summary.usage.received == nil {
                         Text("設定の範囲内で、抽選と箱の切替を行うことがあります。")
                     }
+                case .skillUpgrade:
+                    Text("表示中のスキル枠だけを強化します。次の枠は画面で選択してから改めて承認します。")
                 case .enhance:
                     if offer.summary.policy.selectsCEBase {
                         Text("ベース礼装の選択と素材一覧への移動は、それぞれ1回に数えます。別枠で確認した同名礼装だけを素材に使います。")
@@ -402,6 +404,17 @@ private struct PanelBudgetView: View {
                 }
             }
             PanelFields(fields: summary.policy.fields)
+            if let plan = summary.policy.skillPlan {
+                let recorded = (confirmedUsage ?? summary.usage).skillProgress
+                ForEach(plan.goals.keys.sorted(), id: \.self) { slot in
+                    let goal = plan.goals[slot, default: 0]
+                    let level = recorded[slot].map { "Lv.\($0)" } ?? "未記録"
+                    LabeledContent("スキル枠 \(slot)", value: "\(level) / 目標 Lv.\(goal)")
+                    if let next = projected?.skillProgress[slot], next != recorded[slot] {
+                        LabeledContent("強化後の見込み", value: "Lv.\(next)")
+                    }
+                }
+            }
             ForEach((confirmedUsage ?? summary.usage).giftRows, id: \.row) { gift in
                 LabeledContent("選択済みのプレゼント", value: "\(gift.item) ×\(gift.quantity)（\(gift.row)）")
             }

@@ -223,10 +223,12 @@ pub fn detect(
         let found = (|| {
             let yaml = fs::read(path)?;
             let PanelSettings { policy, profile } = serde_yaml_ng::from_slice(&yaml)?;
-            policy.validate_inventory_plan()?;
+            policy.validate_plan()?;
             let dir = path.parent().unwrap_or_else(|| Path::new("."));
             let mut reader = profile.reader(dir);
             reader.select_policy(&policy);
+            reader.validate_skill_profile(&policy)?;
+
             reader.pin(&yaml)?;
             let reading = match reader.read(&frame.png) {
                 Ok(reading) => reading,

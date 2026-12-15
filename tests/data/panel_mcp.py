@@ -60,6 +60,12 @@ def server():
                 print(json.dumps(msg["params"]["arguments"]), file=f)
             if Path("next-screen").is_file():
                 Path("screen").write_text(Path("next-screen").read_text())
+            elif case == "skill-batch":
+                frame = Path("screen").read_text()
+                Path("screen").write_text({
+                    "slot1-lv7": "slot1-result8", "slot1-result8": "slot1-lv8",
+                    "slot1-lv8": "slot1-result9", "slot1-result9": "slot2-lv8",
+                }[frame])
             elif case.startswith("inventory"):
                 frame = Path("screen").read_text()
                 next_frame = {"inventory-empty": "inventory-one", "inventory-one": "inventory-two",
@@ -124,7 +130,7 @@ def panel(screen, image, fields, *, advance=False):
     )
 
 
-def exercise_lottery_and_enhancement(root, run):
+def exercise_lottery_and_enhancement(root, run, *, only_skill=False):
     def workspace(name):
         cwd = root / name
         local = cwd / ".local"
@@ -137,8 +143,12 @@ def exercise_lottery_and_enhancement(root, run):
         return cwd
 
     def task(cwd, policy, *panels):
+        encoded = json.dumps(policy)
+        if policy["mode"] == "skill_upgrade":
+            goals = policy["skill_goals"]
+            encoded = encoded.replace(json.dumps(goals), "{" + ", ".join(f"{slot}: {goal}" for slot, goal in goals.items()) + "}")
         (cwd / "task.yaml").write_text(
-            f"job: {cwd.name}\npolicy: {json.dumps(policy)}\n"
+            f"job: {cwd.name}\npolicy: {encoded}\n"
             "profile:\n  size: [320,180]\n  panels:\n" + "".join(panels)
         )
 
@@ -201,6 +211,10 @@ def exercise_lottery_and_enhancement(root, run):
                 run("dialog-ok", offer["approve_once"], ok=False, cwd=cwd)
                 assert len(touches(cwd)) == 1
                 assert run("preview", cwd=cwd)["approve_once"] != offer["approve_once"]
+
+    exercise_skill_upgrades(workspace, task, run, reject, touches)
+    if only_skill:
+        return
 
     usage = dict(daily_free=False, count=0, spent=0, resets=0, level=None, materials={})
     cwd = workspace("lottery")
@@ -369,6 +383,119 @@ def exercise_lottery_and_enhancement(root, run):
                  panel("enhance_result", "other", dict(proof, remaining_exp=24400)))
             confirm(cwd, "before", "success",
                     dict(usage, spent=90, level=8, remaining_exp=23400, materials={"material": 2}), wrong_result="other")
+
+
+def exercise_skill_upgrades(workspace, task, run, reject, touches):
+    policy = dict(mode="skill_upgrade", servant="base", skill_goals={3: 9, 1: 9, 2: 9},
+                  max_qp=100, materials={"stone": 4})
+    profiles = {}
+    material = dict(item="stone", quantity=1, stock=8, protected=False, equipped=False)
+    for slot, level, servant in [(1, 7, "base"), (1, 8, "base"), (2, 8, "base"), (3, 8, "base"),
+                                 (1, 0, "base"), (1, 7, "other")]:
+        target = dict(kind="skill", id=servant, slot=slot)
+        name = f"slot{slot}-lv{level}" if servant == "base" else "wrong-servant"
+        profiles[name] = panel("enhance", name, dict(target=target, current=level, after=level+1,
+                                 level_cap=10, qp=200, cost=20, selected_total=1, selected=[material]))
+        name += "-proof"
+        if level and servant == "base":
+            name = f"slot{slot}-result{level+1}"
+        profiles[name] = panel("enhance_result", name, dict(target=target, level=level+1, qp=180),
+                               advance=True)
+
+    def configure(cwd, plan=policy, *, missing=None):
+        rng = random.Random(51)
+        def chunk(tag, data):
+            return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+        def png(name, rows):
+            (cwd / name).write_bytes(b"\x89PNG\r\n\x1a\n"
+                + chunk(b"IHDR", struct.pack(">IIBBBBB", 320, 180, 8, 0, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+        for name in profiles:
+            rows = b"".join(b"\0" + rng.randbytes(320) for _ in range(180))
+            png(name, rows)
+            if name == "slot1-lv7":
+                # Hide just the current-level glyph without changing the panel or skill identity.
+                hidden = bytearray(rows)
+                for y in range(40, 60):
+                    offset = y * 321 + 1 + 94
+                    hidden[offset:offset + 20] = bytes(20)
+                png("unreadable", hidden)
+        task(cwd, plan, *(profile for name, profile in profiles.items() if name != missing))
+
+    cwd = workspace("skill-goals")
+    configure(cwd, missing="slot3-result9")
+    reject(cwd, "slot1-lv7", "全スキル枠")
+    configure(cwd)
+    profile = cwd / "task.yaml"
+    valid = profile.read_text()
+    profile.write_text(valid.replace('"rect": [66, 40, 20, 20]', '"rect": [38, 40, 20, 20]', 1))
+    reject(cwd, "slot1-lv7", "別々の領域")
+    profile.write_text(valid)
+    for frame in ("wrong-servant", "slot3-lv8", "slot2-lv8"):
+        reject(cwd, frame, "次のスキル枠が不一致")
+    reject(cwd, "slot1-lv0", "現在値")
+    reject(cwd, "unreadable", "操作条件をすべて読み取れません")
+
+    screen = cwd / "screen"
+    screen.write_text("slot1-lv7")
+    offer = run("preview", limit=3, cwd=cwd)
+    assert offer["projected"]["skill_levels"] == {"1": 8}
+    first = run("skill-batch", offer["approve_batch"], limit=3, cwd=cwd)
+    assert first["completed"] == 2 and first["usage"]["skill_levels"] == {"1": 9}
+    assert first["usage"]["level"] is None and first["usage"]["spent"] == 40
+    point = {"x": 230, "y": 132}
+    assert touches(cwd) == [point] * 3   # Two upgrades and only the first result close.
+    screen.write_text("slot3-lv8")
+    run("preview", cwd=cwd, ok=False, error="次のスキル枠が不一致")
+
+    screen.write_text("slot2-lv8")
+    (cwd / "next-screen").write_text("slot2-result9")
+    offered = run("preview", cwd=cwd)
+    token = offered["approve_once"]
+    assert offered["usage"]["skill_levels"] == {"1": 9}
+    assert offered["projected"]["skill_levels"] == {"1": 9, "2": 9}
+    run("lost", token, cwd=cwd, ok=False)
+    run("normal", token, cwd=cwd, ok=False, error="結果確認のみ可能")
+    screen.write_text("slot3-result9")
+    run("normal", cwd=cwd, check=True, ok=False, error="結果未確認")
+    screen.write_text("slot2-result9")
+    offered = run("relocated", cwd=cwd, check=True)
+    assert offered["relocation"]["action"]["target"]["slot"] == 2 and not offered["sent"]
+    settled = run("relocated", cwd=cwd, check=True, accept=offered["relocation"]["token"])
+    assert settled["usage"]["skill_levels"] == {"1": 9, "2": 9} and not settled["sent"]
+    assert settled["usage"]["spent"] == 60 and touches(cwd) == [point] * 4
+
+    screen.write_text("slot3-lv8")
+    (cwd / "next-screen").write_text("slot3-result9")
+    final = run("normal", run("preview", cwd=cwd)["approve_once"], cwd=cwd)
+    assert final["usage"]["skill_levels"] == {"1": 9, "2": 9, "3": 9}
+    assert final["usage"]["spent"] == 80 and final["usage"]["materials"] == {"stone": 4}
+    assert touches(cwd) == [point] * 5 and run("ledger", cwd=cwd)["settled_count"] == 4
+    screen.write_text("slot3-lv8")
+    run("preview", cwd=cwd, ok=False, error="目標に到達済み")
+
+    stale = workspace("skill-stale")
+    configure(stale)
+    (stale / "screen").write_text("slot1-lv7")
+    (stale / "next-screen").write_text("slot1-result8")
+    first = run("normal", run("preview", cwd=stale)["approve_once"], cwd=stale)
+    assert first["usage"]["skill_levels"] == {"1": 8}
+    (stale / "screen").write_text("slot1-lv7")
+    run("preview", cwd=stale, ok=False, error="現在値")
+    assert touches(stale) == [point]
+
+    for name, limit in [("skill-qp", dict(max_qp=59)), ("skill-stone", dict(materials={"stone": 2}))]:
+        capped = workspace(name)
+        configure(capped, dict(policy, **limit))
+        (capped / "screen").write_text("slot1-lv7")
+        offer = run("preview", limit=2, cwd=capped)
+        run("skill-batch", offer["approve_batch"], limit=2, cwd=capped)
+        (capped / "screen").write_text("slot2-lv8")
+        run("preview", cwd=capped, ok=False, error="累積上限")
+        assert touches(capped) == [point] * 3
+        ledger = run("ledger", cwd=capped)
+        assert ledger["settled_count"] == 2 and ledger["usage"]["skill_levels"] == {"1": 9}
+    print("Skill goals verify ordered slots, share budgets, and recover exactly one matching result")
 
 
 def exercise_checkboxes(root, run):
@@ -926,6 +1053,9 @@ def exercise(binary, root, *, only=None):
         if ok:
             return json.loads(out.stdout)
 
+    if only == "skill":
+        exercise_lottery_and_enhancement(root, run, only_skill=True)
+        return
     if only == "checkbox":
         exercise_checkboxes(root, run)
         return

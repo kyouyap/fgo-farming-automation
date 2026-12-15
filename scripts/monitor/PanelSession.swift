@@ -238,6 +238,23 @@ final class PanelSession: ObservableObject {
             where summary.job == preview.offer.summary.job && summary.policy.mode == preview.offer.summary.policy.mode:
             if let count = preview.offer.run.confirmedCount(completed) {
                 let prior = preview.offer.summary
+                if let plan = prior.policy.skillPlan {
+                    guard preview.offer.matchesSkillOutcome(summary, rounds: count), let step = preview.offer.confirmation.skillStep else {
+                        phase = .failed("スキル強化の結果が承認内容と一致しませんでした。", requiresResult: true)
+                        return
+                    }
+                    let next = plan.nextSlot(summary.usage)
+                    let message: String
+                    if next == nil {
+                        message = "指定したスキル強化の目標に到達しました。"
+                    } else if let next, next != step.slot, summary.usage.spent < plan.maxQP {
+                        message = "スキル枠 \(step.slot) の目標に到達しました。スキル枠 \(next) を選択して再確認してください。"
+                    } else {
+                        message = "スキル強化 \(count) 回の結果を確認しました。"
+                    }
+                    phase = .completed(message, summary)
+                    return
+                }
                 if summary.policy.maxSummons != prior.policy.maxSummons
                     || (prior.policy.maxSummons != nil && !summary.usage.matchesSummons(from: prior.usage, rounds: count)) {
                     phase = .failed("召喚操作の結果が承認した回数と一致しませんでした。", requiresResult: true)
@@ -330,8 +347,8 @@ final class PanelSession: ObservableObject {
             phase = .completed("未確定だった操作の結果を確認しました。", summary)
         case (.acceptRelocation(let review), .success(.reconciled(let summary)))
             where review.summary.job == summary.job && review.summary.policy.mode == summary.policy.mode:
-            if review.offer.action.hasPendingState {
-                guard summary.usage == review.summary.usage,
+            if review.offer.action.hasPendingState || review.summary.policy.skillPlan != nil {
+                guard summary.usage == review.summary.usage, summary.policy.skillPlan == review.summary.policy.skillPlan,
                       summary.policy.acceptsRelocation(review.offer.action, usage: summary.usage) else {
                     phase = .failed("照合結果が確認した操作の記録と一致しませんでした。", requiresResult: true)
                     return
