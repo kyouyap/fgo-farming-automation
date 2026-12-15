@@ -1,5 +1,6 @@
 """Mock the mirroring process in an isolated cwd. Never connects to a device."""
 import base64
+from itertools import count
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,8 @@ import shlex
 import sqlite3
 import subprocess
 import sys
+
+FRAMES = ("before", "success", "other", "last")
 
 
 def server():
@@ -36,7 +39,9 @@ def server():
         elif name == "tap":
             with open("touches", "a") as f:
                 print(json.dumps(msg["params"]["arguments"]), file=f)
-            if case.startswith("fp"):
+            if Path("next-screen").is_file():
+                Path("screen").write_text(Path("next-screen").read_text())
+            elif case.startswith("fp"):
                 Path("screen").write_text({"before": "success", "success": "other", "other": "last"}[Path("screen").read_text()])
             elif case.startswith("batch") and Path("screen").read_text() == "success":
                 Path("screen").write_text("other" if case == "batch-change" else "before")
@@ -50,19 +55,159 @@ def server():
         print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": data}), flush=True)
 
 
+def panel(screen, image, fields, *, advance=False):
+    regions = count()
+
+    def mapping(values):
+        return "{" + ", ".join(f"{key}: {field(value)}" for key, value in values.items()) + "}"
+
+    def field(value):
+        if isinstance(value, dict):
+            return "!group " + mapping(value)
+        if isinstance(value, list):
+            return "!rows [" + ", ".join(map(mapping, value)) + "]"
+        row, col = divmod(next(regions), 10)
+        rect = [10 + 28 * col, 40 + 24 * row, 20, 20]
+        mark = {"image": image, "rect": rect, "value": value}
+        return "!choices " + json.dumps([mark])
+
+    return (
+        f"    - screen: {screen}\n"
+        f"      title: {{image: {image}, rect: [0,0,40,32]}}\n"
+        f"      button: {{image: {image}, rect: [200,120,60,25]}}\n"
+        f"      advance: {str(advance).lower()}\n"
+        f"      fields: {mapping(fields)}\n"
+    )
+
+
+def exercise_lottery_and_enhancement(root, run):
+    def workspace(name):
+        cwd = root / name
+        local = cwd / ".local"
+        local.mkdir(parents=True)
+        (local / "upstream").symlink_to(root / ".local/upstream", target_is_directory=True)
+        (local / "window-id").symlink_to(root / ".local/window-id")
+        for file in (*FRAMES, "upstream.lock.json"):
+            (cwd / file).symlink_to(root / file)
+        (cwd / "touches").touch()
+        return cwd
+
+    def task(cwd, policy, *panels):
+        (cwd / "task.yaml").write_text(
+            f"job: {cwd.name}\npolicy: {json.dumps(policy)}\n"
+            "profile:\n  size: [320,180]\n  panels:\n" + "".join(panels)
+        )
+
+    def touches(cwd):
+        return [json.loads(line) for line in (cwd / "touches").read_text().splitlines()]
+
+    def reject(cwd, before, error):
+        (cwd / "screen").write_text(before)
+        run("preview", ok=False, cwd=cwd, error=error)
+        assert touches(cwd) == [], cwd.name
+        assert not (cwd / ".local/actions" / f"{cwd.name}.sqlite3").exists(), cwd.name
+
+    def confirm(cwd, before, result, expected, *, prior=0, wrong_result=None, wrong_target=None):
+        (cwd / "screen").write_text(before)
+        (cwd / "next-screen").write_text(result)
+        points = [{"x": 230, "y": 132}]
+        preview = run("preview", cwd=cwd)
+        assert not preview["sent"] and preview["projected"] == expected, (cwd.name, preview)
+        assert touches(cwd) == points * prior, cwd.name
+        token = preview["approve_once"]
+        if wrong_target is not None:
+            (cwd / "screen").write_text(wrong_target)
+            run("normal", token, ok=False, cwd=cwd, error="強化対象またはレベル")
+            assert touches(cwd) == points * prior, cwd.name
+            (cwd / "screen").write_text(before)
+        if wrong_result is None:
+            response = run("normal", token, cwd=cwd)
+            assert response["sent"] and response["completed"] == 1, (cwd.name, response)
+        else:
+            run("lost", token, ok=False, cwd=cwd)
+            assert touches(cwd) == points * (prior + 1), cwd.name
+            run("normal", token, ok=False, cwd=cwd, error="結果確認のみ可能")
+            (cwd / "screen").write_text(wrong_result)
+            run("reconcile", ok=False, cwd=cwd, error="結果未確認")
+            (cwd / "screen").write_text(result)
+            response = run("reconcile", cwd=cwd)
+            assert response["sent"] is False, (cwd.name, response)
+        assert response["confirmed"] and response["usage"] == expected, (cwd.name, response)
+        (cwd / "screen").write_text(before)
+        run("normal", token, ok=False, cwd=cwd)
+        assert touches(cwd) == points * (prior + 1), cwd.name
+
+    usage = dict(daily_free=False, count=0, spent=0, resets=0, level=None, materials={})
+    cwd = workspace("lottery")
+    policy = dict(mode="lottery", event="winter", first_box=1, max_boxes=2, max_draws=20, max_currency=40)
+    box = dict(event="winter", box_number=1)
+    draw = dict(box, draws=10, currency=30, cost=20, gift_slots=10)
+    reset = dict(box, remaining=0, reset_available=True)
+    draw_result = panel("lottery_result", "success", dict(box, currency=10))
+    reset_result = panel("reset_result", "last", dict(box, box_number=2))
+    for fields, reason in [
+        (dict(draw, gift_slots=9), "通貨またはプレゼント枠"),
+        (dict(draw, currency=19), "操作後の残高"),
+    ]:
+        task(cwd, policy, panel("lottery", "before", fields), draw_result)
+        reject(cwd, "before", reason)
+    task(cwd, policy, panel("reset", "other", dict(reset, remaining=1)), reset_result)
+    reject(cwd, "other", "許可されていない操作")
+    task(cwd, policy, panel("lottery", "before", draw), draw_result,
+         panel("reset", "other", reset), reset_result)
+    confirm(cwd, "before", "success", dict(usage, count=10, spent=20))
+    confirm(cwd, "other", "last", dict(usage, count=10, spent=20, resets=1),
+            prior=1, wrong_result="success")
+
+    for kind in ["servant", "skill", "craft_essence"]:
+        cwd = workspace(kind)
+        target = dict(kind=kind, id="base")
+        wrong_target = dict(target, id="other")
+        if kind == "skill":
+            target["slot"] = 2
+            wrong_target = dict(target, slot=3)
+        policy = dict(mode="enhance", target=target, goal=9, max_qp=90, materials={"material": 2})
+        material = dict(item="material", quantity=2, stock=3, protected=False, equipped=False)
+        before = dict(target=target, current=8, after=9, level_cap=10, qp=100, cost=90, selected=[material])
+        result = dict(target=target, level=9, qp=10)
+        good_result = panel("enhance_result", "success", result)
+        wrong_result = panel("enhance_result", "other", dict(result, target=wrong_target))
+        wrong_confirmation = panel("enhance", "last", dict(before, target=wrong_target))
+
+        forbidden_material = {"servant": {"protected": True}, "skill": {"stock": 1},
+                              "craft_essence": {"equipped": True}}[kind]
+        task(cwd, policy, panel("enhance", "before", dict(before, selected=[dict(material, **forbidden_material)])),
+             good_result)
+        reject(cwd, "before", "素材の保護・重複・装備・在庫")
+
+        task(cwd, policy, panel("enhance", "before", before), wrong_confirmation, good_result, wrong_result)
+        confirm(cwd, "before", "success", dict(usage, spent=90, level=9, materials={"material": 2}),
+                wrong_result="other", wrong_target="last")
+
+
 def exercise(binary, root):
-    base = Path.cwd()
+    assert set(root.iterdir()) == {root / file for file in FRAMES}, root
+    assert all((root / file).is_file() and not (root / file).is_symlink() for file in FRAMES), root
     local = root / ".local"
     mirror = local / "upstream/mirror"
+    mash = local / "upstream/mash"
     stub = mirror / ".build/release/mirroir-mcp"
     stub.parent.mkdir(parents=True)
-    (local / "upstream/mash").symlink_to(base / ".local/upstream/mash", target_is_directory=True)
-    git = ["git", "-C", str(mirror), "-c", "core.hooksPath=/dev/null"]
-    subprocess.run([*git, "init", "-q"], check=True)
-    subprocess.run([*git, "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
-                    "commit", "--no-gpg-sign", "-qm", "fixture", "--allow-empty"], check=True)
-    pins = json.loads((base / "upstream.lock.json").read_text())
-    pins["mirror"]["sha"] = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+    for server_name in ["jp", "shared"]:
+        (mash / f"src-tauri/resources/servers/{server_name}/templates").mkdir(parents=True)
+    models = mash / "sidecar/cv-runtime/models"
+    models.mkdir(parents=True)
+    for name in ["PP-OCRv6_rec_small.onnx", "PP-OCRv6_small_rec_dict.txt"]:
+        (models / name).touch()
+    env = {**os.environ, "HOME": str(root)}
+    pins = {}
+    for dep in [mash, mirror]:
+        git = ["git", "-C", str(dep), "-c", "core.hooksPath=/dev/null"]
+        subprocess.run([*git, "init", "-q"], check=True, env=env)
+        subprocess.run([*git, "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                        "commit", "--no-gpg-sign", "-qm", "fixture", "--allow-empty"], check=True, env=env)
+        sha = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True, env=env).strip()
+        pins[dep.name] = {"sha": sha}
     (root / "upstream.lock.json").write_text(json.dumps(pins))
     stub.write_text("#!/bin/sh\nexec /usr/bin/python3 " + shlex.quote(str(Path(__file__).resolve())) + " stub\n")
     stub.chmod(0o755)
@@ -73,15 +218,17 @@ def exercise(binary, root):
     os.chdir(root)
     Path("touches").touch()
 
-    def run(case, token=None, ok=True, limit=None):
-        Path("case").write_text(case)
+    def run(case, token=None, ok=True, limit=None, *, cwd=root, error=None):
+        (cwd / "case").write_text(case)
         args = [binary, "task.yaml"]
         if limit is not None:
             args += ["--batch-limit", str(limit)]
         if token:
             args += ["--approve-batch" if limit else "--approve-once", token]
-        out = subprocess.run(args, capture_output=True, text=True, timeout=20)
-        assert (out.returncode == 0) == ok, (case, out.stdout, out.stderr)
+        out = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, timeout=20)
+        assert (out.returncode == 0) == ok, (cwd.name, case, out.stdout, out.stderr)
+        if error is not None:
+            assert error in out.stderr, (cwd.name, case, out.stderr)
         if ok:
             return json.loads(out.stdout)
 
@@ -160,19 +307,11 @@ def exercise(binary, root):
         assert len(Path("touches").read_text().splitlines()) == count
         with sqlite3.connect(local / f"actions/{case}.sqlite3") as db:
             assert db.execute("SELECT sum(confirmed) FROM action_receipts").fetchone()[0] == (count+1)//2
-    # Different layouts for successive balances. Every number and label must
-    # have a positive visual match; no scripted observations enter the engine.
     def fp_panel(image, points, result=False, advance=False):
         fields = {"pool": "regular", "points": points}
         if not result:
             fields.update(draws=10, cost=2000, free_slots=10, balance_after=points-2000)
-        lines = ["    - screen: friend_points" + ("_result" if result else ""),
-                 f"      title: {{image: {image}, rect: [0,0,40,32]}}",
-                 f"      button: {{image: {image}, rect: [200,120,60,25]}}",
-                 "      advance: " + ("true" if advance else "false"), "      fields:"]
-        for index, (name, value) in enumerate(fields.items()):
-            lines.append(f"        {name}: !choices [{{image: {image}, rect: [{45+45*index},40,40,30], value: {value}}}]")
-        return "\n".join(lines) + "\n"
+        return panel("friend_points_result" if result else "friend_points", image, fields, advance=advance)
 
     for case, points, expected in [("fp", 4000, 2), ("fp-budget", 2000, 1)]:
         text = (f"job: {case}\npolicy: {{mode: friend_points, pool: regular, max_draws: 30, max_points: {points}}}\n"
@@ -191,7 +330,8 @@ def exercise(binary, root):
         run(case, token, ok=False, limit=3)
         assert len(Path("touches").read_text().splitlines()) == 2*expected-1
 
-    assert not (local / "runs.sqlite3").exists()
+    exercise_lottery_and_enhancement(root, run)
+    assert not list(root.rglob("runs.sqlite3"))
 
 
 if __name__ == "__main__":
