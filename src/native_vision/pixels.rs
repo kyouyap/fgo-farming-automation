@@ -25,7 +25,9 @@ impl Pixels {
         });
         let mut reader = decoder.read_info()?;
         ensure!(!reader.info().is_animated(), "animated PNG");
-        let mut bytes = vec![0; reader.output_buffer_size().context("PNG too large")?];
+        let size = reader.output_buffer_size().context("PNG too large")?;
+        ensure!(size <= 32 * 1024 * 1024, "decoded PNG exceeds 32 MiB");
+        let mut bytes = vec![0; size];
         let info = reader.next_frame(&mut bytes)?;
         let gray = match info.color_type {
             png::ColorType::Rgb | png::ColorType::Rgba => false,

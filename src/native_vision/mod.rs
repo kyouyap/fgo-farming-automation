@@ -48,11 +48,11 @@ const ATTACK: Anchor = Anchor {
 const CARDS: Anchor = anchor("preview-cards", 606, 333, 112, 48);
 const WAVE: Anchor = Anchor {
     threshold: 0.985,
-    ..anchor("preview-wave-1", 501, 0, 85, 30)
+    ..anchor("preview-wave-", 501, 0, 85, 30)
 };
 const TURN: Anchor = Anchor {
     threshold: 0.985,
-    ..anchor("preview-turn-1", 501, 35, 85, 32)
+    ..anchor("preview-turn-", 501, 35, 85, 32)
 };
 const REFRESH: Anchor = anchor("preview-refresh-dialog", 146, 145, 399, 79);
 const REFRESH_YES: Anchor = anchor("preview-refresh-yes", 348, 274, 196, 64);
@@ -125,6 +125,33 @@ impl Recognizer {
         locate(anchor.label).or_else(|| locate(format!("{}-2x", anchor.label).as_str()))
     }
 
+    fn number(&self, frame: &Pixels, anchor: &Anchor) -> Option<u32> {
+        let mut found = None;
+        for (name, template) in &self.templates {
+            let Some(key) = name.strip_prefix(anchor.label) else {
+                continue;
+            };
+            let digits = key.strip_suffix("-2x").unwrap_or(key);
+            let Ok(value) = digits.parse::<u8>() else {
+                continue;
+            };
+            if value == 0
+                || value.to_string() != digits
+                || template
+                    .locate(frame, anchor.area, anchor.threshold)
+                    .is_none()
+            {
+                continue;
+            }
+            let number = u32::from(value);
+            if found.is_some_and(|previous| previous != number) {
+                return None;
+            }
+            found = Some(number);
+        }
+        found
+    }
+
     pub fn recognize(&self, file: &Path) -> Result<Recognition> {
         let frame = Pixels::read(File::open(file)?)?;
         let unknown = || Recognition {
@@ -168,9 +195,14 @@ impl Recognizer {
         observation.screen = match () {
             _ if support => "support",
             _ if party => "party",
-            _ if battle && has(&WAVE) && has(&TURN) => {
-                observation.wave = Some(1);
-                observation.turn = Some(1);
+            _ if battle => {
+                let wave = self.number(frame, &WAVE)?;
+                let turn = self.number(frame, &TURN)?;
+                if wave > turn {
+                    return None;
+                }
+                observation.wave = Some(wave);
+                observation.turn = Some(turn);
                 "battle"
             }
             _ if cards => "cards",

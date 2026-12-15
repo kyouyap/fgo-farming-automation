@@ -103,3 +103,37 @@ fn incomplete_refill_has_no_position_or_stock() {
     assert!(outcome.stock.is_empty());
     assert!(outcome.items.is_empty());
 }
+
+#[test]
+fn registered_wave_must_be_unique_and_cannot_exceed_turn() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(
+        root.join("preview.json"),
+        r#"{"size":[868,440],"viewport":[98,39,697,392]}"#,
+    )
+    .unwrap();
+    let mut frame = vec![24; 868 * 440];
+    for (name, seed, x, y) in [
+        ("hud", 1, 550, 45),
+        ("attack", 2, 660, 360),
+        ("wave-2", 3, 620, 45),
+        ("turn-3", 4, 620, 81),
+    ] {
+        let pixels = marker(seed);
+        png(&root.join(format!("preview-{name}.png")), 20, 12, &pixels);
+        place(&mut frame, &pixels, x, y);
+    }
+    let path = root.join("source.png");
+    png(&path, 868, 440, &frame);
+    let read = || Recognizer::open(root).unwrap().recognize(&path).unwrap();
+    let recognized = read();
+    assert_eq!(
+        (recognized.screen, recognized.wave, recognized.turn),
+        ("battle", Some(2), Some(3))
+    );
+    png(&root.join("preview-wave-4.png"), 20, 12, &marker(3));
+    assert_eq!(read().screen, "unknown");
+    std::fs::remove_file(root.join("preview-wave-2.png")).unwrap();
+    assert_eq!(read().screen, "unknown");
+}
