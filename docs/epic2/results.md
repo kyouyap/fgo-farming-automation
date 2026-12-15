@@ -118,3 +118,9 @@ swiftc -swift-version 5 scripts/monitor/SupportImages.swift tests/data/SupportIm
 - [入力間隔](timing.md) は模擬Deviceで倍率125%・405ms指定時の507ms待機、待機中の中断を確認。[この周回で停止](stop-after.md) は出撃前、戦闘中、結果記録後、次の入力直前、再開を模擬。既存アプリは置き換えていない。
 - [周回外の6モード](panel-regression.md) は合成PNGと模擬MCPで操作直後の切断、結果照合、条件不一致を検査。9c56552 で召喚前後の2画面の同一性を、bb8948e で空箱・当たり取得・リセット無効の3条件を追加検査。確定後に次の画面が不明な場合の累計は台帳から復元。端末の最終撮影と送信を原子的には実行できない。個人端末の送信操作は未検証。
 - 3056abb でApple向け4 crateとONNX Runtimeの[通知照合](notices.md)を追加。実配布候補と依存物の照合を残す。
+
+### 2026-12-16 依存キャッシュを共有する新規ソース検証（#18）
+
+`tests/clean_checkout.sh` は HEAD と固定版 Mash の runner を Git から一時展開し、空の target で全バイナリと配布用の Swift ソースをビルドする。2e80f6f で成功。Rust のビルドは22.92秒。最初は requirements.rs だけ取り出して build.rs の座標取得で失敗したため、runner 全体を取得するよう修正した。
+
+主要な実行ファイルの直接リンクを otool で検査した。GUI の実際のアダプターと CLI の往復は一時 HOME、PATH=/nonexistent で行い、旧形式のテスト台帳と元設定が変化しないことを確認した。ホストの SDK、Cargo と ONNX のキャッシュを利用しており、未設定の別の Mac でのセットアップ、署名、実機操作の確認は残る。
