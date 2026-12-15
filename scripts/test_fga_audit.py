@@ -1,5 +1,18 @@
 import unittest
-from fga_audit import stage_of
+from fga_audit import core_settings, stage_of
+
+
+class CoreSettings(unittest.TestCase):
+    def test_mutable_public_handles_and_property_scope(self):
+        source = """    override val sharedPrefs = store
+    val gameServerRaw = maker.string()
+    var showGameServer = maker.serialized(
+        val local = helper()
+    )
+    private val maker = factory()
+    override var another = maker.int()
+"""
+        self.assertEqual(core_settings(source), ["gameServerRaw", "showGameServer", "another"])
 
 
 class Stages(unittest.TestCase):

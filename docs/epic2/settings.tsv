@@ -84,6 +84,7 @@ issue	source	key
 4	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	gameOffsetBottom
 17	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	dirRoot
 6	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	supportImagesExtractedVersion
+17	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	showGameServer
 14	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	servantEnhancement
 10	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/RefillPrefsCore.kt	resources
 10	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/RefillPrefsCore.kt	shouldLimitRuns

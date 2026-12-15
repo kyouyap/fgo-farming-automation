@@ -31,7 +31,7 @@ class SettingsCoverage(unittest.TestCase):
             [sys.executable, str(CHECK)], capture_output=True, text=True, check=False
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("settings 112\n", result.stdout)
+        self.assertIn("settings 113\n", result.stdout)
 
     def test_same_key_in_different_upstream_files_is_distinct(self):
         result = run_check(COLUMNS + FIRST + SECOND)

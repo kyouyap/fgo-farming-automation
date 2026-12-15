@@ -1,6 +1,6 @@
 issue	source	key	status	equivalent	evidence	remaining
 17	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/BattleConfigCore.kt	name	matched	quest	src/config.rs,scripts/monitor/Monitor.swift	YAMLの表示名。Androidの編成IDや設定ライブラリの名前空間は共有しない。
-8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/BattleConfigCore.kt	skillCommand	partial	fgo import-turns、turns[].actions、cards_before_np、if_enemies_remain	docs/epic2/import-turns.md,src/session/import_turns.rs,src/battle.rs	文字列から敵指定、スキル、交代、通常カード枚数、宝具とWave区切りを取り込む。令呪、複数対象、選択肢、変身は取り込めない。
+8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/BattleConfigCore.kt	skillCommand	partial	GUI・CLIの import-turns、turns[].actions、skill_choice、cards_before_np、if_enemies_remain	docs/epic2/import-turns.md,docs/epic2/skill-choice.md,src/session/import_turns.rs,src/battle.rs	選択式はYAMLでダイアログを登録できる。令呪、複数対象、選択肢、変身の文字列は取り込めない。
 17	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/BattleConfigCore.kt	notes	matched	notes、fgo notes、QuestEditor	src/config.rs,scripts/monitor/QuestEditor.swift,tests/raid_timing.rs	YAMLの複数行メモを編集・表示。Android編成の直接インポートは未対応。
 8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/BattleConfigCore.kt	cardPriority	partial	card_priority、wave_cards[N].card_priority、ターン・追撃で上書き	docs/epic2/affinity.md,src/battle.rs	色3種または色×相性9種。相性はローカルのWEAK・RESIST手本を使い、無指定の既定順はFGAと異なる。実機の相性は未検証。
 8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/BattleConfigCore.kt	rearrangeCards	matched	rearrange_cards	docs/epic2/chains.md,src/battle/cards.rs,tests/card_order.rs	カード優先順の判定後に並べ替える。実機の選択順は未確認。
@@ -47,9 +47,9 @@ issue	source	key	status	equivalent	evidence	remaining
 17	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	autoStartService	platform	モニターで開始、または fgo run	scripts/monitor/Monitor.swift,src/session.rs	ユーザーの開始操作が必要。Androidのアクセシビリティサービスの自動起動は対象外。
 17	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	checkForUpdates	partial	任意のローカル更新通知	scripts/monitor/UpdateNotice.swift,docs/epic2/updates.md	保存済み上流参照のみ。ネットワーク経由で更新を調べない。
 10	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	hideSQInAPResources	restricted	Fruit の型が4種類のりんごだけを受理	src/config.rs,src/recovery.rs	石を表示する切替も、石による回復操作も実装しない。
-11	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	shouldLimitFP	matched	policy.mode: friend_points と必須 max_draws、max_points	src/actions.rs,docs/epic2/panels.md	上限は常に必要。FGAのように無制限へ切り替えない。
-11	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	limitFP	partial	policy.max_draws と policy.max_points	src/actions.rs,docs/epic2/panels.md	Rustの max_draws は引く枚数、FGAの limitFP は10連等をまとめた召喚操作回数。消費ポイントはRustで別に制限する。日本版ホームの実機照合は未検証。
-12	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	receiveEmbersWhenGiftBoxFull	partial	lottery.on_full から受取に移動し個数を別集計	src/actions.rs,docs/epic2/panels.md,tests/data/panel_mcp.py	固定版も受取後は抽選に戻らない。日本版の満杯表示と一覧の実画面、複数ページの受取は未確認。
+11	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	shouldLimitFP	matched	policy.max_summons の有無	src/actions.rs,docs/epic2/panels.md	未指定なら操作回数の上限なし。枚数とポイント数の上限は常に適用する。
+11	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	limitFP	matched	policy.max_summons	src/actions.rs,src/actions/tests.rs,docs/epic2/panels.md	無料・有料を合わせ、10連・100連をそれぞれ1操作と数える。0なら初回から禁止。実機未検証。
+12	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	receiveEmbersWhenGiftBoxFull	partial	policy.on_full と max_scrolls	src/actions.rs,docs/epic2/panels.md,tests/data/panel_mcp.py	受取への移動を予約して別集計し、抽選には戻らない。連続スクロールと受取は模擬試験のみ。
 7	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	supportSwipesPerUpdate	matched	support.swipes_per_update	src/runner.rs,tests/replay.rs	ミラーリングの優先検索でタブごとに指定。未指定は末尾まで。
 7	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	supportMaxUpdates	matched	support.max_refreshes	src/config.rs,src/support.rs	各探索で更新を制限する。既定値はFGAと異なる。
 5	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	minSimilarity	platform	画面・手本ごとの固定しきい値	src/native_vision/pixels.rs,src/native_vision/classic.rs	認識対象ごとの照合と競合時停止を使う。一括調整するYAML設定はない。
@@ -84,6 +84,7 @@ issue	source	key	status	equivalent	evidence	remaining
 4	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	gameOffsetBottom	platform	mirror_canvas.crop のYと高さを window の高さに対して指定	docs/epic2/canvas.md,src/config.rs	下余白に相当する領域を座標と高さで表す。下端オフセットの専用項目はない。
 17	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	dirRoot	platform	実行ディレクトリの .local とローカル登録	src/main.rs,src/catalog.rs	Androidの共有ストレージ選択を使わない。CLIごとに登録先の扱いは異なる。
 6	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	supportImagesExtractedVersion	platform	固定版依存と support-crops、SupportImages の登録処理	scripts/prepare.sh,scripts/monitor/SupportImages.swift	画像切り出しアセットの版は固定した依存で管理する。FGAの抽出済みフラグはない。
+17	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	showGameServer	restricted	日本版用のクエストYAMLを選択	scripts/monitor/Monitor.swift,src/native_vision/classic.rs	FGAの表示サーバー一覧を選ぶ設定はない。
 14	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	servantEnhancement	partial	enhance と ascend_to、redirect	src/actions.rs,docs/epic2/panels.md	再臨と聖杯への画面移動、再臨の素材とQPの確認。日本版の実画面未検証。
 10	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/RefillPrefsCore.kt	resources	partial	apples の種類、順序、limit と batch_max	src/config.rs,src/recovery.rs	4色のりんごに限る。虹りんごと聖晶石は対象外。
 10	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/RefillPrefsCore.kt	shouldLimitRuns	matched	runs に正の整数または unlimited	src/config.rs,src/runner.rs	数値で上限を有効化する。無制限の起動時には別途確認経路がある。

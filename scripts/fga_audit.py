@@ -24,6 +24,12 @@ def stage_of(row):
     return label
 
 
+def core_settings(source):
+    # Pinned FGA uses both immutable and mutable preference handles.
+    return [key for key in re.findall(r"^    (?:override )?(?:val|var) (\w+)", source, re.M)
+            if key != "sharedPrefs"]
+
+
 def inventory(upstream, details=False):
     with (BASE / "features.tsv").open() as f:
         rows = list(csv.DictReader(f, delimiter="\t"))
@@ -53,9 +59,8 @@ def inventory(upstream, details=False):
     if upstream:
         lines = []
         for path in sorted(upstream.glob("prefs/**/*Core.kt")):
-            for key in re.findall(r"^    (?:override )?val (\w+)", path.read_text(), re.M):
-                if key != "sharedPrefs":
-                    lines.append((str(path.relative_to(upstream)), key))
+            for key in core_settings(path.read_text()):
+                lines.append((str(path.relative_to(upstream)), key))
         with (BASE / "settings.tsv").open() as f:
             settings = list(csv.DictReader(f, delimiter="\t"))
         if not lines or lines != [(s["source"], s["key"]) for s in settings]:

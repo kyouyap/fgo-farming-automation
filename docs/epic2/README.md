@@ -2,7 +2,7 @@
 
 [比較元の FGA](https://github.com/Fate-Grand-Automata/FGA/tree/972ff4c3469a2122da49054bb7210c29f15aa994) と [Epic #2](https://github.com/kyouyap/fgo-farming-automation/issues/2) を基準にする。
 
-[全子Issueの受け入れ条件](acceptance.md) を基準に進める。
+[全子Issueの受け入れ条件](acceptance.md) を基準に進める。[Issue別の検証範囲と残作業](issue-status.md) を参照。
 
 [機能対応表](features.tsv) は利用者が検証できる単位で操作を34組にまとめた。上流の8モードを含む。source は比較元からの相対パス、existing は移植前の部分実装、gap は残作業、check は確認する挙動を示す。issue は子 Issue 番号。各行で正常系と拒否条件を確認し、rust、frames、device にそれぞれ Rust 実装、保存画面、実機の証跡ファイルを記入する。work は部分実装、tests は行全体の自動テスト、done は最終監査の証跡。未達は `-` とする。部分実装、合成した観測値、移植前の実機ログだけでは行全体を完了にしない。
 
@@ -12,7 +12,7 @@
 
 ## 設定ごとの対応状況
 
-[設定対応表](settings-coverage.tsv) は [設定一覧](settings.tsv) の112件を、固定版FGAとRust・Swiftのソースで照合した記録。初回の照合対象は `c6f3655`。その後の実装差分を `e8a8400` まで反映した。表の `evidence` は根拠となる実装や既存の検証記録で、この照合ではビルド、端末、台帳を操作していない。
+[設定対応表](settings-coverage.tsv) は [設定一覧](settings.tsv) の113件を、固定版FGAとRust・Swiftのソースで照合した記録。初回の照合対象は `c6f3655`。その後の実装差分を `509fa49` まで反映した。表の `evidence` は根拠となる実装や既存の検証記録で、この照合ではビルド、端末、台帳を操作していない。
 
 | status | 判定 |
 |---|---|
