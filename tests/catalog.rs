@@ -204,3 +204,24 @@ turns:
         assert!(reason.contains(file), "{file}");
     }
 }
+
+#[test]
+fn priority_target_requires_evidence_for_an_initially_selected_non_candidate() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("preview.json"), "{}").unwrap();
+    let q=parse("version: 1\nquest: q\nparty: p\nruns: 1\nmirrored: true\nsupport: {}\nturns: [{wave: 1, actions: [{auto_target: [2]}]}]").unwrap();
+    let c = fgo::catalog::Catalog {
+        templates: tmp.path().into(),
+        ..Default::default()
+    };
+    let message = c.preflight(&q).unwrap_err().to_string();
+    for name in [
+        "preview-target-1.png",
+        "preview-target-2.png",
+        "preview-right-label.png",
+        "preview-danger.png",
+        "preview-servant.png",
+    ] {
+        assert!(message.contains(name), "{message}");
+    }
+}

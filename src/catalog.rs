@@ -431,9 +431,10 @@ impl Catalog {
                 Action::EnemyTarget { enemy_target } if q.mirrored => {
                     add_enemy(&mut add, *enemy_target);
                 }
-                Action::AutoTarget { auto_target } => {
-                    for slot in auto_target {
-                        add_enemy(&mut add, *slot);
+                Action::AutoTarget { .. } => {
+                    // The initially selected enemy may be outside the priority list.
+                    for slot in 1..=3 {
+                        add_enemy(&mut add, slot);
                     }
                     add("preview-danger");
                     add("preview-servant");
