@@ -100,6 +100,7 @@ impl Runner {
     pub(crate) fn enter_refill(&mut self) -> Result<()> {
         anyhow::ensure!(
             !self.run.active
+                && !self.awaiting_loot()
                 && !self.run.party_switch_reserved
                 && !self.run.finished
                 && self.run.usage.pending.is_none()
@@ -397,6 +398,36 @@ impl Runner {
         })
     }
 
+    // Both the image writer and the journal must agree about which page is next.
+    pub(crate) fn validate_loot(&self, o: &Observation) -> std::result::Result<(), &'static str> {
+        if let Some(page) = &o.loot_page {
+            let pages = &self
+                .q
+                .loot
+                .as_ref()
+                .ok_or("戦利品設定がありません")?
+                .scroll_pages;
+            let spec = pages.get(page.index).ok_or("未登録の戦利品ページです")?;
+            if o.loot.is_some()
+                || page.drag
+                    != pages
+                        .get(page.index + 1)
+                        .map(|next| [spec.center(), next.center()])
+                || crate::loot_pages::advance(
+                    page,
+                    self.run.loot_progress.as_ref(),
+                    self.run.departure,
+                )
+                .is_err()
+            {
+                return Err("戦利品のページ順または重複行が一致しません");
+            }
+        } else if o.loot.is_none() || self.run.loot_progress.is_some() {
+            return Err("戦利品の照合に失敗しました");
+        }
+        Ok(())
+    }
+
     pub(crate) fn awaiting_loot(&self) -> bool {
         self.q.loot.is_some()
             && self.run.just_won()
@@ -575,7 +606,10 @@ impl Runner {
             return Ok(Stop("勝敗未確定。画面を照合できません"));
         }
         if self.awaiting_loot()
-            && matches!(o.screen.as_str(), "support" | "repeat" | "friend_request")
+            && matches!(
+                o.screen.as_str(),
+                "support" | "repeat" | "friend_request" | "refill_top" | "refill" | "confirm"
+            )
         {
             return Ok(Stop("戦利品未確認。報酬画面から再開してください"));
         }
@@ -879,34 +913,16 @@ impl Runner {
             "exp" | "master_up" | "exp_up" if self.phase == Phase::Results => Act(Exp),
             "loot" if self.phase == Phase::Results => {
                 if self.awaiting_loot() {
+                    if let Err(reason) = self.validate_loot(o) {
+                        return Ok(Stop(reason));
+                    }
                     if let Some(page) = &o.loot_page {
-                        let pages = &self.q.loot.as_ref().unwrap().scroll_pages;
-                        let Some(spec) = pages.get(page.index) else {
-                            return Ok(Stop("未登録の戦利品ページです"));
-                        };
-                        if page.drag
-                            != pages
-                                .get(page.index + 1)
-                                .map(|next| [spec.center(), next.center()])
-                            || crate::loot_pages::advance(
-                                page,
-                                self.run.loot_progress.as_ref(),
-                                self.run.departure,
-                            )
-                            .is_err()
-                        {
-                            return Ok(Stop("戦利品のページ順または重複行が一致しません"));
-                        }
                         self.record(j, Event::LootPage(Box::new(page.clone())))?;
                         if page.drag.is_some() {
                             return Ok(Act(LootScroll));
                         }
                     } else {
-                        let Some(counts) =
-                            o.loot.as_ref().filter(|_| self.run.loot_progress.is_none())
-                        else {
-                            return Ok(Stop("戦利品の照合に失敗しました"));
-                        };
+                        let counts = o.loot.as_ref().expect("validated single-page loot");
                         self.record(j, Event::Loot(counts.clone()))?;
                     }
                     if self.target_met() || matches!(self.q.runs,Runs::Count(n) if self.run.wins>=n)
@@ -1024,5 +1040,58 @@ impl Runner {
             };
         }
         Act(Flow(screen))
+    }
+}
+
+#[cfg(test)]
+mod incomplete_loot {
+    use super::*;
+    use crate::loot_pages::{Page, Row};
+    #[test]
+    fn interrupted_loot_blocks_refill_and_stale_proof() {
+        let q = crate::config::parse("version: 1\nquest: rewards\nmirrored: true\nparty: p\nruns: 3\nsupport: {}\nturns: [{wave: 1, actions: []}]\nloot:\n  five_star_ce: true\n  templates: {dust: [1, 2]}\n  scroll_pages: [{thumb: [131,704], first_y: 131}, {thumb: [155,728], first_y: 319}]").unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut j = Journal::open(tmp.path()).unwrap();
+        let id = j.start(std::path::Path::new("quest"), "hash").unwrap().id;
+        j.apply(&id, Event::Depart).unwrap();
+        j.apply(&id, Event::Victory).unwrap();
+        let row = |v| Row {
+            counts: Default::default(),
+            samples: vec![v; 252],
+        };
+        let run = j
+            .apply(
+                &id,
+                Event::LootPage(Box::new(Page {
+                    index: 0,
+                    rows: [row(10), row(30)],
+                    drag: Some([417, 441]),
+                })),
+            )
+            .unwrap();
+        let mut runner = Runner::new(q, run, None);
+        assert!(runner.enter_refill().is_err());
+        for screen in ["refill_top", "refill", "confirm"] {
+            let o = Observation {
+                screen: screen.into(),
+                ..Default::default()
+            };
+            assert!(matches!(
+                runner.decide(&o, &mut j, Duration::ZERO).unwrap(),
+                Stop(_)
+            ));
+        }
+        let observe = |v| Observation {
+            screen: "loot".into(),
+            loot_page: Some(Page {
+                index: 1,
+                rows: [row(v), row(60)],
+                drag: None,
+            }),
+            ..Default::default()
+        };
+        assert!(runner.validate_loot(&observe(150)).is_err());
+        assert!(runner.validate_loot(&observe(30)).is_ok());
+        assert_eq!(j.get(&id).unwrap().loot_progress.unwrap().next, 1);
     }
 }

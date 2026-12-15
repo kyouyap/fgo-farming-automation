@@ -180,6 +180,24 @@ struct Live {
     monitor_stop: Option<fs::File>,
     diagnostics: Option<recording::Recorder>,
 }
+fn persist_loot(path: &Path, png: &[u8]) -> Result<()> {
+    let dir = path.parent().context("戦利品の保存先がありません")?;
+    fs::create_dir_all(dir)?;
+    let mut image = tempfile::NamedTempFile::new_in(dir)?;
+    std::io::Write::write_all(&mut image, png)?;
+    match image.persist_noclobber(path) {
+        Ok(_) => Ok(()),
+        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
+            ensure!(
+                fs::read(path)? == png,
+                "同じ戦利品ページに異なる保存画像があります"
+            );
+            Ok(())
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
 impl Device for Live {
     fn select_battle(&mut self, party: &str) -> Result<()> {
         self.catalog.select_battle(party)
@@ -195,16 +213,8 @@ impl Device for Live {
             .filter(|(id, _)| *id == frame_id)
             .context("照合した戦利品画像がありません")?;
         let dir = self.root.join("loot").join(&run.id);
-        fs::create_dir_all(&dir)?;
-        let mut image = tempfile::NamedTempFile::new_in(&dir)?;
-        std::io::Write::write_all(&mut image, png)?;
         let suffix = page.map_or_else(String::new, |i| format!("-page-{}", i + 1));
-        let path = dir.join(format!("{}{suffix}.png", run.departure));
-        match image.persist_noclobber(&path) {
-            Ok(_) => Ok(()),
-            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-            Err(e) => Err(e.into()),
-        }
+        persist_loot(&dir.join(format!("{}{suffix}.png", run.departure)), png)
     }
     fn save_bond(&self, run: &Run, observation: &Observation) -> Result<()> {
         let (_, png) = self
@@ -578,7 +588,7 @@ pub fn drive(
         let verified_loot = if before.screen == "loot" && r.awaiting_loot() {
             let check = d.observe()?;
             crate::mirror::same_target(&before, &check)?;
-            if before.loot.is_some() || before.loot_page.is_some() {
+            if r.validate_loot(&check).is_ok() {
                 if r.q.loot.as_ref().is_some_and(|loot| loot.save_png) {
                     d.save_loot(&r.run, check.id, check.loot_page.as_ref().map(|p| p.index))?;
                 }
@@ -1236,6 +1246,16 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn loot_proof_never_silently_disagrees() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("1-page-2.png");
+        super::persist_loot(&path, b"first").unwrap();
+        super::persist_loot(&path, b"first").unwrap();
+        assert!(super::persist_loot(&path, b"second").is_err());
+        assert_eq!(std::fs::read(path).unwrap(), b"first");
+    }
+
     #[test]
     fn monitor_must_publish_a_stop_target_before_launch() {
         let f = tempfile::NamedTempFile::new().unwrap();
