@@ -282,16 +282,20 @@ fn has_hue(pixel: &[u8], color: Color) -> bool {
 pub(super) fn exclude_disabled(game: &Pixels, cards: &mut [Option<Color>; 5]) -> Result<[bool; 5]> {
     let game = game.resize_area(697, 392);
     let mut disabled = [false; 5];
-    for kind in ["seal_a", "seal_b", "seal_q", "sleep", "stun"] {
-        let original = Pixels::read(File::open(
-            Path::new(ASSETS).join(format!("command_{kind}.png")),
-        )?)?;
-        let Some(mark) = Template::new(&original.resize_area(
-            (original.width * 697 + 1280) / 2560,
-            (original.height * 697 + 1280) / 2560,
-        )) else {
-            anyhow::bail!("invalid card restriction template")
-        };
+    // Pinned Mash scales these status icons separately from its 2560px assets.
+    for (kind, numerator, denominator) in [
+        ("seal_a", 7, 4),
+        ("seal_b", 7, 4),
+        ("seal_q", 7, 4),
+        ("sleep", 3, 4),
+        ("stun", 15, 8),
+    ] {
+        let path = Path::new(ASSETS).join(format!("command_{kind}.png"));
+        let (info, bytes) = decode(File::open(&path)?)?;
+        let reference = 1920 * denominator;
+        let size = [info.width, info.height]
+            .map(|pixels| (pixels as usize * game.width * numerator + reference / 2) / reference);
+        let mark = Template::decoded_icon(&info, &bytes, size)?;
         for (slot, card) in cards.iter_mut().enumerate() {
             if !disabled[slot]
                 && mark
@@ -328,13 +332,10 @@ mod tests {
         const WIDTH: usize = 697;
         const HEIGHT: usize = 392;
         let mut rgb = vec![70; WIDTH * HEIGHT * 3];
-        for (slot, name) in [(1, "seal_a"), (3, "sleep")] {
+        for (slot, name, [w, h]) in [(1, "seal_a", [24, 21]), (3, "sleep", [13, 13])] {
             let path = Path::new(ASSETS).join(format!("command_{name}.png"));
             let image = Pixels::read(File::open(path).unwrap()).unwrap();
-            let marker = image.resize_area(
-                (image.width * WIDTH + 1280) / 2560,
-                (image.height * WIDTH + 1280) / 2560,
-            );
+            let marker = image.resize_area(w, h);
             let gray_rgb: Vec<_> = marker
                 .bytes()
                 .iter()
@@ -355,6 +356,31 @@ mod tests {
             [false, true, false, true, false]
         );
         assert_eq!(cards, [None, None, Some(Color::Buster), None, None]);
+    }
+
+    #[test]
+    fn archived_restrictions_only_disable_marked_slots() {
+        let fixtures = Path::new(
+            ".local/upstream/mash/sidecar/cv-code/tests/test_data/screenshots/battle/cards",
+        );
+        for (file, expected) in [
+            ("cn_command_seal.png", [false, true, false, true, false]),
+            ("cn_command_sleep.png", [true, true, false, true, false]),
+            ("cn_command_mixed_crit.png", [false; 5]),
+            ("cn_command_merlin_buff.png", [false; 5]),
+            ("jp_command.png", [false; 5]),
+            ("jp_command_morgan.png", [false; 5]),
+        ] {
+            let game = Pixels::read(File::open(fixtures.join(file)).unwrap()).unwrap();
+            let mut cards = [Some(Color::Arts); 5];
+            let disabled = exclude_disabled(&game, &mut cards).unwrap();
+            assert_eq!(disabled, expected, "{file}");
+            assert_eq!(
+                cards,
+                expected.map(|blocked| (!blocked).then_some(Color::Arts)),
+                "{file}"
+            );
+        }
     }
 
     fn rgb_png(rgb: &[u8], w: usize, h: usize) -> Vec<u8> {

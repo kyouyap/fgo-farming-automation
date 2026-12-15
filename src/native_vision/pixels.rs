@@ -318,7 +318,15 @@ impl Template {
 
     pub(super) fn icon(path: &std::path::Path, width: usize, height: usize) -> Result<Self> {
         let (info, bytes) = decode(std::fs::File::open(path)?)?;
-        let original = Pixels::from_decoded(&info, &bytes)?;
+        Self::decoded_icon(&info, &bytes, [width, height])
+    }
+
+    pub(super) fn decoded_icon(
+        info: &png::OutputInfo,
+        bytes: &[u8],
+        [width, height]: [usize; 2],
+    ) -> Result<Self> {
+        let original = Pixels::from_decoded(info, bytes)?;
         let alpha = (info.color_type == png::ColorType::Rgba).then(|| {
             Pixels {
                 width: original.width,
