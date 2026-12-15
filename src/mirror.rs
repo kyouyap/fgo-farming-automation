@@ -658,6 +658,9 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
                 flow,
                 crate::config::FlowScreen::WithdrawEnd
                     | crate::config::FlowScreen::FirstClearReward
+                    | crate::config::FlowScreen::InventoryFull
+                    | crate::config::FlowScreen::OutOfPods
+                    | crate::config::FlowScreen::PodConfirm
             ) && screen == flow.label()
                 && (!calibrated || now.geometry.calibrated_viewport(now.mirror_canvas)) =>
         {

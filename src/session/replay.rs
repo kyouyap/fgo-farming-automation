@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SavedFrame {
     pub(super) png: PathBuf,
@@ -174,6 +174,23 @@ pub(super) fn execute(
         runner.record(&mut journal, crate::journal::Event::Depart)?;
         runner.record(&mut journal, crate::journal::Event::Victory)?;
         runner.resume_repeat_support(&first)?;
+    }
+    if !repeat_support
+        && runner
+            .q
+            .flow
+            .contains_key(&crate::config::FlowScreen::QuestMenu)
+    {
+        let first = device
+            .frames
+            .as_slice()
+            .first()
+            .context("再生画像がありません")?
+            .clone()
+            .read(&device.base, 0)?;
+        if device.vision.observe(&first, &device.catalog)?.screen == "quest_menu" {
+            runner.enter_quest_menu()?;
+        }
     }
     drive(&mut device, &mut runner, &mut journal, &cancel)?;
     let mut summary = json!({"planned_count": device.planned, "wins": runner.run.wins, "finished": runner.run.finished});

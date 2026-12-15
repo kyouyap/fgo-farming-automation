@@ -52,6 +52,7 @@ pub struct Runner {
     correcting: Option<u32>,
     scroll_retries: u8,
     prior_portrait: Option<Vec<u8>>,
+    entering_quest: bool,
     checking_all: bool,
     swipes: u32,
     adjusting_from: Option<u32>,
@@ -91,11 +92,28 @@ impl Runner {
             correcting: None,
             scroll_retries: 0,
             prior_portrait: None,
+            entering_quest: false,
             checking_all: false,
             swipes: 0,
             adjusting_from: None,
             natural_wait: Default::default(),
         }
+    }
+    pub fn enter_quest_menu(&mut self) -> Result<()> {
+        anyhow::ensure!(
+            self.phase == Phase::Search
+                && self.last_id.is_none()
+                && !self.repeat
+                && self.run.departure == 0
+                && !self.run.active
+                && !self.run.finished
+                && !self.run.must_resume_repeat()
+                && self.run.flow_reserved.is_empty()
+                && self.q.flow.contains_key(&FlowScreen::QuestMenu),
+            "クエスト一覧から新規開始できません"
+        );
+        self.entering_quest = true;
+        Ok(())
     }
     pub(crate) fn enter_refill(&mut self) -> Result<()> {
         anyhow::ensure!(
@@ -646,6 +664,35 @@ impl Runner {
             )?;
             return Ok(Done);
         }
+        if self.entering_quest {
+            use FlowScreen::*;
+            match o.screen.as_str() {
+                "inventory_full" | "out_of_pods" | "pod_confirm" => {}
+                "unknown" | "loading" => return Ok(Wait),
+                "quest_menu"
+                    if self.last.is_none() || self.last.as_deref() == Some(QuestMenu.label()) => {}
+                "quest_open" if self.last.is_some() && self.q.flow.contains_key(&QuestOpen) => {}
+                "refill_top" | "refill" => {
+                    return Ok(Stop(
+                        "初回のクエスト選択でAPが不足しています。回復操作は行いません",
+                    ));
+                }
+                "support"
+                    if self.last.as_deref()
+                        == Some(
+                            if self.q.flow.contains_key(&QuestOpen) {
+                                QuestOpen
+                            } else {
+                                QuestMenu
+                            }
+                            .label(),
+                        ) =>
+                {
+                    self.entering_quest = false
+                }
+                _ => return Ok(Stop("クエスト選択の遷移を確認できません")),
+            }
+        }
         if self.last.as_deref() == Some(FlowScreen::StorySkip.label()) {
             match o.screen.as_str() {
                 "unknown" | "loading" => return Ok(Wait),
@@ -1075,6 +1122,13 @@ impl Runner {
                         )
                     )
             }
+            QuestMenu | QuestOpen => {
+                self.entering_quest && self.phase == Phase::Search && !o.screen_overlap
+            }
+            InventoryFull => return Stop("所持枠がいっぱいです"),
+            OutOfPods => return Stop("ストーム・ポッドが不足しています"),
+            PodConfirm => return Stop("ストーム・ポッドの消費確認です。自動操作しません"),
+            InterludeEnd => results && !self.awaiting_loot(),
             QuestReward | BondReward | CeDetails => results,
             Defeat | WithdrawConfirm | WithdrawResult | WithdrawEnd | FirstClearReward => false,
         };

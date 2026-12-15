@@ -176,10 +176,10 @@ pub fn detect(
                 let mode = match observation.screen.as_str() {
                     "unknown" => return Ok(None),
                     "support" if support_images => Mode::SupportImageMaker,
-                    "support" | "party" | "battle" | "cards" | "target" | "order_change"
-                    | "win" | "bond_up" | "exp" | "exp_up" | "master_up" | "loot" | "repeat"
-                    | "friend_request" | "refill" | "refill_top" | "refresh_confirm"
-                    | "confirm" => Mode::Battle,
+                    "quest_menu" | "support" | "party" | "battle" | "cards" | "target"
+                    | "order_change" | "win" | "bond_up" | "exp" | "exp_up" | "master_up"
+                    | "loot" | "repeat" | "friend_request" | "refill" | "refill_top"
+                    | "refresh_confirm" | "confirm" => Mode::Battle,
                     _ => bail!("この周回画面からはモードを提案できません"),
                 };
                 Ok(Some(Suggestion {

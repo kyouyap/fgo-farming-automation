@@ -723,6 +723,12 @@ pub enum FlowScreen {
     WithdrawResult,
     WithdrawEnd,
     FirstClearReward,
+    QuestMenu,
+    QuestOpen,
+    InventoryFull,
+    OutOfPods,
+    PodConfirm,
+    InterludeEnd,
 }
 
 impl FlowScreen {
@@ -746,6 +752,12 @@ impl FlowScreen {
             Self::WithdrawResult => "withdraw_result",
             Self::WithdrawEnd => "withdraw_end",
             Self::FirstClearReward => "first_clear_reward",
+            Self::QuestMenu => "quest_menu",
+            Self::QuestOpen => "quest_open",
+            Self::InventoryFull => "inventory_full",
+            Self::OutOfPods => "out_of_pods",
+            Self::PodConfirm => "pod_confirm",
+            Self::InterludeEnd => "interlude_end",
         }
     }
 }
@@ -1081,6 +1093,10 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
             );
         }
     }
+    ensure!(
+        !q.flow.contains_key(&FlowScreen::QuestOpen) || q.flow.contains_key(&FlowScreen::QuestMenu),
+        "quest_open には quest_menu の登録が必要です"
+    );
     for (&screen, panel) in &q.flow {
         let valid = |[x, y, w, h]: [usize; 4]| {
             (8..=FLOW_SIZE[0]).contains(&w)
@@ -1096,6 +1112,23 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
             valid(panel.anchor)
                 && if screen == FlowScreen::FirstClearReward {
                     panel.button.is_none() && panel.proof.is_some_and(separate_mark)
+                } else if matches!(screen, FlowScreen::QuestMenu | FlowScreen::QuestOpen) {
+                    panel.button.is_some_and(separate_mark)
+                        && panel.proof.is_some_and(|p| {
+                            let Some([x, y, w, h]) = panel.button else {
+                                return false;
+                            };
+                            separate_mark(p)
+                                && (x + w <= p[0]
+                                    || p[0] + p[2] <= x
+                                    || y + h <= p[1]
+                                    || p[1] + p[3] <= y)
+                        })
+                } else if matches!(
+                    screen,
+                    FlowScreen::InventoryFull | FlowScreen::OutOfPods | FlowScreen::PodConfirm
+                ) {
+                    panel.proof.is_none() && panel.button.is_none()
                 } else {
                     panel.proof.is_none() && panel.button.is_none_or(separate_mark)
                 },

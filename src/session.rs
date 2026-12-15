@@ -1194,8 +1194,17 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
     }
     let in_battle = matches!(&cmd, Command::Resume { turn_one: true, .. });
     let results = matches!(&cmd, Command::Resume { results: true, .. });
+    let menu = matches!(cmd, Command::Run { .. })
+        && !refill
+        && first.screen == "quest_menu"
+        && first.flow_button.is_some()
+        && !first.screen_overlap
+        && q.flow.contains_key(&config::FlowScreen::QuestMenu);
+    if menu {
+        crate::mirror::same_target(&first, &live.observe()?)?;
+    }
     ensure!(
-        refill || in_battle || results || first.screen == "support",
+        menu || refill || in_battle || results || first.screen == "support",
         "同じクエストのサポート選択画面を開いてください"
     );
     let run = if let Command::Resume { id, .. } = cmd {
@@ -1219,6 +1228,9 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
     );
     print_ap_budget(&q, &run);
     let mut runner = Runner::new(q, run, ce);
+    if menu {
+        runner.enter_quest_menu()?;
+    }
     if refill {
         runner.enter_refill()?;
         runner.record(&mut j, Event::PrepareRepeat)?;

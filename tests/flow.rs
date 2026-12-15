@@ -894,3 +894,110 @@ fn ce_popup_stop_requires_a_settled_victory_and_two_matching_frames() {
         }
     }
 }
+
+const MENU: &str = "flow:
+  quest_menu: {anchor: [100,110,16,12], button: [501,275,16,12], proof: [140,110,16,12]}
+  quest_open: {anchor: [180,110,16,12], button: [501,293,16,12], proof: [220,110,16,12]}
+  out_of_pods: {anchor: [260,110,16,12]}
+  inventory_full: {anchor: [300,110,16,12]}
+  pod_confirm: {anchor: [340,110,16,12]}
+";
+
+#[test]
+fn menu_requires_two_unique_quest_marks_before_open_and_never_spends_pods() {
+    use FlowScreen::*;
+    let tmp = tempfile::tempdir().unwrap();
+    setup(tmp.path(), false);
+    for invalid in [
+        MENU.replace("140,110", "501,275"),
+        MENU.replace("quest_menu", "interlude_end"),
+        MENU.replace("260,110,16,12]", "260,110,16,12], button: [501,275,16,12]"),
+    ] {
+        assert!(parse(&format!("{BASE}{invalid}")).is_err());
+    }
+    let mut q = parse(&format!("{BASE}{MENU}")).unwrap();
+    q.runs = fgo::config::Runs::Count(1);
+    for (screen, kind, source) in [
+        (QuestMenu, "anchor", StorySkip),
+        (QuestMenu, "button", StorySkip),
+        (QuestMenu, "proof", StoryConfirm),
+        (QuestOpen, "anchor", NetworkRetry),
+        (QuestOpen, "button", NetworkRetry),
+        (QuestOpen, "proof", QuestReward),
+        (OutOfPods, "anchor", BondReward),
+        (InventoryFull, "anchor", CeDetails),
+        (PodConfirm, "anchor", Defeat),
+    ] {
+        fs::write(
+            tmp.path()
+                .join(format!("templates/flow-{}-{kind}.png", screen.label())),
+            png(&marker(source, kind == "button"), [W, H]),
+        )
+        .unwrap();
+    }
+    let c = resolve(&q, tmp.path()).unwrap();
+    let mut v = Vision::open().unwrap();
+    let mut observe =
+        |scale, marks: &[(FlowScreen, bool)]| v.observe(&frame(&c, scale, marks), &c).unwrap();
+    let menu = observe(
+        1,
+        &[(StorySkip, false), (StorySkip, true), (StoryConfirm, false)],
+    );
+    let open = observe(
+        2,
+        &[
+            (NetworkRetry, false),
+            (NetworkRetry, true),
+            (QuestReward, false),
+        ],
+    );
+    assert_eq!(menu.screen, "quest_menu");
+    assert_eq!(open.screen, "quest_open");
+    assert_eq!(
+        observe(1, &[(StorySkip, false), (StorySkip, true)]).screen,
+        "flow_uncertain"
+    );
+    let cancel = AtomicBool::new(false);
+    for (source, reason) in [
+        (BondReward, "不足"),
+        (CeDetails, "所持枠"),
+        (Defeat, "消費確認"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut j, mut r) = runner(dir.path(), q.clone());
+        r.enter_quest_menu().unwrap();
+        let mut m = Mock::new();
+        m.push(&menu, 4);
+        m.push(&observe(1, &[(source, false)]), 1);
+        drive(&mut m, &mut r, &mut j, &cancel).unwrap_err();
+        assert_eq!(m.taps.len(), 1);
+        let stored = j.get(&r.run.id).unwrap();
+        assert!(stored.reason.contains(reason), "{}", stored.reason);
+        assert_eq!(stored.departure, 0);
+        assert!(stored.flow_reserved.contains(&QuestMenu));
+        assert!(
+            Runner::new(q.clone(), stored, None)
+                .enter_quest_menu()
+                .is_err()
+        );
+    }
+    for (armed, confirm) in [(false, false), (true, false), (true, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut j, mut r) = runner(dir.path(), q.clone());
+        let mut m = Mock::new();
+        if armed {
+            r.enter_quest_menu().unwrap();
+        }
+        m.push(&menu, 3);
+        if confirm {
+            m.push(&open, 3);
+        }
+        m.push(&ordinary("support"), 3);
+        m.push(&ordinary("party"), 3);
+        m.push(&ordinary("win"), 1);
+        let result = drive(&mut m, &mut r, &mut j, &cancel);
+        assert_eq!(result.is_ok(), confirm, "{result:?}");
+        assert_eq!(m.taps.len(), if confirm { 4 } else { usize::from(armed) });
+        assert_eq!(j.get(&r.run.id).unwrap().wins, u64::from(confirm));
+    }
+}

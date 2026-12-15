@@ -130,6 +130,10 @@ impl Reader {
             }
             .into();
         } else if clear
+            && panel
+                .proof
+                .as_ref()
+                .is_none_or(|proof| proof.hit(image).is_some())
             && let Some(hit) = panel.button.as_ref().and_then(|button| button.hit(image))
         {
             out.screen = panel.screen.label().into();
@@ -232,6 +236,96 @@ mod tests {
             } else {
                 assert!(reader.bond_png.is_none());
             }
+        }
+    }
+    #[test]
+    fn japanese_menu_rejects_shifted_quest_and_recognizes_distinct_confirmation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let load = |name: &str| {
+            let path = tmp.path().join(format!("{name}.png"));
+            let converted = std::process::Command::new("/usr/bin/sips")
+                .args(["-s","format","png"])
+                .arg(Path::new(".local/upstream/mash/sidecar/cv-code/tests/test_data/screenshots/quests/interlude").join(format!("{name}.jpg")))
+                .arg("--out").arg(&path).output().unwrap();
+            assert!(converted.status.success(), "{converted:?}");
+            fs::read(path).unwrap()
+        };
+        let mut config = BTreeMap::new();
+        for (screen, fixture, anchor, proof, button) in [
+            (
+                FlowScreen::QuestMenu,
+                "jp_list_scrolled",
+                [421, 72, 151, 22],
+                [421, 110, 46, 24],
+                [602, 93, 42, 43],
+            ),
+            (
+                FlowScreen::QuestOpen,
+                "jp_start_confirm",
+                [150, 122, 389, 55],
+                [611, 65, 49, 32],
+                [399, 291, 114, 30],
+            ),
+        ] {
+            let game = Pixels::read(Cursor::new(load(fixture)))
+                .unwrap()
+                .resize_area(697, 392);
+            for (name, [x, y, w, h]) in [("anchor", anchor), ("proof", proof), ("button", button)] {
+                let patch = game.patch(Rect(x, y, w, h)).unwrap();
+                let path = tmp
+                    .path()
+                    .join(format!("flow-{}-{name}.png", screen.label()));
+                let mut encoder =
+                    png::Encoder::new(File::create(path).unwrap(), w as u32, h as u32);
+                encoder.set_color(png::ColorType::Grayscale);
+                encoder
+                    .write_header()
+                    .unwrap()
+                    .write_image_data(patch.bytes())
+                    .unwrap();
+            }
+            config.insert(
+                screen,
+                FlowPanel {
+                    anchor,
+                    proof: Some(proof),
+                    button: Some(button),
+                },
+            );
+        }
+        let catalog = Catalog {
+            flow: Arc::new(Reader::open(tmp.path(), &config).unwrap()),
+            templates: tmp.path().into(),
+            ..Default::default()
+        };
+        let mut reader = Vision::open().unwrap();
+        for (id, (fixture, expected)) in [
+            ("jp_list_scrolled", Some("quest_menu")),
+            ("jp_start_confirm", Some("quest_open")),
+            ("jp_list", None),
+            ("jp_list_after_map", None),
+            ("jp_map", None),
+            ("cn_list", None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let observation = reader
+                .observe(
+                    &Frame {
+                        id: id as u64 + 1,
+                        png: load(fixture),
+                        ..Default::default()
+                    },
+                    &catalog,
+                )
+                .unwrap();
+            assert_eq!(
+                observation.flow_button.map(|_| observation.screen.as_str()),
+                expected,
+                "{fixture}: {}",
+                observation.screen
+            );
         }
     }
 }
