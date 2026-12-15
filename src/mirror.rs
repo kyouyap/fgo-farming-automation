@@ -954,14 +954,24 @@ impl Mirror {
         vision: &mut crate::vision::Vision,
         catalog: &crate::catalog::Catalog,
     ) -> Result<Observation> {
+        self.observe_checked(vision, catalog, |_, _, _| Ok(()))
+    }
+    fn observe_checked(
+        &mut self,
+        vision: &mut crate::vision::Vision,
+        catalog: &crate::catalog::Catalog,
+        mut check: impl FnMut(&str, u32, bool) -> Result<()>,
+    ) -> Result<Observation> {
         // The mirroring service can publish a reduced temporary surface while
         // it returns from an AP dialog. Capture again before any input is
         // prepared. A retry never replays a sent action.
         let mut calibration_retry = 0;
         let mut target_retry = 0;
         loop {
+            let ((status, id), waited) = self.status()?;
+            check(&status, id, waited)?;
             let result = self
-                .capture_for(catalog.mirrored)
+                .capture_at(status, id, catalog.mirrored)
                 .and_then(|frame| vision.observe(&frame, catalog));
             let o = match result {
                 Err(err)
@@ -1043,18 +1053,29 @@ impl Mirror {
         let animation = approved.animation();
         let mut rechecked = false;
         let observation = loop {
+            let mut interrupted = false;
             let Some(live) = approved.verify_for_send(|| {
                 ensure!(
                     !cancel.load(std::sync::atomic::Ordering::SeqCst),
                     "手動停止"
                 );
-                self.observe_live(vision, catalog)
+                // No MCP status call after the final verified screenshot. The
+                // viewport can stay fixed while the foreground dialog changes.
+                self.observe_checked(vision, catalog, |status, id, waited| {
+                    let g = &approved.snapshot.geometry;
+                    ensure!(
+                        id == g.window
+                            && Geometry::window(status, id)? == (g.points_size, g.origin),
+                        "window changed"
+                    );
+                    interrupted |= waited;
+                    Ok(())
+                })
             })?
             else {
                 return Ok(None);
             };
-            let ((status, id), waited) = self.status()?;
-            if waited {
+            if interrupted {
                 if animation {
                     eprintln!("演出タップ見送り Mission Control待機後");
                     return Ok(None);
@@ -1064,18 +1085,9 @@ impl Mirror {
                 rechecked = true;
                 continue;
             }
-            let g = &live.geometry;
-            ensure!(
-                id == g.window && Geometry::window(&status, id)? == (g.points_size, g.origin),
-                "window changed"
-            );
             break live;
         };
-        admit()?;
-        ensure!(
-            !cancel.load(std::sync::atomic::Ordering::SeqCst),
-            "手動停止"
-        );
+        arm_unless_stopped(cancel, admit)?;
         approved
             .report_mode(self.fast)
             .deliver(|method, args| self.tool(method, args).map(|_| ()))?;

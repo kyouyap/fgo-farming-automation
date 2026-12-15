@@ -266,7 +266,7 @@ impl Device for Live {
             &mut self.vision,
             &self.catalog,
             &self.cancel,
-            || admit(read_stop(monitor_stop)?),
+            || admit_with_stop_check(monitor_stop, admit),
         )?;
         if let Some(observation) = observation
             && observation.screen != "loot"
@@ -885,6 +885,19 @@ fn print_ap_budget(q: &Quest, run: &Run) {
     }
 }
 
+fn admit_with_stop_check(
+    file: Option<&fs::File>,
+    admit: impl FnOnce(Option<Request>) -> Result<()>,
+) -> Result<()> {
+    admit(read_stop(file)?)?;
+    // The polling watcher may not yet have observed the GUI's immediate stop.
+    ensure!(
+        read_stop(file)? != Some(Request::Immediate),
+        "記録中に手動停止。送信を中止し、予約を保留します"
+    );
+    Ok(())
+}
+
 fn read_stop(file: Option<&fs::File>) -> Result<Option<Request>> {
     file.map(Request::read)
         .transpose()
@@ -1246,6 +1259,25 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn immediate_file_stop_during_reservation_needs_no_watcher() {
+        let file = tempfile::tempfile().unwrap();
+        let mut armed = false;
+        let result = super::admit_with_stop_check(Some(&file), |request| {
+            assert!(request.is_none());
+            armed = true;
+            super::Request::Immediate.write(&file)?;
+            Ok(())
+        });
+        assert!(armed && result.unwrap_err().to_string().contains("手動停止"));
+        let deferred = tempfile::tempfile().unwrap();
+        super::admit_with_stop_check(Some(&deferred), |_| {
+            super::Request::AfterRun.write(&deferred)?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
     #[test]
     fn loot_proof_never_silently_disagrees() {
         let tmp = tempfile::tempdir().unwrap();

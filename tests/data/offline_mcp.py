@@ -11,7 +11,7 @@ import cv2
 
 
 def server(case):
-    testing_recovery = case in {"recovered", "moved"}
+    testing_recovery = case in {"recovered", "moved", "changed-dialog"}
     party = cv2.imread(".local/p.png")
     image = cv2.imread(".local/support.png") if testing_recovery else party
     captures = statuses = taps = 0
@@ -26,7 +26,9 @@ def server(case):
             result = {"protocolVersion": "2025-11-25"}
         elif name == "status":
             statuses += 1
-            x = 100 if case == "moved" and statuses >= 9 else 20
+            if case == "changed-dialog" and statuses >= 7:
+                image = cv2.imread(".local/support.png")
+            x = 100 if case == "moved" and statuses >= 7 else 20
             status = f"Connected — mirroring active (window: 1280x720 pt, pos=({x},40), landscape)"
             if testing_recovery and taps == 2:
                 status = "Disconnected"
@@ -70,7 +72,7 @@ def exercise(binary, case):
         window_probe = "#!/bin/sh\necho 1\n"
         if case == "recovered":
             window_probe = """#!/bin/sh
-if [ "$(grep -c '^status$' events)" -eq 9 ]; then
+if [ "$(grep -c '^status$' events)" -eq 7 ]; then
     exit 75
 fi
 echo 1
@@ -83,7 +85,7 @@ echo 1
         (prefix / "templates").mkdir()
         for file in ["templates/selected-1.png", "templates/selected-2.png"]:
             (prefix / file).symlink_to(fixture)
-        if case in {"recovered", "moved"}:
+        if case in {"recovered", "moved", "changed-dialog"}:
             for file, png in [
                 ("support.png", fixture),
                 ("p.png", fixture.parent.parent / "team/confirm.png"),
@@ -125,15 +127,18 @@ echo 1
                              capture_output=True, text=True)
         events = (root / "events").read_text().splitlines()
         allowed = {"initialize", "notifications/initialized", "status", "screenshot"}
-        if case in {"recovered", "moved"}:
+        if case in {"recovered", "moved", "changed-dialog"}:
             allowed.add("tap")
         assert set(events) <= allowed, events
         if case == "recovered":
             assert events.count("tap") == 2 and run.returncode != 0, (events, run.stderr)
             second_tap = len(events) - 1 - events[::-1].index("tap")
-            assert events[second_tap - 3:second_tap] == ["status", "screenshot", "status"], events
+            assert events[second_tap - 4:second_tap] == ["status", "screenshot"] * 2, events
             assert "Mission Control終了 画面を再確認" in run.stderr, run.stderr
             assert "ミラーリング未接続" in run.stderr, run.stderr
+        elif case == "changed-dialog":
+            assert events.count("tap")==1 and run.returncode!=0, (events,run.stderr)
+            assert events[-2:]==["status","screenshot"] and "直前の画面" in run.stderr, (events,run.stderr)
         elif case == "moved":
             assert events.count("tap") == 1 and run.returncode != 0, (events, run.stderr)
             assert "window changed" in run.stderr, run.stderr

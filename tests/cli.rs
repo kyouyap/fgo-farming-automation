@@ -110,6 +110,10 @@ fn mission_control_requires_a_fresh_capture_without_resending() {
     offline_bridge("recovered");
 }
 #[test]
+fn changed_dialog_at_final_status_blocks_a_prepared_tap() {
+    offline_bridge("changed-dialog");
+}
+#[test]
 fn moving_the_window_blocks_a_prepared_tap() {
     offline_bridge("moved");
 }
