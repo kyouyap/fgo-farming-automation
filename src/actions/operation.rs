@@ -133,11 +133,20 @@ impl Input for Mirror {
         reader: &mut Reader<'_>,
         arm: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
+        let intent = sample.intent()?;
+        let mut delay = reader.gesture_delay(intent.to_y.is_some());
         self.send_panel(
-            sample.intent()?,
+            intent,
             |frame| sample.recheck(&Sample::read(frame, reader)?),
             arm,
-        )
+        )?;
+        while !delay.is_zero() {
+            ensure!(!self.cancel.load(Ordering::SeqCst), "手動停止");
+            let chunk = delay.min(Duration::from_millis(100));
+            std::thread::sleep(chunk);
+            delay -= chunk;
+        }
+        Ok(())
     }
 }
 

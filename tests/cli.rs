@@ -486,15 +486,17 @@ fn skill_delay_applies_without_skip_and_checks_cancellation_while_waiting() {
     }
     // Interrupting the turn delay must send nothing. Disable that delay
     // separately to exercise interruption during the post-skill pause.
-    for (before_turn, interrupt, sent, elapsed) in [
-        (0, true, 1, 100),
-        (0, false, 1, 507),
-        (450, true, 0, 100),
-        (450, false, 1, 563 + 507),
+    for (before_turn, gesture, interrupt, sent, elapsed) in [
+        (0, 0, true, 1, 100),
+        (0, 0, false, 1, 507),
+        (450, 0, true, 0, 100),
+        (450, 0, false, 1, 563 + 507),
+        (0, 300, false, 1, 375 + 507),
+        (0, 5000, true, 1, 100),
     ] {
         let yaml = input.replace(
             "skip_skill:",
-            &format!("before_turn_ms: {before_turn}, skip_skill:"),
+            &format!("before_turn_ms: {before_turn}, gestures: {{tap_ms: {gesture}, swipe_ms: 700}}, skip_skill:"),
         );
         let t = tempfile::tempdir().unwrap();
         let mut j = Journal::open(t.path()).unwrap();
@@ -513,5 +515,66 @@ fn skill_delay_applies_without_skip_and_checks_cancellation_while_waiting() {
         assert_eq!(res.is_err(), interrupt, "{res:?}");
         assert_eq!(d.sent, sent);
         assert_eq!(d.elapsed.as_millis(), elapsed);
+    }
+}
+
+#[test]
+fn support_scroll_wait_depends_on_the_verified_gesture() {
+    use std::time::Duration;
+    #[derive(Default)]
+    struct List {
+        id: u64,
+        elapsed: Duration,
+        sent: bool,
+        calibrated: bool,
+    }
+    impl Device for List {
+        fn observe(&mut self) -> anyhow::Result<Observation> {
+            self.id += 1;
+            anyhow::ensure!(self.id < 8);
+            let mut o: Observation = serde_json::from_str(
+                r#"{"screen":"support","scroll_position":96,"end":false,"capture_origins":{"skills":43,"master":117,"cards":86},"geometry":{"rect":[98,39,697,392],"window":1,"points_size":[868,440],"pixels":[868,440]}}"#,
+            )?;
+            o.id = self.id;
+            if !self.calibrated {
+                o.capture_origins = None;
+            }
+            Ok(o)
+        }
+        fn send(&mut self, checked: CheckedIntent) -> anyhow::Result<()> {
+            assert_eq!(
+                checked.method(),
+                if self.calibrated { "tap" } else { "swipe" }
+            );
+            self.sent = true;
+            Ok(())
+        }
+        fn exhausted(&self) -> bool {
+            self.sent
+        }
+        fn pause(&mut self, delay: Duration) {
+            self.elapsed += delay;
+        }
+    }
+    let yaml = "version: 1\nquest: q\nparty: p\nmirrored: true\nsupport: {}\nruns: 1\ntiming: {scroll_ms: 24, gestures: {tap_ms: 300, swipe_ms: 700}}\nturns: [{wave: 1, actions: []}]";
+    for invalid in [
+        "swipe_ms: 5001",
+        "swipe_ms: -1",
+        "swipe: 250",
+        "tap_ms: 300",
+    ] {
+        assert!(parse(&yaml.replace("swipe_ms: 700", invalid)).is_err());
+    }
+    for (calibrated, expected) in [(true, 324), (false, 724)] {
+        let t = tempfile::tempdir().unwrap();
+        let mut j = Journal::open(t.path()).unwrap();
+        let run = j.start(Path::new("q"), "h").unwrap();
+        let mut r = fgo::runner::Runner::new(parse(yaml).unwrap(), run, None);
+        let mut d = List {
+            calibrated,
+            ..Default::default()
+        };
+        drive(&mut d, &mut r, &mut j, &AtomicBool::new(false)).unwrap();
+        assert_eq!(d.elapsed, Duration::from_millis(expected));
     }
 }

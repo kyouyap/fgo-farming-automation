@@ -519,6 +519,9 @@ pub fn drive(
     let mut last = d.now();
     let mut entering = false;
     let timing = r.q.timing;
+    let gesture_wait = |input: &CheckedIntent| {
+        timing.scaled(timing.gestures.milliseconds(input.method() == "swipe"))
+    };
     let mut timing_departure = None;
     let mut delayed_turns = std::collections::BTreeSet::new();
     let accelerate =
@@ -543,7 +546,9 @@ pub fn drive(
                 "enemy_clear" => {
                     let skip = guard_animation_skip(&card, &before)?;
                     ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
+                    let pause = gesture_wait(&skip);
                     d.send(skip)?;
+                    wait_for_feedback(d, pause, cancel)?;
                     continue;
                 }
                 _ => {}
@@ -573,7 +578,9 @@ pub fn drive(
                     "skill_animation" => {
                         match guard_animation_skip(&skill, &before) {
                             Ok(skip) => {
+                                let pause = gesture_wait(&skip);
                                 d.send(skip)?;
+                                wait_for_feedback(d, pause, cancel)?;
                                 eprintln!(
                                     "演出確認処理完了 スキル送信後 {}ms",
                                     d.now().duration_since(last).as_millis()
@@ -808,6 +815,7 @@ pub fn drive(
                 Intent::Start | Intent::Pick(_) | Intent::PickFirst(_) | Intent::MasterSkill(_)
             );
         }
+        let pause = gesture_wait(&checked);
         let sent = d.send_guarded(checked, stop_reason.is_some(), |request| {
             ensure!(
                 !cancel.load(Ordering::SeqCst) && request != Some(Request::Immediate),
@@ -900,7 +908,7 @@ pub fn drive(
             Intent::Np(_) | Intent::Card(_) if r.q.mirrored => timing.card_ms,
             _ => 450,
         };
-        wait_for_feedback(d, timing.scaled(settle), cancel)?;
+        wait_for_feedback(d, pause + timing.scaled(settle), cancel)?;
     }
     Ok(())
 }

@@ -922,9 +922,41 @@ pub enum ShuffleWhen {
     NoNpMatching,
 }
 
+#[derive(Debug, Default, Clone, Copy, Deserialize)]
+#[serde(try_from = "u16")]
+struct GestureMs(u16);
+
+impl TryFrom<u16> for GestureMs {
+    type Error = &'static str;
+
+    fn try_from(ms: u16) -> Result<Self, Self::Error> {
+        (ms <= 5000)
+            .then_some(Self(ms))
+            .ok_or("入力後の待機時間は0〜5000ms")
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GestureWait {
+    tap_ms: GestureMs,
+    swipe_ms: GestureMs,
+}
+
+impl GestureWait {
+    pub(crate) fn milliseconds(self, swipe: bool) -> u16 {
+        if swipe {
+            self.swipe_ms.0
+        } else {
+            self.tap_ms.0
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Timing {
+    pub gestures: GestureWait,
     pub servant_details_wait_ms: u16,
     pub wait_percent: u16,
     pub before_turn_ms: u16,
@@ -941,6 +973,7 @@ pub struct Timing {
 impl Default for Timing {
     fn default() -> Self {
         Self {
+            gestures: GestureWait::default(),
             servant_details_wait_ms: 500,
             wait_percent: 100,
             before_turn_ms: 450,

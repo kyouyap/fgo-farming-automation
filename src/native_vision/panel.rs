@@ -18,6 +18,8 @@ use std::{
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
+    #[serde(default)]
+    gestures: crate::config::GestureWait,
     size: [usize; 2],
     panels: Vec<Panel>,
 }
@@ -334,6 +336,10 @@ impl Profile {
     }
 }
 impl Reader<'_> {
+    pub(crate) fn gesture_delay(&self, swipe: bool) -> std::time::Duration {
+        std::time::Duration::from_millis(self.profile.gestures.milliseconds(swipe).into())
+    }
+
     // Pin every mark, including those on yet unseen result panels.
     pub(crate) fn pin(&mut self, yaml: &[u8]) -> Result<String> {
         use sha2::{Digest, Sha256};
@@ -1105,6 +1111,23 @@ impl Playback {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn gesture_delays_are_bounded_for_panel_tasks() {
+        let yaml = "size: [100, 50]\npanels: []\ngestures: {tap_ms: 80, swipe_ms: 5000}";
+        let profile: Profile = serde_yaml_ng::from_str(yaml).unwrap();
+        let reader = profile.reader(Path::new("."));
+        assert_eq!(reader.gesture_delay(false).as_millis(), 80);
+        assert_eq!(reader.gesture_delay(true).as_millis(), 5000);
+        assert!(serde_yaml_ng::from_str::<Profile>(&yaml.replace("5000", "5001")).is_err());
+        let default: Profile = serde_yaml_ng::from_str("size: [100,50]\npanels: []").unwrap();
+        assert!(
+            default
+                .reader(Path::new("."))
+                .gesture_delay(false)
+                .is_zero()
+        );
+    }
+
     #[test]
     fn grouped_numbers() {
         assert_eq!(amount("1,479,388,408"), Some(1479388408));

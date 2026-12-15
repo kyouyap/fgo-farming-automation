@@ -32,3 +32,18 @@ Waveとターンを確認し、そのターンの最初の戦闘操作の前に�
 秒数は `wait_percent` を掛けない実時間です。FGAはレイド用の追加待機を有効にしたとき、ターン開始処理からスキル処理までの間に待機します。[固定版FGAのBattle.kt](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/Battle.kt#L64-L76)
 
 `before_turn_ms` は同じ出撃・Wave・ターンで1回だけ適用する。マスタースキル後の戦闘画面再照合では繰り返さない。レイド待機と併用する場合、例として450ミリ秒に25%を掛けた113ミリ秒と、レイド待機1秒の合計は1113ミリ秒となる。
+
+## 入力の種類ごとに待機を追加する
+
+固定版FGAの `AccessibilityGestures` が入力後に待つ時間に相当する。周回では `timing.gestures`、周回外のタスクでは `profile.gestures` に指定する。どちらも未指定は0ミリ秒で、0〜5000ミリ秒を受け付ける。
+
+```yaml
+timing:
+  gestures:
+    tap_ms: 300
+    swipe_ms: 700
+```
+
+この例はFGAの初期値に合わせて、タップ後に300ミリ秒、スワイプ後に700ミリ秒追加する。周回ではこの追加分にも `wait_percent` が掛かる。周回外は指定のミリ秒をそのまま使う。元の操作別の待機と、次の画面の確認は残る。
+
+サポート一覧でスクロールバーをタップする場合は `tap_ms`、指を滑らせる場合は `swipe_ms` を使う。短い演出を確認したい場合は `tap_ms` を0にする。戦闘中の演出の検出期限は延長しない。
