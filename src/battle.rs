@@ -4,6 +4,36 @@ mod cards;
 mod shuffle;
 mod skill_choices;
 
+struct SwapWitness {
+    view: crate::vision::TurnView,
+    actor: String,
+    slot: u8,
+    missing: u8,
+}
+
+impl SwapWitness {
+    fn check(&mut self, o: &Observation) -> Option<Decision> {
+        if !self.view.continues(o) {
+            return Some(Stop("交代後の画面が変わりました"));
+        }
+        if actor_slot(o, &self.actor) == Some(self.slot) {
+            self.missing = 0;
+            return None;
+        }
+        if o.front_actors[usize::from(self.slot - 1)].is_some()
+            || o.front_actors.iter().flatten().any(|id| id == &self.actor)
+        {
+            return Some(Stop("交代先の前衛が一致しません"));
+        }
+        self.missing += 1;
+        Some(if self.missing >= 5 {
+            Stop("交代後の前衛を再確認できません")
+        } else {
+            Wait
+        })
+    }
+}
+
 enum Pending {
     Transform {
         key: u8,
@@ -26,7 +56,7 @@ enum Pending {
     Enemy(u8),
     OrderChange {
         change: OrderChange,
-        after_actor: Option<String>,
+        after_actor: Option<SwapWitness>,
         stage: SwapStage,
         geometry: crate::mirror::Geometry,
         origins: Option<crate::vision::CaptureOrigins>,
@@ -82,7 +112,7 @@ enum SkillUse {
 
 #[derive(Default)]
 pub struct Battle {
-    swapped: Option<(u8, String)>,
+    swapped: Option<SwapWitness>,
     last_id: Option<u64>,
     wave: u8,
     turn: u32,
@@ -212,11 +242,16 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
     s.last_id = Some(o.id);
     // A verified cooldown proves a cast, not who now occupies the slot.
     // Bind all remaining actions in this turn to the replacement's nameplate.
-    if let Some((slot, actor)) = &s.swapped
-        && (o.screen == "cards" || (o.screen == "battle" && o.turn == Some(s.turn)))
-        && (o.screen_overlap || actor_slot(o, actor) != Some(*slot))
-    {
-        return Stop("交代後の前衛を再確認できません");
+    if let Some(witness) = &mut s.swapped {
+        if o.screen == "cards" || (o.screen == "battle" && o.turn == Some(s.turn)) {
+            if let Some(decision) = witness.check(o) {
+                return decision;
+            }
+        } else if matches!(o.screen.as_str(), "unknown" | "skill_animation" | "loading")
+            && !witness.view.continues(o)
+        {
+            return Stop("交代後の画面が変わりました");
+        }
     }
     if let Some(spell) = &mut s.spell {
         if let Some(decision) = spell.advance(o) {
@@ -684,6 +719,9 @@ fn advance_order_change(s: &mut Battle, o: &Observation) -> Option<Decision> {
     else {
         return Some(Stop("予定外のオーダーチェンジ"));
     };
+    if after_actor.as_ref().is_some_and(|w| !w.view.continues(o)) {
+        return Some(Stop("交代中の画面が変わりました"));
+    }
     if &o.geometry != geometry || &o.capture_origins != origins {
         return Some(Stop("オーダーチェンジ中に画面位置が変わりました"));
     }
@@ -699,12 +737,12 @@ fn advance_order_change(s: &mut Battle, o: &Observation) -> Option<Decision> {
         return match stage {
             Dialog if !o.master_spent.contains(&3) => Some(Wait),
             Return => {
-                if let Some(actor) = after_actor {
-                    if o.screen_overlap || actor_slot(o, actor) != Some(change.front()) {
-                        return Some(Stop("交代先の前衛が一致しません"));
-                    }
-                    s.swapped = Some((change.front(), actor.clone()));
+                if let Some(witness) = after_actor
+                    && let Some(decision) = witness.check(o)
+                {
+                    return Some(decision);
                 }
+                s.swapped = after_actor.take();
                 s.pending = Some(Pending::Master {
                     slot: 3,
                     target: None,
@@ -1036,16 +1074,25 @@ fn prepare(
                     return Stop("マスタースキル使用不可");
                 }
                 if let Some(change) = m.order_change {
-                    if let Some(actor) = m.after_actor.as_ref()
-                        && (o.screen_overlap
-                            || o.capture_origins.is_none()
-                            || o.front_actors.iter().flatten().any(|id| id == actor))
-                    {
-                        return Stop("交代前に控えと前衛を区別できません");
-                    }
+                    let after_actor = if let Some(actor) = &m.after_actor {
+                        let Some(view) = crate::vision::TurnView::capture(o) else {
+                            return Stop("交代前の画面が不明です");
+                        };
+                        if o.front_actors.iter().flatten().any(|id| id == actor) {
+                            return Stop("交代前に控えと前衛を区別できません");
+                        }
+                        Some(SwapWitness {
+                            view,
+                            actor: actor.clone(),
+                            slot: change.front(),
+                            missing: 0,
+                        })
+                    } else {
+                        None
+                    };
                     s.pending = Some(Pending::OrderChange {
                         change,
-                        after_actor: m.after_actor.clone(),
+                        after_actor,
                         stage: SwapStage::Dialog,
                         geometry: o.geometry.clone(),
                         origins: o.capture_origins.clone(),

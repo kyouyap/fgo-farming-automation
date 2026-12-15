@@ -396,13 +396,7 @@ fn required_reserve_is_proven_before_scripted_skills_and_on_the_hand() {
     assert!(parse(&text.replace("reserve", "../bad")).is_err());
     assert!(parse(&text.replace("mirrored: true", "mirrored: false")).is_err());
     assert!(parse(&text.replace(", order_change: {front: 2, back: 4}", "")).is_err());
-    for actors in [
-        json!([null, "reserve", null]),
-        json!([null, "initial", null]),
-        json!([null, null, null]),
-        json!(["reserve", "reserve", null]),
-        json!(["reserve", null, null]),
-    ] {
+    let awaiting_name = || {
         let mut state = Battle::default();
         for (id, (data, want)) in [
             (
@@ -418,14 +412,51 @@ fn required_reserve_is_proven_before_scripted_skills_and_on_the_hand() {
         {
             assert_eq!(next(&q, &mut state, &frame(id as u64 + 1, data)), want);
         }
+        assert_eq!(
+            next(
+                &q,
+                &mut state,
+                &frame(5, json!({"ready":[4],"master_spent":[3]}))
+            ),
+            Wait
+        );
+        state
+    };
+    let mut moved = frame(6, json!({"screen":"unknown"}));
+    moved.mirror_canvas = Some([0, 0, 868, 440]);
+    assert!(matches!(next(&q, &mut awaiting_name(), &moved), Stop(_)));
+    for actors in [
+        json!([null, "reserve", null]),
+        json!([null, "initial", null]),
+        json!([null, null, null]),
+        json!(["reserve", "reserve", null]),
+        json!(["reserve", null, null]),
+    ] {
+        let mut state = awaiting_name();
         let result = next(
             &q,
             &mut state,
             &frame(
-                5,
+                6,
                 json!({"ready":[4],"master_spent":[3],"front_actors":actors}),
             ),
         );
+        if actors == json!([null, null, null]) {
+            assert_eq!(result, Wait);
+            for id in 7..=9 {
+                let d = next(
+                    &q,
+                    &mut state,
+                    &frame(id, json!({"ready":[4],"master_spent":[3]})),
+                );
+                if id == 9 {
+                    assert!(matches!(d, Stop(_)));
+                } else {
+                    assert_eq!(d, Wait);
+                }
+            }
+            continue;
+        }
         if actors != json!([null, "reserve", null]) {
             assert!(matches!(result, Stop(_)), "{actors} {result:?}");
             continue;
@@ -435,16 +466,24 @@ fn required_reserve_is_proven_before_scripted_skills_and_on_the_hand() {
             next(
                 &q,
                 &mut state,
-                &frame(6, json!({"spent":[4],"front_actors":actors}))
+                &frame(7, json!({"spent":[4],"front_actors":actors}))
             ),
             Act(Attack)
+        );
+        assert_eq!(
+            next(
+                &q,
+                &mut state,
+                &frame(8, json!({"screen":"cards","nps":[2]}))
+            ),
+            Wait
         );
         assert!(matches!(
             next(
                 &q,
                 &mut state,
                 &frame(
-                    7,
+                    9,
                     json!({"screen":"cards","nps":[2],"front_actors":[null,"initial",null]})
                 )
             ),
