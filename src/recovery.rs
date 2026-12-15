@@ -291,6 +291,9 @@ pub(crate) fn choose(q: &Quest, used: &Usage, o: &Observation, gold_empty: bool)
                 }
             };
             let Some(&stock) = o.stock.get(&a.kind) else {
+                if tentative.is_some() {
+                    continue;
+                }
                 return Stop("りんご在庫不明");
             };
             let available = stock
@@ -300,9 +303,10 @@ pub(crate) fn choose(q: &Quest, used: &Usage, o: &Observation, gold_empty: bool)
                 continue;
             }
             if a.kind == Fruit::Silver
-                && o.ap.is_none()
-                && let Some(cap) = cap
-                && bronze.saturating_mul(10).min(cost).div_ceil(cap / 2) > available
+                && cap.is_none_or(|cap| {
+                    o.ap.is_none()
+                        && bronze.saturating_mul(10).min(cost).div_ceil(cap / 2) > available
+                })
                 && o.items.contains_key(&a.kind)
             {
                 tentative = Some(Act(Intent::Apple(a.kind)));
@@ -312,6 +316,7 @@ pub(crate) fn choose(q: &Quest, used: &Usage, o: &Observation, gold_empty: bool)
         match o.stock.get(&a.kind) {
             Some(0) => continue,
             Some(_) if o.items.contains_key(&a.kind) => return Act(Intent::Apple(a.kind)),
+            _ if tentative.is_some() => continue,
             _ => return Stop("りんご在庫・対象不明"),
         }
     }

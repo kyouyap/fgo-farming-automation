@@ -76,6 +76,7 @@ pub struct Runner {
     swipes: u32,
     adjusting_from: Option<u32>,
     debit_view: Option<CaptureView>,
+    saw_expected_stock: bool,
     gold_page: Option<Geometry>,
     gold_empty: bool,
     natural_wait: recovery::NaturalWait,
@@ -125,6 +126,7 @@ impl Runner {
             swipes: 0,
             adjusting_from: None,
             debit_view: None,
+            saw_expected_stock: false,
             gold_page: None,
             gold_empty: false,
             natural_wait: Default::default(),
@@ -808,6 +810,20 @@ impl Runner {
         Ok(d)
     }
     fn decide(&mut self, o: &Observation, j: &mut Journal, elapsed: Duration) -> Result<Decision> {
+        // The reservation fixes the fruit, quantity, page and expected stock.
+        // Only consecutive fresh readings of that exact receipt corroborate it.
+        let previous_stock_match = std::mem::take(&mut self.saw_expected_stock);
+        if self.run.usage.pending.is_some()
+            && self.q.mirrored
+            && !self
+                .debit_view
+                .as_ref()
+                .is_some_and(|view| view.continues(o))
+        {
+            return Ok(Stop(
+                "回復の確定後に表示領域を照合できません。消費を確認してください",
+            ));
+        }
         if o.support_empty && !o.verified_empty_support() {
             return Ok(Stop("サポートなしの表示と一覧が矛盾しています"));
         }
@@ -1128,16 +1144,6 @@ impl Runner {
             });
         }
         if let Some(f) = u.pending {
-            if self.q.mirrored
-                && !self
-                    .debit_view
-                    .as_ref()
-                    .is_some_and(|view| view.continues(o))
-            {
-                return Ok(Stop(
-                    "回復の確定後に表示領域を照合できません。消費を確認してください",
-                ));
-            }
             let page = if self.q.mirrored && f == config::Fruit::Gold {
                 "refill_top"
             } else {
@@ -1167,6 +1173,10 @@ impl Runner {
                         Stop("回復の成否不明")
                     },
                 );
+            }
+            if self.q.mirrored && debited && !previous_stock_match {
+                self.saw_expected_stock = true;
+                return Ok(Wait);
             }
             self.record(j, Event::Confirmed)?;
             self.entry_view = None;
@@ -1683,6 +1693,8 @@ mod refill_view {
             "canvas",
             "pixels",
             "calibration",
+            "loading",
+            "unknown",
             "missing",
             "window",
         ] {
@@ -1746,6 +1758,10 @@ mod refill_view {
                 "calibration" => next.capture_origins.as_mut().unwrap().cards += 1,
                 "missing" => next.capture_origins = None,
                 "window" => next.geometry.window += 1,
+                "loading" | "unknown" => {
+                    next.screen = change.into();
+                    next.geometry.origin[0] += 1;
+                }
                 _ => {}
             }
             let result = r.step(&next, Duration::ZERO, &mut j)?;

@@ -450,8 +450,16 @@ fn natural_ap_never_confirms_a_pending_apple() -> anyhow::Result<()> {
     assert_eq!(j.get(&id)?.usage.pending, Some(Bronze));
 
     o.id += 1;
-    o.stock.insert(Bronze, 19);
-    let _ = r.step(&o, Duration::ZERO, &mut j)?;
+    for n in [19, 20, 19] {
+        o.stock.insert(Bronze, n);
+        assert_eq!(r.step(&o, Duration::ZERO, &mut j)?, Decision::Wait);
+        assert_eq!(j.get(&id)?.usage.pending, Some(Bronze));
+        o.id += 1;
+    }
+    assert!(matches!(
+        r.step(&o, Duration::ZERO, &mut j)?,
+        Decision::Stop(_)
+    ));
     let usage = j.get(&id)?.usage;
     assert_eq!(usage.pending, None);
     assert_eq!(usage.counts[&Bronze], 1);
@@ -595,6 +603,11 @@ fn gold_receipt_uses_the_upper_list_once_and_never_reselects_on_return() -> anyh
         }
         top.id = 4;
         top.stock.insert(Gold, 7);
+        assert_eq!(r.step(&top, Duration::ZERO, &mut journal)?, Decision::Wait);
+        assert_eq!(journal.get(&id)?.usage.pending, Some(Gold));
+        // Duplicate IDs never corroborate a previous reading.
+        assert_eq!(r.step(&top, Duration::ZERO, &mut journal)?, Decision::Wait);
+        top.id += 1;
         if changed {
             top.geometry.window += 1;
         }
@@ -629,6 +642,11 @@ fn rounded_shortage_prefers_a_sufficient_budget_until_exact_ap_is_known() {
     q.ap_cost = Some(83);
     assert_eq!(choose(&q, &o), Decision::Act(Intent::Apple(Silver)));
     q.ap_cost = Some(95);
+    let visible = o.items.remove(&Bronze).unwrap();
+    assert_eq!(choose(&q, &o), Decision::Act(Intent::Apple(Silver)));
+    o.items.insert(Bronze, visible);
+    q.ap_cap = None;
+    assert_eq!(choose(&q, &o), Decision::Act(Intent::Apple(Bronze)));
     q.apples.truncate(1);
     assert_eq!(choose(&q, &o), Decision::Act(Intent::Apple(Silver)));
 }
