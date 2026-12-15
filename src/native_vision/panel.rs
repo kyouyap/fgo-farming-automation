@@ -91,7 +91,7 @@ impl std::error::Error for NoPanel {}
 pub struct Reader<'a> {
     profile: &'a Profile,
     root: &'a Path,
-    gifts: Option<(String, u32, bool)>,
+    gifts: Option<gifts::Limits>,
     material_plan: Option<(crate::actions::Policy, crate::actions::Usage)>,
     samples: BTreeMap<PathBuf, Pixels>,
 }
@@ -182,6 +182,18 @@ fn expected_result(screen: &crate::actions::Screen) -> Option<Value> {
         Reset {
             event, box_number, ..
         } => json!({"screen":"reset_result","event":event,"box_number":box_number.checked_add(1)?}),
+        SelectGift {
+            gift,
+            previous_gifts,
+            ..
+        }
+        | ReceiveGift {
+            gift,
+            previous_gifts,
+            ..
+        } if !previous_gifts.is_empty() => {
+            json!({"screen":"gift_result","rows":previous_gifts.iter().chain(std::iter::once(gift)).collect::<Vec<_>>()})
+        }
         Gift {
             item,
             quantity,
@@ -379,7 +391,7 @@ impl Reader<'_> {
             panel.validate_rows(
                 &mut marks,
                 size,
-                self.gifts.as_ref().is_some_and(|plan| plan.2),
+                self.gifts.as_ref().is_some_and(|plan| plan.checkbox),
             )?;
             let select_ce_base = self
                 .material_plan
@@ -481,6 +493,13 @@ impl Reader<'_> {
                         .any(|p| p.screen == "gift_result"),
                 "受取一覧と結果画面の登録が必要です"
             );
+            return Ok(());
+        }
+        // A multi-row pick is a zero-cost prefix. choose_gift has checked
+        // the result template for the whole planned selection.
+        if matches!(screen, crate::actions::Screen::SelectGift { .. })
+            && self.gifts.as_ref().is_some_and(|g| g.max_rows > 1)
+        {
             return Ok(());
         }
         let expected = expected_result(screen).context("操作後の残高・状態が不明です")?;
@@ -738,14 +757,36 @@ impl Reading {
             });
         }
         if let Screen::SelectGift {
-            gift, free_slots, ..
+            gift,
+            previous_gifts,
+            free_slots,
+            ..
         } = screen
         {
-            return matches!(
-                self.checked(),
-                Ok(Screen::ReceiveGift { gift: observed, free_slots: slots, selected_total: 1 })
-                    if *gift == observed && *free_slots == slots
-            );
+            let expected = previous_gifts.iter().chain(std::iter::once(gift));
+            return match self.checked() {
+                Ok(Screen::ReceiveGift {
+                    gift,
+                    previous_gifts,
+                    free_slots: slots,
+                    selected_total,
+                }) => {
+                    *free_slots == slots
+                        && selected_total as usize == previous_gifts.len() + 1
+                        && expected.eq(previous_gifts.iter().chain(std::iter::once(&gift)))
+                }
+                Ok(Screen::SelectGift {
+                    previous_gifts,
+                    free_slots: slots,
+                    selected_total,
+                    ..
+                }) => {
+                    *free_slots == slots
+                        && selected_total as usize == previous_gifts.len()
+                        && expected.eq(previous_gifts.iter())
+                }
+                _ => false,
+            };
         }
         if let Screen::ScrollGifts { rows, free_slots } = screen {
             let next = &self.gift_page.rows;

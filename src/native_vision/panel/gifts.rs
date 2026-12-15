@@ -139,6 +139,15 @@ impl Panel {
         Ok(())
     }
 }
+#[derive(Clone)]
+pub(super) struct Limits {
+    item: String,
+    stack: u32,
+    remaining: u32,
+    pub(super) checkbox: bool,
+    pub(super) max_rows: u32,
+}
+
 impl Reader<'_> {
     pub(crate) fn select_policy(&mut self, policy: &Policy) {
         self.remaining_gifts(policy, 0);
@@ -146,28 +155,29 @@ impl Reader<'_> {
     }
 
     pub(crate) fn remaining_gifts(&mut self, policy: &Policy, received: u32) {
-        self.gifts = match policy {
+        let (item, stack, total) = match policy {
             Policy::Lottery {
                 on_full: Some(plan),
                 ..
-            } => Some((
-                plan.item.clone(),
-                plan.max_stack.min(plan.max_total.saturating_sub(received)),
-                plan.select_gifts,
-            )),
+            } => (&plan.item, plan.max_stack, plan.max_total),
             Policy::Gifts {
                 item,
                 max_stack,
                 max_total,
-                select_gifts,
                 ..
-            } => Some((
-                item.clone(),
-                (*max_stack).min(max_total.saturating_sub(received)),
-                *select_gifts,
-            )),
-            _ => None,
+            } => (item, *max_stack, *max_total),
+            _ => {
+                self.gifts = None;
+                return;
+            }
         };
+        self.gifts = Some(Limits {
+            item: item.clone(),
+            stack,
+            remaining: total.saturating_sub(received),
+            checkbox: policy.selects_gifts(),
+            max_rows: policy.gift_rows(),
+        });
     }
 
     pub(super) fn choose_gift(
@@ -177,11 +187,23 @@ impl Reader<'_> {
         common: Value,
         page: &mut Page,
     ) -> Result<(Value, [usize; 4])> {
-        let (wanted, limit, select_gifts) = self.gifts.clone().context("受取条件がありません")?;
+        let Limits {
+            item: wanted,
+            stack,
+            remaining,
+            checkbox: select_gifts,
+            max_rows,
+        } = self.gifts.clone().context("受取条件がありません")?;
         let capacity = common["free_slots"].as_u64().context("受取枠が不明です")?;
         let mut seen = BTreeSet::new();
         let mut choice = None;
-        let mut checked = None;
+        ensure!(
+            max_rows <= 99 && (select_gifts || max_rows == 1),
+            "受取行上限はチェック式で1〜99行です"
+        );
+        let mut checked = Vec::new();
+        let mut planned = Vec::new();
+        let mut available = capacity.min(u64::from(remaining));
         for row in &panel.gift_rows {
             let unchecked = row.button.matches(self, image)?;
             let selected = if select_gifts {
@@ -210,24 +232,48 @@ impl Reader<'_> {
             ensure!(quantity > 0, "受取数が0です");
             page.rows.push(serde_json::from_value(data.clone())?);
             if selected {
-                ensure!(
-                    checked.replace(data.clone()).is_none(),
-                    "複数行が選択されています"
-                );
+                ensure!(choice.is_none(), "受取の選択順序が一致しません");
+                checked.push(data.clone());
             }
-            if choice.is_none() && item == wanted && quantity <= u64::from(limit).min(capacity) {
-                choice = Some((data, row.button.rect));
+            if item == wanted
+                && quantity <= available.min(u64::from(stack))
+                && planned.len() < max_rows as usize
+            {
+                available -= quantity;
+                planned.push(data.clone());
+                if !selected && choice.is_none() {
+                    choice = Some((data, row.button.rect));
+                }
+            } else {
+                ensure!(!selected, "条件外の受取行が選択されています");
             }
         }
         if select_gifts {
+            use crate::actions::Screen;
             let count = common["selected_total"]
                 .as_u64()
                 .context("一覧全体の選択数が不明です")?;
             ensure!(
-                count == u64::from(checked.is_some()),
+                count == checked.len() as u64,
                 "一覧全体の選択数と表示行が一致しません"
             );
-            if let Some(gift) = checked {
+            if let Some(last) = planned.pop() {
+                let receive = Screen::ReceiveGift {
+                    previous_gifts: serde_json::from_value(Value::Array(planned))?,
+                    gift: serde_json::from_value(last)?,
+                    free_slots: u32::try_from(capacity)?,
+                    selected_total: u32::try_from(count)?,
+                };
+                self.require_result(&receive)?;
+                if let Some((gift, rect)) = choice {
+                    let pick = Screen::SelectGift {
+                        previous_gifts: serde_json::from_value(Value::Array(checked))?,
+                        gift: serde_json::from_value(gift)?,
+                        free_slots: u32::try_from(capacity)?,
+                        selected_total: u32::try_from(count)?,
+                    };
+                    return Ok((serde_json::to_value(pick)?, rect));
+                }
                 let button = panel
                     .receive_button
                     .as_ref()
@@ -236,16 +282,7 @@ impl Reader<'_> {
                     button.matches(self, image)?,
                     "有効な受取ボタンが確認できません"
                 );
-                return Ok((
-                    serde_json::json!({"screen":"receive_gift","gift":gift,"free_slots":capacity,"selected_total":1}),
-                    button.rect,
-                ));
-            }
-            if let Some((gift, rect)) = choice {
-                return Ok((
-                    serde_json::json!({"screen":"select_gift","gift":gift,"free_slots":capacity,"selected_total":0}),
-                    rect,
-                ));
+                return Ok((serde_json::to_value(receive)?, button.rect));
             }
         } else if let Some((mut selected, rect)) = choice {
             selected["screen"] = "gift".into();

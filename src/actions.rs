@@ -28,6 +28,8 @@ pub struct GiftPlan {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub select_gifts: bool,
     #[serde(default, skip_serializing_if = "zero")]
+    pub max_gift_rows: u32,
+    #[serde(default, skip_serializing_if = "zero")]
     pub max_scrolls: u32,
     pub item: String,
     pub max_stack: u32,
@@ -79,6 +81,8 @@ pub enum Policy {
     Gifts {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         select_gifts: bool,
+        #[serde(default, skip_serializing_if = "zero")]
+        max_gift_rows: u32,
         #[serde(default, skip_serializing_if = "zero")]
         max_scrolls: u32,
         item: String,
@@ -224,11 +228,15 @@ pub enum Screen {
         full: bool,
     },
     SelectGift {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        previous_gifts: Vec<GiftRow>,
         gift: GiftRow,
         free_slots: u32,
         selected_total: u32,
     },
     ReceiveGift {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        previous_gifts: Vec<GiftRow>,
         gift: GiftRow,
         free_slots: u32,
         selected_total: u32,
@@ -396,6 +404,8 @@ pub struct Usage {
     pub material_inventory: Option<InventorySelection>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selected_gift: Option<GiftRow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous_gifts: Vec<GiftRow>,
     #[serde(default, skip_serializing_if = "zero")]
     pub summons: u32,
     #[serde(default, skip_serializing_if = "zero")]
@@ -745,18 +755,32 @@ impl Policy {
         }
     }
 
+    pub(crate) fn gift_rows(&self) -> u32 {
+        match self {
+            Self::Gifts { max_gift_rows, .. } => *max_gift_rows,
+            Self::Lottery {
+                on_full: Some(plan),
+                ..
+            } => plan.max_gift_rows,
+            _ => 0,
+        }
+        .max(1)
+    }
+
     fn review_gift_checkbox(&self, screen: &Screen, state: &mut Usage) -> Result<()> {
-        let (gift, slots, selected) = match screen {
+        let (gift, previous, slots, selected) = match screen {
             Screen::SelectGift {
                 gift,
+                previous_gifts,
                 free_slots,
                 selected_total,
-            } => (gift, *free_slots, *selected_total),
-            Screen::ReceiveGift {
+            }
+            | Screen::ReceiveGift {
                 gift,
+                previous_gifts,
                 free_slots,
                 selected_total,
-            } => (gift, *free_slots, *selected_total),
+            } => (gift, previous_gifts, *free_slots, *selected_total),
             _ => bail!("受取のチェック状態が不明です"),
         };
         ensure!(self.selects_gifts(), "チェック式の受取が無効です");
@@ -781,27 +805,42 @@ impl Policy {
             ),
             _ => bail!("チェック式の受取が無効です"),
         };
+        let selecting = matches!(screen, Screen::SelectGift { .. });
+        let rows = previous.iter().chain(std::iter::once(gift));
+        let expected = rows.clone().take(previous.len() + usize::from(!selecting));
         ensure!(
-            !gift.row.trim().is_empty()
+            self.gift_rows() <= 99
+                && previous.len() < self.gift_rows() as usize
                 && !item.trim().is_empty()
-                && gift.item == *item
-                && gift.quantity > 0
-                && gift.quantity <= slots.min(stack).min(total.saturating_sub(*used)),
-            "受取対象・個数・空き枠"
+                && selected as usize == expected.clone().count()
+                && expected.eq(state.previous_gifts.iter().chain(&state.selected_gift))
+                && (state.previous_gifts.is_empty() || state.selected_gift.is_some()),
+            "受取行と予約の順序・件数が一致しません"
         );
-        if matches!(screen, Screen::SelectGift { .. }) {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut sum = 0;
+        for row in rows {
             ensure!(
-                selected == 0 && state.selected_gift.is_none(),
-                "未選択の一覧が必要です"
+                !row.row.trim().is_empty()
+                    && seen.insert(&row.row)
+                    && row.item == *item
+                    && row.quantity <= stack,
+                "受取対象・個数・重複"
             );
-            state.selected_gift = Some(gift.clone());
+            debit(
+                &mut sum,
+                row.quantity,
+                slots.min(total.saturating_sub(*used)),
+            )?;
+        }
+        if selecting {
+            if let Some(prior) = state.selected_gift.replace(gift.clone()) {
+                state.previous_gifts.push(prior);
+            }
         } else {
-            ensure!(
-                selected == 1 && state.selected_gift.as_ref() == Some(gift),
-                "単一の選択記録と受取行が一致しません"
-            );
-            debit(used, gift.quantity, total)?;
+            debit(used, sum, total)?;
             state.selected_gift = None;
+            state.previous_gifts.clear();
         }
         Ok(())
     }
@@ -878,7 +917,7 @@ impl Policy {
             return self.review_gift_checkbox(screen, state);
         }
         ensure!(
-            state.selected_gift.is_none(),
+            state.selected_gift.is_none() && state.previous_gifts.is_empty(),
             "選択した行の受取を照合してください"
         );
         ensure!(

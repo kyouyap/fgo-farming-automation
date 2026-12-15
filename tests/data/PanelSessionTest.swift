@@ -23,7 +23,7 @@ enum PanelSessionTest {
                         "scroll-lottery-navigation", "changed-lottery", "changed-lottery-nonzero", "changed-material",
                         "changed-material-mismatch",
                         "changed-scroll", "summon-cap", "summon-missing-count", "summon-over-cap", "summon-wrong-result",
-                        "checkbox-pick", "checkbox-receive", "checkbox-wrong-row", "checkbox-wrong-total",
+                        "checkbox-two", "checkbox-duplicate", "checkbox-pick", "checkbox-receive", "checkbox-wrong-row", "checkbox-wrong-total",
                         "checkbox-disabled", "checkbox-wrong-projection",
                         "inventory-add", "inventory-review", "inventory-enhance", "inventory-wrong", "inventory-duplicate",
                         "ce-base-pick", "ce-base-open", "ce-base-duplicate", "ce-base-wrong-slot", "ce-base-bad-result",
@@ -244,14 +244,14 @@ enum PanelSessionTest {
 
     private static func verifyCheckboxGift(_ root: URL) async throws {
         let session = PanelSession(root: root) { _ in nil }
-        for (name, selecting) in [("checkbox-pick", true), ("checkbox-receive", false)] {
+        for (name, selecting) in [("checkbox-pick", true), ("checkbox-receive", false), ("checkbox-two", false)] {
             session.choose(root.appendingPathComponent(name + ".yaml"))
             session.preview()
             try await finish(session)
             let preview = previewOf(session)
             precondition(preview.offer.selectsGiftOnly == selecting)
             precondition(preview.offer.confirmation.checkboxGift?.row == "r1")
-            precondition(preview.offer.projected.count == (selecting ? 2 : 5))
+            precondition(preview.offer.projected.count == (selecting ? 2 : (name == "checkbox-two" ? 7 : 5)))
             session.requestApproval(preview.id)
             session.approve(preview.id, reviewed: true)
             try await finish(session)
@@ -259,7 +259,7 @@ enum PanelSessionTest {
             precondition(result.usage == preview.offer.projected)
             if selecting { precondition(message.contains("別の承認")) }
         }
-        for name in ["checkbox-wrong-row", "checkbox-wrong-total", "checkbox-disabled", "checkbox-wrong-projection"] {
+        for name in ["checkbox-duplicate", "checkbox-wrong-row", "checkbox-wrong-total", "checkbox-disabled", "checkbox-wrong-projection"] {
             session.choose(root.appendingPathComponent(name + ".yaml"))
             session.preview()
             try await finish(session)
@@ -842,12 +842,18 @@ enum PanelSessionTest {
             name = path.stem
             policy["select_gifts"] = name != "checkbox-disabled"
             gift = dict(row="r1", item="種火", quantity=3)
-            receiving = name in ("checkbox-receive", "checkbox-wrong-row")
+            receiving = name in ("checkbox-receive", "checkbox-wrong-row", "checkbox-two", "checkbox-duplicate")
             confirmation = dict(screen="receive_gift" if receiving else "select_gift", gift=gift, free_slots=7,
                                 selected_total=1 if receiving else 2 if name == "checkbox-wrong-total" else 0)
             if receiving:
                 usage["selected_gift"] = dict(gift, row="r2") if name == "checkbox-wrong-row" else gift
                 projected = dict(count=5, spent=0, resets=0, level=None, materials={})
+                if name in ("checkbox-two", "checkbox-duplicate"):
+                    previous = [dict(gift, row="r2" if name == "checkbox-two" else "r1", quantity=2)]
+                    policy["max_gift_rows"] = 2
+                    usage["previous_gifts"] = previous
+                    confirmation.update(previous_gifts=previous, selected_total=2)
+                    projected["count"] = 7
             else:
                 projected = dict(usage, selected_gift=gift)
                 if name == "checkbox-wrong-projection":

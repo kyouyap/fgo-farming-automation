@@ -68,6 +68,10 @@ def server():
                 Path("screen").write_text(next_frame)
                 if case in ("inventory-lost", "inventory-base-lost"):
                     return
+            elif case == "checkbox-two":
+                frame = Path("screen").read_text()
+                Path("screen").write_text({"checkbox-base": "checkbox-wrong", "checkbox-wrong": "checkbox-two",
+                                           "checkbox-two": "success"}[frame])
             elif case.startswith("checkbox"):
                 frame = Path("screen").read_text()
                 next_frame = {
@@ -407,6 +411,7 @@ def exercise_checkboxes(root, run):
         "checkbox-multi": with_patches(first, second, one, enabled),
         "checkbox-offscreen": with_patches(one, enabled),
         "checkbox-no-button": with_patches(second, one),
+        "checkbox-two": with_patches(first, second, (total, noise.randbytes(total[2]*total[3])), enabled),
     }
     for name, pixels in pictures.items():
         png(root / name, pixels)
@@ -414,7 +419,7 @@ def exercise_checkboxes(root, run):
     policy = dict(mode="gifts", item="ember", max_stack=5, max_total=5, select_gifts=True)
     expected = dict(row="r1", item="ember", quantity=5)
 
-    def file(name, job_policy=policy, *, listing=None):
+    def file(name, job_policy=policy, *, listing=None, receipt=expected):
         cwd = root / name
         local = cwd / ".local"
         local.mkdir(parents=True, exist_ok=True)
@@ -424,7 +429,7 @@ def exercise_checkboxes(root, run):
             for frame in (*pictures, "other", "success", "upstream.lock.json"):
                 (cwd / frame).symlink_to(root / frame)
             (cwd / "touches").touch()
-        results = panel("gift_result", "success", expected)
+        results = panel("gift_result", "success", receipt)
         if job_policy["mode"] == "lottery":
             results += panel("lottery_full", "other", dict(event="winter", box_number=1, gift_slots=0, full=True))
         (cwd / "task.yaml").write_text(f"job: {name}\npolicy: {json.dumps(job_policy)}\n"
@@ -477,6 +482,34 @@ def exercise_checkboxes(root, run):
     assert "selected_gift" not in offer["projected"]
     response = run("checkbox-normal", offer["approve_once"], cwd=cwd)
     assert response["usage"] == offer["projected"] and touches(cwd) == [click, receive_click]
+
+    both = dict(policy, max_total=7, max_gift_rows=2)
+    previous = dict(row="r2", item="ember", quantity=2)
+    many = checkboxes.replace("value: 6", "value: 2").replace(json.dumps(options),
+           json.dumps(options + [dict(image="checkbox-two", rect=total, value=2)]))
+    for name, receipt in [("single-proof", expected), ("reversed-proof", dict(rows=[expected, previous]))]:
+        cwd = file(name, both, listing=many, receipt=receipt)
+        (cwd / "screen").write_text("checkbox-base")
+        run("preview", ok=False, cwd=cwd)
+        assert not touches(cwd)
+    cwd = file("checkbox-together", both, listing=many, receipt=dict(rows=[previous, expected]))
+    (cwd / "screen").write_text("checkbox-base")
+    offer = run("preview", cwd=cwd)
+    assert offer["confirmation"]["gift"] == previous
+    run("checkbox-two", offer["approve_once"], cwd=cwd)
+    offer = run("preview", cwd=cwd)
+    assert offer["confirmation"]["previous_gifts"] == [previous] and offer["confirmation"]["gift"] == expected
+    assert offer["projected"]["count"] == 0
+    run("checkbox-two", offer["approve_once"], cwd=cwd)
+    for invalid in ["checkbox-checked", "checkbox-multi", "checkbox-wrong", "checkbox-offscreen"]:
+        (cwd / "screen").write_text(invalid)
+        run("preview", ok=False, cwd=cwd)
+    (cwd / "screen").write_text("checkbox-two")
+    offer = run("preview", cwd=cwd)
+    assert offer["confirmation"]["selected_total"] == 2 and offer["projected"]["count"] == 7
+    result = run("checkbox-two", offer["approve_once"], cwd=cwd)
+    assert result["usage"] == offer["projected"] and "previous_gifts" not in result["usage"]
+    assert touches(cwd) == [{"x":230, "y":62}, click, receive_click]
 
     lottery = dict(mode="lottery", event="winter", first_box=1, max_boxes=1, max_draws=10, max_currency=20,
                    on_full={key: value for key, value in policy.items() if key != "mode"})

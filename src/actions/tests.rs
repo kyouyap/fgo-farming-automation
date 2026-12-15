@@ -319,6 +319,7 @@ fn live_receipts_cannot_be_settled_by_offline_input_or_a_new_profile() {
     let db = tmp.path().join("test.sqlite3");
     let policy = super::Policy::Gifts {
         select_gifts: false,
+        max_gift_rows: 0,
         max_scrolls: 0,
         item: "ember".into(),
         max_stack: 5,
@@ -882,4 +883,68 @@ materials: {base: 1, filler: 1}",
     }
     assert!(usage.ce_base.is_none() && usage.material_inventory.is_none());
     assert_eq!((usage.count, usage.spent), (1, 90));
+}
+
+#[test]
+fn gift_checkbox_prefix_and_budget_are_required_for_every_row() {
+    let policy = |cap: u32| {
+        serde_json::from_value::<Policy>(serde_json::json!({
+        "mode":"gifts","item":"ember","max_stack":5,"max_total":9,"select_gifts":true,"max_gift_rows":cap
+    })).unwrap()
+    };
+    let row = |id: &str, n| GiftRow {
+        row: id.into(),
+        item: "ember".into(),
+        quantity: n,
+    };
+    let first = row("a", 2);
+    let second = row("b", 5);
+    let select = |gift, previous_gifts: Vec<GiftRow>| Screen::SelectGift {
+        gift,
+        free_slots: 7,
+        selected_total: previous_gifts.len() as u32,
+        previous_gifts,
+    };
+    let receive = |previous: GiftRow, gift: GiftRow, free_slots| Screen::ReceiveGift {
+        gift,
+        previous_gifts: vec![previous],
+        free_slots,
+        selected_total: 2,
+    };
+    let mut state = Usage {
+        count: 2,
+        ..Usage::default()
+    };
+    let p = policy(2);
+    p.review(&select(first.clone(), vec![]), &mut state)
+        .unwrap();
+    let pick = select(second.clone(), vec![first.clone()]);
+    for cap in [0, 1, 100] {
+        assert!(policy(cap).review(&pick, &mut state).is_err());
+    }
+    assert!(
+        p.review(&select(first.clone(), vec![first.clone()]), &mut state)
+            .is_err()
+    );
+    p.review(&pick, &mut state).unwrap();
+    assert_eq!(state.count, 2);
+    let saved = state.clone();
+    for invalid in [
+        receive(second.clone(), first.clone(), 7),
+        receive(first.clone(), second.clone(), 6),
+        receive(first.clone(), row("b", 4), 7),
+    ] {
+        assert!(p.review(&invalid, &mut state).is_err());
+        assert_eq!(saved, state);
+    }
+    let receipt = receive(first, second, 7);
+    let mut insufficient = Usage {
+        count: 3,
+        ..saved.clone()
+    };
+    assert!(p.review(&receipt, &mut insufficient).is_err());
+    p.review(&receipt, &mut state).unwrap();
+    assert_eq!(state.count, 9);
+    assert!(state.selected_gift.is_none() && state.previous_gifts.is_empty());
+    assert!(p.review(&receipt, &mut state).is_err());
 }

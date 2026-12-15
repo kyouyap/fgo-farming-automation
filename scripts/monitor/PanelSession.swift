@@ -243,10 +243,10 @@ final class PanelSession: ObservableObject {
                     phase = .failed("召喚操作の結果が承認した回数と一致しませんでした。", requiresResult: true)
                     return
                 }
-                if count == 1, let gift = preview.offer.confirmation.checkboxGift {
+                if count == 1, preview.offer.confirmation.checkboxGift != nil {
                     let selecting = preview.offer.confirmation.selectsGift
                     guard summary.policy.selectsGifts,
-                          summary.usage.matchesGift(gift, from: prior.usage, selecting: selecting) else {
+                          summary.usage.matchesGift(preview.offer.confirmation.giftRows, from: prior.usage, selecting: selecting) else {
                         phase = .failed("プレゼントの操作結果が承認内容と一致しませんでした。", requiresResult: true)
                         return
                     }

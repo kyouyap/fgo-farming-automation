@@ -396,7 +396,7 @@ private struct PanelBudgetView: View {
                 }
             }
             PanelFields(fields: summary.policy.fields)
-            if let gift = (confirmedUsage ?? summary.usage).selectedGift {
+            ForEach((confirmedUsage ?? summary.usage).giftRows, id: \.row) { gift in
                 LabeledContent("選択済みのプレゼント", value: "\(gift.item) ×\(gift.quantity)（\(gift.row)）")
             }
             if let stage = (confirmedUsage ?? summary.usage).ceBase {
