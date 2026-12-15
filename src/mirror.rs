@@ -31,7 +31,10 @@ fn pair(s: &str) -> Result<[u32; 2]> {
 
 fn transient_calibration_error(error: &anyhow::Error) -> bool {
     let message = error.to_string();
-    message == "寸法変更" || message.contains("mirroring calibration")
+    matches!(
+        message.as_str(),
+        "寸法変更" | "ミラーリング未接続・非表示・縦向き"
+    ) || message.contains("mirroring calibration")
 }
 
 const CALIBRATION_RETRIES: [u64; 7] = [200, 400, 800, 1_600, 2_600, 3_600, 4_800];
@@ -45,6 +48,10 @@ impl Geometry {
         if status.starts_with("Paused") && status.contains("iPhoneが使用され") {
             bail!("iPhone本体の使用によりミラーリングが終了しました");
         }
+        ensure!(
+            !status.starts_with("Paused"),
+            "ミラーリングが一時停止中です"
+        );
         let line = status
             .lines()
             .next()
@@ -719,7 +726,7 @@ impl Mirror {
                     let delay = CALIBRATION_RETRIES[calibration_retry];
                     calibration_retry += 1;
                     eprintln!(
-                        "画面サイズを再確認 {calibration_retry}/{} {err}",
+                        "ミラーリングを再確認 {calibration_retry}/{} {err}",
                         CALIBRATION_RETRIES.len()
                     );
                     std::thread::sleep(Duration::from_millis(delay));
@@ -849,6 +856,12 @@ mod report_tests {
 
     #[test]
     fn calibration_recovery_is_bounded_and_specific() {
+        assert!(transient_calibration_error(
+            &Geometry::window("Disconnected", 1).unwrap_err()
+        ));
+        assert!(!transient_calibration_error(
+            &Geometry::window("Paused by the owner", 1).unwrap_err()
+        ));
         assert!(transient_calibration_error(&anyhow::anyhow!("寸法変更")));
         assert!(transient_calibration_error(&anyhow::anyhow!(
             "vision: \"missing or mismatched mirroring calibration (536x272px)\""
