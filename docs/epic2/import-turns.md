@@ -13,6 +13,7 @@ fgo import-turns 't2a3n14,0,#,x236'
 | FGA コード | YAML |
 | --- | --- |
 | `a`〜`i` | 前衛1〜3のスキル1〜3を左から指定。直後の `1`〜`3` は単一の味方対象 |
+| 前衛スキル直後の `M` | [変身](transform.md)。例 `iM6` は前衛3の第3スキルで変身後に宝具3。形態の手本が必要 |
 | 前衛スキル直後の `(...)` | 対象と選択肢を指定順に変換。例 `a(13)`、`b([Ch2B]2)`、`c(1[Ch3C])` |
 | 前衛スキル直後の `7`、`8`、`K`、`U` | 左・右または旧形式の2択をそれぞれ1番・2番に変換 |
 | `[Ch2A]`、`[Ch2B]`、`[Ch3A]`〜`[Ch3C]` | 2択または3択の指定。前衛スキル直後と括弧内で使用可 |
@@ -26,4 +27,4 @@ fgo import-turns 't2a3n14,0,#,x236'
 
 括弧付きの対象指定と選択肢は、ミラーリングで使う `skill_choice` に変換します。`a(1)` のように対象を1つだけ括弧に入れても、手本を使う対象指定に変換できます。生成された各 `dialog` 名を `skill_choice_dialogs` に追加します。名前は Wave、Wave 内ターン、行動、段階を1から数えたもので、たとえば `w1-t1-a1-step2` です。選択肢の数や前衛枠は変換結果に含まれます。画面の座標と手本は対象の編成で登録してください。別々のスキル発動で同じダイアログが表示される場合は、共通の登録名を使えます。1回の発動内で続く画面は区別できる必要があります。 [ダイアログの登録手順](skill-choice.md)
 
-令呪、魔術礼装の複数対象・選択肢、変身コードはエラーになります。攻撃指定の後ろにスキル・敵指定・交代が続く入力、同じターンでの宝具枠や `n` の重複、空白や未知の文字も拒否します。エラーには先頭を1とするバイト位置を表示し、途中までの YAML は出力しません。カード優先順、追撃、自動発動などはクエスト側に設定します。 [固定版FGAのルール](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/models/AutoSkillCommand.kt) [固定版FGAのターン区切り](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/models/WaveTurn.kt)
+令呪、魔術礼装の複数対象・選択肢、変身と選択肢の複合指定はエラーになります。攻撃指定の後ろにスキル・敵指定・交代が続く入力、同じターンでの宝具枠や `n` の重複、空白や未知の文字も拒否します。エラーには先頭を1とするバイト位置を表示し、途中までの YAML は出力しません。カード優先順、追撃、自動発動などはクエスト側に設定します。 [固定版FGAのルール](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/models/AutoSkillCommand.kt) [固定版FGAのターン区切り](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/models/WaveTurn.kt)

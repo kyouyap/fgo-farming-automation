@@ -107,7 +107,7 @@ fn malformed_and_unsupported_input_never_emits_partial_yaml() {
             "j(12)",
             "byte 2: a target sequence must follow a servant skill",
         ),
-        ("cM4", "byte 2: skill choices"),
+        ("jM4", "byte 2: skill choices"),
         ("jU", "byte 2: skill choices"),
         ("a4,#,t0", "byte 7: enemy slot"),
         ("x2", "byte 3: reserve slot"),
@@ -242,4 +242,28 @@ fn imported_sequence_requires_matching_registered_dialog_specs() {
     let correct = check(dialogs);
     assert!(correct.status.success(), "{correct:?}");
     assert!(!dir.path().join(".local").exists());
+}
+
+#[test]
+fn fga_transform_uses_the_correct_servant_and_requires_form_registration() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = cli(dir.path())
+        .args(["import-turns", "cMfMiM6"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let fragment = String::from_utf8(output.stdout).unwrap();
+    let actions: serde_yaml_ng::Value = serde_yaml_ng::from_str(&fragment).unwrap();
+    for i in 0..3 {
+        let transform = &actions["turns"][0]["actions"][i]["transform"];
+        assert_eq!(transform["servant"].as_u64(), Some(i as u64 + 1));
+        assert_eq!(transform["slot"].as_u64(), Some(3));
+    }
+    assert_eq!(actions["turns"][0]["actions"][3]["np"].as_u64(), Some(3));
+    assert!(
+        fgo::config::parse(&format!(
+            "version: 1\nquest: q\nparty: p\nruns: 1\nmirrored: true\nsupport: {{}}\n{fragment}"
+        ))
+        .is_err()
+    );
 }

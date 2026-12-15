@@ -48,11 +48,19 @@ fn conditional_skill_uses_the_selected_enemy_and_waits_for_cast_feedback() {
         - {skill: {servant: 1, slot: 3}}
         - {skill: {servant: 2, slot: 1, target: 3}, if_enemy_target: 2}
         - {skill: {servant: 1, slot: 1}}
+skill_choice_dialogs:
+  single-target: {title: [100, 100, 32, 12], targets: {3: [410, 205, 32, 12]}}
 "#,
     );
     let mut b = Battle::default();
     let mut o = battlefield();
     o.ready = vec![1, 2, 4];
+    o.geometry.window = 1;
+    o.capture_origins = Some(CaptureOrigins {
+        skills: 43,
+        master: 117,
+        cards: 86,
+    });
 
     check(&q, &mut b, &mut o, Decision::Act(Intent::Skill(1, 1)));
     check(&q, &mut b, &mut o, Decision::Wait);
@@ -60,10 +68,20 @@ fn conditional_skill_uses_the_selected_enemy_and_waits_for_cast_feedback() {
     o.spent = vec![1];
     check(&q, &mut b, &mut o, Decision::Act(Intent::Skill(2, 1)));
     check(&q, &mut b, &mut o, Decision::Wait);
-    o.screen = "target".into();
-    check(&q, &mut b, &mut o, Decision::Act(Intent::Target(3)));
+    o.screen = "skill_choice".into();
+    o.skill_target = Some(fgo::vision::SkillTargetObservation {
+        dialog: "single-target".into(),
+        targets: [(3, [426, 211])].into(),
+    });
+    check(
+        &q,
+        &mut b,
+        &mut o,
+        Decision::Act(Intent::SkillChoiceTarget("single-target".into(), 3)),
+    );
     check(&q, &mut b, &mut o, Decision::Wait);
     o.screen = "battle".into();
+    o.skill_target = None;
     o.ready = vec![1, 2];
     o.spent = vec![4];
     check(&q, &mut b, &mut o, Decision::Act(Intent::Attack));

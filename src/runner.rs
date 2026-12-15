@@ -338,6 +338,9 @@ impl Runner {
         }
         support::visible(&o.rows, &self.q, &self.search, self.repeat)
     }
+    pub(crate) fn awaiting_skill_choice(&self) -> bool {
+        self.battle.skill_choice_pending()
+    }
     pub fn ce(&self) -> Option<u32> {
         self.search.ce
     }

@@ -448,3 +448,72 @@ fn registered_target_pixels_have_their_own_slot_and_overlapping_dialogs_stop() {
     assert!(overlap.skill_choice.is_none());
     assert!(overlap.skill_target.is_none());
 }
+
+#[test]
+fn registered_single_ally_target_works_for_servant_and_master_and_refuses_a_moved_dialog() {
+    use fgo::Intent::{MasterSkill, Skill};
+    let temp = fixture();
+    let title = noise(50);
+    let target = noise(51);
+    for (kind, mark) in [("title", &title), ("target-2", &target)] {
+        fs::write(
+            temp.path()
+                .join(format!("templates/skill-choice-single-target-{kind}.png")),
+            png([32, 12], mark),
+        )
+        .unwrap();
+    }
+    for (action, expected) in [
+        ("{skill: {servant: 1, slot: 2, target: 2}}", Skill(1, 2)),
+        ("{master_skill: {slot: 2, target: 2}}", MasterSkill(2)),
+    ] {
+        let text = format!(
+            "{HEAD}  single-target: {{title: [200,110,32,12], targets: {{2: [220,205,32,12]}}}}\nturns: [{{wave: 1, actions: [{action}]}}]"
+        );
+        let q = parse(&text).unwrap();
+        let cat = resolve(&q, temp.path()).unwrap();
+        let mut v = Vision::open().unwrap();
+        let mut modal = v
+            .observe(
+                &marked_frame(
+                    2,
+                    [([200, 110], title.clone()), ([220, 205], target.clone())].into_iter(),
+                ),
+                &cat,
+            )
+            .unwrap();
+        let mut start = hud(1);
+        let mut done = hud(4);
+        if expected == MasterSkill(2) {
+            start.master_open = Some(true);
+            start.master_ready = vec![2];
+            done.master_spent = vec![2];
+        } else {
+            done.ready.clear();
+            done.spent = vec![2];
+        }
+        for moved in [true, false] {
+            let mut s = Battle::default();
+            assert_eq!(next(&q, &mut s, &start), Act(expected.clone()));
+            modal.id = 2;
+            if moved {
+                let mut other = modal.clone();
+                other.geometry.window += 1;
+                assert!(matches!(next(&q, &mut s, &other), Stop(_)));
+                continue;
+            }
+            assert_eq!(
+                next(&q, &mut s, &modal),
+                Act(SkillChoiceTarget("single-target".into(), 2))
+            );
+            modal.id += 1;
+            assert_eq!(next(&q, &mut s, &modal), Wait);
+            assert_eq!(next(&q, &mut s, &done), Act(Attack));
+        }
+        let missing = parse(&text.replace("single-target", "another")).unwrap();
+        assert!(matches!(
+            next(&missing, &mut Battle::default(), &start),
+            Stop(_)
+        ));
+    }
+}

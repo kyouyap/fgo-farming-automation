@@ -96,6 +96,11 @@ impl Reader {
         let ids: BTreeSet<_> = actions
             .flat_map(Action::skill_choices)
             .map(|choice| choice.dialog())
+            .chain(
+                config
+                    .contains_key("single-target")
+                    .then_some("single-target"),
+            )
             .collect();
         let dialogs: Vec<_> = ids
             .into_iter()

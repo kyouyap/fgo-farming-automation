@@ -590,18 +590,31 @@ impl Catalog {
                 add(&format!("preview-target-{slot}"));
             }
         };
+        let check_target = |target: Option<u8>| -> Result<()> {
+            if q.mirrored
+                && let Some(slot) = target
+            {
+                ensure!(
+                    matches!(q.skill_choice_dialogs.get("single-target"),
+                    Some(crate::config::SkillChoiceDialog::Targets{targets,..}) if targets.contains_key(&slot)),
+                    "skill_choice_dialogs.single-target に対象の前衛{slot}を登録してください"
+                );
+            }
+            Ok(())
+        };
         let add_skill = |add: &mut dyn FnMut(&str), skill: &crate::config::Skill| {
             let key = skill.key();
             add(&format!("ready-{key}"));
             add(&format!("spent-{key}"));
-            if skill.target.is_some() {
+            if skill.target.is_some() && !q.mirrored {
                 add("target");
             }
+            check_target(skill.target)
         };
         for action in q.turns.iter().flat_map(|t| &t.actions) {
             match action {
                 Action::Skill { skill } | Action::Transform { transform: skill } => {
-                    add_skill(&mut add, skill)
+                    add_skill(&mut add, skill)?
                 }
                 Action::SkillChoice { skill_choice } => {
                     let key = skill_choice.key();
@@ -611,7 +624,8 @@ impl Catalog {
                 Action::MasterSkill { master_skill: m } => {
                     add(&format!("master-ready-{}", m.slot));
                     add(&format!("master-spent-{}", m.slot));
-                    if m.target.is_some() {
+                    check_target(m.target)?;
+                    if m.target.is_some() && !q.mirrored {
                         add("target");
                     }
                 }
@@ -659,7 +673,7 @@ impl Catalog {
         }
         for auto in q.automatic_casts() {
             for rule in &auto.skills {
-                add_skill(&mut add, &rule.skill);
+                add_skill(&mut add, &rule.skill)?;
                 if let Some(slot) = rule.if_enemy_target {
                     add_enemy(&mut add, slot);
                 }

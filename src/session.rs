@@ -839,6 +839,7 @@ pub fn drive(
             final_card = Some(now.clone());
         }
         if accelerate
+            && !r.awaiting_skill_choice()
             && matches!(action, Intent::Skill(..) | Intent::MasterSkill(_))
             && now.capture_origins.is_some()
         {

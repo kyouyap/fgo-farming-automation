@@ -196,7 +196,16 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
             return decision;
         }
         s.skill_choice = None;
-        s.step += 1;
+        match &mut s.pending {
+            Some(Pending::Servant { target, .. } | Pending::Master { target, .. })
+                if target.is_some() =>
+            {
+                // Leave the pending cast in place for ordinary cooldown verification.
+                *target = None;
+            }
+            None => s.step += 1,
+            _ => return Stop("対象選択後のスキルが不明です"),
+        }
     } else if matches!(o.screen.as_str(), "skill_choice" | "skill_choice_uncertain") {
         return Stop("予定外の選択式スキル");
     }
@@ -344,7 +353,24 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
         if s.attack.is_some() {
             return Wait;
         }
-        return prepare(actions, auto_casts, s, o, q.servant_details.is_some());
+        let decision = prepare(actions, auto_casts, s, o, q.servant_details.is_some());
+        if q.mirrored
+            && matches!(decision, Act(Intent::Skill(..) | Intent::MasterSkill(_)))
+            && let Some(
+                Pending::Servant {
+                    target: Some(slot), ..
+                }
+                | Pending::Master {
+                    target: Some(slot), ..
+                },
+            ) = &s.pending
+        {
+            let Some(cast) = skill_choices::Cast::single(*slot, q, o, s.wave, s.turn) else {
+                return Stop("味方対象のダイアログが未登録です");
+            };
+            s.skill_choice = Some(cast);
+        }
+        return decision;
     }
     if o.picks as usize > s.picks {
         return Stop("カード選択数不一致");

@@ -7,7 +7,7 @@ use crate::{
 };
 
 pub(super) struct Cast {
-    key: u8,
+    key: Option<u8>,
     choices: Vec<SkillChoice>,
     picked: usize,
     wave: u8,
@@ -22,8 +22,36 @@ impl Cast {
             return None;
         }
         Some(Self {
-            key: skill.key(),
+            key: Some(skill.key()),
             choices: skill.choices.clone(),
+            picked: 0,
+            wave,
+            turn,
+            geometry: o.geometry.clone(),
+            origins: o.capture_origins.clone()?,
+        })
+    }
+
+    pub(super) fn single(
+        slot: u8,
+        q: &Quest,
+        o: &Observation,
+        wave: u8,
+        turn: u32,
+    ) -> Option<Self> {
+        if o.geometry.window == 0
+            || o.screen_overlap
+            || !matches!(q.skill_choice_dialogs.get("single-target"),
+                Some(SkillChoiceDialog::Targets{targets,..}) if targets.contains_key(&slot))
+        {
+            return None;
+        }
+        Some(Self {
+            key: None,
+            choices: vec![SkillChoice::Target {
+                dialog: "single-target".into(),
+                target: slot,
+            }],
             picked: 0,
             wave,
             turn,
@@ -46,11 +74,23 @@ impl Cast {
         match o.screen.as_str() {
             "unknown" | "loading" | "skill_animation" => Some(Wait),
             "battle"
+                if self.key.is_none() && o.wave == Some(self.wave) && o.turn == Some(self.turn) =>
+            {
+                if self.picked == 1 {
+                    None
+                } else {
+                    Some(Wait)
+                }
+            }
+            "battle"
                 if o.wave == Some(self.wave)
                     && o.turn == Some(self.turn)
                     && o.master_open == Some(false) =>
             {
-                if !o.spent.contains(&self.key) || o.ready.contains(&self.key) {
+                let Some(key) = self.key else {
+                    return Some(Stop("味方対象の照合失敗"));
+                };
+                if !o.spent.contains(&key) || o.ready.contains(&key) {
                     return Some(Wait);
                 }
                 if self.picked == self.choices.len() {

@@ -72,6 +72,17 @@ fn parse_turn(wave: u8, turn: usize, text: &str, start: usize) -> Result<Importe
                 let index = code as u8 - b'a';
                 let servant = index / 3 + 1;
                 let slot = index % 3 + 1;
+                if input.peek().is_some_and(|&(_, code)| code == 'M') {
+                    input.next();
+                    actions.push(Action::Transform {
+                        transform: Skill {
+                            servant,
+                            slot,
+                            target: None,
+                        },
+                    });
+                    continue;
+                }
                 let grouped = input.peek().is_some_and(|&(_, code)| code == '(');
                 let choices = if grouped {
                     input.next();

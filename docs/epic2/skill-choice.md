@@ -40,3 +40,21 @@ skill_choice_dialogs:
 3. 編成の手本フォルダに、指定範囲と同じ寸法の `skill-choice-example-title.png`、`skill-choice-example-option-1.png`、`skill-choice-example-option-2.png` を置きます。3択の場合は3番目も登録します。対象選択の例では `skill-choice-first-target-title.png`、`skill-choice-first-target-target-1.png`、`skill-choice-first-target-target-3.png` を置きます。`fgo check` で手本の読み込みと区別を確認できます。
 
 タイトルとすべての対象枠または選択肢が一致し、ダイアログを一意に特定できる場合だけ押します。操作対象の一部が隠れている場合や、予定外の画面が見えた場合は停止します。同じダイアログが残っていても選択を繰り返しません。選択後に宝具色が変わるスキルも、後続のカード画面で使用可能な宝具と色を照合します。 [固定版 FGA の選択処理](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/Caster.kt)
+
+## 単一の味方を選ぶスキル
+
+ミラーリングで通常の `skill.target`、条件付きの `skill.target`、`master_skill.target` を使うには、共通の対象選択ダイアログを `single-target` という名前で登録する。例は前衛2を選ぶ場合。
+
+```yaml
+skill_choice_dialogs:
+  single-target:
+    title: [200, 110, 32, 12]
+    targets: {2: [220, 205, 32, 12]}
+turns:
+  - wave: 1
+    actions:
+      - skill: {servant: 1, slot: 2, target: 2}
+      - master_skill: {slot: 2, target: 2}
+```
+
+`skill-choice-single-target-title.png` と `skill-choice-single-target-target-2.png` を用意する。対象を複数登録する場合、毎回すべての対象枠が見える必要がある。異なる画面を出す前衛スキルには個別の `skill_choice` を使う。位置やターンが途中で変わったら停止し、同じ対象選択画面が残っても再送しない。選択後にスキルの使用済み表示を確認する。通常の16:9表示では従来の `target.png` を使う。
