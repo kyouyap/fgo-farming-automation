@@ -86,7 +86,14 @@ struct Roundtrip {
             fatalError("Accepted incomplete settings")
         } catch {}
         precondition(!FileManager.default.fileExists(atPath: bad.path))
-        let selection = Selection(profile: profile)
+        precondition(Selection.restored(in: root) == nil)
+        try Selection(profile: profile, run: "stale").remember(in: root)
+        guard let selection = Selection.restored(in: root) else { fatalError("Missing saved profile") }
+        precondition(selection.run == nil && selection.profile.path == profile.resolvingSymlinksInPath().path)
+        precondition(Selection.restored(in: root.appendingPathComponent("settings")) == nil)
+        try Selection(profile: bad).remember(in: root)
+        precondition(Selection.restored(in: root) == nil)
+        try selection.remember(in: root)
         let snapshot = try JSONDecoder().decode(Snapshot.self, from: Monitor.request(root: root, arguments: selection.arguments))
         precondition(snapshot.runId == "fixture" && snapshot.wins == 3 && snapshot.departures == 3)
         precondition(snapshot.budgets == nil && snapshot.pid == 0 && snapshot.processToken == nil)

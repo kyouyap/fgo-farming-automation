@@ -59,6 +59,28 @@ struct Selection: Equatable {
     let profile: URL
     var run: String?
 
+    private static func lastProfile(in root: URL) -> URL {
+        root.appendingPathComponent(".local/monitor/last-profile.json")
+    }
+
+    // Persist only the chosen file. A run ID and its approval are never restored here.
+    func remember(in root: URL) throws {
+        let file = Self.lastProfile(in: root)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(profile.resolvingSymlinksInPath().path).write(to: file, options: .atomic)
+    }
+
+    static func restored(in root: URL) -> Selection? {
+        guard let data = try? Data(contentsOf: lastProfile(in: root)),
+              let path = try? JSONDecoder().decode(String.self, from: data), path.hasPrefix("/") else { return nil }
+        let url = URL(fileURLWithPath: path)
+        guard ["yaml", "yml"].contains(url.pathExtension.lowercased()),
+              url.resolvingSymlinksInPath().path == path,
+              (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+              FileManager.default.isReadableFile(atPath: path) else { return nil }
+        return Selection(profile: url)
+    }
+
     var arguments: [String] {
         ["--profile", profile.path] + (run.map { ["--run", $0] } ?? [])
     }
@@ -70,7 +92,7 @@ struct Dashboard: View {
     let control: (String) -> Void
     let message: String
     let working: Bool
-    let profile: URL
+    let profile: URL?
     let chooseProfile: () -> Void
     let chooseRun: (String) -> Void
     let close: () -> Void
@@ -114,7 +136,7 @@ struct Dashboard: View {
                     .buttonStyle(.plain).foregroundStyle(.secondary).help("メニューバーにしまう")
             }
             HStack {
-                Text(profile.lastPathComponent).lineLimit(1).truncationMode(.middle).help(profile.path)
+                Text(profile?.lastPathComponent ?? "周回設定は未選択").lineLimit(1).truncationMode(.middle).help(profile?.path ?? "使用する周回YAMLを選んでください")
                 Spacer()
                 Button("YAMLを選ぶ…", action: chooseProfile).disabled(working).fixedSize()
             }
@@ -191,6 +213,9 @@ struct Dashboard: View {
                         Text(event)
                     }
                 }
+            } else if profile == nil {
+                Text("周回するには「YAMLを選ぶ…」から設定を開きます。新しい設定は「設定」から編集できます。")
+                    .fixedSize(horizontal: false, vertical: true)
             } else if working {
                 ProgressView().controlSize(.small)
             }
@@ -207,15 +232,15 @@ struct Dashboard: View {
             Divider()
             Button("周回外の操作…", action: panelActions).fixedSize()
             HStack {
-                Text(s.map { "確認 " + $0.updated } ?? "状態不明").foregroundStyle(.secondary)
+                Text(s.map { "確認 " + $0.updated } ?? (profile == nil ? "待機中" : "状態不明")).foregroundStyle(.secondary)
                 Spacer()
                 Menu("設定") {
                     Button("周回YAMLを編集…", action: edit)
                     Button("FGAコマンドをYAMLに変換…", action: importTurns)
                     Button("保存PNGからモードを判別…", action: detectMode)
-                    Button("サポート画像を登録…", action: images)
+                    Button("サポート画像を登録…", action: images).disabled(working || profile == nil)
                     Button("テンプレート画像を切り出す…") { TemplateEditor.open() }
-                    Button("クラスの選択状態を登録…", action: classTab).disabled(working)
+                    Button("クラスの選択状態を登録…", action: classTab).disabled(working || profile == nil)
                     Divider()
                     Toggle("ローカルの更新通知", isOn: Binding(get: { updates.enabled }, set: updates.setEnabled))
                     Button(updates.checking ? "確認中…" : "ローカルの更新状況を確認", action: updates.refresh)
@@ -237,7 +262,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
     let root = URL(fileURLWithPath: Bundle.main.object(forInfoDictionaryKey:"FarmWorkspace") as! String)
     private lazy var panelActions = PanelWindow(root: root)
     private lazy var updates = UpdateNotice(root: root, build: MonitorBuildRevision(bundle: .main))
-    lazy var selection = Selection(profile: root.appendingPathComponent("examples/lancer-vi.yaml"))
+    lazy var selection = Selection.restored(in: root)
     var busy = false
     var working = false
     var message = ""
@@ -264,10 +289,15 @@ final class Monitor: NSObject, NSApplicationDelegate {
     func chooseProfile() {
         let picker = NSOpenPanel()
         picker.allowedContentTypes = [.yaml]
-        picker.directoryURL = selection.profile.deletingLastPathComponent()
+        picker.directoryURL = selection?.profile.deletingLastPathComponent() ?? root
         NSApp.activate(ignoringOtherApps: true)
         guard picker.runModal() == .OK, let url = picker.url else { return }
-        choose(Selection(profile: url.resolvingSymlinksInPath()))
+        let chosen = Selection(profile: url.resolvingSymlinksInPath())
+        choose(chosen)
+        if selection == chosen {
+            do { try chosen.remember(in: root) }
+            catch { message = "次回起動用の設定パスを保存できませんでした" }
+        }
     }
 
     func choose(_ next: Selection) {
@@ -412,6 +442,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary]
         updates.refresh()
+        render(nil)
         poll()
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.poll() }
@@ -433,10 +464,9 @@ final class Monitor: NSObject, NSApplicationDelegate {
     }
 
     func poll() {
-        guard !busy, !working else { return }
+        guard !busy, !working, let target = selection else { return }
         busy = true
         let base = root
-        let target = selection
         DispatchQueue.global(qos:.utility).async {
             let result = Result {
                 let data = try Self.request(root: base, arguments: target.arguments)
@@ -459,19 +489,19 @@ final class Monitor: NSObject, NSApplicationDelegate {
     }
 
     func render(_ value: Snapshot?) {
-        let title = value.map { "FGO  \($0.wins)勝  \($0.state)" } ?? "FGO  不明"
+        let title = value.map { "FGO  \($0.wins)勝  \($0.state)" } ?? (selection == nil ? "FGO  待機中" : "FGO  不明")
         item.button?.title = title
         item.button?.toolTip = value?.detail
         let view = Dashboard(updates: updates, s:value, control:{ [weak self] mode in
             if let value { self?.control(mode, value) }
-        }, message:message.isEmpty ? pollError : message, working:working, profile:selection.profile,
+        }, message:message.isEmpty ? pollError : message, working:working, profile:selection?.profile,
                              chooseProfile:{ [weak self] in self?.chooseProfile() },
                              chooseRun:{ [weak self] id in
-                                 guard let self else { return }
-                                 self.choose(Selection(profile:self.selection.profile, run:id))
+                                 guard let self, let profile = self.selection?.profile else { return }
+                                 self.choose(Selection(profile:profile, run:id))
                              }, close:{ [weak self] in self?.panel.orderOut(nil) },
-                             images:{ [root, profile = selection.profile] in SupportImages.open(root: root, profile: profile) },
-                             classTab:{ [root, profile = selection.profile] in SupportImages.registerTab(root: root, profile: profile) },
+                             images:{ [root, profile = selection?.profile] in if let profile { SupportImages.open(root: root, profile: profile) } },
+                             classTab:{ [root, profile = selection?.profile] in if let profile { SupportImages.registerTab(root: root, profile: profile) } },
                              edit:{ [root] in QuestEditor.open(root: root) },
                              importTurns:{ [root] in TurnImporter.open(root: root) },
                              detectMode:{ [root] in ModeDetector.open(root: root) },
