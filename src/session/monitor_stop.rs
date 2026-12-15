@@ -14,6 +14,7 @@ impl Request {
         let mut byte = [0];
         Ok(match file.read_at(&mut byte, 0)? {
             0 => None,
+            _ if byte == [0] => None,
             _ if byte == [b'2'] => Some(Self::AfterRun),
             _ => Some(Self::Immediate),
         })

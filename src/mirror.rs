@@ -2,6 +2,7 @@
 use crate::{
     Intent,
     mash::*,
+    session::monitor_pause::{Gate, Reason, State},
     vision::{Frame, Observation},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -211,6 +212,7 @@ impl CheckedIntent {
         }
         let mut expected = (**old).clone();
         expected.id = live.id;
+        expected.pause_epoch = live.pause_epoch;
         expected.last_level = None;
         expected.end = false;
         expected.refresh_ready = false;
@@ -288,6 +290,7 @@ fn check_target(before: &Observation, now: &Observation, action: Option<&Intent>
     ensure!(now.id > before.id, "stale frame");
     let mut prev = before.clone();
     prev.id = now.id;
+    prev.pause_epoch = now.pause_epoch;
     // A cooldown expiring does not move the scrollbar. Never allow the
     // reverse transition (a refresh starting), or apply this to selection.
     if matches!(action, Some(Intent::Scroll | Intent::ScrollBack(_)))
@@ -920,6 +923,7 @@ fn wait_for_window<T>(
 
 pub struct Mirror {
     pub(crate) cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) pause: Option<Gate>,
     child: Child,
     rx: Receiver<String>,
     seq: u64,
@@ -966,6 +970,7 @@ impl Mirror {
         });
         let mut m = Self {
             cancel: Default::default(),
+            pause: None,
             child,
             rx,
             seq: 0,
@@ -981,12 +986,21 @@ impl Mirror {
         Ok(m)
     }
     fn request(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.write_request(method, &params)?;
+        self.read_response(method, &params)
+    }
+
+    fn write_request(&mut self, method: &str, params: &Value) -> Result<()> {
         self.seq += 1;
         writeln!(
             self.child.stdin.as_mut().unwrap(),
             "{}",
             json!({"jsonrpc":"2.0","id":self.seq,"method":method,"params":params})
         )?;
+        Ok(())
+    }
+
+    fn read_response(&self, method: &str, params: &Value) -> Result<Value> {
         loop {
             let v: Value = serde_json::from_str(&self.rx.recv_timeout(Duration::from_secs(15))?)?;
             if v.get("method").is_some() && v.get("id").is_none() {
@@ -1078,6 +1092,25 @@ impl Mirror {
     ) -> Result<Observation> {
         self.observe_checked(vision, catalog, true, |_, _, _| Ok(()))
     }
+
+    fn pause_state(&mut self) -> Result<State> {
+        self.pause
+            .as_mut()
+            .map(|gate| gate.sample(&self.cancel))
+            .transpose()
+            .map(|state| state.unwrap_or_default())
+    }
+
+    pub(crate) fn await_active(&mut self, vision: &mut crate::vision::Vision) -> Result<u64> {
+        loop {
+            let state = self.pause_state()?;
+            if state.reason == Reason::Running {
+                return Ok(state.epoch);
+            }
+            vision.observation_gap();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
     fn observe_checked(
         &mut self,
         vision: &mut crate::vision::Vision,
@@ -1091,18 +1124,32 @@ impl Mirror {
         let mut calibration_retry = 0;
         let mut target_retry = 0;
         loop {
-            let ((status, id), waited) = self.status().inspect_err(|_| vision.observation_gap())?;
+            let epoch = self.await_active(vision)?;
+            let expected = State {
+                epoch,
+                reason: Reason::Running,
+            };
+            let status = self.status();
+            if self.pause_state()? != expected {
+                vision.observation_gap();
+                continue;
+            }
+            let ((status, id), waited) = status.inspect_err(|_| vision.observation_gap())?;
             if waited {
                 vision.observation_gap();
             }
             check(&status, id, waited).inspect_err(|_| vision.observation_gap())?;
             let result = match self.capture_at(status, id, catalog.mirrored) {
-                Ok(frame) => vision.observe_live(&frame, catalog, collect_clip),
+                Ok(frame) => vision.observe_live(&frame, catalog, collect_clip, epoch),
                 Err(error) => {
                     vision.observation_gap();
                     Err(error)
                 }
             };
+            if self.pause_state()? != expected {
+                vision.observation_gap();
+                continue;
+            }
             let o = match result {
                 Err(err)
                     if catalog.mirrored
@@ -1165,7 +1212,7 @@ impl Mirror {
         catalog: &crate::catalog::Catalog,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<()> {
-        self.send_guarded(approved, vision, catalog, cancel, || Ok(()))
+        self.send_guarded(approved, vision, catalog, cancel, (false, None), || Ok(()))
             .map(|_| ())
     }
 
@@ -1175,14 +1222,26 @@ impl Mirror {
         vision: &mut crate::vision::Vision,
         catalog: &crate::catalog::Catalog,
         cancel: &std::sync::atomic::AtomicBool,
+        (stop_at_boundary, approved_epoch): (bool, Option<u64>),
         admit: impl FnOnce() -> Result<()>,
     ) -> Result<Option<Observation>> {
+        ensure!(self.allow_input, "読取専用です");
         // Re-read before admitting the input. Status alone cannot describe
         // a changed viewport, pixel scale, or app inside the same window.
+        let approved = approved.report_mode(self.fast);
         let clear = approved.snapshot.screen == "enemy_clear";
         let animation = approved.animation();
         let mut rechecked = false;
+        let mut admit = Some(admit);
         let observation = loop {
+            let epoch = self.await_active(vision)?;
+            if animation && epoch != approved.snapshot.pause_epoch {
+                return Ok(None);
+            }
+            ensure!(
+                approved_epoch.is_none_or(|approved| approved == epoch),
+                "一時停止後に承認を取り直してください"
+            );
             let mut interrupted = false;
             let Some(live) = approved.verify_for_send(|| {
                 ensure!(
@@ -1216,12 +1275,38 @@ impl Mirror {
                 rechecked = true;
                 continue;
             }
+            let expected = State {
+                epoch,
+                reason: Reason::Running,
+            };
+            if live.pause_epoch != epoch || self.pause_state()? != expected {
+                continue;
+            }
+            if let Some(admit) = admit.take() {
+                arm_unless_stopped(cancel, admit)?;
+            }
+            if self.pause_state()? != expected {
+                continue;
+            }
+            ensure!(
+                !cancel.load(std::sync::atomic::Ordering::SeqCst),
+                "手動停止"
+            );
+            let params = json!({"name": approved.method(), "arguments": approved.arguments()});
+            if let Some(gate) = self.pause.take() {
+                let sent = gate.dispatch(epoch, stop_at_boundary, || {
+                    self.write_request("tools/call", &params)
+                });
+                self.pause = Some(gate);
+                if !sent? {
+                    continue;
+                }
+                self.read_response("tools/call", &params)?;
+            } else {
+                self.tool(approved.method(), approved.arguments().clone())?;
+            }
             break live;
         };
-        arm_unless_stopped(cancel, admit)?;
-        approved
-            .report_mode(self.fast)
-            .deliver(|method, args| self.tool(method, args).map(|_| ()))?;
         if clear {
             eprintln!("敵消滅タップ送信済み");
         } else if animation {

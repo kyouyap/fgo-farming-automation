@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, bail};
 use fgo::session::{
     confirmation::{self, Answer, Prompt},
+    monitor_pause::{Reason, State},
     monitor_stop::Request,
 };
 use serde::{Deserialize, Serialize};
@@ -35,6 +36,8 @@ pub(super) struct StopRequest {
     request_file: (u64, u64),
     #[serde(default)]
     supports_after_run: bool,
+    #[serde(default)]
+    supports_pause: bool,
 }
 
 impl Running {
@@ -122,6 +125,7 @@ impl Running {
                 token,
                 request_file: (metadata.dev(), metadata.ino()),
                 supports_after_run: true,
+                supports_pause: true,
             },
         )?;
         let (_, path) = request.keep()?;
@@ -171,9 +175,9 @@ impl StopRequest {
     }
 
     pub(super) fn pending_confirmation(&self, pid_file: &Path, run_id: &str) -> Option<Prompt> {
-        if Request::read(&self.open(pid_file, false).ok()?)
-            .ok()?
-            .is_some()
+        let file = self.open(pid_file, false).ok()?;
+        if Request::read(&file).ok()?.is_some()
+            || (self.supports_pause && State::read(&file).ok()?.reason != Reason::Running)
         {
             return None;
         }
@@ -189,8 +193,9 @@ impl StopRequest {
     ) -> Result<()> {
         let stop = self.open(pid_file, false)?;
         anyhow::ensure!(
-            Request::read(&stop)?.is_none(),
-            "停止要求があるため操作を承認できません"
+            Request::read(&stop)?.is_none()
+                && (!self.supports_pause || State::read(&stop)?.reason == Reason::Running),
+            "停止中または一時停止中は操作を承認できません"
         );
         confirmation::respond(
             &self.path(pid_file).context("確認先が不明です")?,
@@ -209,6 +214,23 @@ impl StopRequest {
             Some(Request::AfterRun) => Some("pending"),
             Some(Request::Immediate) => None,
         }
+    }
+
+    pub(super) fn pause_status(&self, pid_file: &Path) -> Option<State> {
+        if !self.supports_pause {
+            return None;
+        }
+        let file = self.open(pid_file, false).ok()?;
+        if !State::ready(&file).ok()? || Request::read(&file).ok()? == Some(Request::Immediate) {
+            return None;
+        }
+        State::read(&file).ok()
+    }
+
+    #[cfg(unix)]
+    pub(super) fn request_pause(&self, pid_file: &Path, epoch: u64, pause: bool) -> Result<()> {
+        anyhow::ensure!(self.supports_pause, "この周回は一時停止に対応していません");
+        State::request(&self.open(pid_file, true)?, epoch, pause)
     }
 
     #[cfg(unix)]

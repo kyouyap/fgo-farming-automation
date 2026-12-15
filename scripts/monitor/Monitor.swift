@@ -9,6 +9,8 @@ struct Snapshot: Decodable {
     let confirmation: DeparturePrompt?
     let recognition_area: FarmRecognitionPayload?
     let stopAfterRun: String?
+    let pauseState: String?
+    let pauseEpoch: UInt64?
     let modes: [String]
     let wins, departures, refresh, pid: Int
     let profile: String
@@ -189,7 +191,7 @@ struct Dashboard: View {
                 }
                 if working {
                     ProgressView().controlSize(.small)
-                } else if s.state == "実行中" || s.state == "応答確認" {
+                } else if s.state == "実行中" || s.state == "応答確認" || s.state == "一時停止" {
                     if let prompt = s.confirmation {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(prompt.kind.title).font(.subheadline)
@@ -206,6 +208,11 @@ struct Dashboard: View {
                     Button { control("stop") } label: {
                         Label("周回を停止", systemImage: "stop.fill").frame(maxWidth:.infinity)
                     }.controlSize(.large).accessibilityLabel("周回を停止").disabled(s.processToken == nil)
+                    if s.pauseState == "available" {
+                        Button("一時停止") { control("pause") }
+                    } else if s.pauseState == "paused" || s.pauseState == "display_sleep" {
+                        Button("周回を再開") { control("continue") }.disabled(!capture || !input)
+                    }
                     if s.stopAfterRun == "available" {
                         Button("この周回で停止") { control("stop-after-run") }
                     }
@@ -388,7 +395,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
 
     func control(_ mode: String, _ snapshot: Snapshot) {
         guard !working else { return }
-        guard Self.isStop(mode) || mode == "reject-departure" || mode == "reject-command-spell"
+        guard Self.isStop(mode) || mode == "pause" || mode == "reject-departure" || mode == "reject-command-spell"
             || (CGPreflightScreenCaptureAccess() && AXIsProcessTrusted()) else {
             message = "画面収録とアクセシビリティの許可を確認してください"
             render(snapshot)
@@ -396,7 +403,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
         }
         let target = Selection(profile: URL(fileURLWithPath: snapshot.profile),
                                run: snapshot.runId.isEmpty ? nil : snapshot.runId)
-        if Self.isConfirmation(mode) {
+        if Self.isConfirmation(mode) || mode == "pause" || mode == "continue" {
             guard let current = selection,
                   current.profile.resolvingSymlinksInPath() == target.profile.resolvingSymlinksInPath(),
                   current.run == nil || current.run == target.run else {
@@ -527,6 +534,14 @@ final class Monitor: NSObject, NSApplicationDelegate {
             return target.arguments + [command, snapshot.runId, String(snapshot.pid),
                 "--process-token", token, "--challenge", prompt.challenge]
                 + slot + [mode == prompt.kind.approveMode ? "approve" : "reject"]
+        }
+        if mode == "pause" || mode == "continue" {
+            guard !snapshot.runId.isEmpty, target.run == snapshot.runId,
+                  let token = snapshot.processToken, let epoch = snapshot.pauseEpoch,
+                  mode == "pause" ? snapshot.pauseState == "available" :
+                    (snapshot.pauseState == "paused" || snapshot.pauseState == "display_sleep") else { return nil }
+            return target.arguments + ["control", snapshot.runId, String(snapshot.pid), mode,
+                                       "--process-token", token, "--pause-epoch", String(epoch)]
         }
         return target.arguments + ["control", snapshot.runId, String(snapshot.pid), mode]
             + (digest.map { ["--digest", $0] } ?? [])

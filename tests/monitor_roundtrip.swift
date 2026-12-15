@@ -13,6 +13,7 @@ struct Roundtrip {
         case "--panel-preview": try await panelPreview(root)
         case "--import-turns": try importTurns(root)
         case "--confirmation-only": try departureApproval(root)
+        case "--pause-only": try pauseControls(root)
         case "--farm-status-pair":
             let data = FileHandle.standardInput.readDataToEndOfFile()
             let snapshots = try JSONDecoder().decode([Snapshot].self, from: data)
@@ -35,9 +36,45 @@ struct Roundtrip {
             try importTurns(root)
             try questRoundtrip(root)
             try departureApproval(root)
+            try pauseControls(root)
             try await panelEditorAndDetection(root)
         default: fatalError("Unknown smoke test command")
         }
+    }
+
+    private static func pauseControls(_ root: URL) throws {
+        let profile = root.appendingPathComponent("pause fixture.yaml")
+        let target = Selection(profile: profile, run: "fixture")
+        var payload: [String: Any] = [
+            "state": "実行中", "detail": "", "victory": "", "updated": "", "quest": "周回",
+            "runId": "fixture", "pid": 123, "modes": [], "processToken": "stop-fixture",
+            "wins": 0, "departures": 1, "refresh": 0, "profile": profile.path, "runs": [],
+            "canStart": false, "canCheckResume": false, "events": [],
+        ]
+        func snapshot() throws -> Snapshot {
+            try JSONDecoder().decode(Snapshot.self, from: JSONSerialization.data(withJSONObject: payload))
+        }
+        let legacy = try snapshot()
+        precondition(Monitor.controlArguments("pause", legacy, target) == nil)
+        payload["pauseState"] = "available"
+        payload["pauseEpoch"] = 5
+        let running = try snapshot()
+        precondition(Monitor.controlArguments("pause", running, target) == target.arguments + [
+            "control", "fixture", "123", "pause", "--process-token", "stop-fixture", "--pause-epoch", "5",
+        ])
+        precondition(Monitor.controlArguments("continue", running, target) == nil)
+        payload["state"] = "一時停止"
+        payload["pauseState"] = "display_sleep"
+        payload["pauseEpoch"] = 6
+        let paused = try snapshot()
+        precondition(Monitor.controlArguments("pause", paused, target) == nil)
+        precondition(Monitor.controlArguments("continue", paused, target) == target.arguments + [
+            "control", "fixture", "123", "continue", "--process-token", "stop-fixture", "--pause-epoch", "6",
+        ])
+        precondition(Monitor.controlArguments("continue", paused, Selection(profile: profile, run: "other")) == nil)
+        precondition(Monitor.controlArguments("stop", paused, target) == target.arguments + [
+            "control", "fixture", "123", "stop", "--process-token", "stop-fixture",
+        ])
     }
 
     private static func farmRegions(_ root: URL) throws {

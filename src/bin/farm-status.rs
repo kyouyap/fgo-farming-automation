@@ -7,6 +7,7 @@ use fgo::{
     recovery::Usage,
     session::{
         confirmation::{Answer, Prompt},
+        monitor_pause::Reason as PauseReason,
         monitor_stop::{self, Request},
         recognition_area::{self, RecognitionArea},
     },
@@ -28,7 +29,7 @@ mod process;
 use process::{Running, StopRequest};
 
 #[derive(Parser)]
-#[command(about = "周回状態を取得します。control 指定時のみ開始・再開・停止します")]
+#[command(about = "周回状態を取得します。control 指定時のみ開始・再開・一時停止・停止します")]
 struct Args {
     #[arg(long)]
     root: PathBuf,
@@ -50,6 +51,8 @@ enum Action {
         digest: Option<String>,
         #[arg(long)]
         process_token: Option<String>,
+        #[arg(long)]
+        pause_epoch: Option<u64>,
     },
     Departure {
         run_id: String,
@@ -137,6 +140,10 @@ struct Snapshot {
     recognition_area: Option<RecognitionArea>,
     #[serde(skip_serializing_if = "Option::is_none")]
     stop_after_run: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pause_state: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pause_epoch: Option<u64>,
     modes: Vec<&'static str>,
     state: &'static str,
     detail: String,
@@ -604,13 +611,17 @@ fn read_snapshot(
         .filter(|_| live)
         .and_then(|running| running.recorded(&selection.pid_file));
     let process_token = stop_request.as_ref().map(|request| request.token.clone());
-    let confirmation = stop_request
+    let mut confirmation = stop_request
         .as_ref()
         .filter(|_| selection.explicit && selected.is_some() && !run.finished)
         .and_then(|request| request.pending_confirmation(&selection.pid_file, &run.id));
     let stop_after_run = stop_request
         .as_ref()
         .and_then(|request| request.after_run_status(&selection.pid_file));
+    let pause = stop_request
+        .as_ref()
+        .filter(|_| selection.explicit && selected.is_some() && !run.finished)
+        .and_then(|request| request.pause_status(&selection.pid_file));
     let started = match start.filter(|_| live) {
         Some(start) => {
             let epoch = i64::try_from(start.duration_since(UNIX_EPOCH)?.as_secs())?;
@@ -709,6 +720,17 @@ fn read_snapshot(
         ("停止", detail)
     };
 
+    if let Some(pause) = pause.filter(|pause| pause.reason != PauseReason::Running) {
+        state = "一時停止";
+        confirmation = None;
+        recognition_area = None;
+        detail = if pause.reason == PauseReason::DisplaySleep {
+            "Macの画面がスリープしたため一時停止しました。画面を起こしてから再開してください。"
+        } else {
+            "一時停止中。再開時に画面を再確認します。"
+        }
+        .into();
+    }
     if stop_after_run == Some("pending") && !run.finished {
         detail = format!("この周回で停止予定。{detail}");
     }
@@ -910,6 +932,8 @@ fn read_snapshot(
         confirmation,
         recognition_area,
         stop_after_run,
+        pause_state: pause.map(|pause| pause.reason.label()),
+        pause_epoch: pause.map(|pause| pause.epoch),
         modes,
         state,
         detail,
@@ -998,6 +1022,7 @@ fn control(
     mode: &str,
     digest: Option<&str>,
     process_token: Option<&str>,
+    pause_epoch: Option<u64>,
 ) -> Result<()> {
     use std::os::unix::process::CommandExt;
 
@@ -1022,17 +1047,26 @@ fn control(
         "stop-after-run" => Some(Request::AfterRun),
         _ => None,
     };
-    let runner = stop
-        .is_none()
+    let pause = match mode {
+        "pause" => Some(true),
+        "continue" => Some(false),
+        _ => None,
+    };
+    ensure!(
+        pause.is_none() || (selection.explicit && !id.is_empty()),
+        "一時停止する周回を選択してください"
+    );
+    let live_control = stop.is_some() || pause.is_some();
+    let runner = (!live_control)
         .then(|| lock(&local.join("run.lock")))
         .transpose()?;
-    let snapshot = read_snapshot(selection, false, mode != "start" && stop.is_none())?;
+    let snapshot = read_snapshot(selection, false, mode != "start" && !live_control)?;
     ensure!(
         snapshot.pid == expected_pid
             && (snapshot.run_id == id || (stop.is_some() && id.is_empty())),
         "実行プロセスまたは台帳が変わりました。再確認してください"
     );
-    if let Some(stop) = stop {
+    if live_control {
         ensure!(
             snapshot.live && !snapshot.finished,
             "対象プロセスを確認できません"
@@ -1041,9 +1075,17 @@ fn control(
             .stop_request
             .filter(|request| Some(request.token.as_str()) == process_token)
             .context("対象プロセスを確認できません。画面を再確認してください")?;
-        request
-            .send(&selection.pid_file, stop)
-            .context("停止要求を送信できません")?;
+        if let Some(stop) = stop {
+            request
+                .send(&selection.pid_file, stop)
+                .context("停止要求を送信できません")?;
+        } else if let Some(pause) = pause {
+            request.request_pause(
+                &selection.pid_file,
+                pause_epoch.context("一時停止の状態を読み直してください")?,
+                pause,
+            )?;
+        }
         return Ok(());
     }
 
@@ -1101,6 +1143,10 @@ fn control(
         .tempfile_in(folder)?;
     command
         .env("FGO_MONITOR_STOP_FILE", request.path())
+        .env(
+            "FGO_MONITOR_PAUSE",
+            if selection.explicit { "1" } else { "0" },
+        )
         .current_dir(&selection.root)
         .arg0("fgo")
         .process_group(0)
@@ -1142,6 +1188,7 @@ fn control(
     _: &str,
     _: Option<&str>,
     _: Option<&str>,
+    _: Option<u64>,
 ) -> Result<()> {
     bail!("この環境ではモニターから操作できません")
 }
@@ -1208,6 +1255,7 @@ fn main() -> Result<()> {
             mode,
             digest,
             process_token,
+            pause_epoch,
         }) => control(
             &selection,
             &run_id,
@@ -1215,6 +1263,7 @@ fn main() -> Result<()> {
             &mode,
             digest.as_deref(),
             process_token.as_deref(),
+            pause_epoch,
         ),
         Some(Action::Departure {
             run_id,

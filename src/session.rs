@@ -2,6 +2,7 @@
 pub mod confirmation;
 mod import_turns;
 mod migrate;
+pub mod monitor_pause;
 pub mod monitor_stop;
 pub mod recognition_area;
 pub(crate) mod recording;
@@ -195,6 +196,9 @@ pub trait Device {
     fn pause(&mut self, duration: Duration) {
         std::thread::sleep(duration);
     }
+    fn await_active(&mut self) -> Result<()> {
+        Ok(())
+    }
     fn exhausted(&self) -> bool {
         false
     }
@@ -209,6 +213,7 @@ struct Live {
     cancel: Arc<AtomicBool>,
     monitor_stop: Option<fs::File>,
     confirmations: Option<confirmation::Channel>,
+    approved_epoch: Option<u64>,
     diagnostics: Option<recording::Recorder>,
 }
 fn persist_loot(path: &Path, png: &[u8]) -> Result<()> {
@@ -230,6 +235,17 @@ fn persist_loot(path: &Path, png: &[u8]) -> Result<()> {
 }
 
 impl Device for Live {
+    fn await_active(&mut self) -> Result<()> {
+        self.mirror.await_active(&mut self.vision).map(|_| ())
+    }
+
+    fn now(&self) -> Instant {
+        self.mirror
+            .pause
+            .as_ref()
+            .map_or_else(Instant::now, monitor_pause::Gate::now)
+    }
+
     fn select_battle(&mut self, party: &str) -> Result<()> {
         self.catalog.select_battle(party)
     }
@@ -325,7 +341,8 @@ impl Device for Live {
                 .accept_departure(quest, run.wins)
                 .map(|()| confirmation::Outcome::Approved);
         };
-        let pending = channel.publish(&run.id, kind)?;
+        let mut pending = channel.publish(&run.id, kind)?;
+        let mut witness = before.clone();
         let mut check = Instant::now();
         loop {
             ensure!(!self.cancel.load(Ordering::SeqCst), "手動停止");
@@ -335,8 +352,24 @@ impl Device for Live {
                 Some(Request::AfterRun) => return Ok(confirmation::Outcome::StoppedAfterRun),
                 None => {}
             }
+            let epoch = self.mirror.await_active(&mut self.vision)?;
+            if epoch != witness.pause_epoch {
+                drop(pending);
+                let resumed = self.observe()?;
+                crate::mirror::same_target(&witness, &resumed)
+                    .context("一時停止後に承認画面が変わりました")?;
+                witness = resumed;
+                pending = self
+                    .confirmations
+                    .as_ref()
+                    .context("承認先がありません")?
+                    .publish(&run.id, kind)?;
+                check = Instant::now();
+                continue;
+            }
             match pending.answer()? {
                 Some(confirmation::Answer::Approve | confirmation::Answer::CommandSpell(_)) => {
+                    self.approved_epoch = Some(epoch);
                     return Ok(confirmation::Outcome::Approved);
                 }
                 Some(confirmation::Answer::Reject) if spell.is_some() => {
@@ -346,7 +379,7 @@ impl Device for Live {
                 None => {}
             }
             if check.elapsed() >= Duration::from_millis(500) {
-                crate::mirror::same_target(before, &self.observe()?).context(
+                crate::mirror::same_target(&witness, &self.observe()?).context(
                     if spell.is_some() {
                         "令呪の承認中に画面が変わりました"
                     } else {
@@ -372,6 +405,7 @@ impl Device for Live {
             &mut self.vision,
             &self.catalog,
             &self.cancel,
+            (stop_at_boundary, self.approved_epoch.take()),
             || admit_with_stop_check(monitor_stop, stop_at_boundary, admit),
         )?;
         if let Some(observation) = observation {
@@ -585,6 +619,7 @@ fn wait_for_feedback(
             !cancel.load(Ordering::SeqCst) && device.stop_request()? != Some(Request::Immediate),
             "手動停止"
         );
+        device.await_active()?;
         let chunk = delay.min(Duration::from_millis(100));
         device.pause(chunk);
         delay -= chunk;
@@ -1111,7 +1146,10 @@ fn admit_with_stop_check(
     verify_stop_after_reservation(read_stop(file)?, stop_at_boundary)
 }
 
-fn verify_stop_after_reservation(request: Option<Request>, stop_at_boundary: bool) -> Result<()> {
+pub(crate) fn verify_stop_after_reservation(
+    request: Option<Request>,
+    stop_at_boundary: bool,
+) -> Result<()> {
     match request {
         Some(Request::Immediate) => bail!("記録中に手動停止。送信を中止し、予約を保留します"),
         Some(Request::AfterRun) if stop_at_boundary => {
@@ -1144,8 +1182,16 @@ fn watch_monitor_stop(file: fs::File, cancel: Arc<AtomicBool>) {
     });
 }
 
-fn await_monitor_start(path: &Path, mut ready: impl std::io::Read) -> Result<fs::File> {
-    let file = fs::File::open(path).context("停止要求ファイルを開けません")?;
+fn await_monitor_start(
+    path: &Path,
+    mut ready: impl std::io::Read,
+    pause: bool,
+) -> Result<fs::File> {
+    let file = fs::File::options()
+        .read(true)
+        .write(pause)
+        .open(path)
+        .context("停止要求ファイルを開けません")?;
     let mut token = [0];
     ready
         .read_exact(&mut token)
@@ -1171,10 +1217,12 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     let launching = matches!(cmd, Command::Resume { .. } | Command::Run { .. });
+    let monitor_can_pause =
+        std::env::var_os("FGO_MONITOR_PAUSE").as_deref() == Some(std::ffi::OsStr::new("1"));
     let (stop_file, confirmations) =
         if launching && let Some(path) = std::env::var_os("FGO_MONITOR_STOP_FILE") {
             let path = Path::new(&path);
-            let stop = await_monitor_start(path, std::io::stdin().lock())?;
+            let stop = await_monitor_start(path, std::io::stdin().lock(), monitor_can_pause)?;
             (Some(stop), Some(confirmation::Channel::create(path)?))
         } else {
             (None, None)
@@ -1371,9 +1419,13 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         cancel: cancel.clone(),
         monitor_stop: stop_file,
         confirmations,
+        approved_epoch: None,
         diagnostics: None,
     };
     live.mirror.cancel = cancel.clone();
+    if monitor_can_pause && let Some(file) = &live.monitor_stop {
+        live.mirror.pause = Some(monitor_pause::Gate::new(file.try_clone()?)?);
+    }
     let Some(mut j) = journal else {
         inspect(&mut live, &q, ce)?;
         return Ok(ExitCode::SUCCESS);
@@ -1668,11 +1720,11 @@ turns: [{wave: 1, actions: []}]
     #[test]
     fn monitor_must_publish_a_stop_target_before_launch() {
         let f = tempfile::NamedTempFile::new().unwrap();
-        assert!(await_monitor_start(f.path(), &b""[..]).is_err());
-        assert!(await_monitor_start(f.path(), &b"0"[..]).is_err());
-        assert!(await_monitor_start(f.path(), &b"1"[..]).is_ok());
+        assert!(await_monitor_start(f.path(), &b""[..], false).is_err());
+        assert!(await_monitor_start(f.path(), &b"0"[..], false).is_err());
+        assert!(await_monitor_start(f.path(), &b"1"[..], true).is_ok());
         std::fs::write(f.path(), b"stop").unwrap();
-        assert!(await_monitor_start(f.path(), &b"1"[..]).is_err());
+        assert!(await_monitor_start(f.path(), &b"1"[..], false).is_err());
     }
 
     #[cfg(unix)]

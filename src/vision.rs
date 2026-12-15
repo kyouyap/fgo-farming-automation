@@ -156,6 +156,8 @@ pub enum CardWidget {
 #[serde(default)]
 pub struct Observation {
     #[serde(skip)]
+    pub pause_epoch: u64,
+    #[serde(skip)]
     pub detail_slot: Option<u8>,
     #[serde(skip)]
     pub detail_button: Option<[usize; 2]>,
@@ -237,6 +239,7 @@ pub(crate) struct CaptureView {
     geometry: crate::mirror::Geometry,
     origins: Option<CaptureOrigins>,
     canvas: Option<[u32; 4]>,
+    pause_epoch: u64,
 }
 
 impl CaptureView {
@@ -253,6 +256,7 @@ impl CaptureView {
             geometry: o.geometry.clone(),
             origins: o.capture_origins.clone(),
             canvas: o.mirror_canvas,
+            pause_epoch: o.pause_epoch,
         })
     }
     pub(crate) fn continues(&self, o: &Observation) -> bool {
@@ -260,6 +264,7 @@ impl CaptureView {
             && self.geometry == o.geometry
             && o.capture_origins == self.origins
             && o.mirror_canvas == self.canvas
+            && o.pause_epoch == self.pause_epoch
     }
 }
 
@@ -413,7 +418,7 @@ pub struct Vision {
     pub(crate) diagnostic_png: Option<(u64, Vec<u8>)>,
     pub(crate) screen_movie: Option<crate::session::recording::ScreenMovie>,
     pub(crate) recognition_area: Option<crate::session::recognition_area::Publisher>,
-    requests: mpsc::SyncSender<(Frame, Catalog)>,
+    requests: mpsc::SyncSender<(Frame, Catalog, u64)>,
     replies: mpsc::Receiver<Result<crate::native_vision::Analysis>>,
     cancel: Arc<AtomicBool>,
 }
@@ -440,7 +445,12 @@ impl Vision {
             .name("vision".into())
             .spawn(move || {
                 let mut reader = make_reader();
-                for (frame, catalog) in rx {
+                let mut last_epoch = 0;
+                for (frame, catalog, epoch) in rx {
+                    if epoch != last_epoch {
+                        reader.reset_observation_history();
+                        last_epoch = epoch;
+                    }
                     if tx.send(reader.observe_with_loot(&frame, &catalog)).is_err() {
                         break;
                     }
@@ -474,10 +484,11 @@ impl Vision {
         frame: &Frame,
         catalog: &Catalog,
         collect_clip: bool,
+        epoch: u64,
     ) -> Result<Observation> {
         let captured_at = self.recognition_area.as_ref().map(|_| SystemTime::now());
         let mut checks = Vec::new();
-        let result = self.observe_with_checks(frame, catalog, &mut checks);
+        let result = self.observe_with_checks(frame, catalog, &mut checks, epoch);
         if let Some((area, captured_at)) = self.recognition_area.as_mut().zip(captured_at) {
             match &result {
                 Ok(observation) => area.observe(observation, captured_at, collect_clip, checks),
@@ -495,7 +506,7 @@ impl Vision {
     }
 
     pub fn observe(&mut self, frame: &Frame, catalog: &Catalog) -> Result<Observation> {
-        self.observe_with_checks(frame, catalog, &mut Vec::new())
+        self.observe_with_checks(frame, catalog, &mut Vec::new(), 0)
     }
 
     fn observe_with_checks(
@@ -503,13 +514,14 @@ impl Vision {
         frame: &Frame,
         catalog: &Catalog,
         checks: &mut Vec<crate::native_vision::AnchorCheck>,
+        epoch: u64,
     ) -> Result<Observation> {
         self.loot_png = None;
         self.bond_png = None;
         self.diagnostic_png = None;
         ensure!(!self.cancel.load(Ordering::SeqCst), "手動停止");
         self.requests
-            .try_send((frame.clone(), catalog.clone()))
+            .try_send((frame.clone(), catalog.clone(), epoch))
             .map_err(|_| anyhow::anyhow!("画像認識を開始できません"))?;
         let start = Instant::now();
         let (mut obs, calibrated_loot, anchors) = loop {
@@ -526,6 +538,7 @@ impl Vision {
         };
         ensure!(!self.cancel.load(Ordering::SeqCst), "手動停止");
         ensure!(obs.id == frame.id, "stale frame");
+        obs.pause_epoch = epoch;
         *checks = anchors;
         obs.filter_ready_skills(catalog);
         if let Some(loot) = catalog.loot.as_ref().filter(|loot| loot.save_png)
@@ -617,7 +630,7 @@ mod tests {
             recognition_area: None,
         };
         let worker = std::thread::spawn(move || {
-            let (frame, _) = rx.recv().unwrap();
+            let (frame, _, _) = rx.recv().unwrap();
             cancel.store(true, Ordering::SeqCst);
             tx.send(Ok((
                 Observation {
@@ -658,7 +671,7 @@ mod tests {
             frame.id = id;
             assert_eq!(
                 vision
-                    .observe_live(&frame, &Catalog::default(), true)?
+                    .observe_live(&frame, &Catalog::default(), true, 0)?
                     .screen,
                 "cards"
             );

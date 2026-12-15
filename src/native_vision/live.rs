@@ -69,6 +69,12 @@ pub(crate) struct LiveReader {
 }
 
 impl LiveReader {
+    pub(crate) fn reset_observation_history(&mut self) {
+        self.details = None;
+        self.faces = None;
+        self.readings = ocr::Readings::default();
+    }
+
     pub(crate) fn for_snapshot() -> Self {
         Self {
             snapshot: true,
@@ -89,9 +95,7 @@ impl LiveReader {
     ) -> Result<Analysis> {
         let result = self.read(input, catalog);
         if result.is_err() {
-            self.details = None;
-            self.faces = None;
-            self.readings = ocr::Readings::default();
+            self.reset_observation_history();
         }
         result
     }

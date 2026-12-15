@@ -585,6 +585,46 @@ def test_explicit_stop_checks_profile_run_and_process(repo, profiles, hold_runne
     assert_stop_received(repo)
 
 
+def test_pause_controls_require_the_current_run_pid_token_and_epoch(repo, profiles, hold_runner):
+    invoke, add_run, _, other, _, _, read_launch = profiles
+    update_run(repo, finished=True)
+    add_run('pause-fixture')
+    invoke('control', 'pause-fixture', '0', 'support')
+    assert read_launch() == ['resume', 'pause-fixture']
+    initial = invoke()
+    pid, token = str(initial['pid']), initial['processToken']
+    assert 'pauseState' not in initial
+    invoke('control', 'pause-fixture', pid, 'pause', '--process-token', token,
+           '--pause-epoch', '0', ok=False)
+    pid_file, = (repo / '.local/monitor').glob('*/run.pid')
+    # The C stand-in registers support, as the real runner does before observing.
+    pid_file.with_name(token).write_bytes(b"\0" * 10)
+    initial = invoke()
+    assert initial['pauseState'] == 'available' and initial['pauseEpoch'] == 0
+
+    def control(mode, epoch, *, process=pid, secret=token, **options):
+        return invoke('control', 'pause-fixture', process, mode,
+                      '--process-token', secret, '--pause-epoch', str(epoch), **options)
+
+    control('pause', 0, secret='another-launch', ok=False)
+    control('pause', 0, process='0', ok=False)
+    control('pause', 0, selected=other, ok=False)
+    control('pause', 1, ok=False)
+    assert invoke()['pauseState'] == 'available'
+    control('pause', 0)
+    paused = invoke()
+    assert paused['state'] == '一時停止' and paused['pauseState'] == 'paused'
+    assert paused['pauseEpoch'] == 1 and 'recognition_area' not in paused
+    control('continue', 0, ok=False)
+    invoke('control', 'pause-fixture', pid, 'continue', '--process-token', token, ok=False)
+    assert invoke()['pauseState'] == 'paused'
+
+    invoke('control', 'pause-fixture', pid, 'stop-after-run', '--process-token', token)
+    assert invoke()['stopAfterRun'] == 'pending' and invoke()['pauseState'] == 'paused'
+    invoke('control', 'pause-fixture', pid, 'stop', '--process-token', token)
+    assert_stop_received(repo)
+
+
 def test_recognition_area_is_fresh_and_bound_to_live_process(repo, profiles, hold_runner):
     invoke, add_run, _, _, _, _, read_launch = profiles
     update_run(repo, finished=True)
