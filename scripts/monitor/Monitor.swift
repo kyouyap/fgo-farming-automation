@@ -293,7 +293,7 @@ struct Dashboard: View {
                         }
                     }
                     Button("FGAコマンドをYAMLに変換…", action: importTurns)
-                    Button("保存PNGからモードを判別…", action: detectMode)
+                    Button("モードを判別…", action: detectMode)
                     if #available(macOS 26.0, *) {
                         Button("診断画像から動画を作成…", action: diagnosticMovie)
                     }

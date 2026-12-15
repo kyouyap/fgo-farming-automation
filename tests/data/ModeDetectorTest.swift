@@ -30,9 +30,9 @@ enum ModeDetectorTest {
         session.chooseProfiles([panel], kind: .panel)
         session.detect()
         try await finish(session)
-        guard case .suggested(let result) = session.phase else { fatalError("Missing gift suggestion") }
+        guard case .suggested(let result, nil) = session.phase else { fatalError("Missing gift suggestion") }
         precondition(result.mode == .gifts && result.profile == panel.path && result.screen == "gift")
-        precondition(result.nextCheck.contains("予算"))
+        precondition(result.nextCheck(for: .savedPNG).contains("予算"))
         let firstCalls = try calls(root)
         precondition(firstCalls == [[gift.path, "--quest", questOne.path, "--quest", questTwo.path, "--panel", panel.path]])
 
@@ -44,8 +44,8 @@ enum ModeDetectorTest {
         session.setSupportImages(true)
         session.detect()
         try await finish(session)
-        guard case .suggested(let support) = session.phase else { fatalError("Missing requested image maker suggestion") }
-        precondition(support.mode == .supportImageMaker && support.profile == questOne.path && support.nextCheck.contains("登録"))
+        guard case .suggested(let support, nil) = session.phase else { fatalError("Missing requested image maker suggestion") }
+        precondition(support.mode == .supportImageMaker && support.profile == questOne.path && support.nextCheck(for: .savedPNG).contains("このPNG"))
         let supportCalls = try calls(root)
         precondition(supportCalls.last?.last == "--support-images")
 
@@ -79,7 +79,78 @@ enum ModeDetectorTest {
         try await finish(session)
         guard case .failed(let stopped) = session.phase else { fatalError("Stopped detection produced a suggestion") }
         precondition(stopped.contains("停止"))
-        print("保存PNGとYAMLの引数・候補と案内表示・誤った候補の拒否・停止を確認")
+        try await verifyLive(root, quest: questOne, panel: panel, gift: gift)
+        print("保存PNGとミラーリングの判別引数・候補・無効な応答の拒否・停止を確認")
+    }
+
+    private static func verifyLive(_ root: URL, quest: URL, panel: URL, gift: URL) async throws {
+        let session = ModeDetectionSession(root: root)
+        precondition(session.source == .savedPNG && !session.canDetect)
+        let previous = try calls(root)
+        session.chooseSource(.live)
+        precondition(!session.canDetect)
+        session.chooseProfiles([panel], kind: .panel)
+        precondition(session.canDetect && session.image == nil)
+        let selected = try calls(root)
+        precondition(selected == previous)
+
+        session.detect()
+        try await finish(session)
+        guard case .suggested(let result, .some) = session.phase else { fatalError("Missing live result or read time") }
+        precondition(result.mode == .gifts && result.profile == panel.path)
+        let liveCalls = try calls(root)
+        precondition(liveCalls == previous + [["--live", "--panel", panel.path]])
+        session.close()
+        guard case .idle = session.phase else { fatalError("Reopening would display a stale live result") }
+
+        session.chooseProfiles([quest], kind: .quest)
+        session.setSupportImages(true)
+        session.detect()
+        try await finish(session)
+        guard case .suggested(let liveSupport, .some) = session.phase else { fatalError("Missing live support result") }
+        precondition(liveSupport.mode == .supportImageMaker)
+        precondition(liveSupport.nextCheck(for: .live).contains("PNGを用意"))
+        let supportCalls = try calls(root)
+        precondition(supportCalls.last == ["--live", "--quest", quest.path, "--panel", panel.path, "--support-images"])
+        session.chooseSource(.savedPNG)
+        guard case .idle = session.phase else { fatalError("Switching sources kept a previous live suggestion") }
+        precondition(!session.canDetect)
+        session.chooseSource(.live)
+        let switched = try calls(root)
+        precondition(switched == supportCalls)
+
+        let fail = root.appendingPathComponent("fail-live")
+        try Data().write(to: fail)
+        session.detect()
+        try await finish(session)
+        guard case .failed(let message) = session.phase else { fatalError("Accepted an inconsistent live screen") }
+        precondition(message.contains("画面の判別結果が一致しません"))
+        try FileManager.default.removeItem(at: fail)
+
+        let pause = root.appendingPathComponent("pause-live")
+        try Data().write(to: pause)
+        session.detect()
+        try await wait { FileManager.default.fileExists(atPath: root.appendingPathComponent("live-ready").path) }
+        let beforeClose = try calls(root)
+        session.chooseSource(.savedPNG)
+        session.detect()
+        session.close()
+        precondition(session.source == .live)
+        try await finish(session)
+        guard case .failed(let stopped) = session.phase else { fatalError("Closed live detection showed a late result") }
+        precondition(stopped.contains("停止"))
+        let afterClose = try calls(root)
+        precondition(afterClose == beforeClose)
+
+        session.chooseSource(.savedPNG)
+        guard case .idle = session.phase else { fatalError("Source change kept the live outcome") }
+        session.chooseImage(gift)
+        session.detect()
+        try await finish(session)
+        guard case .suggested(let saved, nil) = session.phase else { fatalError("Saved PNG no longer works after live mode") }
+        precondition(saved.mode == .gifts)
+        let finalCalls = try calls(root)
+        precondition(finalCalls.last == [gift.path, "--quest", quest.path, "--panel", panel.path, "--support-images"])
     }
 
     private static func wait(_ predicate: () -> Bool) async throws {
@@ -107,8 +178,9 @@ enum ModeDetectorTest {
         import sys
 
         args = sys.argv[1:]
-        image = pathlib.Path(args[0])
-        assert image.is_file() and image.suffix == ".png"
+        is_live = args[0] == "--live"
+        image = None if is_live else pathlib.Path(args[0])
+        assert is_live or (image.is_file() and image.suffix == ".png")
         with open("calls.jsonl", "a") as log:
             log.write(json.dumps(args) + "\n")
 
@@ -120,7 +192,22 @@ enum ModeDetectorTest {
             candidates[kind].append(file)
 
         panel = dict(mode="gifts", screen="gift", profile=candidates["--panel"][0])
-        if image.stem == "support":
+        if is_live:
+            if pathlib.Path("pause-live").is_file():
+                def stopped(signum, frame):
+                    print(json.dumps(panel))
+                    sys.exit(0)
+                signal.signal(signal.SIGINT, stopped)
+                pathlib.Path("live-ready").touch()
+                signal.pause()
+            if pathlib.Path("fail-live").is_file():
+                print(json.dumps(panel))
+                sys.exit("画面の判別結果が一致しません")
+            if flags == ["--support-images"]:
+                result = dict(mode="support_image_maker", screen="support", profile=candidates["--quest"][0])
+            else:
+                result = panel
+        elif image.stem == "support":
             result = dict(mode="support_image_maker", screen="support", profile=candidates["--quest"][0])
         elif image.stem == "wrong-role":
             result = dict(mode="battle", screen="battle", profile=candidates["--panel"][0])

@@ -2,6 +2,13 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum DetectionSource: String, CaseIterable, Identifiable {
+    case savedPNG, live
+
+    var id: Self { self }
+    var title: String { self == .savedPNG ? "保存PNG" : "iPhoneミラーリング" }
+}
+
 enum DetectionProfiles: String, CaseIterable, Identifiable {
     case quest, panel
 
@@ -41,11 +48,14 @@ struct ModeSuggestion: Decodable {
     let screen: String
     let profile: String
 
-    var nextCheck: String {
+    func nextCheck(for source: DetectionSource) -> String {
         switch mode {
         case .battle:
             return "周回モニターで対象のクエストと、iPhoneに表示した画面から開始または再開できる条件を確認してください。"
         case .supportImageMaker:
+            if source == .live {
+                return "サポート一覧のPNGを用意し、「設定」の「サポート画像を登録…」で登録する行と画像を確認してください。"
+            }
             return "「設定」の「サポート画像を登録…」で、このPNGから登録する行と画像を確認してください。"
         default:
             return "「周回外の操作…」で一致したYAMLを選び、iPhoneの現在の画面と対象、予算を確認してください。"
@@ -58,10 +68,11 @@ final class ModeDetectionSession: ObservableObject {
     enum Phase {
         case idle
         case running(Process, stopping: Bool)
-        case suggested(ModeSuggestion)
+        case suggested(ModeSuggestion, readStartedAt: Date?)
         case failed(String)
     }
 
+    @Published private(set) var source = DetectionSource.savedPNG
     @Published private(set) var image: URL?
     @Published private(set) var profiles: [DetectionProfiles: [URL]] = [:]
     @Published private(set) var supportImages = false
@@ -77,11 +88,17 @@ final class ModeDetectionSession: ObservableObject {
     }
 
     var canDetect: Bool {
-        !busy && image != nil && profiles.values.contains { !$0.isEmpty }
+        !busy && (source == .live || image != nil) && profiles.values.contains { !$0.isEmpty }
+    }
+
+    func chooseSource(_ source: DetectionSource) {
+        guard !busy, source != self.source else { return }
+        self.source = source
+        phase = .idle
     }
 
     func chooseImage(_ url: URL) {
-        guard !busy else { return }
+        guard !busy, source == .savedPNG else { return }
         image = url.resolvingSymlinksInPath()
         phase = .idle
     }
@@ -101,7 +118,16 @@ final class ModeDetectionSession: ObservableObject {
     }
 
     func detect() {
-        guard canDetect, let image else { return }
+        guard canDetect else { return }
+        let input: String
+        switch source {
+        case .savedPNG:
+            guard let image else { return }
+            input = image.path
+        case .live:
+            input = "--live"
+        }
+        let readStartedAt = source == .live ? Date() : nil
         let candidates = profiles
         if !Set(candidates[.quest, default: []]).isDisjoint(with: candidates[.panel, default: []]) {
             phase = .failed("同じYAMLが周回と周回外の両方に指定されています。種類を確認してください。")
@@ -113,7 +139,7 @@ final class ModeDetectionSession: ObservableObject {
         let stderr = Pipe()
         process.executableURL = root.appendingPathComponent("target/debug/detect-mode")
         process.currentDirectoryURL = root
-        process.arguments = [image.path] + DetectionProfiles.allCases.flatMap { kind in
+        process.arguments = [input] + DetectionProfiles.allCases.flatMap { kind in
             candidates[kind, default: []].flatMap { ["--\(kind.rawValue)", $0.path] }
         } + (support ? ["--support-images"] : [])
         process.standardInput = FileHandle.nullDevice
@@ -151,7 +177,7 @@ final class ModeDetectionSession: ObservableObject {
                 phase = .failed("判別ツールの応答が、選んだ照合条件と一致しませんでした。")
                 return
             }
-            phase = .suggested(suggestion)
+            phase = .suggested(suggestion, readStartedAt: readStartedAt)
         }
     }
 
@@ -159,6 +185,14 @@ final class ModeDetectionSession: ObservableObject {
         guard case .running(let active, false) = phase else { return }
         phase = .running(active, stopping: true)
         if active.isRunning { active.interrupt() }
+    }
+
+    func close() {
+        if busy {
+            stop()
+        } else if source == .live {
+            phase = .idle
+        }
     }
 
     nonisolated private static func read(_ pipe: Pipe) async -> Data {
@@ -178,7 +212,7 @@ struct ModeDetector: View {
     static func open(root: URL) {
         if window == nil {
             let window = NSWindow(contentViewController: NSHostingController(rootView: ModeDetector(root: root)))
-            window.title = "保存PNGのモード判別"
+            window.title = "モード判別"
             window.isReleasedWhenClosed = false
             window.setContentSize(NSSize(width: 640, height: 475))
             window.center()
@@ -195,15 +229,27 @@ struct ModeDetector: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            LabeledContent("保存PNG") {
-                HStack {
-                    if let image = session.image {
-                        Text(image.lastPathComponent).lineLimit(1).truncationMode(.middle).help(image.path)
-                    }
-                    Button("選ぶ…") { chooseImage() }
-                        .accessibilityLabel("保存PNGを選ぶ")
+            Picker("判別元", selection: Binding(get: { session.source }, set: session.chooseSource)) {
+                ForEach(DetectionSource.allCases) { source in
+                    Text(source.title).tag(source)
                 }
-            }.disabled(session.busy)
+            }
+            .pickerStyle(.segmented)
+            .disabled(session.busy)
+            if session.source == .savedPNG {
+                LabeledContent("保存PNG") {
+                    HStack {
+                        if let image = session.image {
+                            Text(image.lastPathComponent).lineLimit(1).truncationMode(.middle).help(image.path)
+                        }
+                        Button("選ぶ…") { chooseImage() }
+                            .accessibilityLabel("保存PNGを選ぶ")
+                    }
+                }.disabled(session.busy)
+            } else {
+                Text("iPhoneミラーリングに表示されている画面を読み取り、モードの候補を表示します。")
+                    .foregroundStyle(.secondary)
+            }
             ForEach(DetectionProfiles.allCases) { kind in
                 LabeledContent(kind.title) {
                     let selected = session.profiles[kind, default: []]
@@ -222,7 +268,7 @@ struct ModeDetector: View {
                 get: { session.supportImages }, set: session.setSupportImages
             ))
             .disabled(session.busy || session.profiles[.quest]?.isEmpty != false)
-            Button("選んだファイルで判別", action: session.detect)
+            Button(session.source == .live ? "現在の画面を読み取る" : "選んだPNGで判別", action: session.detect)
                 .buttonStyle(.borderedProminent)
                 .disabled(!session.canDetect)
             Divider()
@@ -230,20 +276,26 @@ struct ModeDetector: View {
                 VStack(alignment: .leading, spacing: 10) {
                     switch session.phase {
                     case .idle:
-                        Text("保存PNGと照合したいYAMLを選んでください。").foregroundStyle(.secondary)
+                        Text(session.source == .live
+                             ? "照合したいYAMLを選んでから、画面を読み取ってください。"
+                             : "保存PNGと照合したいYAMLを選んでください。")
+                            .foregroundStyle(.secondary)
                     case .running(_, let stopping):
                         HStack {
                             ProgressView().controlSize(.small)
-                            Text(stopping ? "停止を待っています" : "保存PNGを照合しています")
+                            Text(stopping ? "停止を待っています" : "\(session.source.title)を照合しています")
                             Button("判別を停止", action: session.stop).disabled(stopping)
                         }
-                    case .suggested(let suggestion):
+                    case .suggested(let suggestion, let readStartedAt):
+                        if let readStartedAt {
+                            LabeledContent("画面の読取開始", value: readStartedAt.formatted(date: .omitted, time: .standard))
+                        }
                         LabeledContent("候補", value: suggestion.mode.title)
                         LabeledContent("一致した画面", value: suggestion.screen)
                         LabeledContent("一致したYAML") {
                             Text(suggestion.profile).textSelection(.enabled)
                         }
-                        Text(suggestion.nextCheck).foregroundStyle(.secondary)
+                        Text(suggestion.nextCheck(for: session.source)).foregroundStyle(.secondary)
                     case .failed(let message):
                         Text(message).foregroundStyle(.red).textSelection(.enabled)
                         Text("照合する画面と選んだYAMLを確認してください。").foregroundStyle(.secondary)
@@ -253,6 +305,9 @@ struct ModeDetector: View {
         }
         .padding(20)
         .frame(minWidth: 550, minHeight: 420)
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { notification in
+            if notification.object as? NSWindow === Self.window { session.close() }
+        }
     }
 
     @MainActor
