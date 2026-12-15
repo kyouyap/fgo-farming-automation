@@ -72,5 +72,23 @@ chmod +x "$mirror/.build/release/mirroir-mcp" .local/window-id
 ln -s /usr/bin/git tools/git
 : > mirror-requests
 run /usr/bin/env "PATH=$PWD/tools" "$PWD/client" --panel-preview
+# The live schematic emits only status and geometry. A redraw between
+# captures must invalidate it instead of carrying a stale overlay forward.
+diagram() {
+    run /usr/bin/env "PATH=$PWD/tools" "$PWD/target/debug/detect-mode" --live-regions --panel settings/パネルコピー.yaml
+}
+: > mirror-requests
+diagram > report.json
+test "$(grep -c '^screenshot$' mirror-requests)" = 2
+grep -q '"live":true' report.json
+grep -q '"task_sha256":' report.json
+grep -q '"status":"matched"' report.json
+if grep -Eq '"sha256":|ember|smoke-gifts|"action":|"value":|base64|受取 確認.png' report.json; then exit 1; fi
+: > mirror-requests
+touch change-frame
+if diagram > changed.json 2>reject.log; then exit 1; fi
+test ! -s changed.json
+test "$(grep -c '^screenshot$' mirror-requests)" = 2
+echo 'Live region diagram rejected a changed screen without transferring pixels'
 cmp saved .local/runs.sqlite3
 test ! -d .local/actions || test -z "$(find .local/actions -mindepth 1 -print)"

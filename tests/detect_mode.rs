@@ -505,3 +505,30 @@ fn overlay_rejects_ambiguous_checkbox_and_unreadable_choice() {
     fs::write(&yaml, spec.replace("value: private", "value: [private]")).unwrap();
     assert!(!detect(root, &args).status.success());
 }
+
+#[test]
+fn live_diagram_rejects_mixed_inputs_before_connecting() {
+    let tmp = tempfile::tempdir().unwrap();
+    for extra in [
+        &["saved.png"][..],
+        &["--live"][..],
+        &["--debug-regions"][..],
+        &["--quest", "quest.yaml"][..],
+        &["--root", "private"][..],
+        &["--panel", "another.yaml"][..],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_detect-mode"))
+            .args(["--live-regions", "--panel", "first.yaml"])
+            .args(extra)
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(if extra[0] == "--panel" { 1 } else { 2 }),
+            "{extra:?}"
+        );
+        assert!(output.stdout.is_empty());
+    }
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+}

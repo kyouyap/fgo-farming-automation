@@ -6,7 +6,7 @@ use std::{fs, path::PathBuf};
 #[derive(Parser)]
 #[command(about = "保存PNGまたはミラーリング画面でモードを提案", group(ArgGroup::new("profiles").required(true).multiple(true).args(["quest", "panel"])))]
 struct Args {
-    #[arg(required_unless_present = "live", conflicts_with = "live")]
+    #[arg(required_unless_present_any = ["live","live_regions"], conflicts_with = "live")]
     image: Option<PathBuf>,
     #[arg(long, help = "現在のミラーリング画面を2回読み取る。操作・保存なし")]
     live: bool,
@@ -22,6 +22,8 @@ struct Args {
     support_images: bool,
     #[arg(long, requires="panel",conflicts_with_all=["live","quest","support_images","root"],help="保存PNGと周回外YAML1件から領域ごとの照合状態を表示")]
     debug_regions: bool,
+    #[arg(long,requires="panel",conflicts_with_all=["live","image","quest","support_images","root","debug_regions"],help="ミラーリングの照合範囲を2回確認。画像の保存・転送や操作なし")]
+    live_regions: bool,
     #[arg(
         long,
         conflicts_with = "live",
@@ -33,6 +35,12 @@ struct Args {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    if args.live_regions {
+        anyhow::ensure!(args.panel.len() == 1, "周回外の設定を1件指定してください");
+        let diagram = fgo::native_vision::panel::live_regions(&args.panel[0])?;
+        println!("{diagram}");
+        return Ok(());
+    }
     if args.debug_regions {
         anyhow::ensure!(args.panel.len() == 1, "周回外の設定を1件指定してください");
         let image = args.image.context("保存PNGが必要です")?;

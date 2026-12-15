@@ -295,6 +295,7 @@ struct Roundtrip {
 
     private static func mirrorFixture(_ root: URL) throws {
         let png = try Data(contentsOf: root.appendingPathComponent("settings/受取 確認.png")).base64EncodedString()
+        var captures = 0
         let log = try FileHandle(forWritingTo: root.appendingPathComponent("mirror-requests"))
         defer { try? log.close() }
         try log.seekToEnd()
@@ -313,9 +314,12 @@ struct Roundtrip {
             case "status":
                 result = ["content": [["text": "Connected — mirroring active (window: 320x180 pt, pos=(20,40), landscape)"]]]
             case "screenshot":
+                captures += 1
+                let change = captures > 1 && FileManager.default.fileExists(atPath: root.appendingPathComponent("change-frame").path)
+                let framePNG = change ? try Data(contentsOf: root.appendingPathComponent("settings/受取 結果.png")).base64EncodedString() : png
                 result = ["content": [
                     ["text": "Screenshot: 320x180 px showing the whole 320x180 pt window (1 px per point)."],
-                    ["mimeType": "image/png", "data": png],
+                    ["mimeType": "image/png", "data": framePNG],
                 ]]
             default:
                 fatalError("Unexpected mirror operation: \(name)")

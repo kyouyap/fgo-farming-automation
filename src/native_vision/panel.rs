@@ -1,7 +1,7 @@
 //! Read a calibrated confirmation panel. A partial reading can be inspected but
 //! never authorizes an action. Every scalar comes from a positive visual match.
 mod debug_regions;
-pub use debug_regions::debug_regions;
+pub use debug_regions::{debug_regions, live_regions};
 mod enhancement;
 mod gifts;
 mod materials;

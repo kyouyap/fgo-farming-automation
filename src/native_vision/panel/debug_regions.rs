@@ -1,4 +1,4 @@
-//! Saved-image diagnostics only. Never return a policy, values, or an action.
+//! Read-only diagnostics. Never return a policy, values, or an action.
 use super::*;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -164,6 +164,18 @@ impl Overlay<'_, '_> {
 }
 
 pub fn debug_regions(png: &[u8], task: &Path) -> Result<Value> {
+    report(png, task, None)
+}
+
+/// A live diagram never carries a frame, its digest or any recognized values.
+/// Only the unique panel with a confirmed title and button is relevant.
+pub fn live_regions(task: &Path) -> Result<Value> {
+    crate::native_vision::mode_detect::stable_live(Default::default(), |frame, _| {
+        report(&frame.png, task, Some(frame.geometry.pixels))
+    })
+}
+
+fn report(png: &[u8], task: &Path, live: Option<[u32; 2]>) -> Result<Value> {
     #[derive(Deserialize)]
     struct Registration {
         profile: Profile,
@@ -179,8 +191,30 @@ pub fn debug_regions(png: &[u8], task: &Path) -> Result<Value> {
         .map(|p| p.title.matches(&mut reader, &image))
         .collect::<Result<Vec<_>>>()?;
     let overlap = titles.iter().filter(|&&hit| hit).count() > 1;
+    if let Some(expected) = live {
+        ensure!(
+            expected.map(|n| n as usize) == size
+                && (320..=4096).contains(&size[0])
+                && (180..=2304).contains(&size[1]),
+            "ミラーリングのサイズが不正です"
+        );
+        ensure!(
+            !overlap && titles.contains(&true),
+            "見出しが一意に一致しません"
+        );
+    }
     let mut panels = Vec::new();
     for (panel, hit) in profile.panels.iter().zip(titles) {
+        if live.is_some() {
+            if !hit {
+                continue;
+            }
+            ensure!(
+                panel.title.rect != panel.button.rect
+                    && panel.button.matches(&mut reader, &image)?,
+                "ボタンが一致しません"
+            );
+        }
         let mut overlay = Overlay {
             reader: &mut reader,
             image: &image,
@@ -199,7 +233,15 @@ pub fn debug_regions(png: &[u8], task: &Path) -> Result<Value> {
         )?;
         panels.push(serde_json::json!({"screen":panel.screen,"regions":overlay.regions}));
     }
-    Ok(
-        serde_json::json!({"size":size,"task_sha256":format!("{:x}",Sha256::digest(&bytes)),"sha256":format!("{:x}",Sha256::digest(png)),"panels":panels}),
-    )
+    let mut result = serde_json::json!({
+        "size":size,
+        "task_sha256":format!("{:x}",Sha256::digest(&bytes)),
+        "panels":panels
+    });
+    if live.is_some() {
+        result["live"] = Value::Bool(true);
+    } else {
+        result["sha256"] = Value::String(format!("{:x}", Sha256::digest(png)));
+    }
+    Ok(result)
 }

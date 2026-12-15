@@ -259,7 +259,7 @@ pub fn live_support_preview(
     Ok((quest.server, rows))
 }
 
-fn stable_live<T: PartialEq>(
+pub(super) fn stable_live<T: PartialEq>(
     server: config::GameServer,
     read: impl Fn(Frame, &Path) -> Result<T>,
 ) -> Result<T> {
