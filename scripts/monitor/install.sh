@@ -1,11 +1,11 @@
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")/../.."
-cargo build --locked --target-dir target --bin fgo --bin farm-status --bin support-crops
+cargo build --locked --target-dir target --bin fgo --bin farm-status --bin support-crops --bin panel-action
 app="$HOME/Applications/FGO 周回モニター.app"
 contents="$app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources"
-swiftc -swift-version 5 scripts/monitor/Monitor.swift scripts/monitor/QuestEditor.swift scripts/monitor/SupportImages.swift -o "$contents/MacOS/FarmMonitor"
+swiftc -swift-version 5 scripts/monitor/Monitor.swift scripts/monitor/QuestEditor.swift scripts/monitor/SupportImages.swift scripts/monitor/Panel*.swift -o "$contents/MacOS/FarmMonitor"
 if [ -L "$contents/Resources/root" ]; then unlink "$contents/Resources/root"; fi
 cat > "$contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

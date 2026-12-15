@@ -75,6 +75,7 @@ struct Dashboard: View {
     let images: () -> Void
     let classTab: () -> Void
     let edit: () -> Void
+    let panelActions: () -> Void
     let quit: () -> Void
     static let labels = [
         "support":"通常のサポート選択",
@@ -191,6 +192,7 @@ struct Dashboard: View {
                     .lineLimit(5).fixedSize(horizontal:false, vertical:true).textSelection(.enabled).help(message)
             }
             Divider()
+            Button("周回外の操作…", action: panelActions).fixedSize()
             HStack {
                 Text(s.map { "確認 " + $0.updated } ?? "状態不明").foregroundStyle(.secondary)
                 Spacer()
@@ -206,19 +208,21 @@ struct Dashboard: View {
     }
 }
 
+@MainActor
 final class Monitor: NSObject, NSApplicationDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let panel = NSPanel(contentRect:.zero, styleMask:[.titled,.nonactivatingPanel,.fullSizeContentView],
                         backing:.buffered, defer:false)
     var host: NSHostingView<Dashboard>?
     let root = URL(fileURLWithPath: Bundle.main.object(forInfoDictionaryKey:"FarmWorkspace") as! String)
+    private lazy var panelActions = PanelWindow(root: root)
     lazy var selection = Selection(profile: root.appendingPathComponent("examples/lancer-vi.yaml"))
     var busy = false
     var working = false
     var message = ""
     var pollError = ""
 
-    static func request(root: URL, arguments: [String]) throws -> Data {
+    nonisolated static func request(root: URL, arguments: [String]) throws -> Data {
         let p = Process(), pipe = Pipe()
         p.executableURL = root.appendingPathComponent("target/debug/farm-status")
         p.arguments = ["--root", root.path] + arguments
@@ -383,13 +387,19 @@ final class Monitor: NSObject, NSApplicationDelegate {
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary]
         poll()
-        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.poll() }
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.poll() }
+        }
         RunLoop.main.add(timer, forMode: .common)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         panel.orderFrontRegardless()
         return true
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        panelActions.stopIfRunning() ? .terminateCancel : .terminateNow
     }
 
     @objc func toggle() {
@@ -436,7 +446,9 @@ final class Monitor: NSObject, NSApplicationDelegate {
                              }, close:{ [weak self] in self?.panel.orderOut(nil) },
                              images:{ [root] in SupportImages.open(root: root) },
                              classTab:{ [root, profile = selection.profile] in SupportImages.registerTab(root: root, profile: profile) },
-                             edit:{ [root] in QuestEditor.open(root: root) }, quit:{ NSApp.terminate(nil) })
+                             edit:{ [root] in QuestEditor.open(root: root) },
+                             panelActions:{ [weak self] in self?.panelActions.open() },
+                             quit:{ NSApp.terminate(nil) })
         let first = host == nil
         if let host { host.rootView = view }
         else { host = NSHostingView(rootView:view); panel.contentView = host }
