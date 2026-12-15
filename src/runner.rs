@@ -70,6 +70,7 @@ pub struct Runner {
     correcting: Option<u32>,
     scroll_retries: u8,
     prior_list: Option<SupportListWitness>,
+    support_refresh_view: Option<CaptureView>,
     entering_quest: bool,
     entry_view: Option<CaptureView>,
     checking_all: bool,
@@ -120,6 +121,7 @@ impl Runner {
             correcting: None,
             scroll_retries: 0,
             prior_list: None,
+            support_refresh_view: None,
             entering_quest: false,
             entry_view: None,
             checking_all: false,
@@ -803,6 +805,14 @@ impl Runner {
                 self.debit_view = CaptureView::capture(o);
                 self.last = Some(o.screen.clone());
             }
+            Act(RefreshConfirm) => {
+                self.support_refresh_view = if self.q.mirrored {
+                    CaptureView::capture(o)
+                } else {
+                    CaptureView::capture_window(o)
+                };
+                self.last = Some(o.screen.clone());
+            }
             Act(IncreaseFruit(_)) => self.adjusting_from = o.quantity,
             Act(_) => self.last = Some(o.screen.clone()),
             Wait => {}
@@ -810,6 +820,14 @@ impl Runner {
         Ok(d)
     }
     fn decide(&mut self, o: &Observation, j: &mut Journal, elapsed: Duration) -> Result<Decision> {
+        if self.support_refresh_view.as_ref().is_some_and(|view| {
+            !matches!(
+                o.screen.as_str(),
+                "loading" | "unknown" | "refresh_confirm" | "network_retry"
+            ) || !view.continues(o)
+        }) {
+            self.support_refresh_view = None;
+        }
         // The reservation fixes the fruit, quantity, page and expected stock.
         // Only consecutive fresh readings of that exact receipt corroborate it.
         let previous_stock_match = std::mem::take(&mut self.saw_expected_stock);
@@ -1516,22 +1534,31 @@ impl Runner {
             }
             StoryConfirm => last == Some(StorySkip.label()),
             NetworkRetry => {
-                results
-                    && matches!(
-                        last,
-                        Some(
-                            "win"
-                                | "bond_up"
-                                | "exp"
-                                | "exp_up"
-                                | "master_up"
-                                | "loot"
-                                | "friend_request"
-                                | "quest_reward"
-                                | "bond_reward"
-                                | "ce_details"
-                        )
-                    )
+                let support_refresh = self.phase == Phase::Search
+                    && last == Some("refresh_confirm")
+                    && self.support_refresh_view.is_some()
+                    && self.run.support_refreshes > 0
+                    && !self.run.active
+                    && !self.run.initial_support_pending
+                    && !self.run.party_switch_reserved
+                    && !self.awaiting_loot();
+                support_refresh
+                    || (results
+                        && matches!(
+                            last,
+                            Some(
+                                "win"
+                                    | "bond_up"
+                                    | "exp"
+                                    | "exp_up"
+                                    | "master_up"
+                                    | "loot"
+                                    | "friend_request"
+                                    | "quest_reward"
+                                    | "bond_reward"
+                                    | "ce_details"
+                            )
+                        ))
             }
             QuestMenu | QuestOpen => {
                 self.entering_quest && self.phase == Phase::Search && !o.screen_overlap

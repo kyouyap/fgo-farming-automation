@@ -231,25 +231,30 @@ pub struct Observation {
 #[derive(Clone)]
 pub(crate) struct CaptureView {
     geometry: crate::mirror::Geometry,
-    origins: CaptureOrigins,
+    origins: Option<CaptureOrigins>,
     canvas: Option<[u32; 4]>,
 }
 
 impl CaptureView {
     pub(crate) fn capture(o: &Observation) -> Option<Self> {
+        o.capture_origins.as_ref()?;
+        Self::capture_window(o)
+    }
+
+    pub(crate) fn capture_window(o: &Observation) -> Option<Self> {
         if o.geometry.window == 0 || o.screen_overlap {
             return None;
         }
         Some(Self {
             geometry: o.geometry.clone(),
-            origins: o.capture_origins.clone()?,
+            origins: o.capture_origins.clone(),
             canvas: o.mirror_canvas,
         })
     }
     pub(crate) fn continues(&self, o: &Observation) -> bool {
         !o.screen_overlap
             && self.geometry == o.geometry
-            && o.capture_origins.as_ref() == Some(&self.origins)
+            && o.capture_origins == self.origins
             && o.mirror_canvas == self.canvas
     }
 }

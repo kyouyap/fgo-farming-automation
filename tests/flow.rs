@@ -361,6 +361,132 @@ fn runner(path: &Path, quest: Quest) -> (Journal, Runner) {
     (journal, runner)
 }
 
+fn refresh_frames(retry: &Observation) -> (Observation, Observation) {
+    let confirm = Observation {
+        screen: "refresh_confirm".into(),
+        geometry: retry.geometry.clone(),
+        capture_origins: retry.capture_origins.clone(),
+        mirror_canvas: retry.mirror_canvas,
+        ..Default::default()
+    };
+    let list = Observation {
+        screen: "support".into(),
+        scroll_position: Some(96),
+        end: true,
+        refresh_ready: true,
+        ..confirm.clone()
+    };
+    (list, confirm)
+}
+
+#[test]
+fn retries_only_once_while_a_reserved_support_refresh_is_loading() -> Result<()> {
+    use FlowScreen::NetworkRetry;
+    for (mirrored, x, y) in [(true, 595, 338), (false, 509, 299)] {
+        let tmp = tempfile::tempdir()?;
+        let (q, catalog) = setup(tmp.path(), mirrored);
+        let retry = flow_frame(&mut Vision::open()?, &catalog, NetworkRetry);
+        let (list, confirm) = refresh_frames(&retry);
+        let loading = Observation {
+            screen: "loading".into(),
+            ..confirm.clone()
+        };
+        let loaded = Observation {
+            rows: ordinary("support").rows,
+            ..list.clone()
+        };
+        let (mut j, mut r) = runner(tmp.path(), q);
+        let mut mock = Mock::new();
+        mock.push(&list, 3);
+        mock.push(&confirm, 3);
+        mock.push(&loading, 1);
+        mock.push(&retry, 4);
+        mock.push(&loaded, 3);
+        drive(&mut mock, &mut r, &mut j, &AtomicBool::new(false))?;
+        assert_eq!(mock.taps.len(), 4);
+        assert_eq!(mock.taps[2], json!({"x":x,"y":y}));
+        let run = j.get(&r.run.id)?;
+        assert_eq!((run.support_refreshes, run.departure, run.wins), (1, 0, 0));
+        assert!(run.flow_reserved.contains(&NetworkRetry));
+        assert!(run.initial_support_pending && run.usage.counts.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn support_refresh_retry_requires_live_context_and_the_same_view() -> Result<()> {
+    use FlowScreen::NetworkRetry;
+    for changed in [
+        "no confirmation",
+        "changed view",
+        "list returned",
+        "restart",
+        "reserved spend",
+        "reserved pick",
+    ] {
+        let tmp = tempfile::tempdir()?;
+        let (q, catalog) = setup(tmp.path(), true);
+        let retry = flow_frame(&mut Vision::open()?, &catalog, NetworkRetry);
+        let (list, confirm) = refresh_frames(&retry);
+        let (mut j, mut r) = runner(tmp.path(), q.clone());
+        let mut mock = Mock::new();
+        let cancel = AtomicBool::new(false);
+        match changed {
+            "no confirmation" => mock.push(&list, 3),
+            "restart" | "reserved spend" | "reserved pick" => {
+                mock.push(&list, 3);
+                mock.push(&confirm, 3);
+                drive(&mut mock, &mut r, &mut j, &cancel)?;
+                match changed {
+                    "restart" => r = Runner::new(q, j.get(&r.run.id)?, None),
+                    "reserved spend" => {
+                        r.record(&mut j, Event::Select(Fruit::Bronze, Some(2), 5))?;
+                        r.record(&mut j, Event::Reserve(Fruit::Bronze))?;
+                    }
+                    _ => r.record(&mut j, Event::ReserveInitialSupport)?,
+                }
+            }
+            _ => {
+                mock.push(&list, 3);
+                mock.push(&confirm, 3);
+                if changed == "changed view" {
+                    let mut loading = confirm.clone();
+                    loading.screen = "loading".into();
+                    loading.geometry.origin[0] += 20;
+                    mock.push(&loading, 1);
+                } else {
+                    let mut loaded = list.clone();
+                    loaded.refresh_ready = false;
+                    mock.push(&loaded, 2);
+                }
+            }
+        }
+        mock.push(&retry, 3);
+        assert!(
+            drive(&mut mock, &mut r, &mut j, &cancel).is_err(),
+            "{changed}"
+        );
+        let run = j.get(&r.run.id)?;
+        assert_eq!(
+            mock.taps.len(),
+            if changed == "no confirmation" { 1 } else { 2 },
+            "{changed}"
+        );
+        assert_eq!(
+            run.support_refreshes,
+            u32::from(changed != "no confirmation")
+        );
+        assert!(!run.flow_reserved.contains(&NetworkRetry));
+        assert_eq!(
+            run.usage.pending,
+            (changed == "reserved spend").then_some(Fruit::Bronze)
+        );
+        assert_eq!(run.initial_support_pending, changed == "reserved pick");
+        assert_eq!((run.departure, run.wins), (0, 0));
+    }
+    Ok(())
+}
+
 #[test]
 fn guarded_story_and_results_flow_uses_one_retry_and_one_victory_per_departure() {
     use FlowScreen::*;
