@@ -70,15 +70,17 @@ impl Sample {
 
 trait Input {
     fn next(&mut self) -> Result<Frame>;
-    fn send(&mut self, tap: PanelTap) -> Result<()>;
+    fn send(&mut self, sample: &Sample, reader: &mut Reader<'_>) -> Result<()>;
 }
 impl Input for Mirror {
     fn next(&mut self) -> Result<Frame> {
         ensure!(!self.cancel.load(Ordering::SeqCst), "手動停止");
         self.capture()
     }
-    fn send(&mut self, tap: PanelTap) -> Result<()> {
-        self.send_panel(tap)
+    fn send(&mut self, sample: &Sample, reader: &mut Reader<'_>) -> Result<()> {
+        self.send_panel(sample.intent()?, |frame| {
+            sample.recheck(&Sample::read(frame, reader)?)
+        })
     }
 }
 
@@ -142,6 +144,7 @@ fn step(
     pin: &str,
     token: Option<&str>,
     limit: u8,
+    create: Option<&Path>,
 ) -> Result<serde_json::Value> {
     use serde_json::json;
     if journal.pending()?.is_some() {
@@ -207,6 +210,12 @@ fn step(
         }
         let final_frame = Sample::read(input.next()?, reader)?;
         second.recheck(&final_frame)?;
+        if round == 1
+            && let Some(path) = create
+        {
+            ensure!(!path.try_exists()?, "実行記録が変更されました");
+            *journal = Journal::live(path, &journal.policy, pin)?;
+        }
         ensure!(
             journal.reserve(&receipt, &before, &final_frame.panel.checked()?)?
                 == Reservation::Reserved,
@@ -215,7 +224,7 @@ fn step(
         // Any failure after this line is ambiguous. Never dispatch again.
         let dispatch = Sample::read(input.next()?, reader)?;
         final_frame.recheck(&dispatch)?;
-        input.send(dispatch.intent()?)?;
+        input.send(&dispatch, reader)?;
 
         let (usage, ack) = result(input, reader, journal, 16)?;
         if round == limit || reached(&journal.policy, &usage) || !ack.panel.advance {
@@ -227,12 +236,21 @@ fn step(
         );
         let close = Sample::read(input.next()?, reader)?;
         ack.recheck(&close)?;
-        input.send(close.intent()?)?;
+        input.send(&close, reader)?;
     }
     bail!("実行回数の指定が不正です")
 }
 
-pub fn run(yaml: &Path, token: Option<&str>, limit: u8) -> Result<serde_json::Value> {
+pub fn run(
+    yaml: &Path,
+    token: Option<&str>,
+    limit: u8,
+    check_result: bool,
+) -> Result<serde_json::Value> {
+    ensure!(
+        !check_result || (limit == 1 && token.is_none()),
+        "結果照合と実行指定は併用できません"
+    );
     ensure!((1..=100).contains(&limit), "実行上限は1〜100回です");
     let data = std::fs::read(yaml)?;
     let _: serde_yaml_ng::Value = serde_yaml_ng::from_slice(&data)?;
@@ -256,15 +274,44 @@ pub fn run(yaml: &Path, token: Option<&str>, limit: u8) -> Result<serde_json::Va
     std::fs::create_dir_all(&folder)?;
     let path = folder.join(format!("{}.sqlite3", task.job));
     Journal::require_settled_siblings(&path)?;
-    let mut journal = if token.is_none() && !path.try_exists()? {
+    let create = (!path.try_exists()?).then_some(path.as_path());
+    let mut journal = if create.is_some() {
         Journal::memory(&task.policy)?
     } else {
         Journal::live(&path, &task.policy, &pin)?
     };
+    if check_result && journal.pending()?.is_none() {
+        return Ok(
+            serde_json::json!({"settled_count":journal.sequence()?,"job":task.job,"policy":task.policy,"usage":journal.usage()?,"sent":false}),
+        );
+    }
     let mut mirror = Mirror::open(token.is_some() && journal.pending()?.is_none())?;
     let stop = mirror.cancel.clone();
     ctrlc::set_handler(move || stop.store(true, Ordering::SeqCst))?;
-    let mut response = step(&mut mirror, &mut reader, &mut journal, &pin, token, limit)?;
+    let start = journal.sequence()?;
+    let mut response = step(
+        &mut mirror,
+        &mut reader,
+        &mut journal,
+        &pin,
+        token,
+        limit,
+        create,
+    )
+    .map_err(|err| {
+        if token.is_some()
+            && limit > 1
+            && let (Ok(total), Ok(pending)) = (journal.sequence(), journal.pending())
+        {
+            let n = total - start - i64::from(pending.is_some());
+            err.context(format!(
+                "今回の確定 {n}回、未確定 {}回",
+                u8::from(pending.is_some())
+            ))
+        } else {
+            err
+        }
+    })?;
     response["job"] = task.job.into();
     response["policy"] = serde_json::to_value(task.policy)?;
     response["usage"] = serde_json::to_value(journal.usage()?)?;

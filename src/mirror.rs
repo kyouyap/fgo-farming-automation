@@ -818,6 +818,9 @@ impl Mirror {
     }
     pub(crate) fn capture_for(&mut self, mirrored: bool) -> Result<Frame> {
         let ((status, window), _) = self.status()?;
+        self.capture_at(status, window, mirrored)
+    }
+    fn capture_at(&mut self, status: String, window: u32, mirrored: bool) -> Result<Frame> {
         Geometry::window(&status, window)?;
         // Animated scenes rarely settle. Keep the independent frame and
         // window checks, but avoid waiting for static pixels on every read.
@@ -883,7 +886,11 @@ impl Mirror {
             target_retry += 1;
         }
     }
-    pub(crate) fn send_panel(&mut self, tap: crate::actions::operation::PanelTap) -> Result<()> {
+    pub(crate) fn send_panel(
+        &mut self,
+        tap: crate::actions::operation::PanelTap,
+        verify: impl FnOnce(Frame) -> Result<()>,
+    ) -> Result<()> {
         let (geometry, [x, y]) = tap.parts();
         let ((status, id), waited) = self.status()?;
         ensure!(
@@ -892,6 +899,8 @@ impl Mirror {
                 && Geometry::window(&status, id)? == (geometry.points_size, geometry.origin),
             "送信前にウィンドウが変更されました"
         );
+        // Do not place status or settle calls between the last image and tap.
+        verify(self.capture_at(status, id, true)?)?;
         ensure!(
             !self.cancel.load(std::sync::atomic::Ordering::SeqCst),
             "手動停止"

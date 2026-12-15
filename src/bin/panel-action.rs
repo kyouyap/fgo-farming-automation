@@ -14,6 +14,8 @@ struct Cli {
         help = "回数と設定を確認した連続処理専用の照合値"
     )]
     approve_batch: Option<String>,
+    #[arg(long, conflicts_with_all=["approve_once","approve_batch","batch_limit"],help="未確定なら結果画面を照合、確定済みなら台帳の累計を表示")]
+    check_result: bool,
 }
 fn main() -> anyhow::Result<()> {
     let args = Cli::parse();
@@ -22,7 +24,8 @@ fn main() -> anyhow::Result<()> {
         fgo::actions::operation::run(
             &args.yaml,
             args.approve_once.or(args.approve_batch).as_deref(),
-            args.batch_limit.unwrap_or(1)
+            args.batch_limit.unwrap_or(1),
+            args.check_result
         )?
     );
     Ok(())

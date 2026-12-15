@@ -70,7 +70,7 @@ enum PanelSessionTest {
         session.checkResult()
         try await finish(session)
         guard case .completed(let noPending, _) = session.phase else { fatalError("Result check armed a preview") }
-        precondition(noPending.contains("未確定の操作はありません"))
+        precondition(noPending.contains("未確定の操作はありません") && noPending.contains("3回"))
         session.preview()
         try await finish(session)
         let daily = previewOf(session).offer
@@ -107,7 +107,7 @@ enum PanelSessionTest {
         guard case .completed(let settled, _) = restarted.phase else { fatalError("Missing result-only completion") }
         precondition(settled.contains("未確定だった操作の結果を確認"))
         let afterRecovery = try calls(root)
-        precondition(afterRecovery.suffix(2) == [[stop.file.path, "--approve-once", token], [stop.file.path]])
+        precondition(afterRecovery.suffix(2) == [[stop.file.path, "--approve-once", token], [stop.file.path, "--check-result"]])
 
         session.choose(root.appendingPathComponent("stale.yaml"))
         session.preview()
@@ -122,7 +122,7 @@ enum PanelSessionTest {
         try await finish(session)
         precondition(session.canPreview)
         let afterStale = try calls(root)
-        precondition(afterStale.suffix(2) == [[stale.file.path, "--approve-once", token], [stale.file.path]])
+        precondition(afterStale.suffix(2) == [[stale.file.path, "--approve-once", token], [stale.file.path, "--check-result"]])
 
         session.choose(root.appendingPathComponent("unexpected.yaml"))
         session.checkResult()
@@ -172,7 +172,7 @@ enum PanelSessionTest {
         precondition(sent.contains("2回") && sent.contains("上限 3 回") && summary.usage.count == 8)
         let afterBatch = try calls(root)
         precondition(afterBatch.suffix(4) == [
-            [batch.path], [batch.path, "--batch-limit", "2"], [batch.path, "--batch-limit", "3"],
+            [batch.path, "--check-result"], [batch.path, "--batch-limit", "2"], [batch.path, "--batch-limit", "3"],
             [batch.path, "--batch-limit", "3", "--approve-batch", batchToken],
         ])
 
@@ -218,7 +218,7 @@ enum PanelSessionTest {
         guard case .completed(let checked, _) = session.phase else { fatalError("Missing batch reconciliation") }
         let afterStop = try calls(root)
         precondition(checked.contains("未確定だった操作の結果を確認") && afterStop.suffix(2) == [
-            [stop.file.path, "--batch-limit", "2", "--approve-batch", batchToken], [stop.file.path],
+            [stop.file.path, "--batch-limit", "2", "--approve-batch", batchToken], [stop.file.path, "--check-result"],
         ])
     }
 
@@ -264,7 +264,8 @@ enum PanelSessionTest {
         limit = int(args[2]) if batch else 1
         token_args = args[3:] if batch else args[1:]
         token = ("b" if batch else "a") * 64
-        approved = bool(token_args)
+        check = token_args == ["--check-result"]
+        approved = bool(token_args) and not check
         if approved:
             assert token_args == ["--approve-batch" if batch else "--approve-once", token]
             print("fixture diagnostic", file=sys.stderr)
@@ -292,6 +293,10 @@ enum PanelSessionTest {
             if ready.exists():
                 print(json.dumps(dict(job="fixture", policy=policy, usage=projected, sent=False, confirmed=True)))
                 sys.exit()
+
+        if check and path.stem != "unexpected":
+            print(json.dumps(dict(job="fixture", policy=policy, usage=usage, sent=False, settled_count=3)))
+            sys.exit()
 
         if approved and path.stem == "stale":
             sys.exit("承認時の画面・設定・記録と一致しません")

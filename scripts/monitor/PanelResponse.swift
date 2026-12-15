@@ -230,11 +230,12 @@ struct PanelOffer {
 
 enum PanelResponse: Decodable {
     case offer(PanelOffer)
+    case settled(PanelSummary, UInt64)
     case reconciled(PanelSummary)
     case sent(PanelSummary, completed: Int?)
 
     private enum CodingKeys: String, CodingKey {
-        case job, policy, usage, confirmation, projected, approveOnce, approveBatch, batchLimit, sent, confirmed, completed
+        case settledCount, job, policy, usage, confirmation, projected, approveOnce, approveBatch, batchLimit, sent, confirmed, completed
     }
 
     init(from decoder: Decoder) throws {
@@ -244,6 +245,15 @@ enum PanelResponse: Decodable {
         let usage = try values.decode(PanelUsage.self, forKey: .usage)
         let summary = PanelSummary(job: job, policy: policy, usage: usage)
         let sent = try values.decode(Bool.self, forKey: .sent)
+        if values.contains(.settledCount) {
+            guard !sent, !values.contains(.confirmed), !values.contains(.completed), !values.contains(.approveOnce),
+                  !values.contains(.approveBatch), !values.contains(.batchLimit), !values.contains(.confirmation),
+                  !values.contains(.projected) else {
+                throw DecodingError.dataCorruptedError(forKey: .settledCount, in: values, debugDescription: "台帳照会に実行情報が混在")
+            }
+            self = .settled(summary, try values.decode(UInt64.self, forKey: .settledCount))
+            return
+        }
         if try values.decodeIfPresent(Bool.self, forKey: .confirmed) == true {
             guard !values.contains(.approveOnce), !values.contains(.approveBatch), !values.contains(.batchLimit),
                   !values.contains(.confirmation), !values.contains(.projected), sent || !values.contains(.completed) else {

@@ -24,6 +24,10 @@ def server():
             data = {"protocolVersion": "2025-11-25"}
         elif name == "status":
             statuses += 1
+            if case == "late-status" and statuses == 5:
+                Path("screen").write_text("other")
+            if case == "ledger":
+                raise AssertionError("settled query must not access the device")
             x = 26 if case == "move" and statuses >= 4 else 20
             status = f"Connected — mirroring active (window: 320x180 pt, pos=({x},40), landscape)"
             data = {"content": [{"text": status}]}
@@ -221,6 +225,8 @@ def exercise(binary, root):
     def run(case, token=None, ok=True, limit=None, *, cwd=root, error=None):
         (cwd / "case").write_text(case)
         args = [binary, "task.yaml"]
+        if case == "ledger":
+            args += ["--check-result"]
         if limit is not None:
             args += ["--batch-limit", str(limit)]
         if token:
@@ -241,6 +247,14 @@ def exercise(binary, root):
         assert not (local / "actions/edit.sqlite3").exists()
     assert not Path("touches").read_text()
 
+    Path("task.yaml").write_text("job: edit\n" + profile)
+    offered = run("preview")["approve_once"]
+    Path("task.yaml").write_text("job: edit\n" + profile.replace("max_total: 10", "max_total: 11"))
+    run("stale", offered, ok=False)
+    assert not (local / "actions/edit.sqlite3").exists()
+    Path("task.yaml").write_text("job: edit\n" + profile)
+    assert run("preview")["approve_once"] == offered
+    assert run("ledger")["settled_count"] == 0
     for n, case in enumerate(["lost", "normal", "move"], 1):
         Path("task.yaml").write_text(f"job: job-{n}\n" + profile)
         Path("screen").write_text("before")
@@ -287,6 +301,9 @@ def exercise(binary, root):
     run("normal", token, ok=False)
     assert len(Path("touches").read_text().splitlines()) == 4
     (local / "actions").rename(local / "late-fixture")
+    run("late-status", run("preview")["approve_once"], ok=False)
+    assert len(Path("touches").read_text().splitlines()) == 4
+    (local / "actions").rename(local / "late-status-fixture")
     for case, count in [("batch", 3), ("batch-change", 2), ("batch-no-advance", 1)]:
         text = profile if case == "batch-no-advance" else profile.replace(
             "screen: gift_result", "screen: gift_result\n      advance: true")
@@ -300,7 +317,11 @@ def exercise(binary, root):
         run(case, batch, ok=False)
         run(case, run(case)["approve_once"], ok=False, limit=3)
         assert not Path("touches").read_text()
-        res = run(case, batch, ok=case != "batch-change", limit=3)
+        res = run(case, batch, ok=case != "batch-change", limit=3,
+                  error="今回の確定 1回、未確定 0回" if case == "batch-change" else None)
+        query=run("ledger")
+        assert query["settled_count"] == (count+1)//2 and not query["sent"]
+        assert query["usage"]["count"] == 5 * query["settled_count"]
         if res:
             assert res["completed"] == (2 if case == "batch" else 1)
             assert res["usage"]["count"] == res["completed"] * 5

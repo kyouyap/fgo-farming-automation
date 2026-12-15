@@ -32,7 +32,7 @@ final class PanelSession: ObservableObject {
         var arguments: [String] {
             switch self {
             case .preview(let run): return run.previewArguments
-            case .result: return []
+            case .result: return ["--check-result"]
             case .execute(let preview): return preview.offer.run.executionArguments(token: preview.offer.token)
             }
         }
@@ -207,8 +207,8 @@ final class PanelSession: ObservableObject {
             phase = .completed("未確定だった操作の結果を確認しました。", summary)
         case (.preview(let run), .success(.offer(let offer))) where !stopping && run == offer.run:
             phase = .preview(Preview(file: file, offer: offer))
-        case (.result, .success(.offer(let offer))) where !stopping && offer.run == .once:
-            phase = .completed("未確定の操作はありません。", offer.summary)
+        case (.result, .success(.settled(let summary, let count))):
+            phase = .completed("未確定の操作はありません。確定済み累計 " + String(count) + "回。", summary)
         case (.preview, .success(.offer)) where stopping,
              (.result, .success(.offer)) where stopping:
             phase = .failed("停止しました。", requiresResult: requiresResult)
