@@ -10,7 +10,9 @@ enum PanelSessionTest {
         defer { try? FileManager.default.removeItem(at: root) }
         try fixture.write(to: executable, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
-        for name in ["日本語 gift", "daily", "stop", "stale", "bad", "unexpected"] {
+        let fixtures = ["日本語 gift", "daily", "stop", "stale", "bad", "unexpected", "batch", "batch-stop",
+                        "batch-wrong-limit", "batch-both-tokens", "batch-no-count", "batch-over-count", "batch-mixed-result"]
+        for name in fixtures {
             try "fixture: true\n".write(to: root.appendingPathComponent(name + ".yaml"), atomically: true, encoding: .utf8)
         }
 
@@ -128,6 +130,96 @@ enum PanelSessionTest {
         guard case .failed = session.phase else { fatalError("Read-only action reported a send") }
 
         print("確認表示・明示承認・1回送信・中止・権限・不正応答・照合値不一致・再起動後の結果照合を確認")
+        try await verifyBatch(root)
+        print("連続実行の明示承認・上限と承認の照合・結果件数・停止後の結果照合を確認")
+    }
+
+    private static func verifyBatch(_ root: URL) async throws {
+        let session = PanelSession(root: root) { _ in nil }
+        let batch = root.appendingPathComponent("batch.yaml").resolvingSymlinksInPath()
+        session.choose(batch)
+        precondition(session.run == .once)
+        session.setRun(.batch(1))
+        session.setRun(.batch(101))
+        precondition(session.run == .once)
+
+        session.setRun(.batch(2))
+        session.checkResult()
+        try await finish(session)
+        guard case .completed = session.phase else { fatalError("Batch selection changed read-only result check") }
+
+        session.preview()
+        try await finish(session)
+        let replaced = previewOf(session)
+        precondition(replaced.offer.run == .batch(2) && replaced.offer.projected.count == 5)
+        session.setRun(.batch(3))
+        session.requestApproval(replaced.id)
+        session.approve(replaced.id, reviewed: true)
+        precondition(session.approval == nil)
+
+        session.preview()
+        try await finish(session)
+        let fresh = previewOf(session)
+        session.requestApproval(fresh.id)
+        session.setRun(.once)
+        session.approve(replaced.id, reviewed: true)
+        session.approve(fresh.id, reviewed: false)
+        precondition(session.run == .batch(3) && session.approval?.id == fresh.id)
+        session.approve(fresh.id, reviewed: true)
+        session.approve(fresh.id, reviewed: true)
+        try await finish(session)
+        guard case .completed(let sent, let summary) = session.phase else { fatalError("Missing batch result") }
+        precondition(sent.contains("2回") && sent.contains("上限 3 回") && summary.usage.count == 8)
+        let afterBatch = try calls(root)
+        precondition(afterBatch.suffix(4) == [
+            [batch.path], [batch.path, "--batch-limit", "2"], [batch.path, "--batch-limit", "3"],
+            [batch.path, "--batch-limit", "3", "--approve-batch", batchToken],
+        ])
+
+        for name in ["batch-wrong-limit", "batch-both-tokens"] {
+            session.choose(root.appendingPathComponent(name + ".yaml"))
+            precondition(session.run == .once)
+            session.setRun(.batch(3))
+            session.preview()
+            try await finish(session)
+            guard case .failed(_, requiresResult: false) = session.phase else { fatalError("Invalid offer armed batch approval") }
+        }
+
+        for name in ["batch-no-count", "batch-over-count", "batch-mixed-result"] {
+            session.choose(root.appendingPathComponent(name + ".yaml"))
+            session.setRun(.batch(3))
+            session.preview()
+            try await finish(session)
+            let preview = previewOf(session)
+            session.requestApproval(preview.id)
+            session.approve(preview.id, reviewed: true)
+            try await finish(session)
+            guard case .failed(_, requiresResult: true) = session.phase else { fatalError("Accepted an ambiguous batch result") }
+            precondition(!session.canPreview)
+        }
+
+        session.choose(root.appendingPathComponent("batch-stop.yaml"))
+        session.setRun(.batch(2))
+        session.preview()
+        try await finish(session)
+        let stop = previewOf(session)
+        session.requestApproval(stop.id)
+        session.approve(stop.id, reviewed: true)
+        try await wait { FileManager.default.fileExists(atPath: root.appendingPathComponent("batch-ready").path) }
+        session.stop()
+        try await finish(session)
+        guard case .failed(_, requiresResult: true) = session.phase else { fatalError("Missing uncertain batch stop") }
+        session.setRun(.once)
+        session.preview()
+        session.approve(stop.id, reviewed: true)
+        precondition(!session.canPreview)
+        session.checkResult()
+        try await finish(session)
+        guard case .completed(let checked, _) = session.phase else { fatalError("Missing batch reconciliation") }
+        let afterStop = try calls(root)
+        precondition(checked.contains("未確定だった操作の結果を確認") && afterStop.suffix(2) == [
+            [stop.file.path, "--batch-limit", "2", "--approve-batch", batchToken], [stop.file.path],
+        ])
     }
 
     private static func wait(_ predicate: () -> Bool) async throws {
@@ -153,6 +245,7 @@ enum PanelSessionTest {
     }
 
     private static let token = String(repeating: "a", count: 64)
+    private static let batchToken = String(repeating: "b", count: 64)
 
     private static let fixture = #"""
         #!/usr/bin/python3
@@ -163,14 +256,17 @@ enum PanelSessionTest {
 
         args = sys.argv[1:]
         path = pathlib.Path(args[0])
-        assert path.is_file() and len(args) in (1, 3)
+        assert path.is_file()
         with open("calls.jsonl", "a") as log:
             log.write(json.dumps(args) + "\n")
 
-        approved = len(args) == 3
-        token = "a" * 64
+        batch = args[1:2] == ["--batch-limit"]
+        limit = int(args[2]) if batch else 1
+        token_args = args[3:] if batch else args[1:]
+        token = ("b" if batch else "a") * 64
+        approved = bool(token_args)
         if approved:
-            assert args[1:] == ["--approve-once", token]
+            assert token_args == ["--approve-batch" if batch else "--approve-once", token]
             print("fixture diagnostic", file=sys.stderr)
         if path.stem == "bad":
             print("{broken")
@@ -184,15 +280,16 @@ enum PanelSessionTest {
             confirmation = dict(screen="daily_free", pool="fixture", draws=10, free_slots=15, free=True)
             usage, projected = dict(usage, daily_free=False), dict(usage, daily_free=True)
 
-        if path.stem == "stop":
+        if path.stem in ("stop", "batch-stop"):
+            ready = pathlib.Path("batch-ready" if path.stem == "batch-stop" else "ready")
             if approved:
                 def stop(signum, frame):
                     print("手動停止", file=sys.stderr)
                     sys.exit(12)
                 signal.signal(signal.SIGINT, stop)
-                pathlib.Path("ready").touch()
+                ready.touch()
                 signal.pause()
-            if pathlib.Path("ready").exists():
+            if ready.exists():
                 print(json.dumps(dict(job="fixture", policy=policy, usage=projected, sent=False, confirmed=True)))
                 sys.exit()
 
@@ -200,9 +297,24 @@ enum PanelSessionTest {
             sys.exit("承認時の画面・設定・記録と一致しません")
 
         if approved or path.stem == "unexpected":
-            print(json.dumps(dict(job="fixture", policy=policy, usage=projected, sent=True, confirmed=True)))
+            response = dict(job="fixture", policy=policy, usage=projected, sent=True, confirmed=True)
+            if batch:
+                response["usage"] = dict(projected, count=8)
+                if path.stem != "batch-no-count":
+                    response["completed"] = limit + 1 if path.stem == "batch-over-count" else 2
+                if path.stem == "batch-mixed-result":
+                    response["approve_batch"] = token
+            print(json.dumps(response))
         else:
-            print(json.dumps(dict(job="fixture", policy=policy, usage=usage, sent=False,
-                                  confirmation=confirmation, projected=projected, approve_once=token)))
+            response = dict(job="fixture", policy=policy, usage=usage, sent=False,
+                            confirmation=confirmation, projected=projected)
+            if batch:
+                response["approve_batch"] = token
+                response["batch_limit"] = limit - 1 if path.stem == "batch-wrong-limit" else limit
+                if path.stem == "batch-both-tokens":
+                    response["approve_once"] = "a" * 64
+            else:
+                response["approve_once"] = token
+            print(json.dumps(response))
         """#
 }

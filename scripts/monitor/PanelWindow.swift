@@ -79,6 +79,20 @@ private struct PanelDashboard: View {
                 Button("YAMLを選ぶ…", action: choose).fixedSize().disabled(session.busy)
             }
             HStack {
+                Toggle("連続実行を使う", isOn: Binding(
+                    get: { session.run.batchLimit != nil },
+                    set: { session.setRun($0 ? .batch(PanelRun.batchLimits.lowerBound) : .once) }
+                ))
+                if let limit = session.run.batchLimit {
+                    Stepper("最大 \(limit) 回", value: Binding(
+                        get: { session.run.batchLimit ?? PanelRun.batchLimits.lowerBound },
+                        set: { session.setRun(.batch($0)) }
+                    ), in: PanelRun.batchLimits)
+                    .fixedSize()
+                }
+            }
+            .disabled(!session.canPreview)
+            HStack {
                 Button("操作の条件を確認", action: session.preview).disabled(!session.canPreview)
                 Button("未確定の結果を確認", action: session.checkResult).disabled(session.busy || session.file == nil)
             }
@@ -104,7 +118,9 @@ private struct PanelDashboard: View {
                         }
                     case .preview(let preview), .authorizing(let preview):
                         PanelOfferDetails(preview: preview)
-                        Button("1回の実行を確認…") { session.requestApproval(preview.id) }
+                        Button(preview.offer.run == .once ? "1回の実行を確認…" : "連続実行を確認…") {
+                            session.requestApproval(preview.id)
+                        }
                     case .completed(let message, let summary):
                         Label(message, systemImage: "checkmark.circle").foregroundStyle(.teal)
                         PanelBudgetView(summary: summary, projected: nil)
@@ -122,6 +138,7 @@ private struct PanelDashboard: View {
         .frame(minWidth: 580, minHeight: 420)
         .sheet(item: Binding(get: { session.approval }, set: { if $0 == nil { session.dismissApproval() } })) { preview in
             PanelApprovalSheet(preview: preview, cancel: session.dismissApproval, send: session.approve)
+                .id(preview.id)
         }
     }
 }
@@ -134,7 +151,8 @@ private struct PanelApprovalSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("iPhoneの確認操作を1回送信").font(.title2.bold())
+            Text(preview.offer.run == .once ? "iPhoneの確認操作を1回送信" : "iPhoneの確認操作を連続送信")
+                .font(.title2.bold())
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     Text(preview.file.path).font(.caption).textSelection(.enabled)
@@ -143,11 +161,12 @@ private struct PanelApprovalSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             Divider()
-            Toggle("対象と操作条件、予算を確認しました", isOn: $reviewed)
+            Toggle(preview.offer.run == .once ? "対象と操作条件、予算を確認しました" : "自動送り、実行上限、操作条件と予算を確認しました",
+                   isOn: $reviewed)
             HStack {
                 Spacer()
                 Button("キャンセル", action: cancel).keyboardShortcut(.cancelAction)
-                Button("承認して1回実行") { send(preview.id, reviewed) }
+                Button(preview.offer.run == .once ? "承認して1回実行" : "承認して連続実行") { send(preview.id, reviewed) }
                     .buttonStyle(.borderedProminent).disabled(!reviewed)
             }
         }
@@ -162,6 +181,20 @@ private struct PanelOfferDetails: View {
     var body: some View {
         let offer = preview.offer
         VStack(alignment: .leading, spacing: 10) {
+            if let limit = offer.run.batchLimit {
+                LabeledContent("確認操作の上限", value: "\(limit)回")
+                Text("照合した結果画面で、設定が許可するボタンを自動で押します。次の確認画面で条件と累計予算を照合してから進みます。")
+                switch offer.summary.policy.mode {
+                case .friendPoints:
+                    Text("設定の範囲内で、無料召喚からフレンドポイントを使う召喚に進むことがあります。")
+                case .lottery:
+                    Text("設定の範囲内で、抽選と箱の切替を行うことがあります。")
+                case .gifts, .enhance:
+                    EmptyView()
+                }
+                Divider()
+                Text("初回の確認内容").font(.headline)
+            }
             Text(offer.confirmation.title).font(.headline)
             PanelFields(fields: offer.confirmation.fields)
             ForEach(Array(offer.confirmation.materials.enumerated()), id: \.offset) { _, material in
@@ -170,7 +203,8 @@ private struct PanelOfferDetails: View {
                 }
             }
             Divider()
-            PanelBudgetView(summary: offer.summary, projected: offer.projected)
+            PanelBudgetView(summary: offer.summary, projected: offer.projected,
+                            projectionLabel: offer.run == .once ? "実行後の見込み" : "初回実行後の見込み")
         }
         .textSelection(.enabled)
     }
@@ -179,6 +213,7 @@ private struct PanelOfferDetails: View {
 private struct PanelBudgetView: View {
     let summary: PanelSummary
     let projected: PanelUsage?
+    var projectionLabel = "実行後の見込み"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -191,7 +226,7 @@ private struct PanelBudgetView: View {
                         Text("現在 \(used) / 上限 \(limit.maximum)　残り \(remaining(limit.maximum, used))")
                         if let projected {
                             let next = limit.used(projected)
-                            Text("実行後の見込み \(next)　残り \(remaining(limit.maximum, next))")
+                            Text("\(projectionLabel) \(next)　残り \(remaining(limit.maximum, next))")
                                 .foregroundStyle(.secondary)
                         }
                     }

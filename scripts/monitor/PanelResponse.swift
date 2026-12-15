@@ -189,19 +189,52 @@ struct PanelSummary {
     let usage: PanelUsage
 }
 
+enum PanelRun: Equatable {
+    static let batchLimits = 2...100
+
+    case once
+    case batch(Int)
+
+    var batchLimit: Int? {
+        if case .batch(let limit) = self { return limit }
+        return nil
+    }
+
+    var previewArguments: [String] {
+        guard let batchLimit else { return [] }
+        return ["--batch-limit", String(batchLimit)]
+    }
+
+    func executionArguments(token: String) -> [String] {
+        previewArguments + [self == .once ? "--approve-once" : "--approve-batch", token]
+    }
+
+    func confirmedCount(_ completed: Int?) -> Int? {
+        switch self {
+        case .once:
+            return completed == nil || completed == 1 ? 1 : nil
+        case .batch(let limit):
+            guard let completed, (1...limit).contains(completed) else { return nil }
+            return completed
+        }
+    }
+}
+
 struct PanelOffer {
     let summary: PanelSummary
     let confirmation: PanelConfirmation
     let projected: PanelUsage
+    let run: PanelRun
     let token: String
 }
 
 enum PanelResponse: Decodable {
     case offer(PanelOffer)
-    case confirmed(PanelSummary, sent: Bool)
+    case reconciled(PanelSummary)
+    case sent(PanelSummary, completed: Int?)
 
     private enum CodingKeys: String, CodingKey {
-        case job, policy, usage, confirmation, projected, approveOnce, sent, confirmed
+        case job, policy, usage, confirmation, projected, approveOnce, approveBatch, batchLimit, sent, confirmed, completed
     }
 
     init(from decoder: Decoder) throws {
@@ -212,19 +245,42 @@ enum PanelResponse: Decodable {
         let summary = PanelSummary(job: job, policy: policy, usage: usage)
         let sent = try values.decode(Bool.self, forKey: .sent)
         if try values.decodeIfPresent(Bool.self, forKey: .confirmed) == true {
-            guard !values.contains(.approveOnce), !values.contains(.confirmation), !values.contains(.projected) else {
+            guard !values.contains(.approveOnce), !values.contains(.approveBatch), !values.contains(.batchLimit),
+                  !values.contains(.confirmation), !values.contains(.projected), sent || !values.contains(.completed) else {
                 throw DecodingError.dataCorruptedError(forKey: .confirmed, in: values, debugDescription: "結果と承認用データが混在")
             }
-            self = .confirmed(summary, sent: sent)
+            if sent {
+                let count = values.contains(.completed) ? try values.decode(Int.self, forKey: .completed) : nil
+                self = .sent(summary, completed: count)
+            } else {
+                self = .reconciled(summary)
+            }
             return
         }
+
+        let run: PanelRun
+        let tokenKey: CodingKeys
+        switch (values.contains(.approveOnce), values.contains(.approveBatch), values.contains(.batchLimit)) {
+        case (true, false, false):
+            run = .once
+            tokenKey = .approveOnce
+        case (false, true, true):
+            let limit = try values.decode(Int.self, forKey: .batchLimit)
+            guard PanelRun.batchLimits.contains(limit) else {
+                throw DecodingError.dataCorruptedError(forKey: .batchLimit, in: values, debugDescription: "実行上限が不正")
+            }
+            run = .batch(limit)
+            tokenKey = .approveBatch
+        default:
+            throw DecodingError.dataCorruptedError(forKey: .approveOnce, in: values, debugDescription: "承認方法が不正")
+        }
         let confirmation = try values.decode(PanelConfirmation.self, forKey: .confirmation)
-        let token = try values.decode(String.self, forKey: .approveOnce)
-        guard !sent, confirmation.mode == policy.mode, token.utf8.count == 64,
+        let token = try values.decode(String.self, forKey: tokenKey)
+        guard !sent, !values.contains(.completed), confirmation.mode == policy.mode, token.utf8.count == 64,
               token.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
-            throw DecodingError.dataCorruptedError(forKey: .approveOnce, in: values, debugDescription: "承認用データが不正")
+            throw DecodingError.dataCorruptedError(forKey: tokenKey, in: values, debugDescription: "承認用データが不正")
         }
         self = .offer(try PanelOffer(summary: summary, confirmation: confirmation,
-                                     projected: values.decode(PanelUsage.self, forKey: .projected), token: token))
+                                     projected: values.decode(PanelUsage.self, forKey: .projected), run: run, token: token))
     }
 }

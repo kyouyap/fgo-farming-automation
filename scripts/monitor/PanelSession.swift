@@ -10,13 +10,17 @@ final class PanelSession: ObservableObject {
     }
 
     enum Request {
-        case preview, result, execute(Preview)
+        case preview(PanelRun)
+        case result
+        case execute(Preview)
 
         var title: String {
             switch self {
             case .preview: return "確認画面と予算を照合中"
             case .result: return "未確定の結果を照合中"
-            case .execute(let preview): return "\(preview.offer.confirmation.title)の送信と結果を確認中"
+            case .execute(let preview):
+                if case .batch(let limit) = preview.offer.run { return "連続実行中（最大 \(limit) 回）" }
+                return "\(preview.offer.confirmation.title)の送信と結果を確認中"
             }
         }
 
@@ -25,9 +29,12 @@ final class PanelSession: ObservableObject {
             return false
         }
 
-        var approvalArguments: [String] {
-            if case .execute(let preview) = self { return ["--approve-once", preview.offer.token] }
-            return []
+        var arguments: [String] {
+            switch self {
+            case .preview(let run): return run.previewArguments
+            case .result: return []
+            case .execute(let preview): return preview.offer.run.executionArguments(token: preview.offer.token)
+            }
         }
     }
 
@@ -42,6 +49,7 @@ final class PanelSession: ObservableObject {
 
     @Published private(set) var file: URL?
     @Published private(set) var phase = Phase.idle
+    @Published private(set) var run = PanelRun.once
 
     private let root: URL
     private let permissionIssue: (Bool) -> String?
@@ -76,12 +84,20 @@ final class PanelSession: ObservableObject {
             return
         }
         file = resolved
+        run = .once
         phase = .idle
+    }
+
+    func setRun(_ next: PanelRun) {
+        guard canPreview, next != run else { return }
+        if case .batch(let limit) = next, !PanelRun.batchLimits.contains(limit) { return }
+        discardPreview()
+        run = next
     }
 
     func preview() {
         guard canPreview, let file else { return }
-        begin(.preview, file: file)
+        begin(.preview(run), file: file)
     }
 
     func checkResult() {
@@ -131,7 +147,7 @@ final class PanelSession: ObservableObject {
         let stderr = Pipe()
         process.executableURL = root.appendingPathComponent("target/debug/panel-action")
         process.currentDirectoryURL = root
-        process.arguments = [file.path] + request.approvalArguments
+        process.arguments = [file.path] + request.arguments
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = stdout
         process.standardError = stderr
@@ -173,17 +189,28 @@ final class PanelSession: ObservableObject {
         guard case .running(_, let stopping) = phase else { return }
         active = nil
         switch (request, result) {
-        case (.execute(let preview), .success(.confirmed(let summary, sent: true)))
+        case (.execute(let preview), .success(.sent(let summary, let completed)))
             where summary.job == preview.offer.summary.job && summary.policy.mode == preview.offer.summary.policy.mode:
-            phase = .completed("1回送信し、結果を確認しました。", summary)
-        case (.preview, .success(.confirmed(let summary, sent: false))),
-             (.result, .success(.confirmed(let summary, sent: false))):
+            if let count = preview.offer.run.confirmedCount(completed) {
+                let message: String
+                switch preview.offer.run {
+                case .once:
+                    message = "1回送信し、結果を確認しました。"
+                case .batch(let limit):
+                    message = "\(count)回の結果を確認しました（上限 \(limit) 回）。"
+                }
+                phase = .completed(message, summary)
+                return
+            }
+            phase = .failed("操作ツールの実行回数が承認範囲と一致しませんでした。", requiresResult: true)
+        case (.preview, .success(.reconciled(let summary))), (.result, .success(.reconciled(let summary))):
             phase = .completed("未確定だった操作の結果を確認しました。", summary)
-        case (.preview, .success(.offer(let offer))) where !stopping:
+        case (.preview(let run), .success(.offer(let offer))) where !stopping && run == offer.run:
             phase = .preview(Preview(file: file, offer: offer))
-        case (.result, .success(.offer(let offer))) where !stopping:
+        case (.result, .success(.offer(let offer))) where !stopping && offer.run == .once:
             phase = .completed("未確定の操作はありません。", offer.summary)
-        case (.preview, .success(.offer)), (.result, .success(.offer)):
+        case (.preview, .success(.offer)) where stopping,
+             (.result, .success(.offer)) where stopping:
             phase = .failed("停止しました。", requiresResult: requiresResult)
         default:
             let message: String
