@@ -25,6 +25,13 @@ enum PanelRegionsTest {
         printf '%s\\n' "$@" > args
         printf '%s\\n' 'mock private path' >&2
         case "$1" in
+          --live-regions)
+            if [ -f change-live-task ]; then printf '%s' 'job: changed' > "$3"; fi
+            if [ -f block-live ]; then
+                printf '%s' "$$" > started-live
+                exec /bin/sleep 60
+            fi
+            exec /bin/cat live.json ;;
           *saved*)
             if [ -f delay ]; then
                 /bin/sleep 60 &
@@ -179,8 +186,80 @@ enum PanelRegionsTest {
         }
         let diagnostics = try Data(contentsOf: errors)
         precondition(diagnostics.isEmpty)
+        try await verifyLive(root: root, png: png, task: task, panel: panel)
         precondition(!fm.fileExists(atPath: root.appendingPathComponent(".local").path))
-        print("Panel overlays verify both input digests, cancel child groups, time out, and suppress diagnostics")
+        print("Panel overlays verify input digests, cancel child groups, and keep live geometry separate from saved images")
+    }
+
+    private static func verifyLive(root: URL, png: URL, task: URL, panel: [[String: Any]]) async throws {
+        let fm = FileManager.default
+        let fixture = root.appendingPathComponent("live.json")
+        let savedFixture = root.appendingPathComponent("response.json")
+        let originalSaved = try Data(contentsOf: savedFixture)
+        let yaml = try Data(contentsOf: task)
+        func live(_ size: [Int] = [1600, 800], task: Data = Data(), digest: Any? = nil) throws -> Data {
+            let hash = SHA256.hash(data: task).map { String(format: "%02x", $0) }.joined()
+            var contents: [String: Any] = ["live": true, "task_sha256": hash, "size": size, "panels": panel]
+            if let digest { contents["sha256"] = digest }
+            return try JSONSerialization.data(withJSONObject: contents)
+        }
+        func reject(_ expected: PanelRegionPreview.Failure) {
+            do {
+                _ = try PanelRegionPreview.readLive(root: root, task: task)
+                fatalError("Invalid live report was accepted")
+            } catch let error as PanelRegionPreview.Failure {
+                precondition(error == expected)
+            } catch {
+                fatalError("Unexpected live diagnosis failure \(error)")
+            }
+        }
+
+        let reportBytes = try live(task: yaml)
+        try reportBytes.write(to: fixture)
+        let session = PanelRegionsSession(root: root)
+        precondition(!session.canReadLive)
+        session.chooseTask(task)
+        precondition(!session.canRead && session.canReadLive)
+        session.readLive()
+        try await wait { session.canReadLive }
+        guard case .liveReady(_, let report) = session.phase else { fatalError("Live report was rejected") }
+        precondition(report.live && report.sha256 == nil && report.size == [1600, 800])
+        precondition(report.panels[0].regions[0].rect == [160, 80, 320, 160])
+        let args = try String(contentsOf: root.appendingPathComponent("args"), encoding: .utf8)
+        precondition(args.split(separator: "\n").map(String.init) == ["--live-regions", "--panel", task.path])
+        try originalSaved.write(to: fixture)
+        reject(.response)
+        try reportBytes.write(to: savedFixture)
+        do {
+            _ = try PanelRegionPreview.read(root: root, png: png, task: task)
+            fatalError("Saved preview accepted live report")
+        } catch let error as PanelRegionPreview.Failure {
+            precondition(error == .response)
+        }
+        try originalSaved.write(to: savedFixture)
+        for size in [[319, 800], [1600, 179], [4097, 800], [1600, 2305], [16], [Int.max, Int.max], [0, 0]] {
+            try live(size, task: yaml).write(to: fixture)
+            reject(.response)
+        }
+        for sha in ["stale", NSNull()] as [Any] {
+            try live(task: yaml, digest: sha).write(to: fixture)
+            reject(.response)
+        }
+        try live(task: Data("another task".utf8)).write(to: fixture)
+        reject(.changedTask)
+        try reportBytes.write(to: fixture)
+        let changed = root.appendingPathComponent("change-live-task")
+        try Data().write(to: changed)
+        reject(.changedTask)
+        try fm.removeItem(at: changed)
+        try yaml.write(to: task)
+
+        try Data().write(to: root.appendingPathComponent("block-live"))
+        session.readLive()
+        let blocked = try await processIDs(in: root.appendingPathComponent("started-live"), count: 1)
+        session.reset()
+        try await wait { blocked.allSatisfy(isGone) }
+        guard case .idle = session.phase else { fatalError("Live result was published after closing") }
     }
 
     private static func makePNG(value: CGFloat) throws -> Data {

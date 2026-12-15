@@ -52,16 +52,33 @@ struct PanelRegionReport: Decodable {
         let regions: [Region]
     }
 
-    let sha256: String
+    let sha256: String?
+    let live: Bool
     let taskSHA256: String
     let size: [Int]
+    let panels: [Panel]
 
     enum CodingKeys: String, CodingKey {
-        case sha256, size, panels
+        case sha256, live, size, panels
         case taskSHA256 = "task_sha256"
     }
 
-    let panels: [Panel]
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        live = try values.decodeIfPresent(Bool.self, forKey: .live) ?? false
+        if live {
+            guard !values.contains(.sha256) else {
+                throw DecodingError.dataCorruptedError(forKey: .sha256, in: values,
+                                                       debugDescription: "Unexpected image digest in live report")
+            }
+            sha256 = nil
+        } else {
+            sha256 = try values.decode(String.self, forKey: .sha256)
+        }
+        taskSHA256 = try values.decode(String.self, forKey: .taskSHA256)
+        size = try values.decode([Int].self, forKey: .size)
+        panels = try values.decode([Panel].self, forKey: .panels)
+    }
 
     static func fit(image: CGSize, in available: CGSize) -> CGRect {
         let scale = min(available.width / image.width, available.height / image.height)
@@ -80,6 +97,17 @@ struct PanelRegionReport: Decodable {
 }
 
 struct PanelRegionPreview {
+    fileprivate enum Source {
+        case saved(URL), live
+
+        func arguments(task: URL) -> [String] {
+            switch self {
+            case .saved(let png): return [png.path, "--panel", task.path, "--debug-regions"]
+            case .live: return ["--live-regions", "--panel", task.path]
+            }
+        }
+    }
+
     enum Failure: String, LocalizedError {
         case image = "保存PNGを読み取れません。"
         case changedImage = "照合結果と保存PNGが一致しません。画像を選び直してください。"
@@ -102,27 +130,59 @@ struct PanelRegionPreview {
     fileprivate static func read(root: URL, png: URL, task: URL, timeout: Duration) throws -> Self {
         let deadline = ContinuousClock.now + timeout
         let original = try file(png, deadline: deadline, failure: .image)
-        let yaml = try file(task, deadline: deadline, failure: .task)
         guard let source = CGImageSourceCreateWithData(original as CFData, nil),
               CGImageSourceGetType(source) as String? == UTType.png.identifier,
               CGImageSourceGetCount(source) == 1,
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw Failure.image }
-        try check(deadline)
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width > 0 && height > 0 else { throw Failure.image }
 
-        let reply = try reportBytes(root: root, png: png, task: task, deadline: deadline)
-        guard let report = try? JSONDecoder().decode(PanelRegionReport.self, from: reply) else { throw Failure.response }
-        let digest = { (data: Data) in SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+        let report = try checkedReport(root: root, source: .saved(png), task: task, deadline: deadline)
+        guard !report.live, report.size == [width, height] else { throw Failure.response }
         guard report.sha256 == digest(original),
               try file(png, deadline: deadline, failure: .changedImage) == original else {
             throw Failure.changedImage
         }
+        guard let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              image.width == width && image.height == height else { throw Failure.image }
+        try check(deadline)
+        return Self(image: image, report: report)
+    }
+
+    static func readLive(root: URL, task: URL) throws -> PanelRegionReport {
+        try readLive(root: root, task: task, timeout: .seconds(20))
+    }
+
+    fileprivate static func readLive(root: URL, task: URL, timeout: Duration) throws -> PanelRegionReport {
+        let deadline = ContinuousClock.now + timeout
+        let report = try checkedReport(root: root, source: .live, task: task, deadline: deadline)
+        guard report.live else { throw Failure.response }
+        return report
+    }
+
+    private static func digest(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func checkedReport(root: URL, source: Source, task: URL,
+                                      deadline: ContinuousClock.Instant) throws -> PanelRegionReport {
+        let yaml = try file(task, deadline: deadline, failure: .task)
+        let reply = try reportBytes(root: root, arguments: source.arguments(task: task), deadline: deadline)
+        guard let report = try? JSONDecoder().decode(PanelRegionReport.self, from: reply),
+              report.size.count == 2 else { throw Failure.response }
         guard report.taskSHA256 == digest(yaml),
               try file(task, deadline: deadline, failure: .changedTask) == yaml else {
             throw Failure.changedTask
         }
-        let width = image.width
-        let height = image.height
-        guard report.size == [width, height], !report.panels.isEmpty,
+        let width = report.size[0]
+        let height = report.size[1]
+        if report.live {
+            guard (320...4096).contains(width), (180...2304).contains(height) else {
+                throw Failure.response
+            }
+        }
+        guard width > 0, height > 0, !report.panels.isEmpty,
               report.panels.allSatisfy({ panel in
                   !panel.screen.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                       && panel.regions.allSatisfy { region in
@@ -134,7 +194,7 @@ struct PanelRegionPreview {
                       }
               }) else { throw Failure.response }
         try check(deadline)
-        return Self(image: image, report: report)
+        return report
     }
 
     private static func check(_ deadline: ContinuousClock.Instant) throws {
@@ -163,7 +223,7 @@ struct PanelRegionPreview {
         }
     }
 
-    private static func reportBytes(root: URL, png: URL, task: URL, deadline: ContinuousClock.Instant) throws -> Data {
+    private static func reportBytes(root: URL, arguments: [String], deadline: ContinuousClock.Instant) throws -> Data {
         var pipeFDs: [Int32] = [-1, -1]
         guard pipe(&pipeFDs) == 0 else { throw Failure.tool }
         let reader = pipeFDs[0]
@@ -201,7 +261,7 @@ struct PanelRegionPreview {
               posix_spawn_file_actions_adddup2(&actions, writer, STDOUT_FILENO) == 0 else { throw Failure.tool }
 
         let executable = root.appendingPathComponent("target/debug/detect-mode").path
-        let args = [executable, png.path, "--panel", task.path, "--debug-regions"].map { strdup($0) }
+        let args = ([executable] + arguments).map { strdup($0) }
         let environment = ProcessInfo.processInfo.environment.map { strdup("\($0.key)=\($0.value)") }
         defer {
             args.forEach { free($0) }
@@ -267,6 +327,7 @@ final class PanelRegionsSession: ObservableObject {
         case idle
         case loading(UUID)
         case ready(UUID, PanelRegionPreview)
+        case liveReady(UUID, PanelRegionReport)
         case failed(String)
     }
 
@@ -275,16 +336,18 @@ final class PanelRegionsSession: ObservableObject {
     @Published private(set) var task: URL?
     private let root: URL
     private let timeout: Duration
-    private var worker: Task<Result<PanelRegionPreview, Error>, Never>?
+    private var worker: Task<Phase, Never>?
 
     init(root: URL, timeout: Duration = .seconds(20)) {
         self.root = root
         self.timeout = timeout
     }
 
-    var canRead: Bool {
+    var canRead: Bool { image != nil && canReadLive }
+
+    var canReadLive: Bool {
         if case .loading = phase { return false }
-        return image != nil && task != nil
+        return task != nil
     }
 
     func chooseImage(_ file: URL) {
@@ -304,10 +367,28 @@ final class PanelRegionsSession: ObservableObject {
     }
 
     func read() {
-        guard canRead, let image, let task else { return }
+        guard let image else { return }
+        load(.saved(image))
+    }
+
+    func readLive() {
+        load(.live)
+    }
+
+    private func load(_ source: PanelRegionPreview.Source) {
+        guard canReadLive, let task else { return }
         let id = UUID()
         let worker = Task.detached(priority: .userInitiated) { [root, timeout] in
-            Result { try PanelRegionPreview.read(root: root, png: image, task: task, timeout: timeout) }
+            do {
+                switch source {
+                case .saved(let png):
+                    return Phase.ready(id, try PanelRegionPreview.read(root: root, png: png, task: task, timeout: timeout))
+                case .live:
+                    return Phase.liveReady(id, try PanelRegionPreview.readLive(root: root, task: task, timeout: timeout))
+                }
+            } catch {
+                return Phase.failed(error.localizedDescription)
+            }
         }
         self.worker = worker
         phase = .loading(id)
@@ -315,10 +396,7 @@ final class PanelRegionsSession: ObservableObject {
             let result = await worker.value
             guard let self, case .loading(let current) = phase, current == id else { return }
             self.worker = nil
-            switch result {
-            case .success(let preview): phase = .ready(id, preview)
-            case .failure(let error): phase = .failed(error.localizedDescription)
-            }
+            phase = result
         }
     }
 }
@@ -368,21 +446,25 @@ struct PanelRegions: View {
                     }
             }
             HStack {
-                Button("認識範囲を表示", action: session.read)
+                Button("保存PNGの認識範囲を表示", action: session.read)
                     .buttonStyle(.borderedProminent)
                     .disabled(!session.canRead)
-                Text("保存画像の診断用です。実行前の確認と承認は「周回外の操作…」で行います。")
-                    .foregroundStyle(.secondary)
+                Button("ライブの認識範囲を読む", action: session.readLive)
+                    .disabled(!session.canReadLive)
             }
+            Text("ライブではミラーリング画面を一度の診断に使い、画像を表示・保存せず、枠と判定だけを表示します。実行前の確認と承認は「周回外の操作…」で行います。")
+                .foregroundStyle(.secondary)
             Divider()
             switch session.phase {
             case .idle:
-                Text("調べる保存PNGと、その画面を登録した操作YAMLを選んでください。")
+                Text("操作YAMLを選び、保存PNGまたは現在のミラーリング画面を照合してください。")
                     .foregroundStyle(.secondary)
             case .loading:
-                ProgressView("保存画像を照合中").controlSize(.small)
+                ProgressView("認識範囲を照合中").controlSize(.small)
             case .ready(let id, let preview):
-                PanelRegionOverlay(preview: preview).id(id)
+                PanelRegionOverlay(report: preview.report, image: preview.image).id(id)
+            case .liveReady(let id, let report):
+                PanelRegionOverlay(report: report, image: nil).id(id)
             case .failed(let message):
                 Text(message).foregroundStyle(.red).textSelection(.enabled)
             }
@@ -394,11 +476,12 @@ struct PanelRegions: View {
 }
 
 private struct PanelRegionOverlay: View {
-    let preview: PanelRegionPreview
+    let report: PanelRegionReport
+    let image: CGImage?
     @State private var panelIndex = 0
     @State private var selectedRegion: Int?
 
-    private var panels: [PanelRegionReport.Panel] { preview.report.panels }
+    private var panels: [PanelRegionReport.Panel] { report.panels }
     private var regions: [PanelRegionReport.Region] { panels[panelIndex].regions }
 
     var body: some View {
@@ -413,18 +496,26 @@ private struct PanelRegionOverlay: View {
             }
             HSplitView {
                 GeometryReader { geometry in
-                    let image = preview.image
                     let fitted = PanelRegionReport.fit(
-                        image: CGSize(width: image.width, height: image.height), in: geometry.size)
-                    Image(decorative: image, scale: 1).resizable()
-                        .frame(width: fitted.width, height: fitted.height)
-                        .position(x: fitted.midX, y: fitted.midY)
+                        image: CGSize(width: report.size[0], height: report.size[1]), in: geometry.size)
+                    Group {
+                        if let image {
+                            Image(decorative: image, scale: 1).resizable()
+                        } else {
+                            Rectangle().fill(.quaternary)
+                                .overlay(alignment: .bottomLeading) {
+                                    Text("ライブ照合図").font(.caption).padding(6)
+                                }
+                        }
+                    }
+                    .frame(width: fitted.width, height: fitted.height)
+                    .position(x: fitted.midX, y: fitted.midY)
                     Canvas { context, _ in
                         let indices = regions.indices.filter { $0 != selectedRegion }
                             + regions.indices.filter { $0 == selectedRegion }
                         for index in indices {
                             let region = regions[index]
-                            let box = preview.report.position(region, in: fitted)
+                            let box = report.position(region, in: fitted)
                             let selected = selectedRegion == index
                             context.stroke(Path(box), with: .color(region.status.color),
                                            lineWidth: selected ? 3 : 1.5)
