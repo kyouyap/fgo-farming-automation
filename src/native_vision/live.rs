@@ -274,6 +274,9 @@ impl Recognizer {
                     .patch(Rect(left, 39, 697, 392))
                     .context("invalid card viewport")?;
                 (out.nps, out.picks) = cards::selection(&crop, root)?;
+                if catalog.track_np_colors {
+                    out.np_colors = cards::np_colors(&crop, rgb, left, root, &out.nps);
+                }
                 out.cards = cards::read_suits(868, 440, 3, rgb, left)?;
                 cards::exclude_disabled(&crop, &mut out.cards)?;
             }

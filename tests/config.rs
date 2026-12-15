@@ -112,11 +112,11 @@ fn route_changes_only_the_opening_actions_and_keeps_later_waves() {
 }
 
 #[test]
-fn rejects_unknown_np_color_and_duplicate_chain_preferences() {
+fn rejects_unknown_chain_and_duplicate_preferences() {
     let input = include_str!("../examples/multiwave.yaml");
     for yaml in [
         input.replace("[Arts, Mighty]", "[Arts, Arts]"),
-        input.replace("actions: []", "actions: [{np: 1}]"),
+        input.replace("[Arts, Mighty]", "[Arts, Blue]"),
         input.replace("[Buster, Arts, Quick]", "[Arts, Arts, Quick]"),
     ] {
         assert!(parse(&yaml).is_err());
@@ -133,7 +133,6 @@ fn rejects_invalid_wave_card_rules_and_np_position() {
         "2: {card_priority: [Arts, Buster, Quick]}",
         "1: {card_priority: [Arts, Arts, Quick]}",
         "1: {chain_priority: [Arts, Arts]}",
-        "1: {chain_priority: [Arts]}",
     ] {
         assert!(parse(&config(&format!("wave_cards: {{{wave_cards}}}\n{np}"))).is_err());
     }
@@ -148,8 +147,12 @@ fn rejects_invalid_wave_card_rules_and_np_position() {
             "{turn}"
         );
     }
-    let valid = "wave_cards: {1: {chain_priority: [Mighty]}}\nturns: [{wave: 1, chain_priority: [], cards_before_np: 2, actions: [{np: 1}]}]";
-    assert!(parse(&config(valid)).is_ok());
+    let valid = "wave_cards: {1: {chain_priority: [Mighty]}}\nturns: [{wave: 1, chain_priority: [Brave, Arts], cards_before_np: 2, actions: [{np: 1}]}]";
+    let q = parse(&config(valid)).unwrap();
+    assert_eq!(
+        q.turns[0].chain_priority,
+        Some(vec![Chain::Brave, Chain::Arts])
+    );
 }
 
 #[test]

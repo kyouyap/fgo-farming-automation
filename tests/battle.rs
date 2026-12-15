@@ -437,3 +437,144 @@ fn an_unidentified_owner_stops_before_a_planned_np_pick() {
         Decision::Stop("指定した前衛の通常カードを必要枚数確認できません")
     );
 }
+
+fn chain_quest(turn: &str) -> Quest {
+    parse(&format!(
+        "version: 1\nquest: q\nparty: p\nruns: 1\nsupport: {{}}\nturns: [{turn}]"
+    ))
+    .unwrap()
+}
+
+#[test]
+fn brave_uses_verified_owners_and_preserves_the_plan() {
+    use Color::*;
+    use Intent::*;
+    let quest = chain_quest("{wave: 1, chain_priority: [Arts, Brave], actions: []}");
+    for (owners, picks) in [
+        ([Some(3), Some(1), Some(3), Some(3), None], [3, 1, 4]),
+        ([Some(3), Some(1), None, Some(3), None], [2, 3, 1]),
+    ] {
+        let mut battle = Battle::default();
+        let mut o = frame(1, 1, 1);
+        assert_eq!(next(&quest, &mut battle, &o), Decision::Act(Attack));
+        o.screen = "cards".into();
+        o.cards = [Buster, Arts, Arts, Quick, Buster].map(Some);
+        o.card_owners = owners;
+        for (count, pick) in picks.into_iter().enumerate() {
+            o.id += 1;
+            o.picks = count as u8;
+            assert_eq!(next(&quest, &mut battle, &o), Decision::Act(Card(pick)));
+        }
+    }
+
+    let mut battle = Battle::default();
+    let mut o = frame(1, 1, 1);
+    assert_eq!(next(&quest, &mut battle, &o), Decision::Act(Attack));
+    o.screen = "cards".into();
+    o.cards = [Buster, Arts, Arts, Quick, Buster].map(Some);
+    o.card_owners = [Some(3), Some(1), Some(3), Some(3), None];
+    o.id += 1;
+    assert_eq!(next(&quest, &mut battle, &o), Decision::Act(Card(3)));
+    o.id += 1;
+    o.picks = 1;
+    o.card_owners[3] = None;
+    assert_eq!(
+        next(&quest, &mut battle, &o),
+        Decision::Stop("カード選択中に手札が変化")
+    );
+}
+
+#[test]
+fn brave_counts_only_the_owner_of_the_scheduled_np() {
+    use Color::*;
+    use Intent::*;
+    for (np, picks) in [
+        (3, [Card(3), Np(3), Card(1)]),
+        (2, [Card(2), Np(2), Card(3)]),
+    ] {
+        let quest = chain_quest(&format!(
+            "{{wave: 1, chain_priority: [Brave], cards_before_np: 1, actions: [{{np: {np}}}]}}"
+        ));
+        let mut battle = Battle::default();
+        let mut o = frame(1, 1, 1);
+        assert_eq!(next(&quest, &mut battle, &o), Decision::Act(Attack));
+        o.screen = "cards".into();
+        o.cards = [Buster, Arts, Arts, Quick, Buster].map(Some);
+        o.card_owners = [Some(3), Some(1), Some(3), Some(3), None];
+        o.nps = vec![2, 3];
+        for (count, pick) in picks.into_iter().enumerate() {
+            o.id += 1;
+            o.picks = count as u8;
+            assert_eq!(next(&quest, &mut battle, &o), Decision::Act(pick));
+        }
+    }
+}
+
+#[test]
+fn mighty_uses_confirmed_np_color_and_rechecks_it_before_the_np_pick() {
+    use Color::*;
+    use Intent::*;
+    let quest =
+        chain_quest("{wave: 1, chain_priority: [Mighty], cards_before_np: 1, actions: [{np: 3}]}");
+    for (np_color, changes, expected) in [
+        (Some(Buster), false, Decision::Act(Card(3))),
+        (None, false, Decision::Act(Card(2))),
+        (
+            Some(Buster),
+            true,
+            Decision::Stop("カード選択中に宝具の色が変化"),
+        ),
+    ] {
+        let mut battle = Battle::default();
+        let mut o = frame(1, 1, 1);
+        assert_eq!(next(&quest, &mut battle, &o), Decision::Act(Attack));
+        o.screen = "cards".into();
+        o.cards = [Arts, Arts, Quick, Buster, Buster].map(Some);
+        o.nps = vec![3];
+        o.np_colors[2] = np_color;
+        o.id += 1;
+        assert_eq!(next(&quest, &mut battle, &o), Decision::Act(Card(1)));
+        o.id += 1;
+        o.picks = 1;
+        if changes {
+            o.np_colors[2] = None;
+            assert_eq!(next(&quest, &mut battle, &o), expected);
+            continue;
+        }
+        assert_eq!(next(&quest, &mut battle, &o), Decision::Act(Np(3)));
+        o.id += 1;
+        o.picks = 2;
+        o.nps.clear();
+        o.np_colors[2] = None;
+        assert_eq!(next(&quest, &mut battle, &o), expected);
+    }
+}
+
+#[test]
+fn chain_preferences_fill_the_one_free_card_without_reordering_two_nps() {
+    use Color::*;
+    use Intent::*;
+    for (chain, np_colors, expected) in [
+        ("Buster", [Some(Buster), None, Some(Buster)], 3),
+        ("Mighty", [Some(Arts), None, Some(Quick)], 3),
+        ("Avoid", [Some(Buster), None, Some(Quick)], 3),
+        ("Brave", [None; 3], 1),
+    ] {
+        let quest = chain_quest(&format!(
+            "{{wave: 1, chain_priority: [{chain}], actions: [{{np: 3}}, {{np: 1}}]}}"
+        ));
+        let mut battle = Battle::default();
+        let mut o = frame(1, 1, 1);
+        assert_eq!(next(&quest, &mut battle, &o), Decision::Act(Attack));
+        o.screen = "cards".into();
+        o.cards = [Arts, Arts, Buster, Quick, Quick].map(Some);
+        o.card_owners = [Some(3); 5];
+        o.nps = vec![1, 3];
+        o.np_colors = np_colors;
+        for (count, pick) in [Np(3), Np(1), Card(expected)].into_iter().enumerate() {
+            o.id += 1;
+            o.picks = count as u8;
+            assert_eq!(next(&quest, &mut battle, &o), Decision::Act(pick));
+        }
+    }
+}

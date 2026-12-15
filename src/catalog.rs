@@ -1,4 +1,4 @@
-use crate::config::Quest;
+use crate::config::{Chain, Quest};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -46,6 +46,8 @@ pub struct Catalog {
     pub track_card_owners: bool,
     #[serde(skip)]
     pub natural_ap_wait: bool,
+    #[serde(skip)]
+    pub track_np_colors: bool,
     pub loot: Option<crate::config::LootPolicy>,
     pub min_level: Option<u32>,
     pub party: PathBuf,
@@ -221,6 +223,18 @@ fn resolve_in(
             crate::native_vision::support::Registration::load(root, &q.support.images, &mut hash)?,
         ))
     };
+    let mut chains = q
+        .wave_cards
+        .values()
+        .flat_map(|cards| &cards.chain_priority)
+        .chain(q.turns.iter().flat_map(|turn| {
+            turn.chain_priority.iter().flatten().chain(
+                turn.if_enemies_remain
+                    .iter()
+                    .filter_map(|follow| follow.chain_priority.as_ref())
+                    .flatten(),
+            )
+        }));
     Ok(Catalog {
         registration,
         candidates,
@@ -239,8 +253,10 @@ fn resolve_in(
         ce,
         reward_ce,
         mirrored: q.mirrored,
-        track_card_owners: !q.card_owner_priority.is_empty(),
         natural_ap_wait: q.natural_ap_wait_secs.is_some(),
+        track_card_owners: !q.card_owner_priority.is_empty()
+            || chains.clone().any(|chain| *chain == Chain::Brave),
+        track_np_colors: chains.any(|chain| *chain != Chain::Brave),
         loot: q.loot.clone(),
         min_level: q.support.min_level,
         class_tab: q.support.class_tab,

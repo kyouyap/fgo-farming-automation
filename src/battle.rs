@@ -39,6 +39,11 @@ struct FacePick {
     owner: Option<u8>,
 }
 
+struct CardPlan {
+    faces: Vec<FacePick>,
+    np_colors: [Option<Color>; 3],
+}
+
 #[derive(Default)]
 pub struct Battle {
     last_id: Option<u64>,
@@ -51,7 +56,7 @@ pub struct Battle {
     locked_enemy: Option<u8>,
     attacking: bool,
     picks: usize,
-    faces: Vec<FacePick>,
+    card_plan: Option<CardPlan>,
     np_check: Option<NpCheck>,
 }
 impl Battle {
@@ -288,19 +293,30 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
         eprintln!("宝具照合成功 再確認{}回 検出枠 {:?}", check.attempts, o.nps);
     }
     let faces_picked = s.picks - nps_picked;
-    if s.faces[faces_picked..].iter().any(|card| {
-        let i = usize::from(card.slot - 1);
-        o.cards[i] != Some(card.color)
-            || card
-                .owner
-                .is_some_and(|owner| o.card_owners[i] != Some(owner))
-    }) {
-        return Stop("カード選択中に手札が変化");
+    if let Some(plan) = &s.card_plan {
+        if plan.faces[faces_picked..].iter().any(|card| {
+            let i = usize::from(card.slot - 1);
+            o.cards[i] != Some(card.color)
+                || card
+                    .owner
+                    .is_some_and(|owner| o.card_owners[i] != Some(owner))
+        }) {
+            return Stop("カード選択中に手札が変化");
+        }
+        if remaining.iter().any(|&slot| {
+            let i = usize::from(slot - 1);
+            plan.np_colors[i].is_some_and(|color| o.np_colors[i] != Some(color))
+        }) {
+            return Stop("カード選択中に宝具の色が変化");
+        }
     }
     let next_np = remaining.first().filter(|_| s.picks >= cards_before_np);
     let need_owner = !q.card_owner_priority.is_empty();
     let needed = 3 - planned.len();
-    if s.faces.is_empty() && needed > 0 && (need_owner || next_np.is_none()) {
+    if s.card_plan.is_none()
+        && needed > 0
+        && (need_owner || !chains.is_empty() || next_np.is_none())
+    {
         let owner_rank = |owner| q.card_owner_priority.iter().position(|n| Some(*n) == owner);
         let mut known: Vec<_> = o
             .cards
@@ -308,8 +324,8 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
             .enumerate()
             .filter_map(|(i, color)| {
                 let color = color?;
-                let owner = o.card_owners[i].filter(|n| owner_rank(Some(*n)).is_some());
-                (!need_owner || owner.is_some()).then_some(FacePick {
+                let owner = o.card_owners[i].filter(|n| (1..=3).contains(n));
+                (!need_owner || owner_rank(owner).is_some()).then_some(FacePick {
                     slot: i as u8 + 1,
                     color,
                     owner,
@@ -329,16 +345,24 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
                 priority.iter().position(|c| *c == card.color),
             )
         });
-        s.faces = if chains.is_empty() {
-            known.truncate(needed);
-            known
-        } else {
-            choose_chain(&known, chains).to_vec()
-        };
+        let (mut faces, chain) = choose_chain(&known, needed, chains, &planned, &o.np_colors);
+        if !need_owner && chain != Some(Chain::Brave) {
+            for face in &mut faces {
+                face.owner = None;
+            }
+        }
+        let mut np_colors = [None; 3];
+        if chain.is_some_and(|kind| kind != Chain::Brave) {
+            for &slot in &planned {
+                let i = usize::from(slot - 1);
+                np_colors[i] = o.np_colors[i];
+            }
+        }
+        s.card_plan = Some(CardPlan { faces, np_colors });
     }
     let pick = match next_np {
         Some(n) => Intent::Np(*n),
-        None => Intent::Card(s.faces[faces_picked].slot),
+        None => Intent::Card(s.card_plan.as_ref().unwrap().faces[faces_picked].slot),
     };
     s.picks += 1;
     Act(pick)
@@ -545,28 +569,51 @@ fn prepare(actions: &[Action], s: &mut Battle, o: &Observation) -> Decision {
     }
 }
 
-fn choose_chain(known: &[FacePick], chains: &[Chain]) -> [FacePick; 3] {
-    // At most ten triples. Equal ranks preserve owner and color priority, then left-to-right order.
-    let mut best = [known[0], known[1], known[2]];
-    let mut rank = usize::MAX;
-    for (i, &a) in known.iter().enumerate() {
-        for (j, &b) in known.iter().enumerate().skip(i + 1) {
-            for &c in &known[j + 1..] {
-                let kind = match (a.color, b.color, c.color) {
-                    (Color::Arts, Color::Arts, Color::Arts) => Chain::Arts,
-                    (Color::Buster, Color::Buster, Color::Buster) => Chain::Buster,
-                    (Color::Quick, Color::Quick, Color::Quick) => Chain::Quick,
-                    (x, y, z) if x != y && y != z && x != z => Chain::Mighty,
-                    _ => Chain::Avoid,
-                };
-                let score = chains
-                    .iter()
-                    .position(|v| *v == kind)
-                    .unwrap_or(chains.len());
-                if score < rank {
-                    rank = score;
-                    best = [a, b, c];
-                }
+fn choose_chain(
+    known: &[FacePick],
+    needed: usize,
+    chains: &[Chain],
+    nps: &[u8],
+    np_colors: &[Option<Color>; 3],
+) -> (Vec<FacePick>, Option<Chain>) {
+    let mut best = (known[..needed].to_vec(), None);
+    let mut rank = chains.len();
+    if rank == 0 {
+        return best;
+    }
+    let limit = 1_u8 << known.len();
+    for mask in (1..limit)
+        .rev()
+        .filter(|mask| mask.count_ones() as usize == needed)
+    {
+        let faces: Vec<_> = known
+            .iter()
+            .zip((0..known.len()).rev())
+            .filter_map(|(&card, bit)| (mask & (1 << bit) != 0).then_some(card))
+            .collect();
+        let brave = faces[0].owner.is_some_and(|owner| {
+            faces.iter().all(|face| face.owner == Some(owner)) && nps.iter().all(|&np| np == owner)
+        });
+        let [a, b, c] = std::array::from_fn(|i| match faces.get(i) {
+            Some(card) => Some(card.color),
+            None => np_colors[usize::from(nps[i - needed] - 1)],
+        });
+        let color_chain = match (a, b, c) {
+            (Some(Color::Arts), Some(Color::Arts), Some(Color::Arts)) => Some(Chain::Arts),
+            (Some(Color::Buster), Some(Color::Buster), Some(Color::Buster)) => Some(Chain::Buster),
+            (Some(Color::Quick), Some(Color::Quick), Some(Color::Quick)) => Some(Chain::Quick),
+            (Some(a), Some(b), Some(c)) if a != b && b != c && a != c => Some(Chain::Mighty),
+            (Some(_), Some(_), Some(_)) => Some(Chain::Avoid),
+            _ => None,
+        };
+        if let Some(score) = chains[..rank]
+            .iter()
+            .position(|&kind| (kind == Chain::Brave && brave) || Some(kind) == color_chain)
+        {
+            best = (faces, Some(chains[score]));
+            rank = score;
+            if rank == 0 {
+                break;
             }
         }
     }

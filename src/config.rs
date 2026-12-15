@@ -13,6 +13,7 @@ pub enum Chain {
     Buster,
     Quick,
     Mighty,
+    Brave,
     Avoid,
 }
 pub type Priority = [Color; 3];
@@ -533,7 +534,7 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
                 "turns[{i}].if_enemies_remain"
             );
         }
-        validate_actions(&q, t, &t.actions, &format!("turns[{i}]"))?;
+        validate_actions(t, &t.actions, &format!("turns[{i}]"))?;
     }
     for (&n, cards) in &q.wave_cards {
         ensure!(
@@ -545,13 +546,13 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
     }
     for (i, route) in s.routes.iter().enumerate() {
         if let (Some(t), Some(actions)) = (q.turns.first(), &route.actions) {
-            validate_actions(&q, t, actions, &format!("support.routes[{i}]"))?;
+            validate_actions(t, actions, &format!("support.routes[{i}]"))?;
         }
     }
     Ok(q)
 }
 
-fn validate_actions(q: &Quest, t: &Turn, actions: &[Action], path: &str) -> Result<()> {
+fn validate_actions(t: &Turn, actions: &[Action], path: &str) -> Result<()> {
     let mut nps = HashSet::new();
     for (j, act) in actions.iter().enumerate() {
         let valid = |n: u8| (1..=3).contains(&n);
@@ -574,11 +575,6 @@ fn validate_actions(q: &Quest, t: &Turn, actions: &[Action], path: &str) -> Resu
             "{path}.actions[{j}]"
         );
     }
-    let (_, chains) = q.card_policy(t.wave, t.card_priority, t.chain_priority.as_deref());
-    ensure!(
-        nps.is_empty() || chains.is_empty(),
-        "{path}: 宝具と chain_priority は併用できません"
-    );
     ensure!(
         t.cards_before_np == 0
             || (!nps.is_empty() && usize::from(t.cards_before_np) + nps.len() <= 3),

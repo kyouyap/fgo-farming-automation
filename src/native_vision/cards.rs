@@ -5,6 +5,7 @@ use crate::config::Color;
 use anyhow::{Result, ensure};
 use std::{fs::File, path::Path};
 
+const NP_CENTERS: [usize; 3] = [222, 346, 474];
 const ASSETS: &str = ".local/upstream/mash/src-tauri/resources/servers/shared/templates/battle";
 type Signature = [f64; 3];
 
@@ -104,17 +105,20 @@ pub(super) fn read_suits(
     }))
 }
 
+fn template_size(width: usize, height: usize) -> [usize; 2] {
+    [(width * 697 + 960) / 1920, (height * 392 + 540) / 1080]
+}
+
 fn small_template(path: &Path) -> Result<Template> {
     let original = Pixels::read(File::open(path)?)?;
-    let w = (original.width * 697 + 960) / 1920;
-    let h = (original.height * 392 + 540) / 1080;
+    let [w, h] = template_size(original.width, original.height);
     ensure!(w > 0 && h > 0, "empty card template");
     Template::new(&original.resize_area(w, h)).ok_or_else(|| anyhow::anyhow!("blank card template"))
 }
 
 pub(super) fn selection(frame: &Pixels, root: &Path) -> Result<(Vec<u8>, u8)> {
     let mut nps = vec![];
-    for (i, center) in [222, 346, 474].into_iter().enumerate() {
+    for (i, center) in NP_CENTERS.into_iter().enumerate() {
         for suffix in ["", "-alt", "-1x"] {
             let path = root.join(format!("np-{}{suffix}.png", i + 1));
             if path.is_file()
@@ -135,6 +139,70 @@ pub(super) fn selection(frame: &Pixels, root: &Path) -> Result<(Vec<u8>, u8)> {
         }
     }
     Ok((nps, picks))
+}
+
+pub(super) fn np_colors(
+    frame: &Pixels,
+    rgb: &[u8],
+    left: usize,
+    root: &Path,
+    ready: &[u8],
+) -> [Option<Color>; 3] {
+    std::array::from_fn(|i| {
+        let slot = i as u8 + 1;
+        if !ready.contains(&slot) {
+            return None;
+        }
+        let area = Rect(NP_CENTERS[i] - 56, 57, 112, 124);
+        let mut matches = [
+            (Color::Arts, "arts"),
+            (Color::Buster, "buster"),
+            (Color::Quick, "quick"),
+        ]
+        .into_iter()
+        .filter_map(|(color, name)| {
+            let path = root.join(format!("np-{slot}-{name}.png"));
+            let (info, bytes) = decode(File::open(path).ok()?).ok()?;
+            let original = Pixels::from_decoded(&info, &bytes).ok()?;
+            let [w, h] = template_size(original.width, original.height);
+            let hit = Template::new(&original.resize_area(w, h))?.locate(frame, area, 0.95)?;
+            let reference = Pixels::rgb(
+                &info,
+                &bytes,
+                Rect(0, 0, original.width, original.height),
+                [w, h],
+            )
+            .ok()?;
+            let x = left + hit.point[0] - w / 2;
+            let y = 39 + hit.point[1] - h / 2;
+            let mut total = 0;
+            let mut same = 0;
+            for (j, pixel) in reference.chunks_exact(3).enumerate() {
+                if has_hue(pixel, color) {
+                    total += 1;
+                    let k = ((y + j / w) * 868 + x + j % w) * 3;
+                    same += usize::from(has_hue(&rgb[k..k + 3], color));
+                }
+            }
+            (total >= 12 && same * 10 >= total * 9).then_some(color)
+        });
+        let color = matches.next()?;
+        matches.next().is_none().then_some(color)
+    })
+}
+
+fn has_hue(pixel: &[u8], color: Color) -> bool {
+    let channel = match color {
+        Color::Buster => 0,
+        Color::Quick => 1,
+        Color::Arts => 2,
+    };
+    let dominant = pixel[channel];
+    dominant >= 100
+        && pixel
+            .iter()
+            .enumerate()
+            .all(|(i, &other)| i == channel || dominant.saturating_sub(other) >= 36)
 }
 
 pub(super) fn exclude_disabled(game: &Pixels, cards: &mut [Option<Color>; 5]) -> Result<()> {
@@ -177,6 +245,75 @@ mod tests {
         assert_eq!(classify([45.; 3], &icons), None);
         assert_eq!(classify([0., 80., 80.], &icons), None);
         assert_eq!(classify([100., 0., 10.], &icons), Some(Color::Buster));
+    }
+
+    #[test]
+    #[ignore = "requires local JP battle captures"]
+    fn saved_np_marker_confirms_buster_only_in_its_ready_slot() {
+        use crate::{catalog::Catalog, native_vision::live::LiveReader, vision::Frame};
+        use std::{fs, io::Cursor};
+
+        let local = Path::new(&std::env::var_os("FGO_FACE_FRAMES").unwrap())
+            .canonicalize()
+            .unwrap();
+        let templates = tempfile::tempdir().unwrap();
+        for entry in fs::read_dir(local.join("templates-karna")).unwrap() {
+            let entry = entry.unwrap();
+            std::os::unix::fs::symlink(entry.path(), templates.path().join(entry.file_name()))
+                .unwrap();
+        }
+        let png = fs::read(local.join("verify2/k-cards.png")).unwrap();
+        let (info, bytes) = decode(Cursor::new(&png)).unwrap();
+        let scale = info.width as usize / 868;
+        let marker = Pixels::rgb(
+            &info,
+            &bytes,
+            Rect(336 * scale, 161 * scale, 24 * scale, 40 * scale),
+            [66, 110],
+        )
+        .unwrap();
+        for name in ["np-1-buster.png", "np-1-arts.png", "np-2-buster.png"] {
+            let file = File::create(templates.path().join(name)).unwrap();
+            let mut encoder = png::Encoder::new(file, 66, 110);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&marker)
+                .unwrap();
+        }
+        let catalog = Catalog {
+            mirrored: true,
+            track_np_colors: true,
+            templates: templates.path().to_owned(),
+            ..Default::default()
+        };
+        let mut reader = LiveReader::default();
+        let out = reader
+            .observe(
+                &Frame {
+                    id: 1,
+                    png,
+                    ..Default::default()
+                },
+                &catalog,
+            )
+            .unwrap();
+        assert_eq!(out.nps, vec![1, 3]);
+        assert_eq!(out.np_colors, [Some(Color::Buster), None, None]);
+        let png = fs::read(local.join("verify2/k-np3.png")).unwrap();
+        let out = reader
+            .observe(
+                &Frame {
+                    id: 2,
+                    png,
+                    ..Default::default()
+                },
+                &catalog,
+            )
+            .unwrap();
+        assert_eq!(out.picks, 1);
+        assert_eq!(out.np_colors, [Some(Color::Buster), None, None]);
     }
 
     #[test]
