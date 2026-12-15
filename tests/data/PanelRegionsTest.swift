@@ -1,0 +1,150 @@
+import CoreGraphics
+import CryptoKit
+import Foundation
+import ImageIO
+
+@main
+@MainActor
+enum PanelRegionsTest {
+    static func main() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+        let helper = root.appendingPathComponent("target/debug/detect-mode")
+        try fm.createDirectory(at: helper.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let png = root.appendingPathComponent("saved frame.png")
+        let alternate = root.appendingPathComponent("updated frame.png")
+        let task = root.appendingPathComponent("panel task.yaml")
+        try makePNG(value: 0.3).write(to: png)
+        try makePNG(value: 0.7).write(to: alternate)
+        try Data().write(to: task)
+        try """
+        #!/bin/sh
+        printf '%s\\n' "$@" > args
+        case "$1" in
+          *saved*)
+            if [ -f delay ]; then
+                : > started
+                while [ ! -f release ]; do /bin/sleep 0.01; done
+                : > released
+            fi
+            if [ -f change ]; then /bin/cp 'updated frame.png' "$1"; fi
+            exec /bin/cat response.json ;;
+          *) exec /bin/cat alternate.json ;;
+        esac
+        """.write(to: helper, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+
+        let original = try Data(contentsOf: png)
+        let panel: [[String: Any]] = [
+            ["screen": "enhance", "regions": [
+                ["label": "見出し", "status": "matched", "rect": [160, 80, 320, 160]],
+                ["label": "対象", "status": "missing", "rect": [20, 30, 40, 50]]
+            ]],
+            ["screen": "enhance", "regions": [
+                ["label": "遮断表示", "status": "conflict", "rect": [100, 200, 150, 160]],
+                ["label": "別の手本", "status": "unchecked", "rect": [1550, 770, 50, 30]]
+            ]]
+        ]
+        let fixture = root.appendingPathComponent("response.json")
+        try response(original, panels: panel).write(to: fixture)
+        let session = PanelRegionsSession(root: root)
+        session.chooseImage(png)
+        precondition(!session.canRead)
+        session.chooseTask(task)
+        precondition(session.canRead)
+        session.read()
+        try await wait { session.canRead }
+        guard case .ready(_, let preview) = session.phase else { fatalError("Valid report was rejected") }
+        let args = try String(contentsOf: root.appendingPathComponent("args"), encoding: .utf8)
+        precondition(args.split(separator: "\n").map(String.init) == [png.path, "--panel", task.path, "--debug-regions"])
+        precondition(preview.image.width == 1600 && preview.image.height == 800)
+        precondition(preview.report.panels.map(\.screen) == ["enhance", "enhance"])
+        let statuses = preview.report.panels.flatMap(\.regions).map(\.status)
+        precondition(statuses == [.matched, .missing, .conflict, .unchecked])
+        precondition(Set(statuses.map(\.reason)).count == 4)
+        let fitted = PanelRegionReport.fit(image: CGSize(width: 1600, height: 800), in: CGSize(width: 400, height: 400))
+        precondition(fitted == CGRect(x: 0, y: 100, width: 400, height: 200))
+        precondition(preview.report.position(preview.report.panels[0].regions[0], in: fitted)
+                     == CGRect(x: 40, y: 120, width: 80, height: 40))
+        precondition(preview.report.position(preview.report.panels[1].regions[1], in: fitted)
+                     == CGRect(x: 387.5, y: 292.5, width: 12.5, height: 7.5))
+
+        func reject(_ expected: PanelRegionPreview.Failure) {
+            do {
+                _ = try PanelRegionPreview.read(root: root, png: png, task: task)
+                fatalError("Accepted an invalid report")
+            } catch let failure as PanelRegionPreview.Failure {
+                precondition(failure == expected)
+            } catch {
+                fatalError("Unexpected failure \(error)")
+            }
+        }
+        try response(Data("stale".utf8), panels: panel).write(to: fixture)
+        reject(.changedImage)
+        try response(original, size: [800, 400], panels: panel).write(to: fixture)
+        reject(.response)
+        for rect in [[-1, 0, 1, 1], [1600, 0, 1, 1], [Int.max, Int.max, 8, 8], [0, 1]] {
+            try response(original, panels: [
+                ["screen": "enhance", "regions": [["label": "範囲", "status": "missing", "rect": rect]]]
+            ]).write(to: fixture)
+            reject(.response)
+        }
+        try response(original, panels: panel).write(to: fixture)
+        let change = root.appendingPathComponent("change")
+        try Data().write(to: change)
+        reject(.changedImage)
+        try fm.removeItem(at: change)
+        try original.write(to: png)
+
+        let updated = try Data(contentsOf: alternate)
+        try response(updated, panels: [["screen": "gift", "regions": []]])
+            .write(to: root.appendingPathComponent("alternate.json"))
+        try Data().write(to: root.appendingPathComponent("delay"))
+        session.read()
+        try await wait { fm.fileExists(atPath: root.appendingPathComponent("started").path) }
+        session.chooseImage(alternate)
+        session.read()
+        try await wait { session.canRead }
+        guard case .ready(let id, let latest) = session.phase, latest.report.panels[0].screen == "gift" else {
+            fatalError("New selection did not produce the matching report")
+        }
+        try Data().write(to: root.appendingPathComponent("release"))
+        try await wait { fm.fileExists(atPath: root.appendingPathComponent("released").path) }
+        try await Task.sleep(for: .milliseconds(150))
+        guard case .ready(let final, _) = session.phase, final == id else {
+            fatalError("Old response replaced the new preview")
+        }
+        session.reset()
+        guard case .idle = session.phase else { fatalError("Closed preview remained visible") }
+        precondition(!fm.fileExists(atPath: root.appendingPathComponent(".local").path))
+        print("Saved panel overlays keep pixel bounds, validate the PNG digest, and reject stale responses")
+    }
+
+    private static func makePNG(value: CGFloat) throws -> Data {
+        let context = CGContext(data: nil, width: 1600, height: 800, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        context.setFillColor(red: value, green: 0.5, blue: 0.2, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 1600, height: 800))
+        let bytes = NSMutableData()
+        let output = CGImageDestinationCreateWithData(bytes, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(output, context.makeImage()!, nil)
+        precondition(CGImageDestinationFinalize(output))
+        return bytes as Data
+    }
+
+    private static func response(_ png: Data, size: [Int] = [1600, 800], panels: [[String: Any]]) throws -> Data {
+        let digest = SHA256.hash(data: png).map { String(format: "%02x", $0) }.joined()
+        return try JSONSerialization.data(withJSONObject: ["sha256": digest, "size": size, "panels": panels])
+    }
+
+    private static func wait(_ condition: () -> Bool) async throws {
+        for _ in 0..<500 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        fatalError("Panel overlay fixture did not finish")
+    }
+}
