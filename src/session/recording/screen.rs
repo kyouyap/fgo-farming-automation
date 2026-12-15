@@ -188,6 +188,13 @@ impl ScreenMovie {
     }
 
     pub(crate) fn finish(self, root: &Path) -> Result<Option<PathBuf>> {
+        self.finish_at(root, Instant::now())
+    }
+
+    fn finish_at(mut self, root: &Path, stopped: Instant) -> Result<Option<PathBuf>> {
+        if self.latest {
+            self.slot(stopped);
+        }
         if self.samples.is_empty() {
             return Ok(None);
         }
@@ -440,6 +447,34 @@ mod tests {
                 _ => [0; 3],
             };
             assert_eq!(&pixels[..3], &expected, "frame {i}");
+        }
+    }
+    #[test]
+    fn latest_window_advances_when_stopped_mid_wait_without_another_capture() {
+        let temp = tempfile::tempdir().unwrap();
+        let now = Instant::now();
+        for seconds in [2, 62] {
+            let mut movie = ScreenMovie::new(crate::config::RecordWindow::Latest);
+            for id in [1, 2] {
+                feed(&mut movie, now, id, "battle", [0, 123, 0, 255], |_| {});
+            }
+            let saved = movie
+                .finish_at(temp.path(), now + Duration::from_secs(seconds))
+                .unwrap();
+            if seconds == 62 {
+                assert!(saved.is_none());
+            } else {
+                let mut reader =
+                    png::Decoder::new(BufReader::new(fs::File::open(saved.unwrap()).unwrap()))
+                        .read_info()
+                        .unwrap();
+                assert_eq!(reader.info().animation_control.unwrap().num_frames, 9);
+                let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+                for i in 0..9 {
+                    reader.next_frame(&mut pixels).unwrap();
+                    assert_eq!(&pixels[..3], if i == 0 { &[0, 123, 0] } else { &[0; 3] });
+                }
+            }
         }
     }
     #[test]

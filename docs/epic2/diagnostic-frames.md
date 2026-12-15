@@ -32,13 +32,15 @@ Swift 6.2 以降と macOS 26 以降の SDK でビルドしたモニターを mac
 
 ## 周回中のゲーム画面を録画する
 
-周回YAMLのトップレベルに `record_screen: true` を追加して周回を開始します。既定値は `false` です。`diagnostic_frames` は省略できます。 [FGA の録画開始処理](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/app/src/main/java/io/github/fate_grand_automata/runner/ScriptManager.kt#L547-L561)
+モニターの「戦闘録画…」で範囲を選んで「YAMLに反映」を押すか、周回YAMLのトップレベルに `record_screen: true` を追加して周回を開始します。既定値は `false` です。`diagnostic_frames` は省略できます。 [FGA の録画開始処理](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/app/src/main/java/io/github/fate_grand_automata/runner/ScriptManager.kt#L547-L561)
 
 通常の画面認識で同じ戦闘画面、コマンドカード画面、または対応するスキル演出を連続して確認できたとき、ゲーム領域を320×180に縮めて記録します。操作を送らずに画面を読み直す間も記録対象です。毎秒最大4枚を記録します。録画範囲は次のいずれかです。
 
 - `record_window: first`（省略時）は最初に確認した画像から最大60秒を残します。
-- `record_window: latest` は最後に画面を取得または取得を試みた時点から直近の最大60秒を残します。古い画像は順に破棄します。
+- `record_window: latest` は周回を停止または終了する直前の最大60秒を残します。古い画像は順に破棄します。
 
 どちらも `record_screen: true` が必要です。サポート、結果、未確認の画面や、画面を読み取っていない時間は黒になります。待機や演出によって黒画面が続くことがあります。
 
 通常終了または停止時に `.local/recordings/screen-*.apng` を非公開で書き出します。ログに表示されたファイルはアニメーションPNGに対応したビューアで再生できます。音声は収録されません。確認済みの画像が一枚もなければファイルは作成されません。強制終了で書き出しまで進まなかった場合は、その回の録画は残りません。
+
+ウィンドウのポイント寸法と取得画像で縦横比が異なるときは、余白を補正して戦闘を認識できても録画を見送ります。
