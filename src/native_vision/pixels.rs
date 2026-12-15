@@ -1,0 +1,219 @@
+use anyhow::{Context, Result, ensure};
+use std::io::{BufReader, Read, Seek};
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Rect(pub usize, pub usize, pub usize, pub usize);
+
+impl Rect {
+    pub fn end(self) -> (usize, usize) {
+        (self.0.saturating_add(self.2), self.1.saturating_add(self.3))
+    }
+}
+
+pub(super) struct Pixels {
+    pub width: usize,
+    pub height: usize,
+    data: Vec<u8>,
+}
+
+impl Pixels {
+    pub fn read(input: impl Read + Seek) -> Result<Self> {
+        let mut decoder = png::Decoder::new(BufReader::new(input));
+        decoder.set_transformations(png::Transformations::normalize_to_color8());
+        decoder.set_limits(png::Limits {
+            bytes: 32 * 1024 * 1024,
+        });
+        let mut reader = decoder.read_info()?;
+        ensure!(!reader.info().is_animated(), "animated PNG");
+        let mut bytes = vec![0; reader.output_buffer_size().context("PNG too large")?];
+        let info = reader.next_frame(&mut bytes)?;
+        let gray = match info.color_type {
+            png::ColorType::Rgb | png::ColorType::Rgba => false,
+            png::ColorType::Grayscale | png::ColorType::GrayscaleAlpha => true,
+            _ => anyhow::bail!("unsupported PNG color format"),
+        };
+        let data = bytes[..info.buffer_size()]
+            .chunks_exact(info.color_type.samples())
+            .map(|p| {
+                if gray {
+                    p[0]
+                } else {
+                    ((77 * u32::from(p[0]) + 150 * u32::from(p[1]) + 29 * u32::from(p[2])) >> 8)
+                        as u8
+                }
+            })
+            .collect();
+        Ok(Self {
+            width: info.width as usize,
+            height: info.height as usize,
+            data,
+        })
+    }
+
+    pub fn contains(&self, rect: Rect) -> bool {
+        let (right, bottom) = rect.end();
+        rect.2 > 0 && rect.3 > 0 && right <= self.width && bottom <= self.height
+    }
+
+    pub fn pixel(&self, x: usize, y: usize) -> u8 {
+        self.data[y * self.width + x]
+    }
+
+    pub fn patch(&self, rect: Rect) -> Option<Self> {
+        if !self.contains(rect) {
+            return None;
+        }
+        let Rect(x, y, width, height) = rect;
+        let data = (y..y + height)
+            .flat_map(|row| self.data[row * self.width + x..][..width].iter().copied())
+            .collect();
+        Some(Self {
+            width,
+            height,
+            data,
+        })
+    }
+
+    pub fn half_size(&self) -> Self {
+        let (width, height) = (self.width / 2, self.height / 2);
+        let data = (0..height)
+            .flat_map(|y| {
+                (0..width).map(move |x| {
+                    let (x, y) = (x * 2, y * 2);
+                    let sum = u16::from(self.pixel(x, y))
+                        + u16::from(self.pixel(x + 1, y))
+                        + u16::from(self.pixel(x, y + 1))
+                        + u16::from(self.pixel(x + 1, y + 1));
+                    ((sum + 2) / 4) as u8
+                })
+            })
+            .collect();
+        Self {
+            width,
+            height,
+            data,
+        }
+    }
+
+    pub fn pgm(&self, scale: usize, invert: bool) -> Vec<u8> {
+        let (width, height) = (self.width * scale + 16, self.height * scale + 16);
+        let mut bytes = format!("P5\n{width} {height}\n255\n").into_bytes();
+        for y in 0..height {
+            for x in 0..width {
+                let value = if (8..width - 8).contains(&x) && (8..height - 8).contains(&y) {
+                    self.pixel((x - 8) / scale, (y - 8) / scale)
+                } else {
+                    self.pixel(0, 0)
+                };
+                bytes.push(if invert { 255 - value } else { value });
+            }
+        }
+        bytes
+    }
+}
+
+pub(super) struct Match {
+    pub point: [usize; 2],
+    score: f64,
+}
+
+pub(super) struct Template {
+    size: [usize; 2],
+    full: Sample,
+    rough: Sample,
+}
+
+struct Sample {
+    pixels: Vec<(usize, usize, f64)>,
+    mean: f64,
+    energy: f64,
+}
+
+impl Sample {
+    fn new(image: &Pixels, stride: usize) -> Self {
+        let mut pixels: Vec<_> = (0..image.height)
+            .step_by(stride)
+            .flat_map(|y| {
+                (0..image.width)
+                    .step_by(stride)
+                    .map(move |x| (x, y, f64::from(image.pixel(x, y))))
+            })
+            .collect();
+        let mean = pixels.iter().map(|p| p.2).sum::<f64>() / pixels.len() as f64;
+        for (_, _, value) in &mut pixels {
+            *value -= mean;
+        }
+        let energy = pixels.iter().map(|p| p.2 * p.2).sum();
+        Self {
+            pixels,
+            mean,
+            energy,
+        }
+    }
+
+    fn score(&self, image: &Pixels, x: usize, y: usize) -> f64 {
+        let mut sum = 0.0;
+        let mut squares = 0.0;
+        let mut cross = 0.0;
+        for &(dx, dy, reference) in &self.pixels {
+            let value = f64::from(image.pixel(x + dx, y + dy));
+            sum += value;
+            squares += value * value;
+            cross += value * reference;
+        }
+        let n = self.pixels.len() as f64;
+        let energy = squares - sum * sum / n;
+        // A dimmed or blank HUD must not qualify through correlation alone.
+        if (sum / n - self.mean).abs() > 24.0 || energy < self.energy * 0.38 {
+            return 0.0;
+        }
+        cross / (self.energy * energy).sqrt()
+    }
+}
+
+impl Template {
+    pub fn new(image: &Pixels) -> Option<Self> {
+        let full = Sample::new(image, 1);
+        let stride = (image.width.min(image.height) / 5).clamp(1, 4);
+        let rough = Sample::new(image, stride);
+        (full.energy > 81.0 * full.pixels.len() as f64).then_some(Self {
+            size: [image.width, image.height],
+            full,
+            rough,
+        })
+    }
+
+    pub fn locate(&self, image: &Pixels, area: Rect, min_score: f64) -> Option<Match> {
+        let [width, height] = self.size;
+        if !image.contains(area) || area.2 < width || area.3 < height {
+            return None;
+        }
+        let (right, bottom) = area.end();
+        let mut matches = Vec::new();
+        for y in area.1..=bottom - height {
+            for x in area.0..=right - width {
+                if self.rough.energy > 0.0 && self.rough.score(image, x, y) < min_score - 0.19 {
+                    continue;
+                }
+                let score = self.full.score(image, x, y);
+                if score >= min_score {
+                    matches.push(Match {
+                        point: [x + width / 2, y + height / 2],
+                        score,
+                    });
+                }
+            }
+        }
+        let best = matches.iter().max_by(|a, b| a.score.total_cmp(&b.score))?;
+        if matches.iter().any(|hit| {
+            hit.point[0].abs_diff(best.point[0]) > width / 2
+                || hit.point[1].abs_diff(best.point[1]) > height / 2
+        }) {
+            return None;
+        }
+        Some(Match {
+            point: best.point,
+            score: best.score,
+        })
+    }
+}

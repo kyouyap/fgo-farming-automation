@@ -1,0 +1,105 @@
+use fgo::native_vision::Recognizer;
+use std::fs::{File, write};
+use std::path::Path;
+
+fn png(path: &Path, width: u32, height: u32, data: &[u8]) {
+    let mut encoder = png::Encoder::new(File::create(path).unwrap(), width, height);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(data)
+        .unwrap();
+}
+
+fn marker(seed: u32) -> Vec<u8> {
+    let mut state = seed;
+    (0..240)
+        .map(|_| {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            (state >> 24) as u8
+        })
+        .collect()
+}
+
+fn place(frame: &mut [u8], mark: &[u8], x: usize, y: usize) {
+    for (row, values) in mark.chunks(20).enumerate() {
+        let offset = (row + y) * 868 + x;
+        frame[offset..offset + 20].copy_from_slice(values);
+    }
+}
+
+#[test]
+fn classifies_one_registered_screen_and_rejects_conflicting_evidence() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(
+        root.join("preview.json"),
+        r#"{"size":[868,440],"viewport":[98,39,697,392]}"#,
+    )
+    .unwrap();
+    let support = marker(10);
+    let party = marker(75);
+    let dialog = marker(21);
+    png(&root.join("preview-support.png"), 20, 12, &support);
+    png(&root.join("preview-party.png"), 20, 12, &party);
+    png(&root.join("preview-refresh-dialog.png"), 20, 12, &dialog);
+    let recognizer = Recognizer::open(root).unwrap();
+    let image = root.join("frame.png");
+    let mut frame = vec![24; 868 * 440];
+    let recognize = |data: &[u8]| {
+        png(&image, 868, 440, data);
+        recognizer.recognize(&image).unwrap()
+    };
+    assert_eq!(recognize(&frame).screen, "unknown");
+    place(&mut frame, &support, 613, 49);
+    assert_eq!(recognize(&frame).screen, "support");
+    let retina: Vec<_> = (0..880)
+        .flat_map(|y| {
+            let frame = &frame;
+            (0..1736).map(move |x| frame[(y / 2) * 868 + x / 2])
+        })
+        .collect();
+    png(&image, 1736, 880, &retina);
+    assert_eq!(recognizer.recognize(&image).unwrap().screen, "support");
+    place(&mut frame, &dialog, 295, 194);
+    let conflict = recognize(&frame);
+    assert_eq!(conflict.screen, "unknown");
+    assert!(conflict.items.is_empty());
+    assert!(conflict.stock.is_empty());
+    place(&mut frame, &party, 663, 49);
+    assert_eq!(recognize(&frame).screen, "unknown");
+}
+
+#[test]
+fn incomplete_refill_has_no_position_or_stock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(
+        root.join("preview.json"),
+        r#"{"size":[868,440],"viewport":[98,39,697,392]}"#,
+    )
+    .unwrap();
+    let bottom = marker(20);
+    let silver = marker(70);
+    let bronze = marker(38);
+    png(&root.join("preview-refill-bottom.png"), 20, 12, &bottom);
+    png(&root.join("item-silver.png"), 20, 12, &silver);
+    png(&root.join("item-bronze.png"), 20, 12, &bronze);
+    write(
+        root.join("counts.json"),
+        r#"{"silver":[0.60,0.20,0.07,0.055],"bronze":[0.60,0.62,0.07,0.055]}"#,
+    )
+    .unwrap();
+    let recognizer = Recognizer::open(root).unwrap();
+    let image = root.join("frame.png");
+    let mut frame = vec![24; 868 * 440];
+    place(&mut frame, &bottom, 626, 190);
+    place(&mut frame, &silver, 255, 120);
+    place(&mut frame, &bronze, 255, 285);
+    png(&image, 868, 440, &frame);
+    let outcome = recognizer.recognize(&image).unwrap();
+    assert_eq!(outcome.screen, "unknown");
+    assert!(outcome.stock.is_empty());
+    assert!(outcome.items.is_empty());
+}

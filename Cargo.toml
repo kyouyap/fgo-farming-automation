@@ -3,6 +3,8 @@ name = "fgo"
 edition = "2024"
 version = "0.1.0"
 publish = false
+default-run = "fgo"
+
 [dependencies]
 rusqlite = {version="0.40", features=["bundled"]}
 ctrlc = "3.5"
@@ -14,3 +16,4 @@ clap = {version="4",features=["derive"]}
 sha2 = "0.10"
 base64 = "0.22"
 tempfile = "3"
+png = "0.18"
