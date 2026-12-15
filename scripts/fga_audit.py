@@ -1,12 +1,15 @@
 """Offline inventory and sanitized action timings for Epic 2. Run from repo root."""
 import argparse
 import csv
+import hashlib
 from pathlib import Path
 import re
 import statistics
 
 BASE = Path("docs/epic2")
 SHA = "972ff4c3469a2122da49054bb7210c29f15aa994"
+# All production Kotlin sources in the four modules of the pinned Git tree.
+SOURCE_DIGEST = "110b08047ffffbbf94f0bbee0f8618c18f16c6e2f3a22dafa21d6cac4093becb"
 STAGES = ("rust", "tests", "frames", "device", "done")
 LABELS = ("実装済み", "自動テスト済み", "保存画像検証済み", "実機検証済み", "完了")
 
@@ -30,6 +33,18 @@ def core_settings(source):
             if key != "sharedPrefs"]
 
 
+def verified_sources(upstream, expected=SOURCE_DIGEST):
+    files = sorted(path.relative_to(upstream).as_posix()
+                   for module in ("app", "scripts", "prefs", "libautomata")
+                   for path in (upstream / module / "src/main").rglob("*.kt"))
+    digest = hashlib.sha256()
+    for name in files:
+        digest.update(name.encode() + b"\0" + hashlib.sha256((upstream / name).read_bytes()).digest())
+    if not files or digest.hexdigest() != expected:
+        raise ValueError(f"FGA production Kotlin sources differ from {SHA} ({len(files)} files)")
+    return set(files)
+
+
 def inventory(upstream, details=False):
     with (BASE / "features.tsv").open() as f:
         rows = list(csv.DictReader(f, delimiter="\t"))
@@ -37,6 +52,7 @@ def inventory(upstream, details=False):
         raise ValueError("empty or duplicate feature")
     if {row["issue"] for row in rows} != {str(i) for i in [1, *range(4, 19)]}:
         raise ValueError("missing or unexpected feature owner")
+    sources = verified_sources(upstream) if upstream else set()
     missing = []
     for row in rows:
         if row["issue"] not in {str(i) for i in range(1, 19) if i != 2}:
@@ -45,7 +61,7 @@ def inventory(upstream, details=False):
             raise ValueError(row["feature"])
         if upstream:
             for source in row["source"].split(","):
-                if not (upstream / source).is_file():
+                if source not in sources:
                     raise ValueError(source)
         label = stage_of(row)
         if details:
@@ -57,6 +73,7 @@ def inventory(upstream, details=False):
         print(f"{stage} {sum(row[stage] != '-' for row in rows)}/{len(rows)}")
     print("unassigned", len(missing), *missing)
     if upstream:
+        print("pinned Kotlin files", len(sources))
         lines = []
         for path in sorted(upstream.glob("prefs/**/*Core.kt")):
             for key in core_settings(path.read_text()):

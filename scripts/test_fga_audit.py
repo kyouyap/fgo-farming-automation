@@ -33,3 +33,30 @@ class Stages(unittest.TestCase):
         row["device"] = "-"
         with self.assertRaises(ValueError):
             stage_of(row)
+
+
+class PinnedSources(unittest.TestCase):
+    def test_changed_removed_or_extra_sources_cannot_pass(self):
+        from hashlib import sha256
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from fga_audit import verified_sources
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            name = "scripts/src/main/Script.kt"
+            source = root / name
+            source.parent.mkdir(parents=True)
+            source.write_bytes(b"original")
+            pin = sha256(name.encode() + b"\0" + sha256(b"original").digest()).hexdigest()
+            self.assertEqual(verified_sources(root, pin), {name})
+            source.write_bytes(b"changed")
+            with self.assertRaises(ValueError):
+                verified_sources(root, pin)
+            source.write_bytes(b"original")
+            source.with_name("More.kt").touch()
+            with self.assertRaises(ValueError):
+                verified_sources(root, pin)
+            source.unlink()
+            with self.assertRaises(ValueError):
+                verified_sources(root, pin)

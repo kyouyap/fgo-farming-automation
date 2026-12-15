@@ -38,6 +38,8 @@
 
 リポジトリ直下で実行する。開発用の集計に Python 標準ライブラリを使う。引数なしでも段階別の件数と未割当を表示できる。
 
+`--upstream` を使うと、固定版の app、scripts、prefs、libautomata の `src/main` にあるKotlin全346ファイルを検査する。相対パス順に、パスのUTF-8、NUL、ファイル内容のSHA-256のバイナリ値を連結してSHA-256を計算する。ファイルの追加・削除・内容変更、対象外の参照先があれば停止する。画像とモデルの確認は第三者通知の検査で行う。
+
 ```sh
 mkdir -p .local/fga-ref
 gh api repos/Fate-Grand-Automata/FGA/tarball/972ff4c3469a2122da49054bb7210c29f15aa994 |
