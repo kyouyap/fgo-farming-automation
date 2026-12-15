@@ -30,6 +30,8 @@ pub struct Row {
     pub class_score: Option<u32>,
     pub grand_score: Option<u32>,
     pub bond_np50: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bond_ce_effect: Option<crate::config::BondCeEffect>,
     pub reward_ce_matched: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preferred_normal_ce: Option<String>,

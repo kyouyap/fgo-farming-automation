@@ -340,6 +340,11 @@ fn report(o: &Observation, q: &Quest, ce: Option<u32>) {
         Some(false) => "×",
         None => "?",
     };
+    let tracks_bond_effect = q.support.bond_ce_effect.is_some()
+        || q.support
+            .routes
+            .iter()
+            .any(|route| route.bond_ce_effect.is_some());
     for (i, r) in o.rows.iter().enumerate() {
         if !q.support.routes.is_empty() {
             println!(
@@ -372,6 +377,12 @@ fn report(o: &Observation, q: &Quest, ce: Option<u32>) {
             mark(r.reward_ce_matched),
             mark(r.reward_mlb)
         );
+        if tracks_bond_effect {
+            println!(
+                "  絆礼装の通常効果 {}",
+                mark(r.bond_ce_effect.map(|_| true))
+            );
+        }
         if !q.support.preferred_ces.is_empty()
             || q.support
                 .routes

@@ -152,6 +152,12 @@ fn validate_preferred_ces(candidates: &[PreferredCe], both: bool, grand: bool) -
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BondCeEffect {
+    Normal,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SupportRoute {
@@ -165,6 +171,7 @@ pub struct SupportRoute {
     pub min_grand_score: Option<u32>,
     #[serde(default)]
     pub require_bond_np50: bool,
+    pub bond_ce_effect: Option<BondCeEffect>,
     pub min_np_level: u32,
     pub min_level: u32,
     pub player_alias: Option<String>,
@@ -252,6 +259,7 @@ pub struct Support {
     pub min_grand_score: Option<u32>,
     #[serde(default)]
     pub require_bond_np50: bool,
+    pub bond_ce_effect: Option<BondCeEffect>,
     #[serde(default)]
     pub preferred_ces: Vec<PreferredCe>,
     #[serde(default)]
@@ -966,6 +974,10 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
         "min_grand_score / require_bond_np50 / reward_ce requires grand: true"
     );
     ensure!(
+        s.bond_ce_effect.is_none() || (s.grand && !s.require_bond_np50),
+        "support.bond_ce_effect requires grand: true and cannot be combined with require_bond_np50"
+    );
+    ensure!(
         s.reward_mlb.is_none() || s.reward_ce.is_some(),
         "reward_mlb requires reward_ce"
     );
@@ -999,6 +1011,12 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
                 s.grand,
             )
             .with_context(|| format!("support.routes[{i}]"))?;
+            let bond_effect = s.bond_ce_effect.or(route.bond_ce_effect);
+            let require_np50 = s.require_bond_np50 || route.require_bond_np50;
+            ensure!(
+                bond_effect.is_none() || (s.grand && !require_np50),
+                "support.routes[{i}].bond_ce_effect requires grand: true and cannot be combined with require_bond_np50"
+            );
             ensure!(
                 !route.label.trim().is_empty()
                     && (1..=5).contains(&route.min_np_level)
@@ -1222,6 +1240,7 @@ impl Quest {
         q.support.servant = route.servant.clone();
         q.support.routes.clear();
         // AP, interruptions and support recognition use the parent catalog.
+        q.support.bond_ce_effect = None;
         q.support.preferred_ces.clear();
         q.support.require_both_normal_and_reward_match = false;
         q.apples.clear();

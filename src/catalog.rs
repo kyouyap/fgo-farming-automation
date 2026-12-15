@@ -50,6 +50,8 @@ pub struct Catalog {
     pub keep_unmatched_supports: bool,
     pub mirrored: bool,
     pub require_max_ascended: bool,
+    #[serde(skip)]
+    pub track_bond_ce_effect: bool,
     pub mirror_canvas: Option<crate::config::MirrorCanvas>,
     #[serde(skip)]
     pub servant_details: Option<crate::config::ServantDetails>,
@@ -325,6 +327,11 @@ fn resolve_in(
         reward_ce,
         mirrored: q.mirrored,
         require_max_ascended: q.support.max_ascended,
+        track_bond_ce_effect: q.support.bond_ce_effect.is_some()
+            || q.support
+                .routes
+                .iter()
+                .any(|route| route.bond_ce_effect.is_some()),
         mirror_canvas: q.mirror_canvas,
         natural_ap_wait: q.natural_ap_wait_secs.is_some(),
         servant_details: q.servant_details.clone(),
@@ -604,6 +611,11 @@ impl Catalog {
             keys.push(key);
         }
         let mut invalid = Vec::new();
+        if self.track_bond_ce_effect
+            && let Err(error) = crate::native_vision::validate_bond_effect_template(&self.templates)
+        {
+            invalid.push(format!("{error:#}"));
+        }
         for &id in self.preferred_ces.values() {
             if let Err(error) = crate::native_vision::validate_ce_template(&self.templates, id) {
                 invalid.push(format!("ce-{id}.png ({error:#})"));

@@ -1,5 +1,5 @@
 use crate::{
-    config::{PreferredCe, Quest, SupportFallback, SupportMode},
+    config::{BondCeEffect, PreferredCe, Quest, SupportFallback, SupportMode},
     mash::{Filter, requirements_for},
     vision::Row,
 };
@@ -32,6 +32,10 @@ impl Search {
     }
 }
 pub(crate) const FIRST_SCROLL_POSITION: u32 = 96;
+
+fn matches_bond_effect(row: &Row, effect: Option<BondCeEffect>) -> bool {
+    effect.is_none_or(|required| row.grand == Some(true) && row.bond_ce_effect == Some(required))
+}
 
 fn matches_preferred_ces(row: &Row, candidates: &[PreferredCe], both: bool) -> bool {
     if candidates.is_empty() {
@@ -67,6 +71,7 @@ pub(crate) fn eligible_route(row: &Row, q: &Quest, ce: Option<u32>, repeat: bool
             && r.min_grand_score
                 .is_none_or(|n| row.grand_score.is_some_and(|v| (n..=16).contains(&v)))
             && (!r.require_bond_np50 || row.bond_np50 == Some(true))
+            && matches_bond_effect(row, r.bond_ce_effect)
             && row.level.is_some_and(|v| (r.min_level..=120).contains(&v))
             && row
                 .np_level
@@ -127,6 +132,9 @@ fn reason_for(
     }
     if s.require_bond_np50 && row.bond_np50 != Some(true) {
         return Some("絆礼装のNP50%未確認");
+    }
+    if !matches_bond_effect(row, s.bond_ce_effect) {
+        return Some("絆礼装の通常効果未確認");
     }
     if !matches_preferred_ces(
         row,

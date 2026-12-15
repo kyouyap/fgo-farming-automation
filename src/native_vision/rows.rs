@@ -6,6 +6,7 @@
 use super::{Pixels, Rect, Template, support, text};
 use crate::{
     catalog::Catalog,
+    config::BondCeEffect,
     vision::{Observation, Row},
 };
 use anyhow::{Context, Result, ensure};
@@ -21,6 +22,7 @@ const CONFIRM: &str = ".local/upstream/mash/src-tauri/resources/servers/jp/templ
 const GRAND: &str = ".local/upstream/mash/src-tauri/resources/servers/shared/templates/icon_grand_craft_essence.png";
 const BOND: &str =
     ".local/upstream/mash/src-tauri/resources/servers/shared/templates/icon_grand_bond_ce.png";
+const BOND_EFFECT_NORMAL: &str = "bond-effect-normal.png";
 const BOND_NP: &str =
     ".local/upstream/mash/src-tauri/resources/servers/shared/templates/icon_grand_bond_ce_np.png";
 const MLB: &str =
@@ -120,6 +122,10 @@ pub(crate) fn observe(
             .resize_cubic(32, 35),
     )
     .context("invalid bond icon")?;
+    let normal_effect = catalog
+        .track_bond_ce_effect
+        .then(|| bond_effect_template(&catalog.templates))
+        .transpose()?;
 
     let tops = button_tops(source, Path::new(CONFIRM))?;
     if tops.is_empty() {
@@ -238,15 +244,23 @@ pub(crate) fn observe(
             row.preferred_normal_ce = name_for(&catalog.preferred_ces, id);
         }
         if grand {
-            let mark = Rect(310, button_top + 65, 105, 81);
-            row.bond_np50 = match (
-                bond_np.locate(&game, mark, 0.70),
-                bond.locate(&game, mark, 0.70),
-            ) {
+            let mark = bond_mark_area(button_top);
+            let standard = bond.locate(&game, mark, 0.70);
+            row.bond_np50 = match (bond_np.locate(&game, mark, 0.70), &standard) {
                 (Some(_), None) => Some(true),
                 (None, Some(_)) => Some(false),
                 _ => None,
             };
+            if row.bond_np50 == Some(false)
+                && let Some(standard) = standard
+                && let Some(local) = normal_effect
+                    .as_ref()
+                    .and_then(|reference| reference.locate(&game, mark, 0.90))
+                && local.point[0].abs_diff(standard.point[0]) <= 6
+                && local.point[1].abs_diff(standard.point[1]) <= 6
+            {
+                row.bond_ce_effect = Some(BondCeEffect::Normal);
+            }
             if let Some((id, unlocked)) = check_ce(
                 &game,
                 grand_slot(button_top, 2),
@@ -260,14 +274,17 @@ pub(crate) fn observe(
         }
         if catalog.mirrored
             && grand
-            && row.bond_np50.is_none()
+            && (row.bond_np50.is_none() || row.bond_ce_effect.is_some())
             && badge(
                 "np50",
                 Rect(209, 39 + ((y - 0.06) * 392.) as usize, 36, 32),
                 0.96,
             )
         {
-            row.bond_np50 = Some(true);
+            row.bond_ce_effect = None;
+            if row.bond_np50.is_none() {
+                row.bond_np50 = Some(true);
+            }
         }
         out.rows.push(row);
     }
@@ -341,6 +358,10 @@ fn ascension_star(game: &Pixels, mark: &Template, top: usize, grand: bool) -> Op
         .map(|_| true)
 }
 
+fn bond_mark_area(top: usize) -> Rect {
+    Rect(310, top + 65, 105, 81)
+}
+
 fn grand_slot(top: usize, slot: usize) -> Rect {
     Rect(320, top + 15 + 69 * slot, 258, 84)
 }
@@ -397,6 +418,23 @@ fn fingerprint(header: Pixels) -> String {
 fn template(path: impl AsRef<Path>, size: [usize; 2]) -> Result<Template> {
     let image = Pixels::read(File::open(path.as_ref())?)?.resize_area(size[0], size[1]);
     Template::new(&image).context("blank support template")
+}
+
+pub(crate) fn validate_bond_effect_template(root: &Path) -> Result<()> {
+    bond_effect_template(root).map(drop)
+}
+
+fn bond_effect_template(root: &Path) -> Result<Template> {
+    let path = root.join(BOND_EFFECT_NORMAL);
+    let image = Pixels::read(File::open(&path).with_context(|| path.display().to_string())?)
+        .with_context(|| path.display().to_string())?;
+    ensure!(
+        image.width == 35 && image.height == 35,
+        "{} は35×35にしてください",
+        path.display()
+    );
+    Template::new(&image)
+        .with_context(|| format!("絆礼装の通常効果手本に濃淡がありません {}", path.display()))
 }
 
 pub(crate) fn validate_ce_template(root: &Path, id: u32) -> Result<()> {
@@ -548,4 +586,75 @@ fn pinned_grand_support_keeps_normal_and_reward_ce_evidence_in_their_slots() {
     assert_eq!(row.preferred_normal_ce.as_deref(), Some("Normal"));
     assert_eq!(row.preferred_reward_ce.as_deref(), Some("Reward"));
     assert_eq!(crate::support::reason(row, &quest, None), None);
+}
+
+#[test]
+fn saved_grand_bond_effect_requires_its_registered_icon() {
+    use crate::vision::{Frame, Vision};
+    use std::io::Write;
+
+    fn gray_png(dst: impl Write, size: [u32; 2], pixels: &[u8]) {
+        let mut encoder = png::Encoder::new(dst, size[0], size[1]);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(pixels)
+            .unwrap();
+    }
+
+    let path = ".local/upstream/mash/sidecar/cv-code/tests/test_data/screenshots/support/jp_score_grand_9_15_5_8.png";
+    let frame = Frame {
+        png: std::fs::read(path).unwrap(),
+        ..Default::default()
+    };
+    let source = Pixels::read(std::io::Cursor::new(&frame.png)).unwrap();
+    let game = source.resize_cubic(SIZE[0], SIZE[1]);
+    let directory = tempfile::tempdir().unwrap();
+    let mut catalog = Catalog {
+        templates: directory.path().into(),
+        ..Default::default()
+    };
+    let mut reader = Vision::open().unwrap();
+    let legacy = reader.observe(&frame, &catalog).unwrap();
+    assert_eq!(legacy.rows[0].bond_np50, Some(false));
+    assert_eq!(legacy.rows[0].bond_ce_effect, None);
+    assert_eq!(legacy.rows[1].bond_np50, None);
+
+    catalog.track_bond_ce_effect = true;
+    assert!(reader.observe(&frame, &catalog).is_err());
+    let marker = directory.path().join(BOND_EFFECT_NORMAL);
+    let crop = game.patch(Rect(333, 560, 35, 35)).unwrap();
+    gray_png(File::create(&marker).unwrap(), [35, 35], crop.bytes());
+    let observed = reader.observe(&frame, &catalog).unwrap();
+    assert_eq!(observed.rows[0].bond_ce_effect, Some(BondCeEffect::Normal));
+    assert_eq!(observed.rows[1].bond_ce_effect, None);
+    assert_eq!(observed.rows[0].bond_np50, legacy.rows[0].bond_np50);
+
+    // The same visible row with an NP icon instead must still satisfy the legacy reader.
+    let np = Pixels::read(File::open(BOND_NP).unwrap())
+        .unwrap()
+        .resize_area(16, 18)
+        .resize_cubic(32, 35);
+    let mut pixels = game.bytes().to_vec();
+    let Rect(x, y, width, height) = bond_mark_area(466);
+    for line in y..y + height {
+        pixels[line * SIZE[0] + x..line * SIZE[0] + x + width].fill(85);
+    }
+    for (row, line) in np.bytes().chunks_exact(32).enumerate() {
+        let start = (560 + row) * SIZE[0] + 334;
+        pixels[start..start + line.len()].copy_from_slice(line);
+    }
+    let mut png = Vec::new();
+    gray_png(&mut png, SIZE.map(|n| n as u32), &pixels);
+    let np_frame = Frame {
+        png,
+        ..Default::default()
+    };
+    let observed = reader.observe(&np_frame, &catalog).unwrap();
+    assert_eq!(observed.rows[0].bond_np50, Some(true));
+    assert_eq!(observed.rows[0].bond_ce_effect, None);
+
+    gray_png(File::create(&marker).unwrap(), [35, 35], &[64; 35 * 35]);
+    assert!(validate_bond_effect_template(directory.path()).is_err());
 }

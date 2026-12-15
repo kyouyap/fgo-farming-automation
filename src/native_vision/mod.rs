@@ -10,7 +10,7 @@ pub mod mode_detect;
 mod order_change;
 pub mod panel;
 mod rows;
-pub(crate) use rows::validate_ce_template;
+pub(crate) use rows::{validate_bond_effect_template, validate_ce_template};
 mod text;
 pub(crate) use live::LiveReader;
 mod cards;
