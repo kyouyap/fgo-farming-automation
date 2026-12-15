@@ -4,7 +4,7 @@ fn check(policy: &str, screen: &str) -> Result<Usage> {
     let yaml = format!(
         "policy: {{{policy}}}\nobservations:\n  - receipt: one\n    before: &s {{{screen}}}\n    recheck: *s\n    confirmed: true"
     );
-    replay(&serde_yaml_ng::from_str(&yaml).unwrap())
+    replay(&serde_yaml_ng::from_str(&yaml)?)
 }
 
 #[test]
@@ -252,6 +252,7 @@ fn competing_writers_leave_only_one_pending_receipt() {
         pool: "regular".into(),
         max_draws: 20,
         max_points: 4000,
+        allow_daily_free: false,
     };
     let mut screen = Screen::FriendPoints {
         pool: "regular".into(),
@@ -326,4 +327,30 @@ fn live_receipts_cannot_be_settled_by_offline_input_or_a_new_profile() {
     let live = super::Journal::live(&db, &policy, "profile").unwrap();
     assert_eq!(live.pending().unwrap(), Some(("a".to_string(), screen)));
     assert_eq!(live.usage().unwrap().count, 5);
+}
+
+#[test]
+fn daily_free_is_opt_in_and_must_never_fall_back_to_paid() {
+    let policy =
+        "mode: friend_points, pool: regular, max_draws: 20, max_points: 0, allow_daily_free: true";
+    let free = "screen: daily_free, pool: regular, draws: 10, free_slots: 10, free: true";
+    let usage = check(policy, free).unwrap();
+    assert_eq!((usage.daily_free, usage.count, usage.spent), (true, 10, 0));
+    assert!(check(&policy.replace(", allow_daily_free: true", ""), free).is_err());
+    for bad in [
+        free.replace("10, free:", "9, free:"),
+        free.replace("true", "false"),
+        free.replace("regular", "limited"),
+        free.replace(", free: true", ""),
+    ] {
+        assert!(check(policy, &bad).is_err());
+    }
+    let debit =
+        "screen: friend_points, pool: regular, draws: 10, free_slots: 10, points: 2000, cost: 2000";
+    assert!(check(policy, debit).is_err());
+    assert!(check(policy, &debit.replace("cost: 2000", "cost: 0")).is_err());
+    let plan:Review=serde_yaml_ng::from_str(&format!("policy: {{{policy}}}\nobservations:\n  - {{receipt: a, before: &f {{{free}}}, recheck: *f, confirmed: true}}\n  - {{receipt: b, before: *f, recheck: *f, confirmed: true}}")).unwrap();
+    let mut db = Journal::memory(&plan.policy).unwrap();
+    assert!(db.replay(&plan).is_err());
+    assert_eq!(db.usage().unwrap(), usage);
 }

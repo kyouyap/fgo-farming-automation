@@ -20,6 +20,8 @@ pub enum Policy {
         pool: String,
         max_draws: u32,
         max_points: u32,
+        #[serde(default)]
+        allow_daily_free: bool,
     },
     Lottery {
         event: String,
@@ -74,6 +76,12 @@ pub struct Material {
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(tag = "screen", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Screen {
+    DailyFree {
+        pool: String,
+        draws: u32,
+        free_slots: u32,
+        free: bool,
+    },
     FriendPoints {
         pool: String,
         draws: u32,
@@ -115,6 +123,8 @@ pub enum Screen {
 
 #[derive(Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Usage {
+    #[serde(default)]
+    pub daily_free: bool,
     pub count: u32,
     pub spent: u32,
     pub resets: u32,
@@ -138,7 +148,32 @@ impl Policy {
                 Self::FriendPoints {
                     pool,
                     max_draws,
+                    allow_daily_free: true,
+                    ..
+                },
+                Screen::DailyFree {
+                    pool: shown,
+                    draws,
+                    free_slots,
+                    free: true,
+                },
+            ) => {
+                ensure!(
+                    !pool.trim().is_empty()
+                        && pool == shown
+                        && !state.daily_free
+                        && draws <= free_slots,
+                    "無料召喚の対象・空き枠・利用回数"
+                );
+                debit(&mut state.count, *draws, *max_draws)?;
+                state.daily_free = true;
+            }
+            (
+                Self::FriendPoints {
+                    pool,
+                    max_draws,
                     max_points,
+                    ..
                 },
                 Screen::FriendPoints {
                     pool: shown,

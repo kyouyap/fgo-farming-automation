@@ -188,6 +188,7 @@ impl Reader<'_> {
     }
     pub(crate) fn require_result(&self, current: &Reading) -> Result<()> {
         let (tag, fields): (&str, &[&str]) = match current.fields["screen"].as_str() {
+            Some("daily_free") => ("daily_free_result", &["pool", "draws", "claimed"]),
             Some("friend_points") => ("friend_points_result", &["pool", "points"]),
             Some("lottery") => ("lottery_result", &["event", "box_number", "currency"]),
             Some("reset") => ("reset_result", &["event", "box_number"]),
@@ -304,6 +305,18 @@ impl Reading {
         use serde_json::json;
         let data = &self.fields;
         match screen {
+            DailyFree {
+                pool,
+                draws,
+                free: true,
+                ..
+            } => {
+                data["screen"] == "daily_free_result"
+                    && data["pool"] == *pool
+                    && data["draws"] == *draws
+                    && data["claimed"] == true
+            }
+            DailyFree { .. } => false,
             FriendPoints {
                 pool, points, cost, ..
             } => {

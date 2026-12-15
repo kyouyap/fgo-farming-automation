@@ -8,3 +8,7 @@
 - 実行用は `.local/actions/<job>.sqlite3`。設定と画像を固定し、オフライン照合からの書込みを拒否する。別のjobは独立予算。未確定の記録がある間は別のjobも開始できない。周回用の台帳は開かない。
 
 画像はウィンドウ全体を基準にする。`size` は登録時の幅と高さ。`rect` は左、上、幅、高さ。タイトル、ボタン、各条件を別々に照合する。異なる縦横比や候補の重複では停止する。各モードに必要な条件は [Screen](../../src/actions.rs)、結果の照合は [Reading](../../src/native_vision/panel.rs) を参照する。複数画面に分かれた条件の引継ぎや連続実行は未対応。
+
+### フレンドポイントの無料枠
+
+`allow_daily_free` は既定で無効。無料枠だけを許可するなら、`mode: friend_points` の設定で `max_points: 0` と `allow_daily_free: true` を指定する。無料分も `max_draws` に含める。確認画面は `daily_free` とし、`free: true`、召喚先 `pool`、回数 `draws`、空き `free_slots` がすべて必要。結果画面は `daily_free_result` で同じ召喚先と回数に加え `claimed: true` を確認する。1つのjobで無料枠を利用できるのは1回。日付をまたいでも自動で予算を更新しない。ゲーム画面での表示と一致するかは未検証。
