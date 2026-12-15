@@ -117,7 +117,7 @@ fn scan(
         return Ok(None);
     };
     let mut found = BTreeMap::<String, u32>::new();
-    if policy.templates.is_empty() && !policy.five_star_ce {
+    if policy.templates.is_empty() && !policy.complete_grid() {
         return Ok(Some(found));
     }
     let load = |name: &str| {
@@ -141,6 +141,14 @@ fn scan(
         return Ok(None);
     }
     let complete_grid = policy.complete_grid();
+    // Legacy per-item thresholds still use combined icon/count templates.
+    // A truncated first page cannot prove that the goal has not been met.
+    if !complete_grid
+        && !policy.stop_at.is_empty()
+        && (!dark(game, Rect(1699, 130, 63, 600)) || !dark(game, Rect(232, 559, 1414, 174)))
+    {
+        return Ok(None);
+    }
     if complete_grid
         && (load("loot-footer")?
             .locate(game, Rect(130, 749, 480, 73), MATCH)
@@ -484,6 +492,87 @@ mod tests {
             ))
             .is_err()
         );
+    }
+
+    #[test]
+    fn page_archive_and_single_item_stop_read_the_last_row_without_ce_tracking() {
+        use crate::loot_pages::advance;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let jp = jp_loot();
+        anchors(root, &jp);
+        template(root, "loot-ember-icon", &jp, Rect(469, 176, 103, 84));
+        template(root, "loot-ember-quantity-1", &jp, Rect(513, 281, 86, 35));
+        // Two constructed viewports use a real JP header, footer, QP and
+        // ember. Only the third logical row contains the tracked item.
+        let make = |last: bool| {
+            let mut data = jp.bytes().to_vec();
+            let mut fill = |Rect(x, y, w, h): Rect, value: u8| {
+                for k in y..y + h {
+                    data[k * 1920 + x..k * 1920 + x + w].fill(value);
+                }
+            };
+            fill(Rect(1699, 124, 63, 611), 8);
+            fill(Rect(1720, if last { 155 } else { 131 }, 20, 573), 241);
+            fill(Rect(232, 131, 1414, 598), 5);
+            fill(Rect(232, if last { 319 } else { 344 }, 1414, 194), 148);
+            let (sx, y) = if last { (438, 532) } else { (232, 131) };
+            for x in COLUMNS {
+                if last && x != 232 {
+                    break;
+                }
+                for offset in 0..194 {
+                    let from = (131 + offset) * 1920 + sx;
+                    let to = (y + offset) * 1920 + x;
+                    data[to..to + 177].copy_from_slice(&jp.bytes()[from..from + 177]);
+                }
+            }
+            Pixels::read(Cursor::new(encode(1920, 1080, &data))).unwrap()
+        };
+        let first = make(false);
+        let last = make(true);
+        let single = catalog(
+            root.into(),
+            "  templates: {ember: [1]}\n  stop_at: {ember: 1}",
+        );
+        template(root, "loot-ember-1", &jp, Rect(469, 176, 108, 130));
+        assert!(read(&first, &single).unwrap().is_none());
+        assert_eq!(read(&jp, &single).unwrap().unwrap().get("ember"), Some(&1));
+        for archive in [true, false] {
+            let settings = if archive {
+                "  save_png: true"
+            } else {
+                "  templates: {ember: [1]}\n  stop_at: {ember: 1}"
+            };
+            let q=parse(&format!("{BASIC}mirrored: true\nloot:\n{settings}\n  scroll_pages: [{{thumb: [131,704], first_y: 131}}, {{thumb: [155,728], first_y: 319}}]")).unwrap();
+            let c = Catalog {
+                templates: root.into(),
+                loot: q.loot,
+                ..Default::default()
+            };
+            let read_page = |f: &Pixels| {
+                let mut out = crate::vision::Observation::default();
+                observe(f, &c, &mut out).unwrap();
+                assert!(out.loot.is_none());
+                out.loot_page.unwrap()
+            };
+            let first_page = read_page(&first);
+            assert!(first_page.drag.is_some());
+            let partial = advance(&first_page, None, 1).unwrap();
+            assert!(partial.counts.is_empty());
+            let last_page = read_page(&last);
+            assert!(last_page.drag.is_none());
+            let total = advance(&last_page, Some(&partial), 1).unwrap();
+            assert_eq!(total.counts.get("ember").copied(), (!archive).then_some(1));
+            let split = Pixels::read(Cursor::new(with_pixels(
+                &first,
+                &[(Rect(1720, 315, 20, 6), 8)],
+            )))
+            .unwrap();
+            let mut out = crate::vision::Observation::default();
+            observe(&split, &c, &mut out).unwrap();
+            assert!(out.loot_page.is_none() && out.loot.is_none());
+        }
     }
 
     #[test]

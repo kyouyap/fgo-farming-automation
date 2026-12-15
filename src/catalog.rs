@@ -580,7 +580,7 @@ impl Catalog {
         add("selected-1");
         add("selected-2");
         if let Some(loot) = &q.loot {
-            if !loot.templates.is_empty() || loot.five_star_ce {
+            if !loot.templates.is_empty() || loot.complete_grid() {
                 add("loot-layout");
             }
             if loot.complete_grid() {

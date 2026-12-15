@@ -947,7 +947,7 @@ pub struct MaterialGoal {
 
 impl LootPolicy {
     pub(crate) fn complete_grid(&self) -> bool {
-        self.five_star_ce || self.stop_at_materials.is_some()
+        self.five_star_ce || self.stop_at_materials.is_some() || !self.scroll_pages.is_empty()
     }
 }
 
@@ -1417,7 +1417,7 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
         );
         if !loot.scroll_pages.is_empty() {
             ensure!(
-                q.mirrored && loot.complete_grid(),
+                q.mirrored,
                 "戦利品の複数ページにはミラーリングと全枠照合が必要です"
             );
             crate::loot_pages::validate(&loot.scroll_pages)?;
