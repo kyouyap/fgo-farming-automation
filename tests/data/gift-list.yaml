@@ -1,0 +1,30 @@
+job: sorted
+policy: {mode: gifts, item: ember, max_stack: 5, max_total: 10}
+profile:
+  size: [320,180]
+  panels:
+    - screen: gift_list
+      title: {image: before, rect: [0,0,40,32]}
+      button: {image: before, rect: [200,5,60,25]}
+      fields:
+        free_slots: !choices [{image: before, rect: [90,5,40,22], value: 7}]
+      gift_rows:
+        - band: [40,90]
+          button: {image: before, rect: [200,50,60,25]}
+          fields:
+            row: !choices [{image: before, rect: [30,48,40,30], value: r2}]
+            item: !choices [{image: before, rect: [90,48,40,30], value: ember}]
+            quantity: !choices [{image: before, rect: [140,48,40,30], value: 6}]
+        - band: [100,160]
+          button: {image: before, rect: [200,120,60,25]}
+          fields:
+            row: !choices [{image: before, rect: [30,115,40,30], value: r1}]
+            item: !choices [{image: before, rect: [90,115,40,30], value: ember}]
+            quantity: !choices [{image: before, rect: [140,115,40,30], value: 5}]
+    - screen: gift_result
+      title: {image: success, rect: [0,0,40,32]}
+      button: {image: success, rect: [200,120,60,25]}
+      fields:
+        row: !choices [{image: success, rect: [50,40,40,30], value: r1}]
+        item: !choices [{image: success, rect: [90,40,40,30], value: ember}]
+        quantity: !choices [{image: success, rect: [130,40,40,30], value: 5}]

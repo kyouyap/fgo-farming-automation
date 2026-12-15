@@ -1,5 +1,6 @@
 //! Read a calibrated confirmation panel. A partial reading can be inspected but
 //! never authorizes an action. Every scalar comes from a positive visual match.
+mod gifts;
 use super::{Pixels, Rect, Template, ocr};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -27,6 +28,8 @@ struct Panel {
     advance: bool,
     #[serde(default)]
     reject: Vec<Mark>,
+    #[serde(default)]
+    gift_rows: Vec<gifts::RowSpec>,
     fields: BTreeMap<String, Field>,
 }
 #[derive(Deserialize)]
@@ -61,6 +64,7 @@ pub struct Reading {
 pub struct Reader<'a> {
     profile: &'a Profile,
     root: &'a Path,
+    gifts: Option<(String, u32)>,
     samples: BTreeMap<PathBuf, Pixels>,
 }
 
@@ -216,6 +220,7 @@ impl Profile {
             profile: self,
             root,
             samples: BTreeMap::new(),
+            gifts: None,
         }
     }
 }
@@ -270,6 +275,7 @@ impl Reader<'_> {
                     && (!panel.advance || panel.screen.ends_with("_result")),
                 "invalid panel"
             );
+            panel.validate_rows(&mut marks, size)?;
             collect(&panel.fields, &mut marks, size)?;
         }
         let mut hash = Sha256::new().chain_update(Sha256::digest(yaml));
@@ -355,7 +361,11 @@ impl Reader<'_> {
         let mut data = fields(self, &normalized, &panel.fields)?;
         ensure!(data.get("screen").is_none(), "unexpected screen field");
         data["screen"] = Value::String(panel.screen.clone());
-        let [x, y, bw, bh] = panel.button.rect;
+        let (data, [x, y, bw, bh]) = if panel.screen == "gift_list" {
+            self.choose_gift(&normalized, panel, data)?
+        } else {
+            (data, panel.button.rect)
+        };
         let proof = Sha256::new()
             .chain_update((w as u32).to_be_bytes())
             .chain_update((h as u32).to_be_bytes())
@@ -482,6 +492,8 @@ impl Playback {
     pub fn review(self, root: &Path) -> Result<crate::actions::Review> {
         use crate::actions::{Pair, Review};
         let mut reader = self.profile.reader(root);
+        reader.select_policy(&self.policy);
+        reader.pin(&[])?;
         let mut observations = Vec::new();
         for step in self.observations {
             let mut read = |path: PathBuf| reader.read(&std::fs::read(root.join(path))?);

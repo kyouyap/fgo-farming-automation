@@ -177,6 +177,7 @@ fn step(
                 .chain_update(pin)
                 .chain_update(journal.sequence()?.to_be_bytes())
                 .chain_update([u8::from(opens)])
+                .chain_update(serde_json::to_vec(&first.panel.button)?)
                 .chain_update(serde_json::to_vec(&before)?)
                 .finalize()
         );
@@ -288,6 +289,7 @@ pub fn run(
     let mut reader = task
         .profile
         .reader(yaml.parent().context("設定ディレクトリ不明")?);
+    reader.select_policy(&task.policy);
     let pin = reader.pin(&data)?;
     let folder = root.join("actions");
     std::fs::create_dir_all(&folder)?;

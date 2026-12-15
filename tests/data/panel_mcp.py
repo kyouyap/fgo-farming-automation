@@ -397,6 +397,32 @@ def exercise(binary, root):
                                         capture_output=True, text=True, env=env, timeout=10)
                 assert (review.returncode == 0) == accepted, review.stderr
 
+    listing = Path(__file__).resolve().with_name("gift-list.yaml").read_text()
+    Path("screen").write_text("before")
+    Path("touches").write_text("")
+    for bad in [listing.replace("140,115", "140,48"),
+                listing.replace("100,160", "85,160"),
+                listing.replace("value: r2", "value: r1"),
+                listing.replace("value: ember", "value: ce"),
+                listing.replace("value: 7", "value: 4")]:
+        Path("task.yaml").write_text(bad)
+        run("preview", ok=False)
+    other = listing[listing.index("    - screen: gift_list"):listing.index("    - screen: gift_result")]
+    other = other.replace("image: before", "image: other")
+    for a, b in [("r1", "r2"), ("value: 5", "value: 6")]:
+        other = other.replace(a, "_swap_").replace(b, a).replace("_swap_", b)
+    Path("task.yaml").write_text(listing + other)
+    lower = run("preview")["approve_once"]
+    Path("screen").write_text("other")
+    upper = run("preview")["approve_once"]
+    assert lower != upper
+    run("stale", lower, ok=False)
+    Path("screen").write_text("before")
+    run("change", lower, ok=False)
+    assert not Path("touches").read_text()
+    assert run("normal", lower)["usage"]["count"] == 5
+    assert json.loads(Path("touches").read_text()) == {"x": 230, "y": 132}
+
     exercise_lottery_and_enhancement(root, run)
     assert not list(root.rglob("runs.sqlite3"))
 
