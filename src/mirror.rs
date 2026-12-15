@@ -83,6 +83,21 @@ impl Geometry {
             rect: [0, 0, pixels[0], pixels[1]],
         })
     }
+    pub(crate) fn mirror_scale_matches(&self, w: u64, h: u64) -> bool {
+        if !crate::config::mirror_aspect(w, h) {
+            return false;
+        }
+        if (w * 440).abs_diff(h * 868) <= 868 {
+            return true;
+        }
+        // Only the exact backing scale proves that the extra tolerance
+        // reflects a rounded point dimension in an actionable live frame.
+        self.points_size
+            .into_iter()
+            .zip(self.pixels)
+            .all(|(points, pixels)| points > 0 && points.checked_mul(2) == Some(pixels))
+    }
+
     fn calibrated_viewport(&self, canvas: Option<[u32; 4]>) -> bool {
         let [pw, ph] = self.pixels;
         let [left, top, w, h] = canvas.unwrap_or([0, 0, pw, ph]).map(u64::from);
@@ -92,7 +107,7 @@ impl Geometry {
         }
         let (x, y) = (x - left, y - top);
         (330..=1320).contains(&h)
-            && crate::config::mirror_aspect(w, h)
+            && self.mirror_scale_matches(w, h)
             && (x * 868).abs_diff(w * 98) <= 434
             && (y * 440).abs_diff(h * 39) <= 220
             && (rw * 868).abs_diff(w * 697) <= 434
@@ -1302,6 +1317,11 @@ mod report_tests {
             assert!((tap.args["x"].as_f64().unwrap() - ideal).abs() < 1.0);
             assert_eq!(tap.args["y"], 101);
         }
+        for invalid in [[1300, 660], [650, 331], [0, 0], [u32::MAX, 330]] {
+            obs.geometry.points_size = invalid;
+            assert!(prepare(&obs, Intent::ScrollTop).is_err());
+        }
+        obs.geometry.points_size = [650, 330];
         obs.geometry.pixels = [1299, 660];
         assert!(prepare(&obs, Intent::ScrollTop).is_err());
         obs.geometry.pixels = [1300, 662];

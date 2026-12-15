@@ -88,7 +88,9 @@ impl LiveReader {
             };
             let Rect(left, top, w, h) = area;
             ensure!(
-                mirrored_dimensions(w, h),
+                mirrored_dimensions(w, h)
+                    && (input.geometry.window == 0
+                        || input.geometry.mirror_scale_matches(w as u64, h as u64)),
                 "missing or mismatched mirroring calibration ({w}x{h}px)"
             );
             if self.calibrated.as_ref().is_none_or(|reader| {
@@ -614,6 +616,12 @@ mod tests {
                 },
                 png: encode(ow, oh, png::ColorType::Rgba, &outer),
             };
+            if (cw, ch) == (1300, 660) {
+                let original = frame.geometry.points_size;
+                frame.geometry.points_size = frame.geometry.pixels;
+                assert!(reader.observe(&frame, &catalog).is_err());
+                frame.geometry.points_size = original;
+            }
             let first = reader.observe(&frame, &catalog)?;
             frame.id = 2;
             let checked = reader.observe(&frame, &catalog)?;
