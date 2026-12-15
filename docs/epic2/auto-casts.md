@@ -54,7 +54,7 @@ spam:
 
 スキルは明示手順、各ターンの `auto_casts`、`spam` の順に判定する。`spam` の中は前衛の左から、同じサーヴァントはスキル番号順に確認する。使用済みと照合できるまで次の操作に進まない。宝具は明示宝具と各ターンの自動宝具を優先し、残り枠に `spam` の候補を加える。
 
-`target` は前衛枠1〜3、発動元を選ぶ `self`、または対象選択なしの省略を使う。`self` には `skill_choice_dialogs.single-target` の前衛3枠を登録する。FGAの左右指定と人数に応じた自動変換は手動確認が必要。
+`target` には前衛枠1〜3、発動元を選ぶ `self`、2人用の `left` と `right` を指定できる。`self` には `skill_choice_dialogs.single-target` の前衛3枠を登録する。左右を使う場合は `single-target-two` を登録する。2人用の画面が表示されたとき、数字と `self` は発動前に確認した2人の並びから選ぶ。 [2人用の対象画面を登録する](skill-choice.md#前衛2人の対象選択)
 
 各手本フォルダに、照合する名前の `cast-actor-reserve.png`、スキルごとの `spam-reserve-ready-1.png` と `spam-reserve-spent-1.png`、宝具の `spam-reserve-np.png` を置く。スキルアイコンは既存の `ready-*.png` と同じ1920×1080のゲーム領域から、宝具は既存の `np-*.png` と同じ位置・倍率で切り出す。どちらも現在の前衛枠で同じ手本を使う。
 

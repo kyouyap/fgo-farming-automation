@@ -732,8 +732,18 @@ impl Catalog {
             for rule in &member.skills {
                 add(&format!("spam-{actor}-ready-{}", rule.slot));
                 add(&format!("spam-{actor}-spent-{}", rule.slot));
-                for front in 1..=3 {
-                    check_target(rule.target.map(|target| target.resolve(front)))?;
+                if matches!(rule.target, Some(crate::config::SpamTarget::Side(_))) {
+                    ensure!(
+                        matches!(
+                            q.skill_choice_dialogs.get(crate::config::TWO_ALLY_DIALOG),
+                            Some(crate::config::SkillChoiceDialog::TwoTargets { .. })
+                        ),
+                        "spam の左右指定には skill_choice_dialogs.single-target-two が必要です"
+                    );
+                } else {
+                    for front in 1..=3 {
+                        check_target(rule.target.and_then(|target| target.fixed_slot(front)))?;
+                    }
                 }
             }
             if member.np.is_some() {

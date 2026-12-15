@@ -229,7 +229,11 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
             }
             // The master picker has closed. The pending cast still has
             // to prove its cooldown before advancing the action cursor.
-            Some(Pending::Master { target: None, .. } | Pending::Transform { .. }) => {}
+            Some(
+                Pending::Servant { target: None, .. }
+                | Pending::Master { target: None, .. }
+                | Pending::Transform { .. },
+            ) => {}
             None => s.step += 1,
             _ => return Stop("対象選択後のスキルが不明です"),
         }
@@ -1108,7 +1112,7 @@ fn prepare(
                             let skill = Skill {
                                 servant: front,
                                 slot,
-                                target: rule.target.map(|target| target.resolve(front)),
+                                target: rule.target.and_then(|target| target.fixed_slot(front)),
                             };
                             let key = skill.key();
                             if o.spam_ready.contains(&key)
@@ -1117,6 +1121,26 @@ fn prepare(
                                 && !s.skill_uses.contains(&SkillUse::Named(id.clone(), slot))
                                 && !s.skill_uses.contains(&SkillUse::Unidentified(key))
                             {
+                                if let Some(SpamTarget::Side(side)) = rule.target {
+                                    if !matches!(
+                                        q.skill_choice_dialogs.get(TWO_ALLY_DIALOG),
+                                        Some(SkillChoiceDialog::TwoTargets { .. })
+                                    ) {
+                                        return Stop("左右対象のダイアログが未登録です");
+                                    }
+                                    let Some(cast) = skill_choices::Cast::picker(
+                                        SkillChoice::Side {
+                                            dialog: TWO_ALLY_DIALOG.into(),
+                                            side,
+                                        },
+                                        o,
+                                        s.wave,
+                                        s.turn,
+                                    ) else {
+                                        return Stop("左右対象の画面を照合できません");
+                                    };
+                                    s.skill_choice = Some(cast);
+                                }
                                 return cast_skill(s, o, &skill, true);
                             }
                         }

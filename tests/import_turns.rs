@@ -163,16 +163,8 @@ fn fga_targets_and_choices_round_trip_once_each_in_original_order() {
         0,
         "[{dialog: w1-t1-a1-step1, target: 1}, {dialog: w1-t1-a1-step2, option: 2, option_count: 3}, {dialog: w1-t1-a1-step3, target: 3}]",
     );
-    check(
-        0,
-        1,
-        "[{dialog: w1-t1-a2-step1, option: 1, option_count: 2}]",
-    );
-    check(
-        0,
-        2,
-        "[{dialog: w1-t1-a3-step1, option: 2, option_count: 2}]",
-    );
+    check(0, 1, "[{dialog: single-target-two, side: left}]");
+    check(0, 2, "[{dialog: single-target-two, side: right}]");
     check(
         0,
         3,
@@ -276,7 +268,7 @@ fn master_special_target_imports_exactly_one_dialog() {
         .unwrap();
     assert!(out.status.success(), "{out:?}");
     let parsed: serde_yaml_ng::Value = serde_yaml_ng::from_slice(&out.stdout).unwrap();
-    for (i, (option, count)) in [(2, 2), (1, 3), (1, 2)].into_iter().enumerate() {
+    for (i, (option, count)) in [(2, 2), (1, 3)].into_iter().enumerate() {
         let action = &parsed["turns"][0]["actions"][i]["master_skill"];
         assert_eq!(action["slot"].as_u64(), Some(1 + i as u64));
         assert_eq!(action["choice"]["option"].as_u64(), Some(option));
@@ -286,6 +278,46 @@ fn master_special_target_imports_exactly_one_dialog() {
             format!("w1-t1-a{}-step1", i + 1)
         );
     }
+    let left = &parsed["turns"][0]["actions"][2]["master_skill"];
+    assert_eq!(left["slot"].as_u64(), Some(3));
+    assert_eq!(left["choice"]["dialog"], "single-target-two");
+    assert_eq!(left["choice"]["side"], "left");
+    assert!(left["choice"]["option"].is_null());
+}
+
+#[test]
+fn imported_left_and_right_share_one_ally_dialog_and_reject_option_layouts() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = cli(dir.path())
+        .args(["import-turns", "a7b8j7k8,c(7[Ch3B])"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let fragment = String::from_utf8(output.stdout).unwrap();
+    let base = "version: 1\nquest: fixture\nparty: test\nruns: 1\nmirrored: true\nsupport: {}\n";
+    let dialogs = r#"skill_choice_dialogs:
+  single-target-two: {title: [200,110,32,12], two_targets: [[240,205,32,12], [430,205,32,12]]}
+  w1-t2-a1-step1: {title: [220,110,32,12], two_targets: [[245,207,32,12], [433,207,32,12]]}
+  w1-t2-a1-step2: {title: [200,110,32,12], options: [[160,205,32,12], [330,205,32,12], [500,205,32,12]]}
+"#;
+    assert!(fgo::config::parse(&format!("{base}{dialogs}{fragment}")).is_ok());
+    assert!(
+        fgo::config::parse(&format!(
+            "{base}{}{fragment}",
+            dialogs.replace("two_targets:", "options:")
+        ))
+        .is_err()
+    );
+    assert!(
+        fgo::config::parse(&format!(
+            "{base}{}{fragment}",
+            dialogs.replace(
+                "[[240,205,32,12], [430,205,32,12]]",
+                "[[430,205,32,12], [240,205,32,12]]"
+            )
+        ))
+        .is_err()
+    );
 }
 
 #[test]

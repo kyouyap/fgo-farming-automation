@@ -461,6 +461,93 @@ fn registered_single_ally_target_works_for_servant_and_master_and_refuses_a_move
 }
 
 #[test]
+fn two_person_pixels_prove_left_and_right_for_servant_and_master_casts() {
+    use fgo::Intent::MasterSkill;
+    let tmp = fixture();
+    let marks = [
+        ([200, 110], noise(133)),
+        ([240, 205], noise(134)),
+        ([430, 205], noise(135)),
+    ];
+    for ((_, pixels), suffix) in marks.iter().zip(["title", "target-1", "target-2"]) {
+        fs::write(
+            tmp.path().join(format!(
+                "templates/skill-choice-single-target-two-{suffix}.png"
+            )),
+            png([32, 12], pixels),
+        )
+        .unwrap();
+    }
+    for (action, start, expected, button) in [
+        (
+            "{skill_choice: {servant: 1, slot: 2, choices: [{dialog: single-target-two, side: left}]}}",
+            hud(1),
+            SkillChoiceOpen(1, 2),
+            1,
+        ),
+        (
+            "{master_skill: {slot: 2, choice: {dialog: single-target-two, side: right}}}",
+            Observation {
+                master_open: Some(true),
+                master_ready: vec![2],
+                ..hud(1)
+            },
+            MasterSkill(2),
+            2,
+        ),
+    ] {
+        let q = parse(&format!("{HEAD}  single-target-two: {{title: [200,110,32,12], two_targets: [[240,205,32,12], [430,205,32,12]]}}\nturns: [{{wave: 1, actions: [{action}]}}]")).unwrap();
+        let cat = resolve(&q, tmp.path()).unwrap();
+        let mut vision = Vision::open().unwrap();
+        let complete = |id| marked_frame(id, marks.clone().into_iter());
+        let modal = vision.observe(&complete(2), &cat).unwrap();
+        let missing = marked_frame(3, marks.clone().into_iter().take(2));
+        let partial = vision.observe(&missing, &cat).unwrap();
+        assert_eq!(partial.screen, "skill_choice_uncertain");
+        assert!(partial.skill_target.is_none());
+        let mut battle = Battle::default();
+        assert_eq!(next(&q, &mut battle, &start), Act(expected));
+        let input = SkillChoiceTarget("single-target-two".into(), button);
+        assert_eq!(next(&q, &mut battle, &modal), Act(input.clone()));
+        assert!(guard(&modal, &partial, input.clone()).is_err());
+        let latest = vision.observe(&complete(4), &cat).unwrap();
+        let checked = guard(&modal, &latest, input).unwrap();
+        assert_eq!(
+            checked.arguments()["x"],
+            if button == 1 { 342 } else { 532 }
+        );
+        assert_eq!(next(&q, &mut battle, &latest), Wait);
+    }
+}
+
+#[test]
+fn compacted_target_requires_two_proven_members_and_the_requested_slot() {
+    use fgo::Intent::Skill;
+    let q = parse(&format!("{HEAD}  single-target: {{title: [200,110,32,12], targets: {{2: [320,205,32,12]}}}}\n  single-target-two: {{title: [200,110,32,12], two_targets: [[240,205,32,12], [430,205,32,12]]}}\nturns: [{{wave: 1, actions: [{{skill: {{servant: 1, slot: 2, target: 2}}}}]}}]")).unwrap();
+    for (ready, expected) in [
+        (vec![2, 4], Some(2)),
+        (vec![2], None),
+        (vec![2, 7], None),
+        (vec![2, 4, 7], None),
+    ] {
+        let mut battle = Battle::default();
+        let start = Observation { ready, ..hud(1) };
+        assert_eq!(next(&q, &mut battle, &start), Act(Skill(1, 2)));
+        let modal = targets(2, "single-target-two", &[(1, [256, 211]), (2, [446, 211])]);
+        let decision = next(&q, &mut battle, &modal);
+        if let Some(button) = expected {
+            assert_eq!(
+                decision,
+                Act(SkillChoiceTarget("single-target-two".into(), button))
+            );
+            assert_eq!(next(&q, &mut battle, &Observation { id: 3, ..modal }), Wait);
+        } else {
+            assert!(matches!(decision, Stop(_)));
+        }
+    }
+}
+
+#[test]
 fn single_target_templates_are_loaded_only_for_active_party_actions() {
     let tmp = fixture();
     let root = tmp.path();

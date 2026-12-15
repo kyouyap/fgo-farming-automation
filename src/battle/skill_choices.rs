@@ -1,7 +1,7 @@
 use crate::{
     Decision::{self, Act, Stop, Wait},
     Intent,
-    config::{ChoiceSkill, Quest, SkillChoice, SkillChoiceDialog},
+    config::{AllySide, ChoiceSkill, Quest, SkillChoice, SkillChoiceDialog, TWO_ALLY_DIALOG},
     mirror::Geometry,
     vision::{CaptureOrigins, Observation},
 };
@@ -9,6 +9,7 @@ use crate::{
 pub(super) struct Cast {
     key: Option<u8>,
     choices: Vec<SkillChoice>,
+    compact_target: Option<SkillChoice>,
     picked: usize,
     wave: u8,
     turn: u32,
@@ -24,6 +25,7 @@ impl Cast {
         Some(Self {
             key: Some(skill.key()),
             choices: skill.choices.clone(),
+            compact_target: None,
             picked: 0,
             wave,
             turn,
@@ -46,7 +48,7 @@ impl Cast {
         {
             return None;
         }
-        Self::picker(
+        let mut cast = Self::picker(
             SkillChoice::Target {
                 dialog: "single-target".into(),
                 target: slot,
@@ -54,7 +56,18 @@ impl Cast {
             o,
             wave,
             turn,
-        )
+        )?;
+        if matches!(
+            q.skill_choice_dialogs.get(TWO_ALLY_DIALOG),
+            Some(SkillChoiceDialog::TwoTargets { .. })
+        ) && let Some(side) = compact_side(o, slot)
+        {
+            cast.compact_target = Some(SkillChoice::Side {
+                dialog: TWO_ALLY_DIALOG.into(),
+                side,
+            });
+        }
+        Some(cast)
     }
     pub(super) fn picker(
         choice: SkillChoice,
@@ -68,6 +81,7 @@ impl Cast {
         Some(Self {
             key: None,
             choices: vec![choice],
+            compact_target: None,
             picked: 0,
             wave,
             turn,
@@ -129,6 +143,12 @@ impl Cast {
         if self.picked > 0 && self.choices[self.picked - 1].dialog() == id {
             return Wait;
         }
+        if self.picked == 0
+            && let Some(choice) = self.compact_target.take()
+            && choice.dialog() == id
+        {
+            self.choices[0] = choice;
+        }
         let Some(step) = self.choices.get(self.picked) else {
             return Stop("選択式スキルに予定外の選択肢が表示されました");
         };
@@ -151,9 +171,42 @@ impl Cast {
             {
                 Intent::SkillChoiceTarget(dialog.clone(), *target)
             }
+            (SkillChoice::Side { dialog, side }, Some(SkillChoiceDialog::TwoTargets { .. }))
+                if o.skill_target.as_ref().is_some_and(|proof| {
+                    proof.targets.keys().copied().eq([1, 2])
+                        && proof.button(dialog, side.button()).is_some()
+                }) =>
+            {
+                Intent::SkillChoiceTarget(dialog.clone(), side.button())
+            }
             _ => return Stop("選択式スキルの画面・対象枠・選択肢が不一致"),
         };
         self.picked += 1;
         Act(intent)
+    }
+}
+
+fn compact_side(o: &Observation, slot: u8) -> Option<AllySide> {
+    // Missing skill icons or names do not establish that a slot is empty.
+    // The registered two-person layout must independently confirm the count.
+    let occupied: Vec<_> = (1..=3)
+        .filter(|&front| {
+            let name = &o.front_actors[usize::from(front - 1)];
+            name.as_ref().is_some_and(|id| {
+                o.front_actors
+                    .iter()
+                    .filter(|other| other.as_ref() == Some(id))
+                    .count()
+                    == 1
+            }) || [&o.ready, &o.spent, &o.spam_ready, &o.spam_spent]
+                .into_iter()
+                .flatten()
+                .any(|&key| ((front - 1) * 3 + 1..=front * 3).contains(&key))
+        })
+        .collect();
+    match occupied.as_slice() {
+        [left, _] if *left == slot => Some(AllySide::Left),
+        [_, right] if *right == slot => Some(AllySide::Right),
+        _ => None,
     }
 }

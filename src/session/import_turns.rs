@@ -1,4 +1,6 @@
-use crate::config::{Action, ChoiceSkill, MasterSkill, OrderChange, Skill, SkillChoice};
+use crate::config::{
+    Action, AllySide, ChoiceSkill, MasterSkill, OrderChange, Skill, SkillChoice, TWO_ALLY_DIALOG,
+};
 use anyhow::{Result, anyhow, bail, ensure};
 use serde::Serialize;
 use std::{iter::Peekable, str::CharIndices};
@@ -127,6 +129,14 @@ fn parse_turn(wave: u8, turn: usize, text: &str, start: usize) -> Result<Importe
                                     ImportedTarget::Slot(target) => {
                                         SkillChoice::Target { dialog, target }
                                     }
+                                    ImportedTarget::Side(side) => SkillChoice::Side {
+                                        dialog: if grouped {
+                                            dialog
+                                        } else {
+                                            TWO_ALLY_DIALOG.into()
+                                        },
+                                        side,
+                                    },
                                     ImportedTarget::Option { option, count } => {
                                         SkillChoice::Option {
                                             dialog,
@@ -151,6 +161,13 @@ fn parse_turn(wave: u8, turn: usize, text: &str, start: usize) -> Result<Importe
             'j'..='l' => {
                 let (target, choice) = match read_skill_target(&mut input, start)? {
                     Some(ImportedTarget::Slot(slot)) => (Some(slot), None),
+                    Some(ImportedTarget::Side(side)) => (
+                        None,
+                        Some(SkillChoice::Side {
+                            dialog: TWO_ALLY_DIALOG.into(),
+                            side,
+                        }),
+                    ),
                     Some(ImportedTarget::Option { option, count }) => (
                         None,
                         Some(SkillChoice::Option {
@@ -225,6 +242,7 @@ fn parse_turn(wave: u8, turn: usize, text: &str, start: usize) -> Result<Importe
 
 enum ImportedTarget {
     Slot(u8),
+    Side(AllySide),
     Option { option: u8, count: u8 },
 }
 
@@ -274,8 +292,16 @@ fn read_skill_target(
             input.next();
             return Ok(Some(ImportedTarget::Slot(code as u8 - b'0')));
         }
-        '7' | 'K' => (1, 2),
-        '8' | 'U' => (2, 2),
+        '7' | '8' => {
+            input.next();
+            return Ok(Some(ImportedTarget::Side(if code == '7' {
+                AllySide::Left
+            } else {
+                AllySide::Right
+            })));
+        }
+        'K' => (1, 2),
+        'U' => (2, 2),
         '[' => {
             input.next();
             let mut code = String::new();

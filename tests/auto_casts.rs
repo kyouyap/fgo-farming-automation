@@ -177,6 +177,57 @@ spam:
 }
 
 #[test]
+fn named_spam_uses_both_sides_of_the_registered_two_person_layout() {
+    for (side, button) in [("left", 1), ("right", 2)] {
+        let q = quest(&format!(
+            r#"  - wave: 1
+    actions: []
+spam:
+  reserve: {{skills: [{{slot: 1, target: {side}}}]}}
+skill_choice_dialogs:
+  single-target-two: {{title: [200,110,32,12], two_targets: [[240,205,32,12], [430,205,32,12]]}}
+"#,
+        ));
+        let mut battle = Battle::default();
+        let mut hud = battlefield();
+        hud.geometry.window = 1;
+        hud.capture_origins = Some(CaptureOrigins {
+            skills: 43,
+            master: 117,
+            cards: 86,
+        });
+        hud.front_actors[1] = Some("reserve".into());
+        hud.spam_ready = vec![4];
+        check(
+            &q,
+            &mut battle,
+            &mut hud,
+            Decision::Act(Intent::Skill(2, 1)),
+        );
+        hud.screen = "skill_choice".into();
+        hud.skill_target = Some(fgo::vision::SkillTargetObservation {
+            dialog: "single-target-two".into(),
+            targets: [(1, [256, 211]), (2, [446, 211])].into(),
+        });
+        check(
+            &q,
+            &mut battle,
+            &mut hud,
+            Decision::Act(Intent::SkillChoiceTarget(
+                "single-target-two".into(),
+                button,
+            )),
+        );
+        check(&q, &mut battle, &mut hud, Decision::Wait);
+        hud.screen = "battle".into();
+        hud.skill_target = None;
+        hud.spam_ready.clear();
+        hud.spam_spent = vec![4];
+        check(&q, &mut battle, &mut hud, Decision::Act(Intent::Attack));
+    }
+}
+
+#[test]
 fn self_target_uses_the_registered_button_for_the_current_member_slot() {
     let q = quest(
         r#"  - wave: 1

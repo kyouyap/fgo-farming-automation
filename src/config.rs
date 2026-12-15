@@ -489,12 +489,36 @@ pub enum SkillChoice {
         dialog: String,
         target: u8,
     },
+    Side {
+        dialog: String,
+        side: AllySide,
+    },
 }
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AllySide {
+    Left,
+    Right,
+}
+
+impl AllySide {
+    pub(crate) fn button(self) -> u8 {
+        match self {
+            Self::Left => 1,
+            Self::Right => 2,
+        }
+    }
+}
+
+pub(crate) const TWO_ALLY_DIALOG: &str = "single-target-two";
 
 impl SkillChoice {
     pub(crate) fn dialog(&self) -> &str {
         match self {
-            Self::Option { dialog, .. } | Self::Target { dialog, .. } => dialog,
+            Self::Option { dialog, .. }
+            | Self::Target { dialog, .. }
+            | Self::Side { dialog, .. } => dialog,
         }
     }
 }
@@ -510,12 +534,18 @@ pub enum SkillChoiceDialog {
         title: [usize; 4],
         targets: BTreeMap<u8, [usize; 4]>,
     },
+    TwoTargets {
+        title: [usize; 4],
+        two_targets: [[usize; 4]; 2],
+    },
 }
 
 impl SkillChoiceDialog {
     pub(crate) fn title(&self) -> [usize; 4] {
         match self {
-            Self::Options { title, .. } | Self::Targets { title, .. } => *title,
+            Self::Options { title, .. }
+            | Self::Targets { title, .. }
+            | Self::TwoTargets { title, .. } => *title,
         }
     }
 
@@ -524,6 +554,9 @@ impl SkillChoiceDialog {
             Self::Options { options, .. } => (1..).zip(options.iter().copied()).collect(),
             Self::Targets { targets, .. } => {
                 targets.iter().map(|(&slot, &rect)| (slot, rect)).collect()
+            }
+            Self::TwoTargets { two_targets, .. } => {
+                (1..).zip(two_targets.iter().copied()).collect()
             }
         }
     }
@@ -544,6 +577,7 @@ impl SkillChoiceDialog {
             (Self::Targets { targets, .. }, SkillChoice::Target { target, .. }) => {
                 targets.contains_key(target)
             }
+            (Self::TwoTargets { .. }, SkillChoice::Side { .. }) => true,
             _ => false,
         }
     }
@@ -553,6 +587,15 @@ impl SkillChoiceDialog {
             Self::Options { options, .. } => matches!(options.len(), 2 | 3),
             Self::Targets { targets, .. } => {
                 !targets.is_empty() && targets.keys().all(|slot| (1..=3).contains(slot))
+            }
+            Self::TwoTargets {
+                two_targets: [left, right],
+                ..
+            } => {
+                left[0]
+                    .checked_add(left[2])
+                    .is_some_and(|end| end <= FLOW_SIZE[0] / 2)
+                    && right[0] >= FLOW_SIZE[0] / 2
             }
         };
         if !count_valid {
@@ -704,6 +747,7 @@ pub enum SpamMode {
 pub enum SpamTarget {
     Front(u8),
     OwnSlot(SpamOwnSlot),
+    Side(AllySide),
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -713,10 +757,11 @@ pub enum SpamOwnSlot {
 }
 
 impl SpamTarget {
-    pub(crate) fn resolve(self, front: u8) -> u8 {
+    pub(crate) fn fixed_slot(self, front: u8) -> Option<u8> {
         match self {
-            Self::Front(slot) => slot,
-            Self::OwnSlot(_) => front,
+            Self::Front(slot) => Some(slot),
+            Self::OwnSlot(_) => Some(front),
+            Self::Side(_) => None,
         }
     }
 }
@@ -1585,7 +1630,10 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
             || (q.mirrored
                 && q.skill_choice_dialogs
                     .iter()
-                    .all(|(id, panel)| valid_actor_id(id) && panel.valid())),
+                    .all(|(id, panel)| valid_actor_id(id)
+                        && panel.valid()
+                        && (id != TWO_ALLY_DIALOG
+                            || matches!(panel, SkillChoiceDialog::TwoTargets { .. })))),
         "skill_choice_dialogs: ミラーリングで対象枠または2〜3個の選択肢と重ならない範囲を指定してください"
     );
     let mut wave = 0;
@@ -1648,6 +1696,17 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
                 })
                 && member.np.as_ref().is_none_or(|rule| valid_waves(rule.waves.as_deref())),
             "spam.{actor}: 識別子・スキル枠・対象枠・Waveの設定が不正です"
+        );
+        ensure!(
+            !member
+                .skills
+                .iter()
+                .any(|rule| matches!(rule.target, Some(SpamTarget::Side(_))))
+                || matches!(
+                    q.skill_choice_dialogs.get(TWO_ALLY_DIALOG),
+                    Some(SkillChoiceDialog::TwoTargets { .. })
+                ),
+            "spam.{actor}: 左右対象には skill_choice_dialogs.single-target-two が必要です"
         );
     }
     if let Some(rule) = q.shuffle {
@@ -1722,7 +1781,10 @@ fn validate_actions(q: &Quest, t: &Turn, actions: &[Action], path: &str) -> Resu
                         && m.choice.as_ref().is_none_or(|choice| q.mirrored
                             && m.target.is_none()
                             && m.order_change.is_none()
-                            && matches!(choice, SkillChoice::Option { .. })
+                            && matches!(
+                                choice,
+                                SkillChoice::Option { .. } | SkillChoice::Side { .. }
+                            )
                             && q.skill_choice_dialogs
                                 .get(choice.dialog())
                                 .is_some_and(|layout| layout.accepts(choice)))

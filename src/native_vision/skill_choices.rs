@@ -1,6 +1,6 @@
 use super::{Pixels, Rect, Template};
 use crate::{
-    config::{Action, SkillChoiceDialog},
+    config::{Action, SkillChoiceDialog, TWO_ALLY_DIALOG},
     vision::{Observation, SkillChoiceObservation, SkillTargetObservation},
 };
 use anyhow::{Context, Result, ensure};
@@ -104,8 +104,12 @@ impl Reader {
                 _ => false,
             };
         }
-        if single && config.contains_key("single-target") {
-            ids.insert("single-target");
+        if single {
+            ids.extend(
+                ["single-target", TWO_ALLY_DIALOG]
+                    .into_iter()
+                    .filter(|id| config.contains_key(*id)),
+            );
         }
         let dialogs: Vec<_> = ids
             .into_iter()
@@ -114,7 +118,10 @@ impl Reader {
                     .get(id)
                     .with_context(|| format!("選択式スキルの画面が未登録です {id}"))?;
                 let title = Mark::read(root, id, "title", spec.title())?;
-                let target = matches!(spec, SkillChoiceDialog::Targets { .. });
+                let target = matches!(
+                    spec,
+                    SkillChoiceDialog::Targets { .. } | SkillChoiceDialog::TwoTargets { .. }
+                );
                 let prefix = if target { "target" } else { "option" };
                 let buttons = spec
                     .buttons()

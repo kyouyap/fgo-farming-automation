@@ -58,3 +58,18 @@ turns:
 ```
 
 `skill-choice-single-target-title.png` と `skill-choice-single-target-target-2.png` を用意する。対象を複数登録する場合、毎回すべての対象枠が見える必要がある。異なる画面を出す前衛スキルには個別の `skill_choice` を使う。位置やターンが途中で変わったら停止し、同じ対象選択画面が残っても再送しない。選択後にスキルの使用済み表示を確認する。通常の16:9表示では従来の `target.png` を使う。
+
+## 前衛2人の対象選択
+
+2人の味方が表示された画面で `left` と `right` を使うには、`skill_choice_dialogs` に2人用の手本を登録します。見出しと左右それぞれのボタンを、697×392に揃えた画面から切り出します。
+
+```yaml
+skill_choice_dialogs:
+  single-target-two:
+    title: [200, 110, 32, 12]
+    two_targets: [[240, 205, 32, 12], [430, 205, 32, 12]]
+```
+
+座標は例です。`two_targets` の順は左、右です。同じ登録名で `skill-choice-single-target-two-title.png`、`skill-choice-single-target-two-target-1.png`、`skill-choice-single-target-two-target-2.png` を置きます。両側の対象と見出しの一致を確認してから押します。
+
+数字の前衛枠を指定する場合は、通常の `single-target` も登録します。発動前の戦闘画面で2人の枠を確認できた場合に、残った順で左と右に対応付けます。例えば前衛1と2が確認できた場合、前衛2は右になります。前衛1と3が確認できた場合、前衛2への指定は停止します。枠の確認が不足する場合や、1人用の画面は手動で確認します。合成画像と模擬観測で左右と対応付けを検証しました。実機の2人用画面での照合は未確認です。 [FGA の対象割り当て](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/Caster.kt)
