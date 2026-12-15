@@ -25,6 +25,7 @@ pub(crate) use faces::{OwnerTemplates, validate_cast_actor};
 use std::collections::HashMap;
 mod ocr;
 mod pixels;
+mod refill_row;
 pub(crate) use pixels::{crop_png, recording_rgb, validate_template};
 pub mod support;
 
@@ -400,7 +401,9 @@ impl Recognizer {
         }
         if let Some(stock) = count_patch(frame, region).and_then(|p| ocr::number(&p)) {
             result.stock.insert(kind, stock);
-            result.items.insert(kind, [191. / 697., y as f64 / 392.]);
+            if stock > 0 && refill_row::enabled(frame, 697, 392, y as f64 / 392.) {
+                result.items.insert(kind, [191. / 697., y as f64 / 392.]);
+            }
         }
     }
 
@@ -419,7 +422,9 @@ impl Recognizer {
                 .stock
                 .insert(kind, ocr::number(&count_patch(frame, region)?)?);
             let y = if kind == Fruit::Silver { 110.0 } else { 271.0 };
-            result.items.insert(kind, [191.0 / 697.0, y / 392.0]);
+            if result.stock[&kind] > 0 && refill_row::enabled(frame, 697, 392, y / 392.) {
+                result.items.insert(kind, [191.0 / 697.0, y / 392.0]);
+            }
         }
         if let Some(region) = regions.blue {
             self.read_extra_row(frame, &mut result, Fruit::Blue, region, BLUE_Y);

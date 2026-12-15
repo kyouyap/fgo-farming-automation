@@ -188,7 +188,9 @@ pub(super) fn observe(
                     && let Some(n) = count(*rect)
                 {
                     out.stock.insert(kind, n);
-                    out.items.insert(kind, pos);
+                    if n > 0 && super::refill_row::enabled(game, game.width, game.height, pos[1]) {
+                        out.items.insert(kind, pos);
+                    }
                 }
             }
         }

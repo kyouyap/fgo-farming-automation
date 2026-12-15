@@ -18,3 +18,5 @@
 - `cargo test --test recovery` と `cargo test --lib recovery_pages` で異なる回復量、残予算、在庫ゼロ・欠落、表示変更、スクロールの反映待ちを確認した。
 - `FGO_FRUIT_FRAMES` に保存画像の場所、`FGO_FRUIT_TEMPLATES` に非公開の手本ディレクトリを指定し、`cargo test --test native_vision -- --ignored` で一覧4枚を確認した。登録元を含む画像による検査で、未見の端末での認識精度は未測定。
 - 青銅と黄金の消費確認画面は実画像が未収集。実機での選択・消費は行っていない。
+
+[Mashの在庫切れ判定](https://github.com/ZaiZheTingDun/mash-app/blob/8a8ea31626ba65e88f23d1d7493f536c7bf524e8/sidecar/cv-code/mash_cv/detection/elements.py)と同じく、果実の図柄から離れた説明欄で暗転を判定する。明度95未満の画素が55%以上なら、個数を読めてもタップ位置を返さない。固定版の日本版の青銅だけが暗転した画面と中国版の全行が明るい画面で、原寸と縮小後の3行を比較した。
