@@ -99,7 +99,7 @@ issue	source	key
 7	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/SupportPrefsCore.kt	friendNames
 7	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/SupportPrefsCore.kt	preferredServants
 7	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/SupportPrefsCore.kt	mlb
-9	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/SupportPrefsCore.kt	preferredCEs
+7	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/SupportPrefsCore.kt	preferredCEs
 7	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/SupportPrefsCore.kt	friendsOnly
 7	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/SupportPrefsCore.kt	selectionMode
 7	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/SupportPrefsCore.kt	fallbackTo
