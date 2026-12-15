@@ -167,7 +167,8 @@ fn panel_mode(reading: &Reading, policy: &Policy) -> Result<Mode> {
         }
         (
             Some(
-                "pick_material"
+                "material_list"
+                | "pick_material"
                 | "select_material"
                 | "review_materials"
                 | "advance_material_page"
@@ -178,6 +179,25 @@ fn panel_mode(reading: &Reading, policy: &Policy) -> Result<Mode> {
             ),
             Policy::Enhance { target, .. },
         ) => {
+            if data["screen"] == "material_list" {
+                let current = data["current"].as_u64().context("現在レベルが不明です")?;
+                let cap = data["level_cap"].as_u64().context("レベル上限が不明です")?;
+                ensure!(
+                    matches!(
+                        policy,
+                        Policy::Enhance {
+                            pick_materials: true,
+                            ..
+                        }
+                    ) && (1..cap).contains(&current)
+                        && data["selected_total"].as_u64().is_some()
+                        && (!policy.selects_ce_base()
+                            || data["base_slot"]
+                                .as_str()
+                                .is_some_and(|s| !s.trim().is_empty())),
+                    "素材一覧の対象または選択状態が不明です"
+                );
+            }
             let shown = data.get("target").unwrap_or(&data["selection"]["target"]);
             let observed: Target =
                 serde_json::from_value(shown.clone()).context("画面の対象が不明です")?;
@@ -339,7 +359,7 @@ fn classify(
             }
 
             reader.pin(&yaml)?;
-            let reading = match reader.read(&frame.png) {
+            let reading = match reader.read_for_mode(&frame.png) {
                 Ok(reading) => reading,
                 Err(err) if err.is::<NoPanel>() => return Ok(None),
                 Err(err) => return Err(err),

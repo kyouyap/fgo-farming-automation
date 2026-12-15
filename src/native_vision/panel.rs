@@ -95,6 +95,11 @@ impl std::fmt::Display for NoPanel {
 
 impl std::error::Error for NoPanel {}
 
+enum Purpose {
+    Identify,
+    PlanAction,
+}
+
 pub struct Reader<'a> {
     profile: &'a Profile,
     root: &'a Path,
@@ -732,7 +737,15 @@ impl Reader<'_> {
     pub fn read(&mut self, png: &[u8]) -> Result<Reading> {
         Ok(self.read_evidence(png)?.0)
     }
+    pub(super) fn read_for_mode(&mut self, png: &[u8]) -> Result<Reading> {
+        Ok(self.observe_panel(png, Purpose::Identify)?.0)
+    }
+
     pub(crate) fn read_evidence(&mut self, png: &[u8]) -> Result<(Reading, [u8; 32])> {
+        self.observe_panel(png, Purpose::PlanAction)
+    }
+
+    fn observe_panel(&mut self, png: &[u8], purpose: Purpose) -> Result<(Reading, [u8; 32])> {
         use sha2::{Digest, Sha256};
         let image = Pixels::read(Cursor::new(png))?;
         let [w, h] = self.profile.size;
@@ -773,7 +786,10 @@ impl Reader<'_> {
             self.choose_gift(&normalized, panel, data, &mut gift_page)?
         } else if panel.screen == "skill_menu" {
             self.choose_skill(&normalized, panel, data)?
-        } else if panel.screen == "material_list" {
+        } else if panel.screen == "material_list" && matches!(purpose, Purpose::PlanAction) {
+            // Only the action path has a journal with the selected base and
+            // previous material pages. Detection retains the non-actionable
+            // material_list tag and never invents a selection from empty usage.
             self.choose_material(&normalized, panel, data)?
         } else if panel.screen == "ce_base_list" {
             self.choose_ce_base(&normalized, panel, data)?

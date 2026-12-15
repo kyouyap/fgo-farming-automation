@@ -1211,10 +1211,13 @@ def exercise_material_inventory(root, run, *, ce_base=False, pages_only=False, c
                     match = suggest(name)
                     assert match.returncode == 0, (name, match.stderr)
                     assert json.loads(match.stdout)["mode"] == "craft_essence_enhance"
-                # A material list alone does not prove which copy was selected.
-                assert suggest("second-empty").returncode != 0
+                # The material screen identifies a mode, never a choice of copy or a spend.
+                for name in ["second-empty", "second-one", "second-two"]:
+                    match = suggest(name)
+                    assert match.returncode == 0, (name, match.stderr)
+                    assert json.loads(match.stdout)["screen"] == "material_list"
                 configure(dict(repeat_policy, ce_bomb=dict(repeat_policy["ce_bomb"], base_ids=["base"])))
-                for name in ["second-list", "second-ready", "second-confirm", "second-result"]:
+                for name in ["second-list", "second-ready", "second-empty", "second-confirm", "second-result"]:
                     mismatch = suggest(name)
                     assert mismatch.returncode != 0 and not mismatch.stdout, (name, mismatch.stdout)
                 configure(repeat_policy)
