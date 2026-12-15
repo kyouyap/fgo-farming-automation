@@ -45,6 +45,8 @@ pub struct Catalog {
     #[serde(skip)]
     pub track_card_owners: bool,
     #[serde(skip)]
+    pub track_card_affinities: bool,
+    #[serde(skip)]
     pub natural_ap_wait: bool,
     #[serde(skip)]
     pub track_np_colors: bool,
@@ -241,6 +243,10 @@ fn resolve_in(
             )
         }));
     let flow_root = copy_to.map_or_else(|| templates.clone(), |dir| dir.join("templates"));
+    let track_card_affinities = q.uses_card_affinity();
+    if track_card_affinities {
+        crate::native_vision::AffinityMarkers::open(&flow_root)?;
+    }
     let flow = std::sync::Arc::new(crate::native_vision::flow::Reader::open(
         &flow_root, &q.flow,
     )?);
@@ -266,6 +272,7 @@ fn resolve_in(
         natural_ap_wait: q.natural_ap_wait_secs.is_some(),
         track_card_owners: !q.card_owner_priority.is_empty()
             || chains.clone().any(|chain| *chain == Chain::Brave),
+        track_card_affinities,
         track_np_colors: chains.any(|chain| *chain != Chain::Brave),
         loot: q.loot.clone(),
         min_level: q.support.min_level,

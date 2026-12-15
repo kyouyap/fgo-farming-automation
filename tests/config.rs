@@ -8,7 +8,10 @@ fn example_defaults() {
     let q=parse("version: 1\nquest: x\nparty: p\nruns: 2\nsupport: {}\nturns: [{wave: 1, actions: []}, {wave: 1, actions: []}]").unwrap();
     assert_eq!(q.support.max_refreshes, 3);
     assert!(q.apples.is_empty());
-    assert_eq!(q.card_priority, [Color::Arts, Color::Buster, Color::Quick]);
+    assert_eq!(
+        q.card_priority,
+        Priority::Colors([Color::Arts, Color::Buster, Color::Quick])
+    );
 }
 #[test]
 fn reject_invalid() {

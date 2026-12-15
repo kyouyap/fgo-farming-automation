@@ -16,9 +16,76 @@ pub enum Chain {
     Brave,
     Avoid,
 }
-pub type Priority = [Color; 3];
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+pub enum Affinity {
+    Weak,
+    Normal,
+    Resist,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+pub enum CardScore {
+    WB,
+    WA,
+    WQ,
+    B,
+    A,
+    Q,
+    RB,
+    RA,
+    RQ,
+}
+
+impl CardScore {
+    fn from_card(color: Color, affinity: Affinity) -> Self {
+        use Affinity::*;
+        use Color::*;
+        match (color, affinity) {
+            (Buster, Weak) => Self::WB,
+            (Arts, Weak) => Self::WA,
+            (Quick, Weak) => Self::WQ,
+            (Buster, Normal) => Self::B,
+            (Arts, Normal) => Self::A,
+            (Quick, Normal) => Self::Q,
+            (Buster, Resist) => Self::RB,
+            (Arts, Resist) => Self::RA,
+            (Quick, Resist) => Self::RQ,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum Priority {
+    Colors([Color; 3]),
+    Affinities([CardScore; 9]),
+}
+
+impl Priority {
+    fn valid(self) -> bool {
+        match self {
+            Self::Colors(colors) => colors.into_iter().collect::<HashSet<_>>().len() == 3,
+            Self::Affinities(scores) => scores.into_iter().collect::<HashSet<_>>().len() == 9,
+        }
+    }
+
+    pub(crate) fn uses_affinity(self) -> bool {
+        matches!(self, Self::Affinities(_))
+    }
+
+    pub(crate) fn rank(self, color: Color, affinity: Option<Affinity>) -> Option<usize> {
+        match self {
+            Self::Colors(colors) => colors.iter().position(|&c| c == color),
+            Self::Affinities(scores) => {
+                let score = CardScore::from_card(color, affinity?);
+                scores.iter().position(|&s| s == score)
+            }
+        }
+    }
+}
+
 fn priority() -> Priority {
-    [Color::Arts, Color::Buster, Color::Quick]
+    Priority::Colors([Color::Arts, Color::Buster, Color::Quick])
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -409,9 +476,6 @@ pub struct Quest {
     pub wave_cards: BTreeMap<u8, WaveCards>,
     pub turns: Vec<Turn>,
 }
-fn colors(p: Priority) -> bool {
-    p.into_iter().collect::<HashSet<_>>().len() == 3
-}
 fn distinct_chains(chains: &[Chain]) -> bool {
     chains.iter().collect::<HashSet<_>>().len() == chains.len()
 }
@@ -513,7 +577,7 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
             screen.label()
         );
     }
-    ensure!(colors(q.card_priority), "card_priority");
+    ensure!(q.card_priority.valid(), "card_priority");
     ensure!(
         q.support
             .min_skills
@@ -651,7 +715,7 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
         );
         wave = t.wave;
         ensure!(
-            t.card_priority.is_none_or(colors),
+            t.card_priority.is_none_or(Priority::valid),
             "turns[{i}].card_priority"
         );
         ensure!(
@@ -661,7 +725,7 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
         if let Some(f) = &t.if_enemies_remain {
             ensure!(
                 f.max_turns > 0
-                    && f.card_priority.is_none_or(colors)
+                    && f.card_priority.is_none_or(Priority::valid)
                     && f.chain_priority.as_deref().is_none_or(distinct_chains)
                     && q.turns.get(i + 1).is_none_or(|n| n.wave != wave),
                 "turns[{i}].if_enemies_remain"
@@ -678,7 +742,7 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
     for (&n, cards) in &q.wave_cards {
         ensure!(
             (1..=wave).contains(&n)
-                && cards.card_priority.is_none_or(colors)
+                && cards.card_priority.is_none_or(Priority::valid)
                 && distinct_chains(&cards.chain_priority),
             "wave_cards[{n}]"
         );
@@ -729,6 +793,17 @@ impl Quest {
         self.turns.iter().flat_map(|t| {
             std::iter::once(&t.auto_casts).chain(t.if_enemies_remain.iter().map(|f| &f.auto_casts))
         })
+    }
+
+    pub(crate) fn uses_card_affinity(&self) -> bool {
+        std::iter::once(self.card_priority)
+            .chain(self.wave_cards.values().filter_map(|w| w.card_priority))
+            .chain(self.turns.iter().flat_map(|t| {
+                t.card_priority
+                    .into_iter()
+                    .chain(t.if_enemies_remain.as_ref().and_then(|f| f.card_priority))
+            }))
+            .any(Priority::uses_affinity)
     }
 
     pub(crate) fn card_policy<'a>(

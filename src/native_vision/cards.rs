@@ -1,8 +1,8 @@
 //! Card observations on the calibrated JP cards viewport.
 //! Mash command card slots and saturation-weighted suit signatures (see THIRD_PARTY_NOTICES).
 use super::pixels::{Pixels, Rect, Template, decode};
-use crate::config::Color;
-use anyhow::{Result, ensure};
+use crate::config::{Affinity, Color};
+use anyhow::{Context, Result, ensure};
 use std::{fs::File, path::Path};
 
 const NP_CENTERS: [usize; 3] = [222, 346, 474];
@@ -114,6 +114,59 @@ fn small_template(path: &Path) -> Result<Template> {
     let [w, h] = template_size(original.width, original.height);
     ensure!(w > 0 && h > 0, "empty card template");
     Template::new(&original.resize_area(w, h)).ok_or_else(|| anyhow::anyhow!("blank card template"))
+}
+
+const WEAK_CHANNELS: [usize; 2] = [0, 1];
+const RESIST_CHANNELS: [usize; 2] = [2, 0];
+
+pub(crate) struct AffinityMarkers {
+    weak: Template,
+    resist: Template,
+}
+
+impl AffinityMarkers {
+    pub(crate) fn open(root: &Path) -> Result<Self> {
+        let marker = |name: &str, channels: [usize; 2]| -> Result<Template> {
+            let path = root.join(format!("card-affinity-{name}.png"));
+            let (info, bytes) =
+                decode(File::open(&path).with_context(|| path.display().to_string())?)
+                    .with_context(|| path.display().to_string())?;
+            let original = Rect(0, 0, info.width as usize, info.height as usize);
+            let [w, h] = template_size(original.2, original.3);
+            ensure!(
+                (10..=45).contains(&w) && (4..=23).contains(&h),
+                "相性手本の寸法が不正です {}",
+                path.display()
+            );
+            let rgb = Pixels::rgb(&info, &bytes, original, [w, h])?;
+            Template::new(&Pixels::color_difference(&rgb, w, channels[0], channels[1]))
+                .with_context(|| format!("相性手本の色が不鮮明です {}", path.display()))
+        };
+        Ok(Self {
+            weak: marker("weak", WEAK_CHANNELS)?,
+            resist: marker("resist", RESIST_CHANNELS)?,
+        })
+    }
+
+    pub(super) fn read(&self, rgb: &[u8], suits: &[Option<Color>; 5]) -> [Option<Affinity>; 5] {
+        let [red, blue] = [WEAK_CHANNELS, RESIST_CHANNELS]
+            .map(|[high, low]| Pixels::color_difference(rgb, 697, high, low));
+        std::array::from_fn(|slot| {
+            suits[slot]?;
+            // AttackScreenLocations.affinityRegion in the pinned FGA source.
+            let x = [80, 221, 360, 499, 639][slot];
+            let area = Rect(x, 160, 68.min(red.width - x), 72);
+            match (
+                self.weak.locate_best(&red, area, 0.76),
+                self.resist.locate_best(&blue, area, 0.76),
+            ) {
+                (None, None) => Some(Affinity::Normal),
+                (Some(hit), None) if hit.score >= 0.88 => Some(Affinity::Weak),
+                (None, Some(hit)) if hit.score >= 0.88 => Some(Affinity::Resist),
+                _ => None,
+            }
+        })
+    }
 }
 
 pub(super) fn selection(frame: &Pixels, root: &Path) -> Result<(Vec<u8>, u8)> {
@@ -245,6 +298,169 @@ mod tests {
         assert_eq!(classify([45.; 3], &icons), None);
         assert_eq!(classify([0., 80., 80.], &icons), None);
         assert_eq!(classify([100., 0., 10.], &icons), Some(Color::Buster));
+    }
+
+    fn rgb_png(rgb: &[u8], w: usize, h: usize) -> Vec<u8> {
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, w as u32, h as u32);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(rgb)
+            .unwrap();
+        png
+    }
+
+    fn paint(rgb: &mut [u8], width: usize, at: [usize; 2], crop_width: usize, crop: &[u8]) {
+        let [x, y] = at;
+        for (row, values) in crop.chunks_exact(crop_width * 3).enumerate() {
+            let start = ((y + row) * width + x) * 3;
+            rgb[start..start + values.len()].copy_from_slice(values);
+        }
+    }
+
+    #[test]
+    fn saved_cards_distinguish_affinity_and_keep_disabled_slots_unclassified() {
+        use crate::{
+            catalog::{self, Catalog},
+            config::parse_for_inspect,
+            native_vision::LiveReader,
+            vision::Frame,
+        };
+        use std::{fs, io::Cursor};
+
+        let root = Path::new(
+            ".local/upstream/mash/sidecar/cv-code/tests/test_data/screenshots/battle/cards",
+        );
+        let png = fs::read(root.join("jp_command_morgan.png")).unwrap();
+        let (info, bytes) = decode(Cursor::new(&png)).unwrap();
+        let game = Pixels::from_decoded(&info, &bytes).unwrap();
+        let viewport = Rect(0, 0, game.width, game.height);
+        let rgb = Pixels::rgb(&info, &bytes, viewport, [697, 392]).unwrap();
+        let weak = Pixels::resize_rgb(&rgb, 697, Rect(239, 199, 24, 12), [66, 33]);
+        let local = tempfile::tempdir().unwrap();
+        let templates = local.path().join("templates");
+        fs::create_dir(&templates).unwrap();
+        fs::write(local.path().join("catalog.json"), r#"{"parties":{}}"#).unwrap();
+        let yaml = "version: 1\nquest: q\nparty: p\nruns: 1\nsupport: {}\nturns: []";
+        let default = catalog::resolve(&parse_for_inspect(yaml).unwrap(), local.path()).unwrap();
+        assert!(!default.track_card_affinities);
+        let quest = parse_for_inspect(&format!(
+            "{yaml}\ncard_priority: [WB, WA, WQ, B, A, Q, RB, RA, RQ]"
+        ))
+        .unwrap();
+        let weak_path = templates.join("card-affinity-weak.png");
+        fs::write(&weak_path, rgb_png(&weak, 66, 33)).unwrap();
+        let resist: Vec<_> = weak
+            .chunks_exact(3)
+            .rev()
+            .flat_map(|p| [p[1], p[2], p[0]])
+            .collect();
+        let resist_path = templates.join("card-affinity-resist.png");
+        assert!(catalog::resolve(&quest, local.path()).is_err());
+        fs::write(&resist_path, rgb_png(&resist, 66, 33)).unwrap();
+        let catalog = catalog::resolve(&quest, local.path()).unwrap();
+        let mut reader = LiveReader::default();
+        let out = reader
+            .observe(
+                &Frame {
+                    id: 1,
+                    png,
+                    ..Default::default()
+                },
+                &catalog,
+            )
+            .unwrap();
+        assert_eq!(out.screen, "cards");
+        assert_eq!(
+            out.card_affinities,
+            [
+                Some(Affinity::Normal),
+                Some(Affinity::Weak),
+                Some(Affinity::Weak),
+                Some(Affinity::Weak),
+                Some(Affinity::Weak),
+            ]
+        );
+        let png = fs::read(root.join("jp_command.png")).unwrap();
+        let mut frame = Frame {
+            id: 2,
+            png,
+            ..Default::default()
+        };
+        let neutral = reader.observe(&frame, &catalog).unwrap();
+        assert_eq!(neutral.screen, "cards");
+        assert_eq!(neutral.card_affinities, [Some(Affinity::Normal); 5]);
+
+        let (info, bytes) = decode(Cursor::new(&frame.png)).unwrap();
+        let viewport = Rect(0, 0, info.width as usize, info.height as usize);
+        let mut rgb = Pixels::rgb(&info, &bytes, viewport, [1920, 1080]).unwrap();
+        paint(&mut rgb, 1920, [658, 549], 66, &resist);
+        frame.id = 3;
+        frame.png = rgb_png(&rgb, 1920, 1080);
+        let marked = reader.observe(&frame, &catalog).unwrap();
+        assert_eq!(marked.screen, "cards");
+        assert_eq!(marked.cards, neutral.cards);
+        assert_eq!(
+            marked.card_affinities,
+            [
+                Some(Affinity::Normal),
+                Some(Affinity::Resist),
+                Some(Affinity::Normal),
+                Some(Affinity::Normal),
+                Some(Affinity::Normal),
+            ]
+        );
+
+        let markers = AffinityMarkers::open(&templates).unwrap();
+        let (info, bytes) = decode(Cursor::new(&frame.png)).unwrap();
+        let rgb = Pixels::rgb(&info, &bytes, Rect(0, 0, 1920, 1080), [697, 392]).unwrap();
+        let mut suits = marked.cards;
+        suits[1] = None;
+        assert_eq!(markers.read(&rgb, &suits)[1], None);
+
+        let mut conflicting = Pixels::resize_rgb(&rgb, 697, Rect(0, 0, 697, 392), [1920, 1080]);
+        paint(&mut conflicting, 1920, [658, 477], 66, &weak);
+        frame.id = 4;
+        frame.png = rgb_png(&conflicting, 1920, 1080);
+        let ambiguous = reader.observe(&frame, &catalog).unwrap();
+        assert_eq!(ambiguous.card_affinities[1], None);
+
+        fs::write(
+            templates.join("preview.json"),
+            r#"{"size":[868,440],"viewport":[98,39,697,392],"battle":{"skills":98,"master":98,"cards":86}}"#,
+        ).unwrap();
+        let button = Pixels::resize_rgb(&rgb, 697, Rect(631, 345, 45, 30), [45, 30]);
+        fs::write(
+            templates.join("preview-cards.png"),
+            rgb_png(&button, 45, 30),
+        )
+        .unwrap();
+        for n in 1..=2 {
+            let selects: Vec<_> = (0..66 * 33)
+                .flat_map(|i| {
+                    let v = if i % (19 + n) < 7 { 255 } else { 0 };
+                    [v; 3]
+                })
+                .collect();
+            fs::write(
+                templates.join(format!("selected-{n}.png")),
+                rgb_png(&selects, 66, 33),
+            )
+            .unwrap();
+        }
+        let mut padded = vec![0; 868 * 440 * 3];
+        paint(&mut padded, 868, [86, 39], 697, &rgb);
+        frame.id = 5;
+        frame.png = rgb_png(&padded, 868, 440);
+        let mirrored = Catalog {
+            mirrored: true,
+            ..catalog
+        };
+        let observed = reader.observe(&frame, &mirrored).unwrap();
+        assert_eq!(observed.screen, "cards");
+        assert_eq!(observed.card_affinities, marked.card_affinities);
     }
 
     #[test]

@@ -313,6 +313,7 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
         np_colors,
         picks,
         cards,
+        card_affinities,
         card_owners,
         party_ok,
         caster_tab,
@@ -1013,6 +1014,10 @@ mod report_tests {
         assert!(tap.verify_latest(&frame).is_err());
         let last = prepare_card(&frame, Intent::Card(1)).unwrap();
         frame.id += 1;
+        frame.card_affinities[0] = Some(crate::config::Affinity::Weak);
+        assert!(last.verify_latest(&frame).is_err());
+        frame.card_affinities[0] = None;
+        assert!(last.verify_latest(&frame).is_ok());
         frame.picks = 3;
         assert!(last.verify_latest(&frame).is_err());
         assert!(prepare_card(&frame, Intent::Card(1)).is_err());

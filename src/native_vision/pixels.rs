@@ -99,6 +99,17 @@ impl Pixels {
         rgb
     }
 
+    pub(super) fn color_difference(rgb: &[u8], width: usize, high: usize, low: usize) -> Self {
+        Self {
+            width,
+            height: rgb.len() / (width * 3),
+            data: rgb
+                .chunks_exact(3)
+                .map(|pixel| pixel[high].saturating_sub(pixel[low]))
+                .collect(),
+        }
+    }
+
     pub fn contains(&self, rect: Rect) -> bool {
         let (right, bottom) = rect.end();
         rect.2 > 0 && rect.3 > 0 && right <= self.width && bottom <= self.height

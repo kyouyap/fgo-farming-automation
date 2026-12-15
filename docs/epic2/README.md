@@ -45,6 +45,8 @@ python3 scripts/fga_audit.py --log .local/verify2/vi.log --run 49 | diff - docs/
 
 `wave_cards` を使うとWave内の既定値をまとめて指定できる。ターン・追撃に書いた値、Waveの値、全体の値の順に使う。宝具を含むターンの `cards_before_np: 1` は通常カードを1枚選んでから宝具を指定順に押す。通常カードと宝具は合計3枚まで。`chain_priority: []` で Wave のチェイン指定を解除する。
 
+色と相性を組み合わせる場合は [通常カードの相性優先順](affinity.md) を参照する。
+
 ## 周回外の消費条件を検査する
 
 ```sh

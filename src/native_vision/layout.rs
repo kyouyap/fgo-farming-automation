@@ -129,6 +129,10 @@ pub(super) fn observe(
             let reduced = Pixels::resize_rgb(rgb, game.width, whole, [697, 392]);
             out.cards = cards::read_suits(697, 392, 3, &reduced, 0)?;
             cards::exclude_disabled(game, &mut out.cards)?;
+            if catalog.track_card_affinities {
+                out.card_affinities =
+                    cards::AffinityMarkers::open(root)?.read(&reduced, &out.cards);
+            }
             out.nps = [0.319, 0.497, 0.68]
                 .into_iter()
                 .enumerate()

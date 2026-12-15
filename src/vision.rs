@@ -95,6 +95,7 @@ pub struct Observation {
     pub np_colors: [Option<crate::config::Color>; 3],
     pub picks: u8,
     pub cards: [Option<crate::config::Color>; 5],
+    pub card_affinities: [Option<crate::config::Affinity>; 5],
     pub card_owners: [Option<u8>; 5],
     pub party_ok: bool,
     pub caster_tab: Option<bool>,

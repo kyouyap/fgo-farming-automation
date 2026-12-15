@@ -42,6 +42,7 @@ struct FacePick {
     slot: u8,
     color: Color,
     owner: Option<u8>,
+    affinity: Option<Affinity>,
 }
 
 struct CardPlan {
@@ -311,6 +312,9 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
             let i = usize::from(card.slot - 1);
             o.cards[i] != Some(card.color)
                 || card
+                    .affinity
+                    .is_some_and(|a| o.card_affinities[i] != Some(a))
+                || card
                     .owner
                     .is_some_and(|owner| o.card_owners[i] != Some(owner))
         }) {
@@ -325,10 +329,11 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
     }
     let next_np = remaining.first().filter(|_| s.picks >= cards_before_np);
     let need_owner = !q.card_owner_priority.is_empty();
+    let need_affinity = priority.uses_affinity();
     let needed = 3 - planned.len();
     if s.card_plan.is_none()
         && needed > 0
-        && (need_owner || !chains.is_empty() || next_np.is_none())
+        && (need_owner || need_affinity || !chains.is_empty() || next_np.is_none())
     {
         let owner_rank = |owner| q.card_owner_priority.iter().position(|n| Some(*n) == owner);
         let mut known: Vec<_> = o
@@ -342,6 +347,7 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
                     slot: i as u8 + 1,
                     color,
                     owner,
+                    affinity: o.card_affinities[i].filter(|_| need_affinity),
                 })
             })
             .collect();
@@ -352,10 +358,13 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
                 "必要な通常カードを識別できません"
             });
         }
+        if need_affinity && known.iter().any(|card| card.affinity.is_none()) {
+            return Stop("通常カードの相性を確認できません");
+        }
         known.sort_by_key(|card| {
             (
                 owner_rank(card.owner),
-                priority.iter().position(|c| *c == card.color),
+                priority.rank(card.color, card.affinity),
             )
         });
         let (mut faces, chain) = choose_chain(&known, needed, chains, planned, &o.np_colors);

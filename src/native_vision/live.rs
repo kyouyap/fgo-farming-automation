@@ -257,6 +257,11 @@ impl Recognizer {
                 }
                 out.cards = cards::read_suits(868, 440, 3, rgb, left)?;
                 cards::exclude_disabled(&centered, &mut out.cards)?;
+                if catalog.track_card_affinities {
+                    let reduced =
+                        Pixels::resize_rgb(rgb, 868, Rect(left, 39, 697, 392), [697, 392]);
+                    out.card_affinities = AffinityMarkers::open(root)?.read(&reduced, &out.cards);
+                }
             }
         }
         if out.screen == "win" {
