@@ -23,7 +23,7 @@ enum PanelSessionTest {
                         "scroll-lottery-navigation", "changed-lottery", "changed-lottery-nonzero", "changed-material",
                         "changed-material-mismatch",
                         "changed-scroll", "summon-cap", "summon-missing-count", "summon-over-cap", "summon-wrong-result",
-                        "checkbox-two", "checkbox-duplicate", "checkbox-pick", "checkbox-receive", "checkbox-wrong-row", "checkbox-wrong-total",
+                        "checkbox-list", "checkbox-missing", "checkbox-two", "checkbox-duplicate", "checkbox-pick", "checkbox-receive", "checkbox-wrong-row", "checkbox-wrong-total",
                         "checkbox-disabled", "checkbox-wrong-projection",
                         "inventory-add", "inventory-review", "inventory-enhance", "inventory-wrong", "inventory-duplicate",
                         "inventory-blocked",
@@ -266,6 +266,18 @@ enum PanelSessionTest {
             precondition(result.usage == preview.offer.projected)
             if selecting { precondition(message.contains("別の承認")) }
         }
+        for name in ["checkbox-list", "checkbox-missing"] {
+            session.choose(root.appendingPathComponent(name + ".yaml"))
+            session.setRun(.batch(3))
+            session.preview()
+            try await finish(session)
+            if name == "checkbox-list" {
+                precondition(previewOf(session).offer.confirmation.giftPlan.map(\.row) == ["r1", "r2"])
+            } else {
+                guard case .failed = session.phase else { fatalError("Accepted missing gift plan") }
+            }
+        }
+        session.setRun(.once)
         for name in ["checkbox-duplicate", "checkbox-wrong-row", "checkbox-wrong-total", "checkbox-disabled", "checkbox-wrong-projection"] {
             session.choose(root.appendingPathComponent(name + ".yaml"))
             session.preview()
@@ -871,6 +883,13 @@ enum PanelSessionTest {
                 if name == "checkbox-wrong-projection":
                     projected["count"] = 5
             response = dict(job="fixture", policy=policy, usage=usage, sent=False)
+            if batch:
+                policy["max_gift_rows"] = 2
+                if name == "checkbox-list":
+                    confirmation.update(gift_plan=[gift, dict(gift, row="r2")])
+                response.update(confirmation=confirmation, projected=projected, approve_batch=token, batch_limit=limit)
+                print(json.dumps(response))
+                sys.exit()
             if approved:
                 response.update(usage=projected, sent=True, confirmed=True, completed=1)
             else:

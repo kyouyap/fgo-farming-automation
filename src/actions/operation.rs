@@ -306,6 +306,7 @@ fn step(
     let report = token.is_some()
         && std::env::var_os("FGO_PANEL_PROGRESS").as_deref() == Some(std::ffi::OsStr::new("1"));
     let mut mapping = None;
+    let mut gift_plan = Vec::new();
     let mut landing: Option<Sample> = None;
     for round in 1..=limit {
         if round > 1 {
@@ -333,6 +334,13 @@ fn step(
         if let Some(last) = landing.take() {
             last.recheck(&first)?;
         }
+        // An approval for multiple rows covers one displayed selection only.
+        // Never inherit it across a scroll, lottery transition, or new page.
+        if round == 1 {
+            gift_plan = first.panel.gift_plan().to_vec();
+        } else if first.panel.gift_plan() != gift_plan {
+            return Ok(json!({"confirmed":true,"usage":projected,"sent":true,"completed":round-1}));
+        }
         let before = first.panel.checked()?;
         let opens = first.panel.opens_dialog();
         if opens {
@@ -352,6 +360,7 @@ fn step(
                 .chain_update([u8::from(opens)])
                 .chain_update(serde_json::to_vec(&first.panel.button)?)
                 .chain_update(serde_json::to_vec(&before)?)
+                .chain_update(serde_json::to_vec(&gift_plan)?)
                 .finalize()
         );
 
@@ -377,6 +386,9 @@ fn step(
                 if limit == 1 {
                     preview["approve_once"] = approval.into();
                 } else {
+                    if !gift_plan.is_empty() {
+                        preview["confirmation"]["gift_plan"] = json!(gift_plan);
+                    }
                     preview["approve_batch"] = approval.into();
                     preview["batch_limit"] = limit.into();
                 }
@@ -457,7 +469,11 @@ fn step(
         progress("verifying", &projected);
         let (usage, ack) = result(input, reader, journal, 16)?;
         progress("confirmed", &usage);
-        if round == limit || reached(&journal.policy, &usage) || !ack.panel.advance {
+        if round == limit
+            || !gift_plan.is_empty()
+            || reached(&journal.policy, &usage)
+            || !ack.panel.advance
+        {
             return Ok(json!({"confirmed":true,"usage":usage,"sent":true,"completed":round}));
         }
         ensure!(

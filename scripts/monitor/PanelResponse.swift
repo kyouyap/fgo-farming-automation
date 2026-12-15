@@ -6,7 +6,7 @@ struct PanelField: Equatable {
 }
 
 private enum PanelKey: String, CodingKey {
-    case material, pickMaterials, rows, maxScrolls, gift, previousGifts, maxGiftRows, selectGifts, maxPickMaterials, selection, slot
+    case material, pickMaterials, rows, maxScrolls, gift, giftPlan, previousGifts, maxGiftRows, selectGifts, maxPickMaterials, selection, slot
     case screen, mode, pool, draws, points, cost, freeSlots, event, boxNumber, currency, giftSlots
     case resetWhen, prizeClaimed, remaining, resetAvailable, row, item, quantity, target, current, after, levelCap, qp, selected, selectedTotal
     case maxDraws, maxPoints, firstBox, maxBoxes, maxCurrency, maxStack, maxTotal, goal, maxQp, materials
@@ -223,6 +223,7 @@ struct PanelConfirmation: Decodable {
     var selectsMaterial: Bool { screen == .pickMaterial || screen == .selectMaterial }
     let giftScroll: PanelGiftScroll?
     let checkboxGift: PanelGiftRow?
+    let giftPlan: [PanelGiftRow]
     let previousGifts: [PanelGiftRow]
     var giftRows: [PanelGiftRow] { previousGifts + [checkboxGift].compactMap { $0 } }
 
@@ -297,13 +298,17 @@ struct PanelConfirmation: Decodable {
             plannedInventory = nil
         }
         giftScroll = screen == .scrollGifts ? try PanelGiftScroll(values: values) : nil
+        giftPlan = try values.decodeIfPresent([PanelGiftRow].self, forKey: .giftPlan) ?? []
         previousGifts = try values.decodeIfPresent([PanelGiftRow].self, forKey: .previousGifts) ?? []
         if screen == .selectGift || screen == .receiveGift {
             let row = try values.decode(PanelGiftRow.self, forKey: .gift)
             let capacity = try values.decode(UInt32.self, forKey: .freeSlots)
             let count = try values.decode(UInt32.self, forKey: .selectedTotal)
             let rows = previousGifts + [row]
-            guard rows.count <= 99, rows.allSatisfy(\.valid), Set(rows.map(\.row)).count == rows.count,
+            guard giftPlan.isEmpty || (giftPlan.count <= 99 && giftPlan.starts(with: rows)
+                      && (screen == .selectGift || giftPlan == rows)
+                      && giftPlan.reduce(UInt64(0), { $0 + UInt64($1.quantity) }) <= UInt64(capacity)),
+                  rows.count <= 99, rows.allSatisfy(\.valid), Set(rows.map(\.row)).count == rows.count,
                   rows.reduce(UInt64(0), { $0 + UInt64($1.quantity) }) <= UInt64(capacity),
                   count == previousGifts.count + (screen == .selectGift ? 0 : 1) else {
                 throw DecodingError.dataCorruptedError(forKey: .gift, in: values, debugDescription: "受取行・選択数・空き枠が不一致")
@@ -622,6 +627,13 @@ struct PanelPolicy: Decodable {
 
     private func acceptsCEBase(_ base: PanelCEBase) -> Bool {
         base.valid && base.item == ceBaseItem && base.rarity == ceBaseRarity
+    }
+
+    func acceptsGiftPlan(_ action: PanelConfirmation, usage: PanelUsage, run: PanelRun) -> Bool {
+        if action.checkboxGift != nil, run != .once, (gifts ?? onFull)?.maxGiftRows ?? 1 > 1 {
+            return !action.giftPlan.isEmpty && acceptsCheckbox(action.giftPlan, usage: usage)
+        }
+        return action.giftPlan.isEmpty
     }
 
     func acceptsPreview(_ action: PanelConfirmation, usage: PanelUsage) -> Bool {
@@ -1001,7 +1013,7 @@ enum PanelResponse: Decodable {
         }
         let confirmation = try values.decode(PanelConfirmation.self, forKey: .confirmation)
         let token = try values.decode(String.self, forKey: tokenKey)
-        guard !sent, !values.contains(.completed), policy.acceptsPreview(confirmation, usage: usage), Self.validToken(token) else {
+        guard !sent, !values.contains(.completed), policy.acceptsPreview(confirmation, usage: usage), policy.acceptsGiftPlan(confirmation, usage: usage, run: run), Self.validToken(token) else {
             throw DecodingError.dataCorruptedError(forKey: tokenKey, in: values, debugDescription: "承認用データが不正")
         }
         let projected = try values.decode(PanelUsage.self, forKey: .projected)

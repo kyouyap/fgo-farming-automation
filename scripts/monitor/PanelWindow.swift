@@ -300,8 +300,14 @@ private struct PanelOfferDetails: View {
                     EmptyView()
                 }
                 if offer.summary.policy.selectsGifts {
-                    Text("1行の選択と受取は、それぞれ1回に数えます。同じ1行だけが選択済みと照合できた場合に受け取ります。")
+                    Text("1行選ぶごとに1回、選択済みの全行の受取に1回を数えます。上限に達すると選択途中でも停止します。")
                         .foregroundStyle(.orange)
+                    if !offer.confirmation.giftPlan.isEmpty {
+                        Text("今回まとめて受け取る候補").bold()
+                        ForEach(offer.confirmation.giftPlan, id: \.row) { row in
+                            LabeledContent(row.row, value: "\(row.item) ×\(row.quantity)")
+                        }
+                    }
                 }
                 if offer.summary.policy.maxScrolls != nil {
                     Text("一覧のスクロールも1回に数えます。次の画面で受取条件と残りの上限が合えば、登録した品目を受け取ります。")

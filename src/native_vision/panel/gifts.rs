@@ -11,6 +11,7 @@ pub(super) struct ScrollSpec {
 #[derive(Default, Debug, PartialEq, Eq)]
 pub(super) struct Page {
     pub rows: Vec<GiftRow>,
+    pub plan: Vec<GiftRow>,
     pub to_y: Option<usize>,
 }
 
@@ -257,6 +258,9 @@ impl Reader<'_> {
                 count == checked.len() as u64,
                 "一覧全体の選択数と表示行が一致しません"
             );
+            if max_rows > 1 {
+                page.plan = serde_json::from_value(Value::Array(planned.clone()))?;
+            }
             if let Some(last) = planned.pop() {
                 let receive = Screen::ReceiveGift {
                     previous_gifts: serde_json::from_value(Value::Array(planned))?,

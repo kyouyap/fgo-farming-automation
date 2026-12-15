@@ -669,6 +669,10 @@ impl Reading {
         Ok(())
     }
 
+    pub(crate) fn gift_plan(&self) -> &[crate::actions::GiftRow] {
+        &self.gift_page.plan
+    }
+
     pub fn checked(&self) -> Result<crate::actions::Screen> {
         use crate::actions::Screen;
         let mut fields = self.fields.clone();

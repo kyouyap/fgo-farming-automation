@@ -511,6 +511,14 @@ def exercise_checkboxes(root, run):
     assert result["usage"] == offer["projected"] and "previous_gifts" not in result["usage"]
     assert touches(cwd) == [{"x":230, "y":62}, click, receive_click]
 
+    cwd = file("checkbox-combined", both, listing=many, receipt=dict(rows=[previous, expected]))
+    (cwd / "screen").write_text("checkbox-base")
+    offer = run("preview", limit=3, cwd=cwd)
+    assert offer["confirmation"]["gift_plan"] == [previous, expected]
+    result = run("checkbox-two", offer["approve_batch"], limit=3, cwd=cwd)
+    assert result["completed"] == 3 and result["usage"]["count"] == 7
+    assert touches(cwd) == [{"x":230, "y":62}, click, receive_click]
+
     lottery = dict(mode="lottery", event="winter", first_box=1, max_boxes=1, max_draws=10, max_currency=20,
                    on_full={key: value for key, value in policy.items() if key != "mode"})
     cwd = file("checkbox-lottery", lottery)
