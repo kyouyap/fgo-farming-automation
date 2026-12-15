@@ -7,14 +7,30 @@ import statistics
 
 BASE = Path("docs/epic2")
 SHA = "972ff4c3469a2122da49054bb7210c29f15aa994"
-STAGES = ("rust", "frames", "device")
+STAGES = ("rust", "tests", "frames", "device", "done")
+LABELS = ("実装済み", "自動テスト済み", "保存画像検証済み", "実機検証済み", "完了")
 
 
-def inventory(upstream):
+def stage_of(row):
+    label = "実装中" if row["work"] != "-" else "未着手"
+    gap = False
+    for stage, name in zip(STAGES, LABELS):
+        if row[stage] == "-":
+            gap = True
+        elif gap:
+            raise ValueError(f"missing prerequisite for {stage}")
+        else:
+            label = name
+    return label
+
+
+def inventory(upstream, details=False):
     with (BASE / "features.tsv").open() as f:
         rows = list(csv.DictReader(f, delimiter="\t"))
     if not rows or len({r["feature"] for r in rows}) != len(rows):
         raise ValueError("empty or duplicate feature")
+    if {row["issue"] for row in rows} != {str(i) for i in [1, *range(4, 19)]}:
+        raise ValueError("missing or unexpected feature owner")
     missing = []
     for row in rows:
         if row["issue"] not in {str(i) for i in range(1, 19) if i != 2}:
@@ -25,7 +41,10 @@ def inventory(upstream):
             for source in row["source"].split(","):
                 if not (upstream / source).is_file():
                     raise ValueError(source)
-        for stage in STAGES:
+        label = stage_of(row)
+        if details:
+            print(row["issue"], row["feature"], label, sep="\t")
+        for stage in ("work", *STAGES):
             if row[stage] != "-" and not Path(row[stage]).is_file():
                 raise ValueError(row[stage])
     for stage in STAGES:
@@ -87,8 +106,9 @@ if __name__ == "__main__":
     parser.add_argument("--upstream", type=Path, help=f"extracted FGA {SHA}")
     parser.add_argument("--log", type=Path)
     parser.add_argument("--run", type=int, default=49)
+    parser.add_argument("--details", action="store_true")
     args = parser.parse_args()
     if args.log:
         trace(args.log, args.run)
     else:
-        raise SystemExit(inventory(args.upstream))
+        raise SystemExit(inventory(args.upstream, args.details))

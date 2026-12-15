@@ -2,7 +2,9 @@
 
 [比較元の FGA](https://github.com/Fate-Grand-Automata/FGA/tree/972ff4c3469a2122da49054bb7210c29f15aa994) と [Epic #2](https://github.com/kyouyap/fgo-farming-automation/issues/2) を基準にする。
 
-[機能対応表](features.tsv) は利用者が検証できる単位で操作を34組にまとめた。上流の8モードを含む。source は比較元からの相対パス、existing は移植前の部分実装、gap は残作業、check は確認する挙動を示す。issue は子 Issue 番号。各行で正常系と拒否条件を確認し、rust、frames、device にそれぞれ Rust 実装、保存画面、実機の証跡ファイルを記入する。未達は `-` とする。部分実装、合成した観測値、移植前の実機ログだけでは行全体を完了にしない。
+[全子Issueの受け入れ条件](acceptance.md) を基準に進める。
+
+[機能対応表](features.tsv) は利用者が検証できる単位で操作を34組にまとめた。上流の8モードを含む。source は比較元からの相対パス、existing は移植前の部分実装、gap は残作業、check は確認する挙動を示す。issue は子 Issue 番号。各行で正常系と拒否条件を確認し、rust、frames、device にそれぞれ Rust 実装、保存画面、実機の証跡ファイルを記入する。work は部分実装、tests は行全体の自動テスト、done は最終監査の証跡。未達は `-` とする。部分実装、合成した観測値、移植前の実機ログだけでは行全体を完了にしない。
 
 [設定一覧](settings.tsv) は prefs の各 Core が公開する設定と担当 Issue を列挙する。端末固有の root、Shizuku は Mac の画面取得と権限に、画面上の実行ボタンはモニターの操作に置き換える。石などの消費設定は既定で許可しない。
 
@@ -16,7 +18,7 @@
 mkdir -p .local/fga-ref
 gh api repos/Fate-Grand-Automata/FGA/tarball/972ff4c3469a2122da49054bb7210c29f15aa994 |
   tar -xz -C .local/fga-ref --strip-components 1 --include='*.kt' --include='*/LICENSE'
-python3 scripts/fga_audit.py --upstream .local/fga-ref
+python3 scripts/fga_audit.py --details --upstream .local/fga-ref
 cargo test --test replay --test fallback --test journal
 python3 scripts/fga_audit.py --log .local/verify2/vi.log --run 49 | diff - docs/epic2/baseline.txt
 ```
