@@ -2,7 +2,44 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum QuestServer: String, CaseIterable, Identifiable {
+    case jp, cn, tw
+
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .jp: return "日本版（JP）"
+        case .cn: return "中国大陸版（CN）"
+        case .tw: return "繁体字版（TW）"
+        }
+    }
+}
+
+struct VisibleQuestServers: RawRepresentable {
+    static let key = "monitor.visibleQuestServers"
+    static let initial = Self(rawValue: QuestServer.jp.rawValue)
+    private(set) var servers: [QuestServer]
+
+    init(rawValue: String) {
+        let codes = rawValue.split(separator: ",")
+        let known = QuestServer.allCases.filter { codes.contains(Substring($0.rawValue)) }
+        servers = known.isEmpty ? [.jp] : known
+    }
+
+    var rawValue: String { servers.map(\.rawValue).joined(separator: ",") }
+
+    mutating func set(_ server: QuestServer, visible: Bool) {
+        var updated = Set(servers)
+        if visible { updated.insert(server) } else { updated.remove(server) }
+        if !updated.isEmpty { servers = QuestServer.allCases.filter { updated.contains($0) } }
+    }
+}
+
 enum QuestFile {
+    private static let serverLine = try! NSRegularExpression(
+        pattern: #"(?m)^server[ \t]*:[ \t]+(['"]?)(jp|cn|tw)\1(?:[ \t]+#[^\r\n]*)?[ \t]*\r?$"#
+    )
+
     static func validate(_ text: String, root: URL) throws -> String {
         try read(text, root: root, command: ["check", "--yaml-only"])
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -69,6 +106,48 @@ enum QuestFile {
         try adding("notes: |-\n", to: text, root: root)
     }
 
+    static func newDraft(server: QuestServer) -> String {
+        """
+        version: 1
+        server: \(server.rawValue)
+        quest: クエスト名
+        party: 編成名
+        runs: 1
+        confirm_departure: true
+        support: {}
+        turns: [{wave: 1, actions: []}]
+
+        """
+    }
+
+    static func settingServer(_ server: QuestServer, in text: String, root: URL) throws -> String {
+        _ = try validate(text, root: root)
+        let matches = serverLine.matches(in: text, range: NSRange(text.startIndex..., in: text))
+        let unsupported = CocoaError(.fileReadCorruptFile, userInfo: [
+            NSLocalizedDescriptionKey: "サーバー欄を自動で編集できません。YAMLの server を直接編集し、設定を検証してください。"
+        ])
+        if matches.isEmpty {
+            do {
+                return try adding("server: \(server.rawValue)\n", to: text, root: root)
+            } catch {
+                throw unsupported
+            }
+        }
+        guard matches.count == 1, let range = Range(matches[0].range(at: 2), in: text) else {
+            throw unsupported
+        }
+        let marker = "__fgo_monitor_server_probe__"
+        // Let the CLI distinguish the actual server field from text inside a YAML scalar.
+        do {
+            _ = try validate(text.replacingCharacters(in: range, with: marker), root: root)
+        } catch where error.localizedDescription.contains("server: unknown variant `\(marker)`") {
+            let draft = text.replacingCharacters(in: range, with: server.rawValue)
+            _ = try validate(draft, root: root)
+            return draft
+        }
+        throw unsupported
+    }
+
     private static func adding(_ field: String, to text: String, root: URL) throws -> String {
         let draft = text + (text.hasSuffix("\n") ? "" : "\n") + field
         _ = try validate(draft, root: root)
@@ -83,16 +162,28 @@ enum QuestFile {
 
 struct QuestEditor: View {
     let root: URL
-    let original: URL
+    let original: URL?
     @State var text: String
-    @State private var message = "変更は別名で保存します。実行中の周回には反映しません。"
+    @AppStorage(VisibleQuestServers.key) private var visibleServers = VisibleQuestServers.initial
+    @State private var message = "新しいファイルとして保存します。"
     @State private var failed = false
     @State private var showNotes = false
     @State private var notePreview = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(original.lastPathComponent).font(.headline)
+            HStack {
+                Text(original?.lastPathComponent ?? "新しい周回設定").font(.headline)
+                Spacer()
+                Menu("サーバーを指定") {
+                    ForEach(visibleServers.servers) { server in
+                        Button(server.title) {
+                            do { text = try QuestFile.settingServer(server, in: text, root: root) }
+                            catch { report(error) }
+                        }
+                    }
+                }.fixedSize()
+            }
             TextEditor(text: $text).font(.system(.body, design: .monospaced))
                 .autocorrectionDisabled()
                 .onChange(of: text) {
@@ -125,11 +216,12 @@ struct QuestEditor: View {
                         failed = false
                     } catch { report(error) }
                 }
-                Button("別名で保存…") {
+                Button(original == nil ? "保存…" : "別名で保存…") {
                     let save = NSSavePanel()
                     save.allowedContentTypes = [.yaml]
-                    save.directoryURL = original.deletingLastPathComponent()
-                    save.nameFieldStringValue = original.deletingPathExtension().lastPathComponent + "-copy.yaml"
+                    save.directoryURL = original?.deletingLastPathComponent() ?? root
+                    save.nameFieldStringValue = original.map { $0.deletingPathExtension().lastPathComponent + "-copy.yaml" }
+                        ?? "new-quest.yaml"
                     guard save.runModal() == .OK, let url = save.url else { return }
                     do {
                         try QuestFile.saveCopy(text, to: url, root: root)
@@ -168,14 +260,23 @@ struct QuestEditor: View {
         NSApp.activate(ignoringOtherApps: true)
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            let view = QuestEditor(root: root, original: url, text: try String(contentsOf: url, encoding: .utf8))
-            let window = NSWindow(contentViewController: NSHostingController(rootView: view))
-            window.isReleasedWhenClosed = true
-            window.title = "周回設定"
-            window.setContentSize(NSSize(width: 700, height: 620))
-            window.center()
-            window.makeKeyAndOrderFront(nil)
+            show(root: root, original: url, text: try String(contentsOf: url, encoding: .utf8))
         } catch { NSAlert(error: error).runModal() }
+    }
+
+    static func create(root: URL, server: QuestServer) {
+        show(root: root, original: nil, text: QuestFile.newDraft(server: server))
+    }
+
+    private static func show(root: URL, original: URL?, text: String) {
+        let view = QuestEditor(root: root, original: original, text: text)
+        let window = NSWindow(contentViewController: NSHostingController(rootView: view))
+        window.isReleasedWhenClosed = true
+        window.title = "周回設定"
+        window.setContentSize(NSSize(width: 700, height: 620))
+        window.center()
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
     }
 }
 

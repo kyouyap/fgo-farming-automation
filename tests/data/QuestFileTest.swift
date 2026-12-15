@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 @main
 enum QuestFileTest {
@@ -47,5 +48,60 @@ enum QuestFileTest {
         } catch {}
         let retained = try String(contentsOf: dest, encoding: .utf8)
         precondition(retained == text)
+        try servers(root: dir, existing: retained)
+    }
+
+    private static func servers(root: URL, existing: String) throws {
+        let initial = VisibleQuestServers(rawValue: "")
+        precondition(initial.servers == [.jp])
+        let suite = "fgo.quest-servers.test." + UUID().uuidString
+        guard let defaults = UserDefaults(suiteName: suite) else { fatalError("Isolated defaults unavailable") }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let storage = AppStorage(wrappedValue: VisibleQuestServers.initial, VisibleQuestServers.key, store: defaults)
+        precondition(storage.wrappedValue.servers == [.jp])
+        var visible = VisibleQuestServers(rawValue: "en,cn,cn,jp,unused")
+        precondition(visible.servers == [.jp, .cn])
+        visible.set(.tw, visible: true)
+        visible.set(.jp, visible: false)
+        storage.wrappedValue = visible
+        let reopened = AppStorage(wrappedValue: VisibleQuestServers.initial, VisibleQuestServers.key, store: defaults)
+        precondition(reopened.wrappedValue.servers == [.cn, .tw])
+        visible.set(.cn, visible: false)
+        visible.set(.tw, visible: false)
+        precondition(visible.servers == [.tw])
+
+        for (server, code) in [(QuestServer.jp, "jp"), (.cn, "cn"), (.tw, "tw")] {
+            let draft = QuestFile.newDraft(server: server)
+            precondition(draft.contains("\nserver: \(code)\n"))
+            try QuestFile.saveCopy(draft, to: root.appendingPathComponent("\(code).yaml"), root: root)
+        }
+        let added = try QuestFile.settingServer(.cn, in: existing, root: root)
+        precondition(added == existing + "server: cn\n")
+        let quoted = "server: 'cn' # keep this\r\n" + existing.replacingOccurrences(of: "\n", with: "\r\n")
+        let changed = try QuestFile.settingServer(.tw, in: quoted, root: root)
+        precondition(changed == quoted.replacingOccurrences(of: "'cn'", with: "'tw'"))
+        let copy = root.appendingPathComponent("changed-server.yaml")
+        try QuestFile.saveCopy(changed, to: copy, root: root)
+        let saved = try String(contentsOf: copy, encoding: .utf8)
+        precondition(saved == changed)
+
+        let cn = QuestFile.newDraft(server: .cn)
+        let quotedValue = cn.replacingOccurrences(of: "server: cn", with: "server: \"cn\"")
+        let changedValue = try QuestFile.settingServer(.jp, in: quotedValue, root: root)
+        precondition(changedValue.contains("server: \"jp\""))
+        let unsupported = [
+            cn.replacingOccurrences(of: "server: cn", with: "\"server\": cn"),
+            cn.replacingOccurrences(of: "server: cn", with: "server: &region cn"),
+            cn.replacingOccurrences(of: "server: cn\nquest: クエスト名", with: "quest: \"start\nserver: cn\nend\"")
+        ]
+        for text in unsupported {
+            _ = try QuestFile.validate(text, root: root)
+            do {
+                _ = try QuestFile.settingServer(.tw, in: text, root: root)
+                fatalError("Changed a server outside the supported YAML syntax")
+            } catch {}
+        }
+        let original = try String(contentsOf: root.appendingPathComponent("copy.yaml"), encoding: .utf8)
+        precondition(original == existing)
     }
 }

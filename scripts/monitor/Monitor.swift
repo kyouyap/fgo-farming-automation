@@ -111,6 +111,7 @@ struct Selection: Equatable {
 
 struct Dashboard: View {
     @ObservedObject var updates: UpdateNotice
+    @AppStorage(VisibleQuestServers.key) private var visibleServers = VisibleQuestServers.initial
     let s: Snapshot?
     let control: (String) -> Void
     let message: String
@@ -122,6 +123,7 @@ struct Dashboard: View {
     let images: () -> Void
     let classTab: () -> Void
     let edit: () -> Void
+    let createQuest: (QuestServer) -> Void
     let importTurns: () -> Void
     let detectMode: () -> Void
     let diagnosticMovie: () -> Void
@@ -271,6 +273,19 @@ struct Dashboard: View {
                 Spacer()
                 Menu("設定") {
                     Button("周回YAMLを編集…", action: edit)
+                    Menu("周回YAMLを新規作成") {
+                        ForEach(visibleServers.servers) { server in
+                            Button(server.title) { createQuest(server) }
+                        }
+                    }
+                    Menu("表示するゲームサーバー") {
+                        ForEach(QuestServer.allCases) { server in
+                            let visible = visibleServers.servers.contains(server)
+                            Toggle(server.title, isOn: Binding(get: { visibleServers.servers.contains(server) },
+                                                               set: { visibleServers.set(server, visible: $0) }))
+                                .disabled(visible && visibleServers.servers.count == 1)
+                        }
+                    }
                     Button("FGAコマンドをYAMLに変換…", action: importTurns)
                     Button("保存PNGからモードを判別…", action: detectMode)
                     if #available(macOS 26.0, *) {
@@ -590,6 +605,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
                              images:{ [root, profile = selection?.profile] in if let profile { SupportImages.open(root: root, profile: profile) } },
                              classTab:{ [root, profile = selection?.profile] in if let profile { SupportImages.registerTab(root: root, profile: profile) } },
                              edit:{ [root] in QuestEditor.open(root: root) },
+                             createQuest:{ [root] server in QuestEditor.create(root: root, server: server) },
                              importTurns:{ [root] in TurnImporter.open(root: root) },
                              detectMode:{ [root] in ModeDetector.open(root: root) },
                              diagnosticMovie:{ [root] in
