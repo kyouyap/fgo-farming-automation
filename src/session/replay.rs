@@ -122,7 +122,13 @@ impl Device for Replay {
     }
 }
 
-pub(super) fn execute(yaml: &Path, manifest: &Path, root: &Path, observe_only: bool) -> Result<()> {
+pub(super) fn execute(
+    yaml: &Path,
+    manifest: &Path,
+    root: &Path,
+    observe_only: bool,
+    repeat_support: bool,
+) -> Result<()> {
     let (quest, catalog, digest) = load(yaml, root, observe_only)?;
     if !observe_only {
         catalog.preflight(&quest)?;
@@ -159,8 +165,22 @@ pub(super) fn execute(yaml: &Path, manifest: &Path, root: &Path, observe_only: b
     let mut journal = Journal::open(temp.path())?;
     let run = journal.start(yaml, &digest)?;
     let mut runner = Runner::new(quest, run, device.catalog.ce);
+    if repeat_support {
+        ensure!(
+            device.frames.len() > 1,
+            "連続出撃の再生には開始画像と後続画像が必要です"
+        );
+        let first = device.observe()?;
+        runner.record(&mut journal, crate::journal::Event::Depart)?;
+        runner.record(&mut journal, crate::journal::Event::Victory)?;
+        runner.resume_repeat_support(&first)?;
+    }
     drive(&mut device, &mut runner, &mut journal, &cancel)?;
     let mut summary = json!({"planned_count": device.planned, "wins": runner.run.wins, "finished": runner.run.finished});
+    if repeat_support {
+        summary["initial_wins"] = json!(1);
+        summary["wins"] = json!(runner.run.wins.checked_sub(1).context("再生勝利数不正")?);
+    }
     if runner.q.loot.is_some() {
         summary["loot"] = json!(runner.run.loot);
     }

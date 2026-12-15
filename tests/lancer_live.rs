@@ -269,3 +269,90 @@ fn first_pick_verifies_the_top_row_before_sending() {
     let top = guard(&b, &c, Intent::ScrollTop).unwrap();
     assert_eq!(top.arguments(), &serde_json::json!({"x":787, "y":135}));
 }
+
+#[test]
+#[ignore = "requires private JP frames and a calibrated local catalog"]
+fn repeat_only_branch_replays_one_complete_victory_in_a_disposable_journal() {
+    use std::process::Command;
+    let root = std::path::PathBuf::from(std::env::var_os("FGO_VI_FRAMES").unwrap())
+        .canonicalize()
+        .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let manifest = tmp.path().join("sequence.json");
+    let mut frames = Vec::new();
+    for (name, count) in [
+        ("karna-support", 4),
+        ("k-initial", 4),
+        ("k-center", 3),
+        ("k-artoria", 3),
+        ("k-e1", 3),
+        ("k-e3", 3),
+        ("k-s2", 3),
+        ("k-s3", 3),
+        ("k-menu", 3),
+        ("k-buffed", 4),
+        ("k-cards", 2),
+        ("k-np3", 2),
+        ("k-np1", 2),
+        ("k-result", 3),
+        ("ap-repeat", 3),
+        ("karna-support", 3),
+    ] {
+        for i in 0..count {
+            frames.push(serde_json::json!({"png":root.join(format!("{name}.png")),
+                "points":[868,440],"delay_ms":if i==0 {2100}else{150}}));
+        }
+    }
+    let replay = |frames: &[serde_json::Value]| {
+        std::fs::write(&manifest, serde_json::to_vec(frames).unwrap()).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_fgo"))
+            .args(["replay", "examples/lancer-vi.yaml"])
+            .arg(&manifest)
+            .arg("--repeat-support")
+            .env("PATH", "/nonexistent")
+            .output()
+            .unwrap()
+    };
+    let start = std::time::Instant::now();
+    let output = replay(&frames);
+    eprintln!("48 saved observations in {:?}", start.elapsed());
+    assert!(output.status.success(), "private replay failed");
+    let json = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .filter(|s| s.starts_with('{'))
+        .map(|s| serde_json::from_str::<serde_json::Value>(s).unwrap())
+        .collect::<Vec<_>>();
+    let intents = json
+        .iter()
+        .filter_map(|v| v["intent"].as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        intents,
+        [
+            "Pick(0)",
+            "EnemyTarget(2)",
+            "Skill(2, 2)",
+            "Skill(1, 1)",
+            "Skill(1, 3)",
+            "Skill(3, 2)",
+            "Skill(3, 3)",
+            "MasterMenu(true)",
+            "MasterSkill(1)",
+            "Attack",
+            "Np(3)",
+            "Np(1)",
+            "Card(2)",
+            "Bond",
+            "Repeat",
+            "Pick(0)"
+        ]
+    );
+    let result = json.last().unwrap();
+    assert_eq!(result["initial_wins"], 1);
+    assert_eq!(result["wins"], 1);
+    assert_eq!(result["planned_count"], 16);
+    let interrupted = replay(&frames[4..8]);
+    assert!(!interrupted.status.success());
+    assert!(!String::from_utf8_lossy(&interrupted.stdout).contains("\"intent\""));
+}

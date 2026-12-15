@@ -56,6 +56,9 @@ pub enum Command {
         /// Recognize a sparse set of saved frames without running decisions
         #[arg(long)]
         observe_only: bool,
+        /// Replay from the repeat support list after one synthetic win in a disposable journal
+        #[arg(long, conflicts_with = "observe_only")]
+        repeat_support: bool,
     },
     /// Start at the support selection screen
     Run {
@@ -810,9 +813,10 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         yaml,
         manifest,
         observe_only,
+        repeat_support,
     } = &cmd
     {
-        replay::execute(yaml, manifest, root, *observe_only)?;
+        replay::execute(yaml, manifest, root, *observe_only, *repeat_support)?;
         return Ok(ExitCode::SUCCESS);
     }
     let launching = matches!(cmd, Command::Resume { .. } | Command::Run { .. });
