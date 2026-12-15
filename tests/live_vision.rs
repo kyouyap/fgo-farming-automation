@@ -103,3 +103,82 @@ fn mirrored_reader_uses_registered_later_wave_and_rejects_conflicting_turns() {
     }
     assert_eq!(read().screen, "unknown");
 }
+
+#[test]
+#[ignore = "requires private JP frames and FGO_REFERENCE_FRAMES"]
+fn saved_group_is_pinned_and_reusable_without_matching_the_next_row() {
+    use fgo::native_vision::support::candidates;
+    let manifest = fs::read_to_string(std::env::var("FGO_REFERENCE_FRAMES").unwrap()).unwrap();
+    let sample = manifest
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .find(|case| {
+            case["expected"]["rows"]
+                .as_array()
+                .is_some_and(|rows| rows.len() == 2)
+        })
+        .unwrap();
+    let source = Path::new(sample["frame"].as_str().unwrap());
+    let anchor = Path::new(
+        ".local/upstream/mash/src-tauri/resources/servers/jp/templates/screen_support/button_support_form_confirm.png",
+    );
+    let first = &candidates(source, anchor).unwrap()[0];
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let library = root.join("support-library");
+    let group = library.join("example");
+    fs::create_dir_all(&group).unwrap();
+    let path = group.join("portrait-a.png");
+    let frame = Frame {
+        png: fs::read(source).unwrap(),
+        ..Default::default()
+    };
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(&frame.png))
+        .read_info()
+        .unwrap();
+    let mut buf = vec![0; decoder.output_buffer_size().unwrap()];
+    let info = decoder.next_frame(&mut buf).unwrap();
+    let [x, y, w, h] = first.portrait;
+    let channels = info.color_type.samples();
+    let mut crop = Vec::new();
+    for line in y..y + h {
+        let start = (line * info.width as usize + x) * channels;
+        crop.extend_from_slice(&buf[start..start + w * channels]);
+    }
+    let mut enc = png::Encoder::new(fs::File::create(&path).unwrap(), w as u32, h as u32);
+    enc.set_color(info.color_type);
+    enc.write_header().unwrap().write_image_data(&crop).unwrap();
+    fs::write(
+        root.join("catalog.json"),
+        r#"{"parties":{"p":"party.png"}}"#,
+    )
+    .unwrap();
+    fs::copy(".local/party-melu.png", root.join("party.png")).unwrap();
+    std::os::unix::fs::symlink(
+        fs::canonicalize(".local/templates-karna").unwrap(),
+        root.join("templates"),
+    )
+    .unwrap();
+    let yaml = "version: 1\nquest: first\nparty: p\nmirrored: true\nsupport: {images: {portrait: example}}\nruns: 1\nturns: [{wave: 1, actions: []}]";
+    let quest = fgo::config::parse(yaml).unwrap();
+    let cat = fgo::catalog::resolve(&quest, root).unwrap();
+    let (pinned, _dir) = cat.pin(&quest, root).unwrap();
+    let second = fgo::config::parse(&yaml.replace("first", "second")).unwrap();
+    let other = fgo::catalog::resolve(&second, root).unwrap();
+    let mut reader = Vision::open().unwrap();
+    let matches = |reader: &mut Vision, cat: &fgo::catalog::Catalog| {
+        let rows = reader.observe(&frame, cat).unwrap().rows;
+        assert_eq!(rows.len(), 2);
+        rows.iter()
+            .map(|r| fgo::support::reason(r, &quest, None).is_none())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(matches(&mut reader, &other), [true, false]);
+    fs::create_dir(library.join("conflict")).unwrap();
+    fs::copy(&path, library.join("conflict/portrait-b.png")).unwrap();
+    let changed = fgo::catalog::resolve(&quest, root).unwrap();
+    assert_ne!(cat.digest, changed.digest);
+    assert!(cat.pin(&quest, root).is_err());
+    assert_eq!(matches(&mut reader, &changed), [false, false]);
+    assert_eq!(matches(&mut reader, &pinned), [true, false]);
+}

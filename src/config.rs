@@ -72,6 +72,8 @@ pub enum SupportFallback {
 pub struct Support {
     #[serde(default)]
     pub mode: SupportMode,
+    #[serde(default)]
+    pub images: BTreeMap<crate::native_vision::support::CropKind, String>,
     pub fallback: Option<SupportFallback>,
     #[serde(default)]
     pub routes: Vec<SupportRoute>,
@@ -275,6 +277,23 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
         "mlb requires ce"
     );
     let s = &q.support;
+    use crate::native_vision::support::CropKind::*;
+    ensure!(
+        s.images.is_empty() || q.mirrored,
+        "support.images はミラーリング専用です"
+    );
+    ensure!(
+        s.images.values().all(|n| !n.trim().is_empty()),
+        "サポート画像の登録名が空です"
+    );
+    ensure!(
+        !s.images.contains_key(&NormalCe)
+            || !(s.grand
+                || [GrandCe1, GrandCe2, GrandCe3]
+                    .iter()
+                    .any(|k| s.images.contains_key(k))),
+        "通常礼装と冠位の画像は併用できません"
+    );
     ensure!(
         s.fallback.is_none() || s.mode == SupportMode::Preferred,
         "support.fallback requires mode: preferred"

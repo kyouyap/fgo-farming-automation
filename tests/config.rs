@@ -172,3 +172,24 @@ fn first_fallback_requires_mirroring_and_cannot_replace_a_battle_route() {
     let mirrored = fallback.replace("version: 1", "version: 1\nmirrored: true\nap_cost: 40");
     assert!(parse(&mirrored).is_ok());
 }
+
+#[test]
+fn support_images_require_consistent_mirrored_slots() {
+    let quest = |images: &str| {
+        format!(
+            "version: 1\nquest: q\nparty: p\nmirrored: true\nruns: 1\nsupport: {{images: {{{images}}}}}\nturns: [{{wave: 1, actions: []}}]"
+        )
+    };
+    let valid =
+        quest("portrait: group, grand_ce1: one, grand_ce2: two, grand_ce3: three, player: friend");
+    assert!(parse(&valid).is_ok());
+    assert!(parse(&valid.replace("mirrored: true", "mirrored: false")).is_err());
+    for bad in [
+        "portrait: ''",
+        "portrait: a, portrait: b",
+        "grand_ce2: a, normal_ce: b",
+        "unknown: any",
+    ] {
+        assert!(parse(&quest(bad)).is_err(), "{bad}");
+    }
+}

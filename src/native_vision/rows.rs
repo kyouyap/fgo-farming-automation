@@ -132,6 +132,9 @@ pub(crate) fn observe(
         let mut row = Row {
             y,
             grand: Some(grand),
+            images_match: catalog.registration.as_ref().map(|groups| {
+                groups.accepts(frame, rect[1] + source_y * rect[3] / source.height, grand)
+            }),
             fingerprint: Some(fingerprint(
                 game.patch(Rect(576, button_top + 2, 508, 44))
                     .context("header crop")?,

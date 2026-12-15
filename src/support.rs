@@ -71,6 +71,9 @@ fn reason_for(
     if !(0.25..=0.86).contains(&row.y) {
         return Some("行が見切れています");
     }
+    if !s.images.is_empty() && row.images_match != Some(true) {
+        return Some("登録画像不一致または不明");
+    }
     if !fallback_first
         && let Some(name) = &s.servant
         && (row.name.as_ref() != Some(name) || row.np.as_ref().is_none_or(String::is_empty))

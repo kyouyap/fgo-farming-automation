@@ -36,6 +36,8 @@ pub struct Catalog {
     pub ce: Option<u32>,
     pub reward_ce: Option<u32>,
     pub read_details: bool,
+    #[serde(skip)]
+    pub registration: Option<std::sync::Arc<crate::native_vision::support::Registration>>,
     pub keep_unmatched_supports: bool,
     pub mirrored: bool,
     pub loot: Option<crate::config::LootPolicy>,
@@ -193,7 +195,15 @@ fn resolve_in(
             variants.insert(variant.party, sub);
         }
     }
+    let registration = if q.support.images.is_empty() {
+        None
+    } else {
+        Some(std::sync::Arc::new(
+            crate::native_vision::support::Registration::load(root, &q.support.images, &mut hash)?,
+        ))
+    };
     Ok(Catalog {
+        registration,
         candidates,
         variants,
         planned_skills: Default::default(),

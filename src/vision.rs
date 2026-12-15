@@ -19,6 +19,7 @@ pub struct Row {
     pub player_alias: Option<String>,
     pub y: f64,
     pub fingerprint: Option<String>,
+    pub images_match: Option<bool>,
     pub name: Option<String>,
     pub np: Option<String>,
     pub np_level: Option<u32>,

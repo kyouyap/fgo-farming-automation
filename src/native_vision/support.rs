@@ -1,11 +1,13 @@
 use super::{Pixels, Rect, Template};
 use anyhow::{Context, Result, ensure};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
     path::Path,
 };
+use unicode_normalization::UnicodeNormalization;
 
 #[derive(Serialize)]
 pub struct Candidate {
@@ -49,26 +51,29 @@ fn find_rows(frame: &Pixels, scale: usize, anchor: &Path) -> Result<Vec<Candidat
             continue;
         }
         previous = top;
-        let rect = |kind: CropKind, x, y| {
-            let (width, height) = kind.size();
-            [x, y, width, height].map(|coord| coord * scale)
-        };
-        rows.push(Candidate {
-            portrait: rect(CropKind::Portrait, 124, top + 8),
-            player: rect(CropKind::Player, 306, top - 7),
-            grand_ce: [
-                (CropKind::GrandCe1, 8),
-                (CropKind::GrandCe2, 33),
-                (CropKind::GrandCe3, 58),
-            ]
-            .map(|(kind, dy)| rect(kind, 218, top + dy)),
-            normal_ce: rect(CropKind::NormalCe, 120, top + 63),
-        });
+        rows.push(candidate(top, scale));
     }
     Ok(rows)
 }
+fn candidate(top: usize, scale: usize) -> Candidate {
+    let rect = |kind: CropKind, x, y| {
+        let (width, height) = kind.size();
+        [x, y, width, height].map(|coord| coord * scale)
+    };
+    Candidate {
+        portrait: rect(CropKind::Portrait, 124, top + 8),
+        player: rect(CropKind::Player, 306, top - 7),
+        grand_ce: [
+            (CropKind::GrandCe1, 8),
+            (CropKind::GrandCe2, 33),
+            (CropKind::GrandCe3, 58),
+        ]
+        .map(|(kind, dy)| rect(kind, 218, top + dy)),
+        normal_ce: rect(CropKind::NormalCe, 120, top + 63),
+    }
+}
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CropKind {
     Portrait,
@@ -134,19 +139,11 @@ pub fn match_library(
 ) -> Result<Vec<[CropMatch; 6]>> {
     let (frame, scale) = read_frame(source)?;
     let rows = find_rows(&frame, scale, anchor)?;
-    let library = read_library(library_root)?;
+    let (library, _) = read_library(library_root)?;
     Ok(rows
         .into_iter()
         .map(|row| {
-            [
-                (CropKind::Portrait, row.portrait),
-                (CropKind::Player, row.player),
-                (CropKind::NormalCe, row.normal_ce),
-                (CropKind::GrandCe1, row.grand_ce[0]),
-                (CropKind::GrandCe2, row.grand_ce[1]),
-                (CropKind::GrandCe3, row.grand_ce[2]),
-            ]
-            .map(|(kind, rect)| {
+            row.regions().map(|(kind, rect)| {
                 let [x, y, width, height] = rect.map(|coord| coord / scale);
                 let area = Rect(x, y, width, height);
                 CropMatch {
@@ -159,7 +156,70 @@ pub fn match_library(
         .collect())
 }
 
-fn read_library(root: &Path) -> Result<Library> {
+impl Candidate {
+    fn regions(&self) -> [(CropKind, [usize; 4]); 6] {
+        [
+            (CropKind::Portrait, self.portrait),
+            (CropKind::Player, self.player),
+            (CropKind::NormalCe, self.normal_ce),
+            (CropKind::GrandCe1, self.grand_ce[0]),
+            (CropKind::GrandCe2, self.grand_ce[1]),
+            (CropKind::GrandCe3, self.grand_ce[2]),
+        ]
+    }
+}
+
+pub struct Registration {
+    library: Library,
+    required: BTreeMap<CropKind, String>,
+}
+impl std::fmt::Debug for Registration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Registration")
+            .field("kinds", &self.required.len())
+            .finish()
+    }
+}
+impl Registration {
+    pub(crate) fn load(
+        root: &Path,
+        groups: &BTreeMap<CropKind, String>,
+        hash: &mut Sha256,
+    ) -> Result<Self> {
+        let (library, digest) = read_library(&root.join("support-library"))?;
+        let mut required = BTreeMap::new();
+        for (&kind, group) in groups {
+            let name: String = group.nfc().collect();
+            ensure!(
+                library.get(&kind).is_some_and(|g| g.contains_key(&name)),
+                "未登録のサポート画像 {kind:?}"
+            );
+            required.insert(kind, name);
+        }
+        hash.update(digest);
+        Ok(Self { library, required })
+    }
+    pub(super) fn accepts(&self, frame: &Pixels, top: usize, grand: bool) -> bool {
+        if !(150..=337).contains(&top) {
+            return false;
+        }
+        let regions = candidate(top, 1).regions();
+        self.required.iter().all(|(kind,name)|{
+            match kind{
+                CropKind::NormalCe if grand=>return false,
+                CropKind::GrandCe1|CropKind::GrandCe2|CropKind::GrandCe3 if !grand=>return false,
+                _=>{}
+            }
+            regions.iter().any(|(k,rect)| k==kind && {
+                let [x,y,w,h]=*rect;
+                matches!(match_crop(frame,Rect(x,y,w,h),self.library.get(kind)),MatchStatus::Matched{group} if group==*name)
+            })
+        })
+    }
+}
+
+fn read_library(root: &Path) -> Result<(Library, [u8; 32])> {
+    let mut hashes = BTreeMap::new();
     let mut library = Library::new();
     for entry in
         fs::read_dir(root).with_context(|| format!("登録画像の読み込み: {}", root.display()))?
@@ -176,6 +236,7 @@ fn read_library(root: &Path) -> Result<Library> {
         if !entry.file_type()?.is_dir() {
             continue;
         }
+        let group: String = group.nfc().collect();
         for file in fs::read_dir(entry.path())? {
             let file = file?;
             let Some(kind) = file.file_name().to_str().and_then(CropKind::from_filename) else {
@@ -185,7 +246,9 @@ fn read_library(root: &Path) -> Result<Library> {
                 continue;
             }
             let path = file.path();
-            let image = read_variant(&path, kind)
+            let bytes = fs::read(&path)?;
+            hashes.insert(path.clone(), Sha256::digest(&bytes));
+            let image = read_variant(bytes, kind)
                 .with_context(|| format!("登録画像の読み込み: {}", path.display()))?;
             if let Some(template) = Template::new(&image) {
                 library
@@ -197,11 +260,18 @@ fn read_library(root: &Path) -> Result<Library> {
             }
         }
     }
-    Ok(library)
+    let mut hash = Sha256::new();
+    for (path, digest) in hashes {
+        hash.update(Sha256::digest(
+            path.strip_prefix(root)?.as_os_str().as_encoded_bytes(),
+        ));
+        hash.update(digest);
+    }
+    Ok((library, hash.finalize().into()))
 }
 
-fn read_variant(path: &Path, kind: CropKind) -> Result<Pixels> {
-    let image = Pixels::read(File::open(path)?)?;
+fn read_variant(bytes: Vec<u8>, kind: CropKind) -> Result<Pixels> {
+    let image = Pixels::read(std::io::Cursor::new(bytes))?;
     let (width, height) = kind.size();
     let image = match (image.width, image.height) {
         size if size == (width, height) => image,
