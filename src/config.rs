@@ -459,9 +459,68 @@ pub enum ShuffleWhen {
     NoNpMatching,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Timing {
+    pub wait_percent: u16,
+    pub before_turn_ms: u16,
+    pub before_cards_ms: u16,
+    pub after_swap_ms: u16,
+    pub skill_ms: Option<u16>,
+    pub card_ms: u16,
+    pub scroll_ms: u16,
+    pub skip_skill: bool,
+    pub skip_clear: bool,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            wait_percent: 100,
+            before_turn_ms: 450,
+            before_cards_ms: 1600,
+            after_swap_ms: 450,
+            skill_ms: None,
+            card_ms: 100,
+            scroll_ms: 1200,
+            skip_skill: true,
+            skip_clear: true,
+        }
+    }
+}
+impl Timing {
+    pub(crate) fn scaled(self, ms: u16) -> std::time::Duration {
+        std::time::Duration::from_millis(
+            (u64::from(ms) * u64::from(self.wait_percent)).div_ceil(100),
+        )
+    }
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            (25..=300).contains(&self.wait_percent),
+            "timing.wait_percent: 25〜300"
+        );
+        ensure!(
+            [
+                self.before_turn_ms,
+                self.before_cards_ms,
+                self.after_swap_ms,
+                self.skill_ms.unwrap_or_default(),
+                self.card_ms,
+                self.scroll_ms
+            ]
+            .iter()
+            .all(|v| *v <= 5000),
+            "timing: 待機時間は0〜5000ms"
+        );
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Quest {
+    #[serde(default)]
+    pub timing: Timing,
     pub shuffle: Option<Shuffle>,
     pub version: u8,
     pub quest: String,
@@ -504,6 +563,7 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
     // Reject duplicate mapping keys before untagged actions can discard them.
     let _: serde_yaml_ng::Value = serde_yaml_ng::from_str(text)?;
     let q: Quest = serde_yaml_ng::from_str(text).context("quest YAML")?;
+    q.timing.validate()?;
     ensure!(
         q.version == 1 && !q.quest.trim().is_empty() && !q.party.trim().is_empty(),
         "version/quest/party"

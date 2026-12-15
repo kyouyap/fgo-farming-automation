@@ -420,3 +420,65 @@ fn reconcile_ap_records_verified_manual_use_once_without_a_device() {
 fn full_check_verifies_pins_and_png_without_python_or_device() {
     offline_bridge("check");
 }
+
+#[test]
+fn skill_delay_applies_without_skip_and_checks_cancellation_while_waiting() {
+    use std::time::Duration;
+    struct Sim<'a> {
+        id: u64,
+        elapsed: Duration,
+        sent: usize,
+        interrupt: Option<&'a AtomicBool>,
+    }
+    impl Device for Sim<'_> {
+        fn observe(&mut self) -> anyhow::Result<Observation> {
+            self.id += 1;
+            let mut o: Observation = serde_json::from_str(
+                r#"{"screen":"battle","wave":1,"turn":1,"ready":[1],"master_open":false,"capture_origins":{"skills":43,"master":117,"cards":86},"geometry":{"rect":[98,39,697,392],"window":1,"points_size":[868,440],"pixels":[868,440]}}"#,
+            )?;
+            o.id = self.id;
+            Ok(o)
+        }
+        fn send(&mut self, _: CheckedIntent) -> anyhow::Result<()> {
+            self.sent += 1;
+            Ok(())
+        }
+        fn exhausted(&self) -> bool {
+            self.sent > 0
+        }
+        fn pause(&mut self, dt: Duration) {
+            self.elapsed += dt;
+            if let Some(cancel) = self.interrupt {
+                cancel.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+    let input = "version: 1\nquest: q\nparty: p\nsupport: {}\nmirrored: true\nruns: 1\nconfirm_departure: true\ntiming: {skip_skill: false, skill_ms: 405, wait_percent: 125}\nturns: [{wave: 1, actions: [{skill: {servant: 1, slot: 1}}]}]";
+    for (a, b) in [
+        ("405", "5001"),
+        ("125", "24"),
+        ("125", "301"),
+        ("skill_ms", "unknown_ms"),
+    ] {
+        assert!(parse(&input.replace(a, b)).is_err());
+    }
+    for interrupt in [true, false] {
+        let t = tempfile::tempdir().unwrap();
+        let mut j = Journal::open(t.path()).unwrap();
+        let run = j.start(Path::new("q"), "h").unwrap();
+        let mut r = fgo::runner::Runner::new(parse(input).unwrap(), run, None);
+        r.record(&mut j, Event::Depart).unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut d = Sim {
+            id: 0,
+            elapsed: Duration::ZERO,
+            sent: 0,
+            interrupt: interrupt.then_some(&cancel),
+        };
+        r.resume_turn_one(&d.observe().unwrap()).unwrap();
+        let res = drive(&mut d, &mut r, &mut j, &cancel);
+        assert_eq!(res.is_err(), interrupt, "{res:?}");
+        assert_eq!(d.sent, 1);
+        assert_eq!(d.elapsed.as_millis(), if interrupt { 100 } else { 507 });
+    }
+}

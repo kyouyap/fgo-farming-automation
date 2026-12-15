@@ -288,6 +288,21 @@ fn approve_departure(input: impl std::io::BufRead) -> Result<()> {
     ensure!(reply.as_deref() == Some("出撃"), "出撃を中止しました");
     Ok(())
 }
+// Sleeps are interruptible. Do not scale observation deadlines, AP timers,
+// the skill animation window or the number of retries.
+fn wait_for_feedback(
+    device: &mut impl Device,
+    mut delay: Duration,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    while !delay.is_zero() {
+        ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
+        let chunk = delay.min(Duration::from_millis(100));
+        device.pause(chunk);
+        delay -= chunk;
+    }
+    Ok(())
+}
 pub fn drive(
     d: &mut impl Device,
     r: &mut Runner,
@@ -296,10 +311,13 @@ pub fn drive(
 ) -> Result<()> {
     let mut last = d.now();
     let mut entering = false;
-    let accelerate = r.q.mirrored && std::env::var_os("FGO_NO_SKILL_SKIP").is_none();
+    let timing = r.q.timing;
+    let accelerate =
+        r.q.mirrored && timing.skip_skill && std::env::var_os("FGO_NO_SKILL_SKIP").is_none();
     let mut pending_skill: Option<Observation> = None;
     let mut final_card: Option<Observation> = None;
-    let clear_skip = r.q.mirrored && std::env::var_os("FGO_NO_CLEAR_SKIP").is_none();
+    let clear_skip =
+        r.q.mirrored && timing.skip_clear && std::env::var_os("FGO_NO_CLEAR_SKIP").is_none();
     while !d.exhausted() {
         ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
         let before = d.observe()?;
@@ -367,7 +385,7 @@ pub fn drive(
             && d.now().duration_since(last) < Duration::from_secs(120)
         {
             if opening {
-                d.pause(Duration::from_millis(450));
+                wait_for_feedback(d, timing.scaled(timing.before_turn_ms), cancel)?;
             }
             let check = d.observe()?;
             ensure!(
@@ -549,26 +567,18 @@ pub fn drive(
         let settle = match action {
             Intent::RefreshConfirm => 2300,
             Intent::Skill(..) | Intent::MasterSkill(_) if pending_skill.is_some() => 0,
-            Intent::MasterSkill(_) => 2300,
-            Intent::Scroll | Intent::ScrollTop | Intent::ScrollBack(_) => 1200,
-            // The back button appears before the NP portraits finish sliding in.
-            Intent::Attack if r.q.mirrored => 1600,
-            // The battle state machine waits for the target, cooldown, menu
-            // or pick count before advancing. Start looking for it sooner.
-            Intent::Skill(..)
-            | Intent::EnemyTarget(_)
-            | Intent::MasterMenu(_)
-            | Intent::Np(_)
-            | Intent::Card(_)
-                if r.q.mirrored =>
-            {
-                100
-            }
+            Intent::MasterSkill(_) => timing.skill_ms.unwrap_or(2300),
+            Intent::Skill(..) => timing
+                .skill_ms
+                .unwrap_or(if r.q.mirrored { 100 } else { 450 }),
+            Intent::Scroll | Intent::ScrollTop | Intent::ScrollBack(_) => timing.scroll_ms,
+            Intent::Attack if r.q.mirrored => timing.before_cards_ms,
+            Intent::OrderChangeConfirm(_) => timing.after_swap_ms,
+            Intent::EnemyTarget(_) | Intent::MasterMenu(_) if r.q.mirrored => 100,
+            Intent::Np(_) | Intent::Card(_) if r.q.mirrored => timing.card_ms,
             _ => 450,
         };
-        if settle > 0 {
-            d.pause(Duration::from_millis(settle));
-        }
+        wait_for_feedback(d, timing.scaled(settle), cancel)?;
     }
     Ok(())
 }
