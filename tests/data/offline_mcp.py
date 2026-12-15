@@ -102,6 +102,19 @@ echo 1
             result = check()
             assert result.returncode == 0, result.stderr
             assert not (root / "events").exists() and not (prefix / "runs.sqlite3").exists()
+            def cli(*args):
+                return subprocess.run([binary, *args], cwd=root, capture_output=True,
+                                      text=True, timeout=30)
+            digest = cli("check", "q.yaml", "--print-digest")
+            assert digest.returncode == 0, digest.stderr
+            key = digest.stdout.strip()
+            assert len(key) == 64 and int(key, 16)
+            assert cli("check", "q.yaml", "--print-digest", "--yaml-only").returncode != 0
+            profile = root / "q.yaml"
+            profile.write_text(profile.read_text() + "\n# changed after confirmation\n")
+            stale = cli("run", "q.yaml", "--expected-digest", key)
+            assert stale.returncode != 0 and "設定・手本" in stale.stderr, stale.stderr
+            assert not (root / "events").exists()
             pins["mirror"]["sha"] = "0" * 40
             (root / "upstream.lock.json").write_text(json.dumps(pins))
             result = check()

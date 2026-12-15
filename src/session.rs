@@ -35,6 +35,9 @@ pub enum Command {
         /// Check quest settings without requiring a local catalog or device
         #[arg(long)]
         yaml_only: bool,
+        /// Print just the SHA-256 after all local checks pass.
+        #[arg(long, conflicts_with = "yaml_only")]
+        print_digest: bool,
     },
     /// Read one frame, or classify a saved PNG offline
     Inspect {
@@ -47,6 +50,9 @@ pub enum Command {
     /// Start at the support selection screen
     Run {
         yaml: PathBuf,
+        /// First launch only. Require the approved settings and assets and no prior run.
+        #[arg(long, conflicts_with = "repeat_refill")]
+        expected_digest: Option<String>,
         /// Begin on a verified AP shortage after choosing repeat.
         #[arg(long)]
         repeat_refill: bool,
@@ -656,6 +662,7 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         Command::Check {
             yaml,
             yaml_only: true,
+            ..
         } => {
             let quest = config::parse(&fs::read_to_string(yaml)?)?;
             println!(
@@ -686,7 +693,26 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         }
     };
     let (q, cat, digest) = load(&path, root, matches!(cmd, Command::Inspect { .. }))?;
-    println!("{}", cat.summary(&q));
+    if let Command::Run {
+        expected_digest: Some(expected),
+        ..
+    } = &cmd
+    {
+        ensure!(expected == &digest, "確認後に設定・手本が変更されました");
+        journal
+            .as_ref()
+            .context("台帳がありません")?
+            .require_new_profile(&path.canonicalize()?)?;
+    }
+    if !matches!(
+        cmd,
+        Command::Check {
+            print_digest: true,
+            ..
+        }
+    ) {
+        println!("{}", cat.summary(&q));
+    }
     let offline = matches!(cmd, Command::Inspect { image: Some(_), .. });
     if !matches!(cmd, Command::Inspect { .. }) {
         cat.preflight(&q)?;
@@ -695,8 +721,12 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         crate::preflight::dependencies(root)?;
     }
     let ce = cat.ce;
-    if matches!(cmd, Command::Check { .. }) {
-        println!("設定・手本 SHA256 {digest}");
+    if let Command::Check { print_digest, .. } = cmd {
+        if print_digest {
+            println!("{digest}");
+        } else {
+            println!("設定・手本 SHA256 {digest}");
+        }
         return Ok(ExitCode::SUCCESS);
     }
     let cancel = Arc::new(AtomicBool::new(false));

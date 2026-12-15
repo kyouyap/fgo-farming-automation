@@ -90,6 +90,27 @@ impl Journal {
         }
         Ok(run)
     }
+    pub(crate) fn require_new_profile(&self, path: &Path) -> Result<()> {
+        use unicode_normalization::UnicodeNormalization;
+        let path = path.to_str().context("設定パスが不正です")?;
+        let mut stmt = self.db.prepare("SELECT finished, state FROM runs")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            ensure!(row.get::<_, bool>(0)?, "未完了の実行があります");
+            let run: Run = serde_json::from_str(&row.get::<_, String>(1)?)?;
+            ensure!(
+                run.finished
+                    && !run
+                        .path
+                        .to_str()
+                        .context("記録パスが不正です")?
+                        .nfc()
+                        .eq(path.nfc()),
+                "実行履歴のある設定です。台帳を確認してください"
+            );
+        }
+        Ok(())
+    }
     pub fn start(&mut self, path: &Path, digest: &str) -> Result<Run> {
         let pending: Option<String> = self
             .db
@@ -324,4 +345,17 @@ fn persist(tx: &Transaction<'_>, run: &Run, event: &str) -> Result<()> {
         params![run.id, i64::try_from(run.departure)?, event],
     )?;
     Ok(())
+}
+
+#[test]
+fn first_launch_cannot_replace_existing_or_finished_budget() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut j = Journal::open(tmp.path()).unwrap();
+    let path = Path::new("が.yaml");
+    j.require_new_profile(path).unwrap();
+    let run = j.start(path, "digest").unwrap();
+    assert!(j.require_new_profile(Path::new("other.yaml")).is_err());
+    j.apply(&run.id, Event::Finish).unwrap();
+    assert!(j.require_new_profile(Path::new("か\u{3099}.yaml")).is_err());
+    j.require_new_profile(Path::new("other.yaml")).unwrap();
 }
