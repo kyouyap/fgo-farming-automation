@@ -344,7 +344,7 @@ impl Reader<'_> {
                 ensure!(choice.is_none(), "受取の選択順序が一致しません");
                 checked.push(gift.clone());
             }
-            if planned.len() < max_rows as usize && budget.take(&gift) {
+            if planned.len() < max_rows as usize && budget.take(&gift).is_ok() {
                 planned.push(gift.clone());
                 if !selected && choice.is_none() {
                     choice = Some((gift, row.button.rect));

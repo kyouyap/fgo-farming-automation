@@ -112,7 +112,7 @@ impl GiftPlan {
         );
         Ok(GiftBudget {
             plan: self,
-            remaining: slots.min(self.max_total.saturating_sub(received)),
+            slots,
             received_items: received_items.clone(),
             received,
         })
@@ -121,17 +121,32 @@ impl GiftPlan {
 
 pub(crate) struct GiftBudget<'a> {
     plan: &'a GiftPlan,
-    remaining: u32,
+    slots: u32,
     received_items: BTreeMap<String, u32>,
     received: u32,
 }
 
 impl GiftBudget<'_> {
+    fn check(&self, item: &str, quantity: u32) -> Result<(), &'static str> {
+        let (min, stack, total) = self.plan.limits(item).ok_or("受取対象が一致しません")?;
+        if !(min..=stack).contains(&quantity) {
+            return Err("1行の受取個数が範囲外です");
+        }
+        if quantity > self.slots {
+            return Err("受取の空き枠が不足しています");
+        }
+        if quantity > self.plan.max_total.saturating_sub(self.received) {
+            return Err("数量または累積上限");
+        }
+        let used = self.received_items.get(item).copied().unwrap_or(0);
+        if quantity > total.saturating_sub(used) {
+            return Err("品目別の累積上限");
+        }
+        Ok(())
+    }
+
     fn permits(&self, item: &str, quantity: u32) -> bool {
-        self.plan.limits(item).is_some_and(|(min, stack, total)| {
-            let used = self.received_items.get(item).copied().unwrap_or(0);
-            (min..=self.remaining.min(stack).min(total.saturating_sub(used))).contains(&quantity)
-        })
+        self.check(item, quantity).is_ok()
     }
 
     pub(crate) fn has_space(&self) -> bool {
@@ -147,16 +162,14 @@ impl GiftBudget<'_> {
         }
     }
 
-    pub(crate) fn take(&mut self, gift: &GiftRow) -> bool {
-        if !self.permits(&gift.item, gift.quantity) {
-            return false;
-        }
-        self.remaining -= gift.quantity;
+    pub(crate) fn take(&mut self, gift: &GiftRow) -> Result<(), &'static str> {
+        self.check(&gift.item, gift.quantity)?;
+        self.slots -= gift.quantity;
         self.received += gift.quantity;
         if self.plan.items.is_some() {
             *self.received_items.entry(gift.item.clone()).or_default() += gift.quantity;
         }
-        true
+        Ok(())
     }
 
     fn record(self, policy: &Policy, usage: &mut Usage) {
@@ -230,9 +243,10 @@ impl Policy {
         let mut budget = plan.budget(slots, received, &state.received_items)?;
         for row in rows {
             ensure!(
-                !row.row.trim().is_empty() && seen.insert(&row.row) && budget.take(row),
-                "受取対象・個数・重複または上限"
+                !row.row.trim().is_empty() && seen.insert(&row.row),
+                "受取行が不明または重複しています"
             );
+            budget.take(row).map_err(anyhow::Error::msg)?;
         }
         if selecting {
             if let Some(prior) = state.selected_gift.replace(gift.clone()) {
@@ -288,10 +302,8 @@ impl Policy {
             .gift_count(state)
             .context("満杯画面からの移動が未確認です")?;
         let mut budget = plan.budget(slots, received, &state.received_items)?;
-        ensure!(
-            !gift.row.trim().is_empty() && budget.take(gift),
-            "受取対象・個数・空き枠"
-        );
+        ensure!(!gift.row.trim().is_empty(), "受取行が不明です");
+        budget.take(gift).map_err(anyhow::Error::msg)?;
         budget.record(self, state);
         Ok(())
     }

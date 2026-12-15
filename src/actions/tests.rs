@@ -60,6 +60,56 @@ fn gift_filters_by_item_stack_and_space() {
 }
 
 #[test]
+fn gift_budget_rejections_identify_the_constraint() {
+    let single = "mode: gifts, item: ember, max_stack: 5, max_total: 4";
+    let direct = "screen: gift, row: a, item: ember, quantity: 5, free_slots: 7";
+    for (input, reason) in [
+        (direct.to_owned(), "累積上限"),
+        (direct.replace("item: ember", "item: unknown"), "受取対象"),
+        (direct.replace("quantity: 5", "quantity: 6"), "受取個数"),
+        (direct.replace("free_slots: 7", "free_slots: 4"), "空き枠"),
+    ] {
+        let error = check(single, &input).unwrap_err().to_string();
+        assert!(error.contains(reason), "{input}: {error}");
+        assert_eq!(error.contains("累積上限"), reason == "累積上限", "{error}");
+    }
+    let mixed: Policy = serde_json::from_value(serde_json::json!({
+        "mode": "gifts", "select_gifts": true, "max_gift_rows": 2, "max_total": 9,
+        "items": [
+            {"item": "gold_xp", "max_stack": 4, "max_total": 5},
+            {"item": "silver_xp", "max_stack": 5}
+        ]
+    }))
+    .unwrap();
+    let stored = Usage {
+        count: 6,
+        received_items: BTreeMap::from([("gold_xp".into(), 4), ("silver_xp".into(), 2)]),
+        ..Usage::default()
+    };
+    for (item, quantity, slots, reason) in [
+        ("gold_xp", 2, 9, "品目別の累積上限"),
+        ("silver_xp", 4, 9, "累積上限"),
+        ("silver_xp", 3, 2, "空き枠"),
+        ("other", 3, 9, "受取対象"),
+    ] {
+        let mut state = stored.clone();
+        let action = Screen::SelectGift {
+            gift: GiftRow {
+                row: "r".into(),
+                item: item.into(),
+                quantity,
+            },
+            previous_gifts: vec![],
+            free_slots: slots,
+            selected_total: 0,
+        };
+        let error = mixed.review(&action, &mut state).unwrap_err().to_string();
+        assert!(error.contains(reason), "{item}: {error}");
+        assert_eq!(state, stored);
+    }
+}
+
+#[test]
 fn enhancements_check_identity_and_resources() {
     for target in [
         "kind: servant, id: a",
