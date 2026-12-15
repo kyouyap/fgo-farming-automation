@@ -158,6 +158,7 @@ fn panel_actions_verify_conditions_results_and_recovery_with_mock_mcp() {
         sample_png(&temp.path().join(file), seed);
     }
     let result = std::process::Command::new("/usr/bin/python3")
+        .env("FGO_TEST_MODE_CLI", env!("CARGO_BIN_EXE_detect-mode"))
         .arg("tests/data/panel_mcp.py")
         .arg(env!("CARGO_BIN_EXE_panel-action"))
         .arg(temp.path())

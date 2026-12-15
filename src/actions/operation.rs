@@ -346,6 +346,11 @@ fn step(
             return Ok(json!({"confirmed":true,"usage":projected,"sent":true,"completed":round-1}));
         }
         let before = first.panel.checked()?;
+        // A second menu visit could silently switch slots if the selected
+        // servant's level changed. Renew approval at every menu boundary.
+        if round > 1 && matches!(before, Screen::OpenSkill { .. }) {
+            return Ok(json!({"confirmed":true,"usage":projected,"sent":true,"completed":round-1}));
+        }
         let opens = first.panel.opens_dialog();
         if opens {
             reader.require_dialog(&before)?;

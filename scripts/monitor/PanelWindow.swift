@@ -284,7 +284,7 @@ private struct PanelOfferDetails: View {
                         Text("設定の範囲内で、抽選と箱の切替を行うことがあります。")
                     }
                 case .skillUpgrade:
-                    Text("表示中のスキル枠だけを強化します。次の枠は画面で選択してから改めて承認します。")
+                    Text("表示したスキル枠だけを強化します。一覧からの枠選択も1回に数え、その後は目標と予算の範囲で素材とQPを消費します。次の枠は改めて承認します。")
                 case .enhance:
                     if offer.summary.policy.selectsCEBase {
                         Text("ベース礼装の選択と素材一覧への移動は、それぞれ1回に数えます。別枠で確認した同名礼装だけを素材に使います。")

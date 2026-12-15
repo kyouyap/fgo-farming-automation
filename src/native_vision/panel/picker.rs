@@ -188,10 +188,11 @@ impl Reader<'_> {
     pub(crate) fn material_budget(&mut self, policy: &Policy, usage: &Usage) {
         self.material_plan = matches!(
             policy,
-            Policy::Enhance {
-                pick_materials: true,
-                ..
-            }
+            Policy::SkillUpgrade { .. }
+                | Policy::Enhance {
+                    pick_materials: true,
+                    ..
+                }
         )
         .then(|| (policy.clone(), usage.clone()));
     }

@@ -7,7 +7,7 @@ struct PanelField: Equatable {
 
 private enum PanelKey: String, CodingKey {
     case material, pickMaterials, rows, maxScrolls, gift, giftPlan, previousGifts, maxGiftRows, selectGifts, maxPickMaterials, selection, slot
-    case screen, mode, pool, draws, points, cost, freeSlots, event, boxNumber, currency, giftSlots
+    case levels, screen, mode, pool, draws, points, cost, freeSlots, event, boxNumber, currency, giftSlots
     case resetWhen, prizeClaimed, remaining, resetAvailable, row, item, quantity, target, current, after, levelCap, qp, selected, selectedTotal
     case maxDraws, maxPoints, firstBox, maxBoxes, maxCurrency, maxStack, maxTotal, goal, maxQp, materials
     case allowDailyFree, maxSummons, free, exp, gain
@@ -188,6 +188,7 @@ struct PanelGiftScroll {
 struct PanelConfirmation: Decodable {
     private enum Screen: String, Decodable {
         case friendPoints = "friend_points", dailyFree = "daily_free", lottery, lotteryFull = "lottery_full", reset, gift, enhance, redirect, ascend
+        case openSkill = "open_skill"
         case pickMaterial = "pick_material", scrollGifts = "scroll_gifts"
         case selectGift = "select_gift", receiveGift = "receive_gift"
         case selectMaterial = "select_material", reviewMaterials = "review_materials"
@@ -246,12 +247,13 @@ struct PanelConfirmation: Decodable {
     var selectsGift: Bool { screen == .selectGift }
     var isLegacyGift: Bool { screen == .gift }
 
+    let skillMenu: PanelSkillMenu?
     var isEnhancement: Bool { screen == .enhance }
     var skillStep: PanelSkillStep? { enhancementIdentity?.skillStep }
     var isLotteryFull: Bool { screen == .lotteryFull }
     var isGiftScroll: Bool { giftScroll != nil }
     var hasPendingState: Bool {
-        isLotteryFull || isGiftScroll || checkboxGift != nil || materialSelection != nil || materialInventory != nil
+        skillMenu != nil || isLotteryFull || isGiftScroll || checkboxGift != nil || materialSelection != nil || materialInventory != nil
             || ceBase != nil || opensCEMaterials
     }
 
@@ -268,6 +270,7 @@ struct PanelConfirmation: Decodable {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: PanelKey.self)
         screen = try values.decode(Screen.self, forKey: .screen)
+        skillMenu = screen == .openSkill ? try PanelSkillMenu(from: decoder) : nil
         enhancementIdentity = screen == .enhance ? try EnhancementIdentity(values: values) : nil
         if screen == .selectCEBase {
             let base = try values.decode(PanelCEBase.self, forKey: .base)
@@ -405,6 +408,17 @@ struct PanelConfirmation: Decodable {
             mode = .gifts
             title = "プレゼント一覧をスクロール"
             fields = giftScroll?.fields ?? []
+        case .openSkill:
+            guard let menu = skillMenu else {
+                throw DecodingError.dataCorruptedError(forKey: .levels, in: values, debugDescription: "強化するスキルが不明")
+            }
+            mode = .skillUpgrade
+            title = "強化するスキルを選択"
+            fields = [PanelField(label: "サーヴァント", value: menu.servant),
+                      PanelField(label: "開くスキル枠", value: String(menu.slot))]
+                + menu.levels.enumerated().compactMap { index, level in
+                    level.map { PanelField(label: "枠 " + String(index + 1), value: "Lv." + String($0)) }
+                }
         case .pickMaterial:
             mode = .enhance
             title = "強化素材を選択"
@@ -488,6 +502,29 @@ struct PanelConfirmation: Decodable {
         } else {
             materials = (screen == .enhance || screen == .ascend) ? try values.decode([PanelMaterial].self, forKey: .selected) : []
         }
+    }
+}
+
+struct PanelSkillMenu: Decodable {
+    let servant: String
+    let slot: Int
+    let levels: [UInt32?]
+
+    func progress(_ plan: PanelPolicy.SkillPlan) -> [Int:UInt32]? {
+        guard servant == plan.servant, levels.count == 3, plan.goals[slot] != nil else { return nil }
+        var prefix: [Int:UInt32] = [:]
+        for index in 1...3 {
+            guard let goal = plan.goals[index] else {
+                if levels[index - 1] != nil { return nil }
+                continue
+            }
+            guard let level = levels[index - 1], (1...10).contains(level) else { return nil }
+            if index <= slot {
+                guard (index == slot) == (level < goal) else { return nil }
+                prefix[index] = level
+            }
+        }
+        return prefix
     }
 }
 
@@ -576,6 +613,12 @@ struct PanelUsage: Decodable, Equatable {
             && selectedGift == before.selectedGift && sameCounters(as: before)
     }
 
+    func matchesSkillSelection(_ progress: [Int:UInt32], from prior: PanelUsage) -> Bool {
+        var expected = prior
+        expected.skillLevels = progress
+        return self == expected
+    }
+
     func matchesSkillProjection(_ step: PanelSkillStep, costs: [String: UInt32], from prior: PanelUsage) -> Bool {
         var expected = prior
         expected.skillLevels = prior.skillProgress.merging([step.slot: step.after]) { _, new in new }
@@ -652,6 +695,11 @@ struct PanelPolicy: Decodable {
         }
 
         func accepts(_ action: PanelConfirmation, usage: PanelUsage, reserved: Bool) -> Bool {
+            if let menu = action.skillMenu {
+                guard let progress = menu.progress(self), usage.spent < maxQP else { return false }
+                return reserved ? usage.skillProgress == progress :
+                    usage.skillProgress.allSatisfy { progress[$0.key] == $0.value }
+            }
             guard let step = action.skillStep, step.servant == servant, let goal = goals[step.slot], step.after <= goal,
                   let costs = step.materialCosts(action.materials) else { return false }
             if reserved {
@@ -1006,6 +1054,16 @@ struct PanelOffer {
     var selectsGiftOnly: Bool { run == .once && confirmation.selectsGift }
 
     func matchesSkillOutcome(_ result: PanelSummary, rounds: Int) -> Bool {
+        if let menu = confirmation.skillMenu {
+            guard let plan = summary.policy.skillPlan, result.policy.skillPlan == plan, rounds >= 1,
+                  let initial = projected.skillProgress[menu.slot], let goal = plan.goals[menu.slot],
+                  let after = result.usage.skillProgress[menu.slot], after <= goal,
+                  UInt64(after) == UInt64(initial) + UInt64(rounds - 1) else { return false }
+            if rounds == 1 { return result.usage == projected }
+            return result.usage.skillProgress.filter { $0.key != menu.slot } == projected.skillProgress.filter { $0.key != menu.slot }
+                && result.usage.spent > projected.spent
+                && projected.materials.allSatisfy { result.usage.materials[$0.key, default: 0] >= $0.value }
+        }
         guard let plan = summary.policy.skillPlan, result.policy.skillPlan == plan, let step = confirmation.skillStep,
               let level = result.usage.skillProgress[step.slot], let goal = plan.goals[step.slot],
               level <= goal && UInt64(level) == UInt64(step.current) + UInt64(rounds) else { return false }
@@ -1147,7 +1205,12 @@ enum PanelResponse: Decodable {
         guard policy.acceptsUsage(projected) else {
             throw DecodingError.dataCorruptedError(forKey: .projected, in: values, debugDescription: "操作後の見込みと設定が不一致")
         }
-        if policy.skillPlan != nil {
+        if let menu = confirmation.skillMenu {
+            guard let plan = policy.skillPlan, let progress = menu.progress(plan), !opensDialog,
+                  projected.matchesSkillSelection(progress, from: usage) else {
+                throw DecodingError.dataCorruptedError(forKey: .projected, in: values, debugDescription: "スキル選択時に予算またはレベルが変化しました")
+            }
+        } else if policy.skillPlan != nil {
             guard let step = confirmation.skillStep, let costs = step.materialCosts(confirmation.materials),
                   projected.matchesSkillProjection(step, costs: costs, from: usage) else {
                 throw DecodingError.dataCorruptedError(forKey: .projected, in: values, debugDescription: "スキル強化の見込みが不一致")

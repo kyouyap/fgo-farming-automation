@@ -3,6 +3,7 @@
 mod gifts;
 mod materials;
 mod picker;
+mod skills;
 use super::{Pixels, Rect, Template, ocr};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -32,6 +33,8 @@ struct Panel {
     reject: Vec<Mark>,
     #[serde(default)]
     gift_rows: Vec<gifts::RowSpec>,
+    #[serde(default)]
+    skill_rows: Vec<skills::SkillRow>,
     #[serde(default)]
     receive_button: Option<Mark>,
     #[serde(default)]
@@ -280,39 +283,40 @@ fn amount(text: &str) -> Option<u32> {
     }
     text.replace(',', "").parse().ok()
 }
+fn read_field(reader: &mut Reader, image: &Pixels, field: &Field, key: &str) -> Result<Value> {
+    Ok(match field {
+        Field::Digits([x, y, w, h]) => {
+            let strip = image
+                .patch(Rect(*x, *y, *w, *h))
+                .context("invalid digit region")?;
+            ocr::concordant(&strip, &[1, 2, 3], amount).map_or(Value::Null, Value::from)
+        }
+        Field::Choices(choices) => {
+            let mut result = Value::Null;
+            for choice in choices {
+                ensure!(
+                    choice.value.is_boolean() || choice.value.is_string() || choice.value.is_u64(),
+                    "invalid choice"
+                );
+                if choice.mark.matches(reader, image)? {
+                    ensure!(result.is_null(), "ambiguous {key}");
+                    result = choice.value.clone();
+                }
+            }
+            result
+        }
+        Field::Group(children) => fields(reader, image, children)?,
+        Field::Rows(rows) => Value::Array(
+            rows.iter()
+                .map(|row| fields(reader, image, row))
+                .collect::<Result<_>>()?,
+        ),
+    })
+}
 fn fields(reader: &mut Reader, image: &Pixels, spec: &BTreeMap<String, Field>) -> Result<Value> {
     let mut result = Map::new();
     for (key, field) in spec {
-        let value = match field {
-            Field::Digits([x, y, w, h]) => {
-                let strip = image
-                    .patch(Rect(*x, *y, *w, *h))
-                    .context("invalid digit region")?;
-                ocr::concordant(&strip, &[1, 2, 3], amount).map_or(Value::Null, Value::from)
-            }
-            Field::Choices(choices) => {
-                let mut result = Value::Null;
-                for choice in choices {
-                    ensure!(
-                        choice.value.is_boolean()
-                            || choice.value.is_string()
-                            || choice.value.is_u64(),
-                        "invalid choice"
-                    );
-                    if choice.mark.matches(reader, image)? {
-                        ensure!(result.is_null(), "ambiguous {key}");
-                        result = choice.value.clone();
-                    }
-                }
-                result
-            }
-            Field::Group(children) => fields(reader, image, children)?,
-            Field::Rows(rows) => Value::Array(
-                rows.iter()
-                    .map(|row| fields(reader, image, row))
-                    .collect::<Result<_>>()?,
-            ),
-        };
+        let value = read_field(reader, image, field, key)?;
         result.insert(key.clone(), value);
     }
     Ok(Value::Object(result))
@@ -389,6 +393,7 @@ impl Reader<'_> {
                     && (!panel.advance || panel.screen.ends_with("_result")),
                 "invalid panel"
             );
+            panel.validate_skill_menu(&mut marks, size)?;
             panel.validate_rows(
                 &mut marks,
                 size,
@@ -531,6 +536,32 @@ impl Reader<'_> {
     }
 
     pub(crate) fn require_result(&self, screen: &crate::actions::Screen) -> Result<()> {
+        if let crate::actions::Screen::OpenSkill {
+            servant,
+            slot,
+            levels,
+        } = screen
+        {
+            let current = levels
+                .get(usize::from(slot.saturating_sub(1)))
+                .and_then(|n| *n)
+                .context("スキル枠不明")?;
+            let target = serde_json::json!({"kind":"skill","id":servant,"slot":slot});
+            ensure!(
+                self.profile.panels.iter().any(|p| matches!(
+                    p.screen.as_str(),
+                    "enhance_ready" | "enhance"
+                ) && p
+                    .fields
+                    .get("target")
+                    .is_some_and(|f| f.accepts(&target))
+                    && p.fields
+                        .get("current")
+                        .is_some_and(|f| f.accepts(&current.into()))),
+                "指定したスキル枠の現在レベルを確認できる手本がありません"
+            );
+            return Ok(());
+        }
         if matches!(
             screen,
             crate::actions::Screen::SelectCeBase { .. }
@@ -642,6 +673,8 @@ impl Reader<'_> {
         let mut gift_page = gifts::Page::default();
         let (data, [x, y, bw, bh]) = if panel.screen == "gift_list" {
             self.choose_gift(&normalized, panel, data, &mut gift_page)?
+        } else if panel.screen == "skill_menu" {
+            self.choose_skill(&normalized, panel, data)?
         } else if panel.screen == "material_list" {
             self.choose_material(&normalized, panel, data)?
         } else if panel.screen == "ce_base_list" {
@@ -803,6 +836,17 @@ impl Reading {
     }
 
     pub(crate) fn proves(&self, screen: &crate::actions::Screen) -> bool {
+        if let crate::actions::Screen::OpenSkill {
+            servant,
+            slot,
+            levels,
+        } = screen
+        {
+            return matches!(self.checked(),Ok(crate::actions::Screen::Enhance{
+                target:crate::actions::Target::Skill{id,slot:shown},current,level_cap:10,..})
+                if &id==servant && shown==*slot && (1..=3).contains(slot)
+                 && levels[usize::from(shown-1)]==Some(current));
+        }
         if let crate::actions::Screen::PickMaterial {
             target,
             current,
@@ -936,6 +980,12 @@ impl Reader<'_> {
             && (panel.fields["screen"] == "gift_end" || panel.fields["screen"] == "scroll_gifts")
         {
             // Arrival is proven by the overlap even if the next move exceeds the budget.
+            return Ok(());
+        }
+        // A skill menu tap has no cost. Settle only its arrival even if
+        // this enhancement is too expensive. Every spend has a separate review.
+        if matches!(before, crate::actions::Screen::OpenSkill { .. }) {
+            ensure!(panel.proves(before), "選択したスキルが一致しません");
             return Ok(());
         }
         if before.is_transfer() {

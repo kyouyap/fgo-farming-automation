@@ -63,6 +63,7 @@ def server():
             elif case == "skill-batch":
                 frame = Path("screen").read_text()
                 Path("screen").write_text({
+                    "before": "slot2-lv8", "slot2-lv8": "slot2-result9",
                     "slot1-lv7": "slot1-result8", "slot1-result8": "slot1-lv8",
                     "slot1-lv8": "slot1-result9", "slot1-result9": "slot2-lv8",
                 }[frame])
@@ -421,6 +422,57 @@ def exercise_skill_upgrades(workspace, task, run, reject, touches):
                     hidden[offset:offset + 20] = bytes(20)
                 png("unreadable", hidden)
         task(cwd, plan, *(profile for name, profile in profiles.items() if name != missing))
+
+    def menu(ceilings=(9, 8, 8)):
+        result = panel("skill_menu", "before", dict(servant="base"))
+        result += "      skill_rows:\n"
+        for slot, level in enumerate(ceilings, 1):
+            x = 10 + (slot - 1) * 90
+            result += (f"        - slot: {slot}\n"
+                       f"          area: [{x}, 65, 88, 50]\n"
+                       f"          button: {{image: before, rect: [{x}, 70, 35, 32]}}\n"
+                       f"          level: !choices [{{image: before, rect: [{x+40}, 70, 25, 25], value: {level}}}]\n")
+        return result
+
+    for name, fixture in [("locked", menu((9,0,8))), ("at-goal", menu((10,9,9))),
+                          ("alias", menu().replace("[100, 65, 88, 50]", "[10, 65, 88, 50]")),
+                          ("wrong", menu().replace("base", "other"))]:
+        cwd = workspace("menu-" + name)
+        configure(cwd)
+        task(cwd, policy, *profiles.values(), fixture)
+        (cwd / "screen").write_text("before")
+        run("preview", ok=False, cwd=cwd)
+        assert not touches(cwd)
+
+    cwd = workspace("menu-recover")
+    configure(cwd)
+    task(cwd, policy, *profiles.values(), menu())
+    (cwd / "screen").write_text("before")
+    offer = run("preview", cwd=cwd)
+    assert offer["confirmation"] == dict(screen="open_skill", servant="base", slot=2, levels=[9,8,8])
+    assert offer["projected"]["spent"] == 0 and offer["projected"]["skill_levels"] == {"1":9, "2":8}
+    (cwd / "next-screen").write_text("slot3-lv8")
+    run("normal", offer["approve_once"], ok=False, cwd=cwd)
+    run("normal", check=True, ok=False, cwd=cwd)
+    (cwd / "screen").write_text("slot2-lv8")
+    recovered = run("normal", check=True, cwd=cwd)
+    assert recovered["usage"] == offer["projected"] and not recovered["sent"]
+    assert touches(cwd) == [dict(x=117, y=86)]
+
+    cwd = workspace("menu-batch")
+    configure(cwd)
+    task(cwd, policy, *profiles.values(), menu())
+    (cwd / "screen").write_text("before")
+    if os.environ.get("FGO_TEST_MODE_CLI"):
+        for source, screen in [("before","open_skill"), ("slot2-lv8","enhance"), ("slot2-result9","enhance_result")]:
+            cmd = [os.environ["FGO_TEST_MODE_CLI"], source, "--panel", "task.yaml"]
+            detected = json.loads(subprocess.check_output(cmd, cwd=cwd))
+            assert detected["mode"] == "skill_enhance" and detected["screen"] == screen
+        assert not touches(cwd)
+    offer = run("preview", limit=4, cwd=cwd)
+    result = run("skill-batch", offer["approve_batch"], limit=4, cwd=cwd)
+    assert result["usage"]["skill_levels"] == {"1":9,"2":9} and result["usage"]["spent"] == 20
+    assert result["completed"] == 2 and touches(cwd) == [dict(x=117,y=86),dict(x=230,y=132)]
 
     cwd = workspace("skill-goals")
     configure(cwd, missing="slot3-result9")

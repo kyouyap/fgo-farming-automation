@@ -29,7 +29,7 @@ enum PanelSessionTest {
                         "inventory-blocked",
                         "ce-base-pick", "ce-base-open", "ce-base-duplicate", "ce-base-wrong-slot", "ce-base-bad-result",
                         "ce-base-confirm", "ce-base-copy-missing", "ce-base-copy-slot", "ce-base-copy-level", "ce-base-copy-rarity",
-                        "skill-once", "skill-batch", "skill-wrong-slot", "skill-wrong-current", "skill-false-projection",
+                        "skill-menu", "skill-menu-bad", "skill-once", "skill-batch", "skill-wrong-slot", "skill-wrong-current", "skill-false-projection",
                         "skill-false-result", "skill-relocation", "skill-wrong-relocation"]
         for name in fixtures {
             try "fixture: true\n".write(to: root.appendingPathComponent(name + ".yaml"), atomically: true, encoding: .utf8)
@@ -174,7 +174,18 @@ enum PanelSessionTest {
 
     private static func verifySkillGoals(_ root: URL) async throws {
         let session = PanelSession(root: root) { _ in nil }
-        for name in ["skill-wrong-slot", "skill-wrong-current", "skill-false-projection"] {
+        session.choose(root.appendingPathComponent("skill-menu.yaml"))
+        session.setRun(.once)
+        session.preview()
+        try await finish(session)
+        let selection = previewOf(session)
+        precondition(selection.offer.confirmation.skillMenu?.slot == 2)
+        session.requestApproval(selection.id)
+        session.approve(selection.id, reviewed: true)
+        try await finish(session)
+        guard case .completed(_, let selected) = session.phase else { fatalError("Missing skill selection") }
+        precondition(selected.usage.spent == 40 && selected.usage.skillProgress == [1: 9, 2: 6])
+        for name in ["skill-menu-bad", "skill-wrong-slot", "skill-wrong-current", "skill-false-projection"] {
             session.choose(root.appendingPathComponent(name + ".yaml"))
             session.preview()
             try await finish(session)
@@ -829,6 +840,17 @@ enum PanelSessionTest {
             policy = dict(mode="skill_upgrade", servant="fixture", skill_goals={1: 9, 2: 8 if batch else 7, 3: 9},
                           max_qp=100, materials={"石": 6})
             usage = dict(usage, count=0, spent=40, materials={"石": 2}, skill_levels={1: 9, 2: 6})
+            if name in ("skill-menu", "skill-menu-bad"):
+                usage["skill_levels"] = {}
+                projected = dict(usage, spent=41 if name == "skill-menu-bad" else 40, skill_levels={1:9,2:6})
+                confirmation = dict(screen="open_skill", servant="fixture", slot=2, levels=[9,6,5])
+                response = dict(job="fixture", policy=policy, usage=usage, sent=False)
+                if approved:
+                    response.update(usage=projected, sent=True, confirmed=True, completed=1)
+                else:
+                    response.update(confirmation=confirmation, projected=projected, approve_once=token)
+                print(json.dumps(response))
+                sys.exit()
             material = dict(item="石", quantity=1, stock=7, protected=False, equipped=False)
             slot = 3 if name in ("skill-wrong-slot", "skill-wrong-relocation") else 2
             current = 5 if name == "skill-wrong-current" else 6

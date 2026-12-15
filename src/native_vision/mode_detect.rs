@@ -53,8 +53,24 @@ fn unreadable(value: &Value) -> bool {
 
 fn panel_mode(reading: &Reading, policy: &Policy) -> Result<Mode> {
     let data = &reading.fields;
+    // Unrequested skill slots deliberately have no level. Validate the
+    // requested slots with the same policy as the live selection instead.
+    if data["screen"] == "open_skill" {
+        policy.review(&reading.checked()?, &mut Default::default())?;
+        return Ok(Mode::SkillEnhance);
+    }
     ensure!(!unreadable(data), "登録した画面の項目を読み取れません");
     Ok(match (data["screen"].as_str(), policy) {
+        (
+            Some("enhance_ready" | "enhance" | "enhance_result"),
+            Policy::SkillUpgrade {
+                servant,
+                skill_goals,
+                ..
+            },
+        ) if matches!(serde_json::from_value::<Target>(data["target"].clone()), Ok(Target::Skill{id,slot}) if id==*servant && skill_goals.contains_key(&slot)) => {
+            Mode::SkillEnhance
+        }
         (
             Some(
                 "friend_points_home"

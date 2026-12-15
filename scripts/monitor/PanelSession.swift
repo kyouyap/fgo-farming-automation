@@ -239,18 +239,22 @@ final class PanelSession: ObservableObject {
             if let count = preview.offer.run.confirmedCount(completed) {
                 let prior = preview.offer.summary
                 if let plan = prior.policy.skillPlan {
-                    guard preview.offer.matchesSkillOutcome(summary, rounds: count), let step = preview.offer.confirmation.skillStep else {
+                    guard preview.offer.matchesSkillOutcome(summary, rounds: count), let slot = preview.offer.confirmation.skillMenu?.slot ?? preview.offer.confirmation.skillStep?.slot else {
                         phase = .failed("スキル強化の結果が承認内容と一致しませんでした。", requiresResult: true)
+                        return
+                    }
+                    if preview.offer.confirmation.skillMenu != nil && count == 1 {
+                        phase = .completed("スキル枠を選択しました。強化の消費はありません。", summary)
                         return
                     }
                     let next = plan.nextSlot(summary.usage)
                     let message: String
                     if next == nil {
                         message = "指定したスキル強化の目標に到達しました。"
-                    } else if let next, next != step.slot, summary.usage.spent < plan.maxQP {
-                        message = "スキル枠 \(step.slot) の目標に到達しました。スキル枠 \(next) を選択して再確認してください。"
+                    } else if let next, next != slot, summary.usage.spent < plan.maxQP {
+                        message = "スキル枠 \(slot) の目標に到達しました。スキル枠 \(next) を選択して再確認してください。"
                     } else {
-                        message = "スキル強化 \(count) 回の結果を確認しました。"
+                        message = "スキル強化 \(count - (preview.offer.confirmation.skillMenu == nil ? 0 : 1)) 回の結果を確認しました。"
                     }
                     phase = .completed(message, summary)
                     return

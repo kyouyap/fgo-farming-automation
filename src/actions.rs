@@ -229,6 +229,11 @@ pub struct Experience {
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(tag = "screen", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Screen {
+    OpenSkill {
+        servant: String,
+        slot: u8,
+        levels: [Option<u32>; 3],
+    },
     DailyFree {
         pool: String,
         draws: u32,
@@ -582,7 +587,8 @@ impl Screen {
     pub(crate) fn is_transfer(&self) -> bool {
         matches!(
             self,
-            Self::LotteryFull { .. }
+            Self::OpenSkill { .. }
+                | Self::LotteryFull { .. }
                 | Self::ScrollGifts { .. }
                 | Self::SelectGift { .. }
                 | Self::PickMaterial { .. }
@@ -1462,6 +1468,49 @@ impl Policy {
                 state.level = Some(*current);
                 state.cap = Some(*next_cap);
                 state.redirected = None;
+            }
+            (
+                Self::SkillUpgrade {
+                    servant,
+                    skill_goals,
+                    max_qp,
+                    ..
+                },
+                Screen::OpenSkill {
+                    servant: shown,
+                    slot,
+                    levels,
+                },
+            ) => {
+                ensure!(
+                    servant == shown && skill_goals.contains_key(slot) && state.spent < *max_qp,
+                    "スキルの対象またはQP上限が不一致です"
+                );
+                let mut observed = state.skill_levels.clone();
+                let mut next = None;
+                for (index, reading) in levels.iter().enumerate() {
+                    let id = index as u8 + 1;
+                    let Some(&goal) = skill_goals.get(&id) else {
+                        ensure!(reading.is_none(), "指定外のスキルです");
+                        continue;
+                    };
+                    let Some(level @ 1..=10) = *reading else {
+                        bail!("スキルレベルを判定できません")
+                    };
+                    ensure!(
+                        observed.get(&id).is_none_or(|&n| n == level),
+                        "前回記録したスキルレベルと異なります"
+                    );
+                    // Later slots are re-read when their turn comes.
+                    if next.is_none() {
+                        observed.insert(id, level);
+                        if level < goal {
+                            next = Some(id);
+                        }
+                    }
+                }
+                ensure!(next == Some(*slot), "目標レベルまたは選択順が不一致です");
+                state.skill_levels = observed;
             }
             (
                 Self::SkillUpgrade {
