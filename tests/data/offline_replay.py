@@ -6,6 +6,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 import cv2
+import numpy as np
 
 
 def exercise(binary):
@@ -83,6 +84,45 @@ def exercise(binary):
         expected = ("Pick(0)", "Start", "Attack", "Bond", "Exp", "Loot", "Repeat", "Pick(0)")
         actions = [entry["intent"] for entry in output[:-1]]
         assert tuple(actions) == expected, actions
+
+        # Composite sequence. Keep the real JP hand and HUD layout, synthesise
+        # selection tokens and later counters because the upstream capture stops at 1/3.
+        def save(name, image):
+            dest = root / name
+            assert cv2.imwrite(str(dest), image)
+            return dest
+
+        multi = (base / "examples/multiwave.yaml").read_text()
+        (root / "q.yaml").write_text(multi.replace("三波テスト", "p").replace("runs: 1", "runs: 2"))
+        hand = cv2.imread(str(at_one_x(fixtures / "battle/cards/jp_command.png")))
+        cards = [save("hand.png", hand)]
+        for i in (1, 2):
+            token = np.random.default_rng(i).integers(0, 256, (42, 66, 3), dtype=np.uint8)
+            path = templates / f"selected-{i}.png"
+            path.unlink()  # temporary symlink to a read-only upstream fixture
+            save(path, token)
+            hand[247:289, i * 145:i * 145 + 66] = token
+            cards.append(save(f"hand-{i}.png", hand))
+        steps = [one_x, party_one_x]
+        for wave in [1, 2, 3]:
+            hud = cv2.imread(str(at_one_x(route[2])))
+            if wave > 1:
+                for y in (33, 103):
+                    cv2.rectangle(hud, (877, y - 21), (895, y + 1), (11, 11, 11), -1)
+                    cv2.putText(hud, str(wave), (879, y), cv2.FONT_HERSHEY_SIMPLEX,
+                                0.72, (240, 240, 240), 2, cv2.LINE_AA)
+            steps.extend([save(f"wave-{wave}.png", hud), *cards])
+        steps.extend(at_one_x(page) for page in route[3:])
+        result, plan = replay([frame(img) for img in steps for _ in range(3)])
+        assert result.returncode == 0, result.stderr
+        assert [entry["intent"] for entry in plan[:-1]] == [
+            "Pick(0)", "Start",
+            "Attack", "Card(4)", "Card(1)", "Card(3)",
+            "Attack", "Card(1)", "Card(4)", "Card(3)",
+            "Attack", "Card(3)", "Card(5)", "Card(1)",
+            "Bond", "Exp", "Loot", "Repeat", "Pick(0)",
+        ], plan
+        assert plan[-1] == {"wins": 1, "planned_count": 19, "finished": False}, plan
 
         configure("{mode: first}")
         result, first = replay([frame(support)] * 3)
