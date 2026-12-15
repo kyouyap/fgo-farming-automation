@@ -1702,12 +1702,34 @@ impl Quest {
             && (self.support.routes.is_empty() || self.confirm_departure)
     }
 
+    // A slot number identifies a position, not the same servant across parties.
+    // Keep explicit form checks for quests without a party split.
+    pub(crate) fn uses_form(&self, slot: u8) -> bool {
+        !self.support.routes.iter().any(|r| r.party.is_some())
+            || self
+                .turns
+                .iter()
+                .flat_map(|t| &t.actions)
+                .chain(
+                    self.support
+                        .routes
+                        .iter()
+                        .filter(|r| r.party.as_ref() == Some(&self.party))
+                        .filter_map(|r| r.actions.as_ref())
+                        .flatten(),
+                )
+                .any(|a| matches!(a, Action::Transform { transform } if transform.servant==slot))
+    }
+
     pub fn battle_variant(&self, index: usize) -> Option<Self> {
         let route = self.support.routes.get(index)?;
         let mut q = self.clone();
         q.party = route.party.clone()?;
         q.turns.first_mut()?.actions = route.actions.clone()?;
         q.support.servant = route.servant.clone();
+        let mut forms = std::mem::take(&mut q.transformation_forms);
+        forms.retain(|&slot, _| q.uses_form(slot));
+        q.transformation_forms = forms;
         q.support.routes.clear();
         // AP, interruptions and support recognition use the parent catalog.
         q.support.bond_ce_effect = None;

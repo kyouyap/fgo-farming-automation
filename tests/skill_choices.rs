@@ -556,3 +556,42 @@ fn automatic_targets_need_a_registered_dialog_even_without_manual_actions() {
         "{error:#}"
     );
 }
+
+#[test]
+fn only_transforming_parties_need_both_form_assets_including_later_routes() {
+    let tmp = fixture();
+    let root = tmp.path();
+    fs::create_dir(root.join("picked")).unwrap();
+    fs::write(root.join("catalog.json"),r#"{"parties":{"p":"party.png","a":"party.png","b":"party.png"},"servants":{"one":["x"],"two":["y"]},"party_templates":{"a":"picked"}}"#).unwrap();
+    let q=parse(r#"version: 1
+quest: q
+party: p
+runs: 1
+mirrored: true
+confirm_departure: true
+transformation_forms: {1: {area: [120,110,32,12], np_colors: [Arts,Buster]}}
+support:
+  routes:
+    - {label: normal, servant: one, party: a, min_level: 100, min_np_level: 5, actions: [{np: 1}]}
+    - {label: change, servant: one, party: a, min_level: 90, min_np_level: 1, actions: [{transform: {servant: 1, slot: 2}}, {np: 1}]}
+    - {label: other, servant: two, party: b, min_level: 90, min_np_level: 1, actions: [{np: 1}]}
+turns: [{wave: 1, actions: []}]"#).unwrap();
+    let error = resolve(&q, root).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("picked/details-form-1-1.png"),
+        "{error:#}"
+    );
+    for id in [1, 2] {
+        fs::write(
+            root.join(format!("picked/details-form-1-{id}.png")),
+            png([32, 12], &noise(id)),
+        )
+        .unwrap();
+    }
+    let (mut cat, _pin) = resolve(&q, root).unwrap().pin(&q, root).unwrap();
+    assert!(cat.transformation_forms.is_empty());
+    for (party, expected) in [("a", 1), ("b", 0), ("a", 1)] {
+        cat.select_battle(party).unwrap();
+        assert_eq!(cat.transformation_forms.len(), expected);
+    }
+}

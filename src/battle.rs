@@ -430,7 +430,11 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
     }
     let planned = &attack.nps;
     for &slot in &planned[nps_picked..] {
-        if let Some(spec) = q.transformation_forms.get(&slot) {
+        if let Some(spec) = q
+            .transformation_forms
+            .get(&slot)
+            .filter(|_| q.uses_form(slot))
+        {
             let i = usize::from(slot - 1);
             let Some(form @ 0..=1) = attack.forms[i] else {
                 return Stop("宝具の発動元の形態が不明です");

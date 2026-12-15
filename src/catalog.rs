@@ -416,6 +416,7 @@ fn resolve_in(
         transformation_forms: q
             .transformation_forms
             .iter()
+            .filter(|&(&slot, _)| q.uses_form(slot))
             .map(|(&slot, spec)| {
                 Ok((
                     slot,
@@ -651,6 +652,9 @@ impl Catalog {
             }
         }
         for (&slot, spec) in &q.transformation_forms {
+            if !q.uses_form(slot) {
+                continue;
+            }
             ensure!(
                 self.transformation_forms.contains_key(&slot),
                 "変身の手本がありません"
