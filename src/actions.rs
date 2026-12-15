@@ -479,6 +479,8 @@ pub struct InventorySelection {
     pub(crate) base_slot: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) page: Option<u8>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) returning: bool,
     pub(crate) target: Target,
     pub(crate) current: u32,
     pub(crate) level_cap: u32,
@@ -487,12 +489,16 @@ pub struct InventorySelection {
 
 impl InventorySelection {
     pub(crate) fn advancing(&self, page: u8) -> Result<Self> {
+        let forward = !self.returning && self.page.and_then(|p| p.checked_add(1)) == Some(page);
+        let backward =
+            self.base_slot.is_some() && self.page.and_then(|p| p.checked_sub(1)) == Some(page);
         ensure!(
-            self.page.and_then(|p| p.checked_add(1)) == Some(page) && (2..=20).contains(&page),
+            (forward || backward) && (1..=20).contains(&page),
             "素材一覧の移動先が不正です"
         );
         let mut next = self.clone();
         next.page = Some(page);
+        next.returning |= backward;
         Ok(next)
     }
 
@@ -939,7 +945,9 @@ impl Policy {
                 && state.spent < *max_qp
                 && state.cap.is_none_or(|cap| cap == selection.level_cap)
                 && state.material_inventory.as_ref().map_or(
-                    selection.selected.is_empty() && selection.page.is_none_or(|n| n == 1),
+                    selection.selected.is_empty()
+                        && !selection.returning
+                        && selection.page.is_none_or(|n| n == 1),
                     |saved| saved == selection
                 ),
             "素材一覧の選択内容・対象・上限が一致しません"
@@ -965,7 +973,8 @@ impl Policy {
             selection.adding(slot, material)?
         } else if let Some(page) = destination {
             ensure!(
-                ce_bomb.is_none() && selection.selected.len() < *maximum as usize,
+                (ce_bomb.is_none() || self.selects_ce_base())
+                    && selection.selected.len() < *maximum as usize,
                 "素材一覧の移動が許可されていません"
             );
             selection.advancing(page)?
@@ -997,7 +1006,10 @@ impl Policy {
                 "素材枠・同名素材のレベル・レアリティが一致しません"
             );
         } else {
-            ensure!(selection.base_slot.is_none(), "未登録のベース礼装です");
+            ensure!(
+                selection.base_slot.is_none() && !selection.returning,
+                "未登録のベース礼装または素材一覧の移動方向です"
+            );
         }
         ensure!(
             next.selected.len() <= *maximum as usize
@@ -1017,7 +1029,10 @@ impl Policy {
                     && selected.iter().all(|m| {
                         plan.permits_material(id, &m.item) && (m.item != *id || m.stock >= 2)
                     })
-                    && (duplicate || (candidate.is_some() && selected.len() < *maximum as usize)),
+                    && (duplicate
+                        || (selected.len() < *maximum as usize
+                            && ((candidate.is_some() && selection.page.is_none())
+                                || (destination.is_some() && !next.returning)))),
                 "経験値礼装の同名素材または作成上限が不一致です"
             );
         } else {
@@ -1119,6 +1134,7 @@ impl Policy {
                     screen,
                     Screen::SelectMaterial { .. }
                         | Screen::ReviewMaterials { .. }
+                        | Screen::AdvanceMaterialPage { .. }
                         | Screen::Enhance { .. }
                 ),
                 "ベース礼装を先に照合してください"

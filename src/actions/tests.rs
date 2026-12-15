@@ -729,6 +729,7 @@ materials: {base: 1, other: 1, extra: 1}",
     .unwrap();
     let target = Target::CraftEssence { id: "base".into() };
     let empty = InventorySelection {
+        returning: false,
         page: None,
         base_slot: None,
         target: target.clone(),
@@ -906,6 +907,7 @@ materials: {base: 1, filler: 1}",
     policy.review(&open, &mut usage).unwrap();
     assert!(policy.review(&open, &mut usage).is_err());
     let inventory = InventorySelection {
+        returning: false,
         page: None,
         base_slot: Some(base.slot.clone()),
         target: target.clone(),
@@ -1077,6 +1079,7 @@ materials: {first: 2, second: 1, filler: 2}",
     policy.review(&open("second"), &mut usage).unwrap();
 
     let selection = InventorySelection {
+        returning: false,
         base_slot: Some(base.slot),
         page: None,
         target: Target::CraftEssence {
@@ -1131,6 +1134,64 @@ materials: {first: 2, second: 1, filler: 2}",
             )
             .is_err()
     );
+    let mut paged = usage.clone();
+    let mut selection_on_page = InventorySelection {
+        page: Some(1),
+        ..selection.clone()
+    };
+    let navigate = |selection: &InventorySelection, next_page| Screen::AdvanceMaterialPage {
+        selection: selection.clone(),
+        next_page,
+        projection: None,
+    };
+    assert!(
+        policy
+            .review(
+                &select("filler", "allowed-copy", selection_on_page.clone()),
+                &mut paged
+            )
+            .is_err()
+    );
+    assert!(
+        policy
+            .review(&navigate(&selection_on_page, 3), &mut paged)
+            .is_err()
+    );
+    policy
+        .review(&navigate(&selection_on_page, 2), &mut paged)
+        .unwrap();
+    selection_on_page = paged.material_inventory.clone().unwrap();
+    assert!(
+        policy
+            .review(&navigate(&selection_on_page, 1), &mut paged)
+            .is_err()
+    );
+    policy
+        .review(
+            &select("second", "duplicate-2", selection_on_page),
+            &mut paged,
+        )
+        .unwrap();
+    selection_on_page = paged.material_inventory.clone().unwrap();
+    policy
+        .review(&navigate(&selection_on_page, 1), &mut paged)
+        .unwrap();
+    selection_on_page = paged.material_inventory.clone().unwrap();
+    assert!(selection_on_page.returning);
+    assert!(
+        policy
+            .review(&navigate(&selection_on_page, 2), &mut paged)
+            .is_err()
+    );
+    policy
+        .review(
+            &select("filler", "allowed-copy", selection_on_page),
+            &mut paged,
+        )
+        .unwrap();
+    assert_eq!(paged.spent, usage.spent);
+    assert_eq!(paged.materials, usage.materials);
+    assert_eq!(paged.material_inventory.unwrap().selected.len(), 2);
     policy
         .review(&select("second", "duplicate-2", selection), &mut usage)
         .unwrap();

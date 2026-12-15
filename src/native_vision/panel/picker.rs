@@ -23,6 +23,7 @@ pub(super) struct Candidate {
 pub(super) struct MaterialPage {
     number: u8,
     pub(super) next_button: Option<Mark>,
+    previous_button: Option<Mark>,
 }
 
 impl Panel {
@@ -121,18 +122,16 @@ impl Panel {
             forbidden.push(area);
             marks.push(done);
         }
-        if let Some(button) = self
-            .material_page
-            .as_ref()
-            .and_then(|page| page.next_button.as_ref())
-        {
-            let area = rect(button.rect);
-            ensure!(
-                !forbidden.iter().any(|&region| overlaps(region, area)),
-                "次の素材ページへのボタンが他の項目と重なっています"
-            );
-            forbidden.push(area);
-            marks.push(button);
+        if let Some(page) = &self.material_page {
+            for button in page.next_button.iter().chain(&page.previous_button) {
+                let area = rect(button.rect);
+                ensure!(
+                    !forbidden.iter().any(|&region| overlaps(region, area)),
+                    "素材ページの移動ボタンが他の項目と重なっています"
+                );
+                forbidden.push(area);
+                marks.push(button);
+            }
         }
         let mut ids = std::collections::BTreeSet::new();
         for row in &self.candidates {
@@ -221,19 +220,23 @@ impl Reader<'_> {
         if lists.iter().all(|panel| panel.material_page.is_none()) {
             return Ok(());
         }
+        let bound_base = self
+            .material_plan
+            .as_ref()
+            .is_some_and(|(policy, _)| policy.selects_ce_base());
+        let allows_inventory = self.material_plan.as_ref().is_some_and(|(policy, _)| {
+            matches!(policy, Policy::Enhance { max_pick_materials: Some(_), ce_bomb, .. }
+                if ce_bomb.is_none() || bound_base)
+        });
+        let can_return = lists.iter().any(|panel| {
+            panel
+                .material_page
+                .as_ref()
+                .is_some_and(|page| page.previous_button.is_some())
+        });
         ensure!(
-            matches!(
-                &self.material_plan,
-                Some((
-                    Policy::Enhance {
-                        max_pick_materials: Some(_),
-                        ce_bomb: None,
-                        ..
-                    },
-                    _
-                ))
-            ) && (2..=20).contains(&lists.len()),
-            "素材一覧のページ移動には通常の複数素材選択と2〜20ページの登録が必要です"
+            allows_inventory && (2..=20).contains(&lists.len()) && (!can_return || bound_base),
+            "素材ページ移動には複数素材選択と2〜20ページが必要です。戻るボタンはベース礼装を照合する場合だけ使えます"
         );
         let mut pages = BTreeSet::new();
         let mut slots = BTreeSet::new();
@@ -245,7 +248,8 @@ impl Reader<'_> {
             ensure!(
                 (1..=lists.len() as u8).contains(&page.number)
                     && pages.insert(page.number)
-                    && page.next_button.is_some() == (usize::from(page.number) < lists.len()),
+                    && page.next_button.is_some() == (usize::from(page.number) < lists.len())
+                    && page.previous_button.is_some() == (can_return && page.number > 1),
                 "素材一覧のページ番号または移動ボタンが不正です"
             );
             ensure!(
@@ -408,6 +412,10 @@ impl Reader<'_> {
         let mut selection = InventorySelection {
             base_slot: serde_json::from_value(data["base_slot"].clone())?,
             page: panel.material_page.as_ref().map(|page| page.number),
+            returning: usage
+                .material_inventory
+                .as_ref()
+                .is_some_and(|saved| saved.returning),
             target: serde_json::from_value(data["target"].clone())?,
             current: serde_json::from_value(data["current"].clone())?,
             level_cap: serde_json::from_value(data["level_cap"].clone())?,
@@ -516,16 +524,23 @@ impl Reader<'_> {
                 return Ok((serde_json::to_value(screen)?, button));
             }
         }
-        if let Some(page) = &panel.material_page
-            && let Some(button) = &page.next_button
-        {
-            let screen = Screen::AdvanceMaterialPage {
-                selection: selection.clone(),
-                next_page: page.number + 1,
-                projection,
+        if let Some(page) = &panel.material_page {
+            let navigation = match (&page.next_button, &page.previous_button) {
+                (Some(button), _) if !selection.returning => Some((page.number + 1, button)),
+                (_, Some(button)) => Some((page.number - 1, button)),
+                _ => None,
             };
-            if policy.review(&screen, &mut usage.clone()).is_ok() && button.matches(self, image)? {
-                return Ok((serde_json::to_value(screen)?, button.rect));
+            if let Some((next_page, button)) = navigation {
+                let screen = Screen::AdvanceMaterialPage {
+                    selection: selection.clone(),
+                    next_page,
+                    projection,
+                };
+                if policy.review(&screen, &mut usage.clone()).is_ok()
+                    && button.matches(self, image)?
+                {
+                    return Ok((serde_json::to_value(screen)?, button.rect));
+                }
             }
         }
         let screen = Screen::ReviewMaterials {

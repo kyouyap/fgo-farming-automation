@@ -326,7 +326,7 @@ final class PanelSession: ObservableObject {
                     }
                     let message: String
                     if preview.offer.confirmation.movesMaterialPage {
-                        message = "素材の次のページに移動しました。続けるには画面を再確認してください。"
+                        message = "素材一覧のページを移動しました。続けるには画面を再確認してください。"
                     } else if preview.offer.confirmation.selectsMaterial {
                         message = "素材を1件追加しました。続けるには画面を再確認してください。"
                     } else {

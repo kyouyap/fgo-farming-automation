@@ -5,6 +5,7 @@ import Foundation
 enum PanelSessionTest {
     static func main() async throws {
         try lotteryResetResponses()
+        try cePageResponses()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let executable = root.appendingPathComponent("target/debug/panel-action")
         try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -451,7 +452,7 @@ enum PanelSessionTest {
                 guard case .failed(_, requiresResult: true) = session.phase else { fatalError("Extra page action was accepted") }
             } else {
                 guard case .completed(let message, let summary) = session.phase else { fatalError("Material page was not confirmed") }
-                precondition(message.contains("次のページ") && summary.usage == preview.offer.projected)
+                precondition(message.contains("ページを移動") && summary.usage == preview.offer.projected)
             }
         }
         session.choose(root.appendingPathComponent("page-bad-destination.yaml"))
@@ -1024,6 +1025,56 @@ enum PanelSessionTest {
     private static func calls(_ root: URL) throws -> [[String]] {
         let lines = try String(contentsOf: root.appendingPathComponent("calls.jsonl"), encoding: .utf8)
         return try lines.split(separator: "\n").map { try JSONDecoder().decode([String].self, from: Data($0.utf8)) }
+    }
+
+    private static func cePageResponses() throws {
+        let target = ["kind": "craft_essence", "id": "base"]
+        let policy: [String: Any] = [
+            "mode": "enhance", "target": target, "goal": 9, "max_qp": 100,
+            "pick_materials": true, "max_pick_materials": 2, "materials": ["base": 1, "fodder": 1],
+            "ce_bomb": ["rarity": 2, "max_bases": 1, "select_base": true],
+        ]
+        let base: [String: Any] = [
+            "slot": "first", "duplicate_slot": "same", "item": "base", "level": 1, "rarity": 2,
+        ]
+        let duplicate: [String: Any] = [
+            "item": "base", "quantity": 1, "stock": 2, "protected": false, "equipped": false,
+            "copy": ["slot_id": "same", "level": 1, "rarity": 2],
+        ]
+        let inventory: [String: Any] = [
+            "page": 2, "base_slot": "first", "target": target,
+            "current": 1, "level_cap": 10, "selected": ["same": duplicate],
+        ]
+        let counters: [String: Any] = [
+            "count": 0, "spent": 0, "resets": 0, "materials": [:],
+            "ce_base": ["base": base, "materials_open": true],
+        ]
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        func preview(_ previous: [String: Any], destination: Int, returning: Bool) throws -> PanelResponse {
+            let projected = previous.merging(["page": destination, "returning": returning]) { _, new in new }
+            let usage = counters.merging(["material_inventory": previous]) { _, new in new }
+            let next = counters.merging(["material_inventory": projected]) { _, new in new }
+            let action: [String: Any] = ["screen": "advance_material_page", "selection": previous, "next_page": destination]
+            let output: [String: Any] = [
+                "job": "ce-pages", "policy": policy, "usage": usage, "confirmation": action,
+                "projected": next, "sent": false, "approve_once": token,
+            ]
+            return try decoder.decode(PanelResponse.self, from: JSONSerialization.data(withJSONObject: output))
+        }
+        guard case .offer(let accepted) = try preview(inventory, destination: 1, returning: true) else {
+            fatalError("CE return with the bound duplicate was rejected")
+        }
+        precondition(accepted.projected.materialInventory?.page == 1 && accepted.projected.materialInventory?.returning == true)
+        precondition(accepted.projected.materialInventory?.selected.keys.sorted() == ["same"])
+        let missingCopy = inventory.merging(["selected": [:]]) { _, new in new }
+        let returned = inventory.merging(["page": 1, "returning": true]) { _, new in new }
+        for (selection, destination, returning) in [(missingCopy, 1, true), (returned, 2, false), (inventory, 1, false)] {
+            do {
+                _ = try preview(selection, destination: destination, returning: returning)
+                fatalError("An invalid CE page transition produced an approval")
+            } catch is DecodingError {}
+        }
     }
 
     private static func lotteryResetResponses() throws {

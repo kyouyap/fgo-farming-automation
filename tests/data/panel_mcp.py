@@ -1099,7 +1099,7 @@ def exercise_checkboxes(root, run, *, boundary_only=False):
     print("Checked gift flow preserved the reserved row, rejected multiple/unknown selections, and received only after approval")
 
 
-def exercise_material_inventory(root, run, *, ce_base=False, pages_only=False, ce_repeat=False):
+def exercise_material_inventory(root, run, *, ce_base=False, pages_only=False, ce_repeat=False, ce_pages=False):
     rng = random.Random(91)
     base_pixels = rng.randbytes(320 * 180)
     total = [122, 40, 20, 20]
@@ -1245,6 +1245,103 @@ def exercise_material_inventory(root, run, *, ce_base=False, pages_only=False, c
     second_click = {"x": 270, "y": 163}
     finish_click = {"x": 289, "y": 17.5}
     enhance_click = {"x": 230, "y": 132.5}
+    if ce_pages:
+        move = patch([270, 44, 34, 20])
+        titles = [patch([0, 0, 40, 32]) for _ in range(2)]
+        _, rows = header.split("      candidates:\n", 1)
+        row_first, row_duplicate = rows.split("        - slot: [5,150", 1)
+        row_duplicate = "        - slot: [5,150" + row_duplicate
+        empty = "ce-page-1-empty"
+
+        for reverse in (False, True):
+            layout = [row_first, row_duplicate] if reverse else [row_duplicate, row_first]
+            for number, title in enumerate(titles, 1):
+                frame(f"ce-page-{number}-empty", title, move)
+                frame(f"ce-page-{number}-held", title, move, one, enabled)
+                frame(f"ce-page-{number}-picked", title, move, second, one, enabled)
+                frame(f"ce-page-{number}-both", title, move, first, two, enabled)
+            frame("ce-page-other-base", titles[0], move, one, enabled, patch([150, 40, 20, 20]))
+            frame("ce-page-protected", titles[0], move, one, enabled, patch([96, 73, 20, 20]))
+
+            def page(number, row):
+                name = f"ce-page-{number}-empty"
+                record = panel("material_list", name, common)
+                base_marks = [dict(image="inventory-empty", rect=[150, 40, 20, 20], value="base-row")]
+                if reverse and number == 1:
+                    base_marks.append(dict(image="ce-page-other-base", rect=[150, 40, 20, 20], value="wrong-row"))
+                record = record[:record.index("selected_total:")] + "selected_total: !choices " + json.dumps(choices)
+                record += ", base_slot: !choices " + json.dumps(base_marks) + "}\n"
+                button_key = "next_button" if number == 1 else "previous_button"
+                record += f"      material_page: {{number: {number}, {button_key}: {{image: {name}, rect: {move[0]}}}}}\n"
+                record += f"      selection_done: {{image: inventory-two, rect: {done}}}\n"
+                if reverse and number == 1:
+                    old = '"value": false, "rect": [96, 73, 20, 20]}]'
+                    added = old[:-1] + ', {"image": "ce-page-protected", "rect": [96, 73, 20, 20], "value": true}]'
+                    assert old in row
+                    row = row.replace(old, added)
+                return record + "      candidates:\n" + row
+
+            name = "ce-pages-back" if reverse else "ce-pages-forward"
+            cwd = workspace(name)
+            for image in root.glob("ce-page-*"):
+                (cwd / image.name).symlink_to(image)
+            task = cwd / "task.yaml"
+            task.write_text(f"job: {name}\npolicy: {json.dumps(policy)}\n"
+                            "profile:\n  size: [320,180]\n  panels:\n"
+                            + base_panels + page(1, layout[0]) + page(2, layout[1]) + confirm + result)
+            screen = cwd / "screen"
+
+            def send(destination, tag, *, lost=False):
+                (cwd / "next-screen").write_text(destination)
+                offer = run("preview", cwd=cwd)
+                assert offer["confirmation"]["screen"] == tag, offer
+                response = run("lost-pick" if lost else "normal", offer["approve_once"], ok=not lost, cwd=cwd)
+                return offer, response
+
+            send("inventory-base-ready", "select_ce_base")
+            _, opened = send(empty, "open_ce_materials")
+            assert opened["usage"]["ce_base"]["materials_open"]
+            if not reverse:
+                send("ce-page-1-picked", "select_material")
+                arrival, moved = send("ce-page-2-held", "advance_material_page")
+                assert moved["usage"] == arrival["projected"]
+                assert moved["usage"]["material_inventory"]["selected"].keys() == {duplicate_slot}
+                send("ce-page-2-both", "select_material")
+            else:
+                send("ce-page-2-empty", "advance_material_page")
+                send("ce-page-2-picked", "select_material")
+                lost, _ = send("ce-page-other-base", "advance_material_page", lost=True)
+                assert lost["confirmation"]["next_page"] == 1
+                expected = lost["projected"]["material_inventory"]
+                assert expected["returning"] and expected["selected"].keys() == {duplicate_slot}
+                run("normal", lost["approve_once"], ok=False, cwd=cwd, error="結果確認のみ可能")
+                run("preview", check=True, ok=False, cwd=cwd, error="素材一覧のページまたは選択記録")
+                screen.write_text("ce-page-1-held")
+                recovered = run("preview", check=True, cwd=cwd)
+                assert recovered["usage"]["material_inventory"] == expected and not recovered["sent"]
+                before = touches(cwd)
+                screen.write_text("ce-page-protected")
+                protected = run("preview", cwd=cwd)["confirmation"]
+                assert protected["screen"] == "review_materials"
+                assert protected["selection"]["selected"].keys() == {duplicate_slot}
+                assert touches(cwd) == before
+                screen.write_text("ce-page-1-held")
+                send("ce-page-1-both", "select_material")
+
+            _, staged = send("other", "review_materials")
+            assert staged["usage"]["spent"] == 0 and staged["usage"]["materials"] == {}
+            assert set(staged["usage"]["material_inventory"]["selected"]) == {"first", duplicate_slot}
+            screen.write_text("ce-wrong-slot_id")
+            prior = touches(cwd)
+            run("preview", ok=False, cwd=cwd)
+            assert touches(cwd) == prior
+            screen.write_text("other")
+            _, enhanced = send("success", "enhance")
+            assert enhanced["usage"]["spent"] == 90 and enhanced["usage"]["count"] == 1
+            assert enhanced["usage"]["materials"] == {"base": 1, "ember": 1}
+            assert touches(cwd)[-3:] == [first_click, finish_click, enhance_click]
+        print("CE pages retain the bound same-name copy and reject changed, protected, and wrong-base readings")
+        return
     if ce_repeat:
         replacement = {
             "before": "second-list", "inventory-base-ready": "second-ready", "inventory-empty": "second-empty",
@@ -2135,6 +2232,9 @@ def exercise(binary, root, *, only=None):
     if only in ("checkbox", "checkbox-bound"):
         exercise_checkboxes(root, run, boundary_only=only == "checkbox-bound")
         return
+    if only == "ce-pages":
+        exercise_material_inventory(root, run, ce_base=True, ce_pages=True)
+        return
     if only == "ce-repeat":
         exercise_material_inventory(root, run, ce_base=True, ce_repeat=True)
         return
@@ -2390,6 +2490,7 @@ def exercise(binary, root, *, only=None):
     exercise_checkboxes(root, run)
     exercise_material_inventory(root, run)
     exercise_material_inventory(root, run, ce_base=True)
+    exercise_material_inventory(root, run, ce_base=True, ce_pages=True)
     assert not list(root.rglob("runs.sqlite3"))
 
 

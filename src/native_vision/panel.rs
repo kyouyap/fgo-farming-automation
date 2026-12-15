@@ -1145,9 +1145,13 @@ impl Reading {
             ..
         } = screen
         {
-            return matches!(self.checked(), Ok(Screen::SelectMaterial { selection, .. })
+            return matches!(self.checked(),
+                Ok(Screen::SelectMaterial { selection, .. }
+                    | Screen::AdvanceMaterialPage { selection, .. }
+                    | Screen::MaterialPageArrived { selection })
                 if selection.base_slot.as_ref() == Some(base_slot) && selection.target == *target
-                    && selection.current == *level && selection.selected.is_empty());
+                    && selection.current == *level && selection.selected.is_empty()
+                    && selection.page.is_none_or(|page| page == 1) && !selection.returning);
         }
         if let Screen::SelectMaterial {
             selection,
@@ -1311,7 +1315,12 @@ impl Reader<'_> {
             before,
             crate::actions::Screen::OpenSkill { .. }
                 | crate::actions::Screen::AdvanceMaterialPage { .. }
-        ) {
+        ) || (matches!(before, crate::actions::Screen::OpenCeMaterials { .. })
+            && matches!(
+                panel.checked(),
+                Ok(crate::actions::Screen::MaterialPageArrived { .. })
+            ))
+        {
             ensure!(panel.proves(before), "操作後の移動先が一致しません");
             return Ok(());
         }

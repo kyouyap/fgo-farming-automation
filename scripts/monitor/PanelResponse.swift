@@ -132,13 +132,15 @@ struct PanelCEBaseStage: Decodable, Equatable {
 struct PanelMaterialInventory: Decodable, Equatable {
     let baseSlot: String?
     var page: Int?
+    private(set) var returning: Bool?
     let target: PanelTarget
     let current, levelCap: UInt32
     var selected: [String: PanelMaterial]
 
     var valid: Bool {
         current > 0 && current < levelCap && selected.keys.allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            && (page.map { (1...20).contains($0) && baseSlot == nil } ?? true)
+            && (page.map { (1...20).contains($0) } ?? true)
+            && (returning != true || (page != nil && baseSlot != nil))
             && selected.values.allSatisfy(\.canSelect) && Set(selected.values.map(\.item)).count == selected.count
     }
 
@@ -150,9 +152,13 @@ struct PanelMaterialInventory: Decodable, Equatable {
     }
 
     func advancing(to destination: Int) -> Self? {
-        guard let page, (1..<20).contains(page), destination == page + 1 else { return nil }
+        guard let page, (1...20).contains(destination) else { return nil }
+        let forward = returning != true && destination == page + 1
+        let backward = baseSlot != nil && destination == page - 1
+        guard forward || backward else { return nil }
         var next = self
         next.page = destination
+        if backward { next.returning = true }
         return next
     }
 
@@ -339,7 +345,7 @@ struct PanelConfirmation: Decodable {
             } else if screen == .advanceMaterialPage {
                 let destination = try values.decode(Int.self, forKey: .nextPage)
                 guard let planned = inventory.advancing(to: destination) else {
-                    throw DecodingError.dataCorruptedError(forKey: .nextPage, in: values, debugDescription: "次の素材ページが不正")
+                    throw DecodingError.dataCorruptedError(forKey: .nextPage, in: values, debugDescription: "移動先の素材ページが不正")
                 }
                 plannedInventory = planned
             } else {
@@ -496,7 +502,7 @@ struct PanelConfirmation: Decodable {
             mode = .enhance
             switch screen {
             case .selectMaterial: title = "強化素材を1件追加"
-            case .advanceMaterialPage: title = "素材一覧の次のページへ"
+            case .advanceMaterialPage: title = "素材一覧のページを移動"
             default: title = "素材一覧から強化確認へ"
             }
             guard let inventory = materialInventory else {
@@ -1033,7 +1039,13 @@ struct PanelPolicy: Decodable {
                   }) else { return false }
             if action.isEnhancement {
                 guard inventory.selected[stage.base.duplicateSlot] != nil, action.matchesInventory(inventory) else { return false }
-            } else if action.plannedInventory == nil { return false }
+            } else if action.plannedInventory == nil {
+                return false
+            } else if inventory.page != nil,
+                      (!action.movesMaterialPage || inventory.returning == true),
+                      inventory.selected[stage.base.duplicateSlot] == nil {
+                return false
+            }
         }
         if let maxSummons, usage.summonCount >= maxSummons { return false }
         if action.checkboxGift != nil {
@@ -1045,7 +1057,7 @@ struct PanelPolicy: Decodable {
         if let inventory = action.materialInventory {
             guard mode == .enhance, let maximum = maxPickMaterials, let planned = action.plannedInventory,
                   planned.selected.count <= Int(maximum),
-                  action.movesMaterialPage ? (planned.selected.count < Int(maximum) && !selectsCEBase) : !planned.selected.isEmpty else { return false }
+                  action.movesMaterialPage ? planned.selected.count < Int(maximum) : !planned.selected.isEmpty else { return false }
             return usage.materialInventory.map { $0 == inventory }
                 ?? (inventory.selected.isEmpty && (inventory.page == nil || inventory.page == 1))
         }
