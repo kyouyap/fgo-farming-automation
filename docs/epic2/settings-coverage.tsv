@@ -38,7 +38,7 @@ issue	source	key	status	equivalent	evidence	remaining
 9	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	stopOnFirstClearRewards	matched	stop_on_first_clear_rewards	src/native_vision/flow.rs,tests/flow.rs,docs/epic2/flow.md	専用画像を登録する。実機での初回クリアは未確認。
 4	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	useRootForScreenshots	platform	mirroir-mcp のウィンドウ撮影	src/mirror.rs,src/preflight.rs	Androidのroot撮影は対象外。Macの対応接続と権限に依存する。
 4	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	useShizuku	platform	mirroir-mcp の入力とMacの権限	src/mirror.rs,src/preflight.rs	Androidのサービス権限を移植しない。ミラーウィンドウを取得できない場合は停止する。
-17	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	recordScreen	partial	diagnostic_frames	docs/epic2/diagnostic-frames.md	確認した画面のPNGを枚数と容量を制限して保存する。連続録画は未対応。
+17	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	recordScreen	partial	diagnostic_frames と診断動画	docs/epic2/diagnostic-frames.md,scripts/monitor/DiagnosticMovie.swift	確認済み画像からmacOS 26以降で動画を作れる。全画面の連続録画は未対応。
 9	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	screenshotDrops	matched	loot.save_png	README.md,src/session.rs	出撃・ページ別に保存する。縦長画像への連結は行わない。
 9	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	screenshotDropsUnmodified	partial	loot.save_png の取得PNG	README.md,src/session.rs	取得した画像を出撃ごとに保存する。FGAの処理済み版との切替はない。ミラーのウィンドウを含む。
 9	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	screenshotBond	matched	screenshot_bond	src/native_vision/flow.rs,tests/flow.rs,docs/epic2/flow.md	ローカル保存。実機の絆報酬表示は未確認。
@@ -60,7 +60,7 @@ issue	source	key	status	equivalent	evidence	remaining
 8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	stageCounterNew	platform	Wave・ターンごとの登録画像	src/native_vision/combat.rs,docs/epic2/README.md	FGAの旧式・新式検出の切替はない。日本版表示の異なるゲーム画面ごとに手本を用意する。
 8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	skillDelay	partial	timing.skill_ms	docs/epic2/timing.md,src/session.rs	演出タップを無効にした場合のスキル後待機。FGAと既定値と入力時点は異なる。
 4	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	waitMultiplier	matched	timing.wait_percent	src/config.rs,src/session.rs	操作間隔を25〜300パーセントで拡縮する。認識・AP期限や再試行回数は拡縮しない。
-8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	waitBeforeTurn	partial	timing.before_turn_ms	docs/epic2/timing.md,src/session.rs	戦闘への突入時の追加確認。FGAの各ターン待機と範囲が異なる。
+8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	waitBeforeTurn	matched	timing.before_turn_ms	docs/epic2/timing.md,src/session.rs,tests/raid_timing.rs	ミラーリング時は各Wave・ターンの初回操作前に倍率を適用。追加のレイド待機は実時間。
 8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	waitBeforeCards	matched	timing.before_cards_ms	docs/epic2/timing.md,src/session.rs	ミラーで攻撃を押した後の待機。既定値はFGAと異なる。
 8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	waitAfterOrderChange	matched	timing.after_swap_ms	docs/epic2/timing.md,src/session.rs	交代決定後の待機。別途結果を照合し、既定値はFGAと異なる。
 8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	servantDetailsWait	matched	timing.servant_details_wait_ms、servant_details	src/native_vision/details.rs,tests/details.rs,docs/epic2/servant-details.md	0〜5000ms。戦闘・手札は日本版保存画像、詳細は合成。変身後の宝具色の再判定は未対応。
@@ -72,7 +72,7 @@ issue	source	key	status	equivalent	evidence	remaining
 4	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	swipeMultiplier	platform	スクロールバーを照合した移動距離	src/mirror.rs,src/support.rs	登録した位置から移動量を算出する。スワイプ距離倍率はない。
 13	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	maxGoldEmberSetSize	matched	policy.mode: gifts の item と max_stack	src/actions.rs,src/native_vision/panel/gifts.rs	種火は品目と手本で指定し、対象行の数量を制約する。
 13	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	maxGoldEmberTotalCount	matched	policy.mode: gifts の max_total	src/actions.rs,src/native_vision/panel/gifts.rs	ジョブの累計使用量を読み、残り予算に合う行だけを選ぶ。
-16	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	ceBombTargetRarity	partial	policy.ce_bomb.rarity	src/actions.rs,docs/epic2/panels.md	星1と星2の同名素材とベースを確認。1件の素材選択に対応。ベース自体の自動選択は未対応。
+16	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	ceBombTargetRarity	partial	policy.ce_bomb.rarity	src/actions.rs,docs/epic2/ce-base.md	星1と星2のベースと同名素材を別枠で選択し、確認まで個体を照合。複数の同名素材と日本版の連続作成は未検証。
 17	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	stopAfterThisRun	partial	モニターの「この周回で停止」、farm-status control RUN_ID PID stop-after-run	docs/epic2/stop-after.md,scripts/monitor/Monitor.swift	周回用。次の出撃を止める。Androidの全モード共通設定ではなく、実機での停止は未検証。
 8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	skipServantFaceCardCheck	partial	servant_details 省略時は詳細画面を開かない	src/native_vision/details.rs,tests/details.rs,docs/epic2/servant-details.md	所属を必要とする戦術では宝具画像または登録画像の照合が必要。
 8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	treatSupportLikeOwnServant	partial	確認済みの前衛枠として card_owner_priority 等で指定	src/battle.rs,src/native_vision/faces.rs	借りた前衛も同じ枠照合を使う。FGAのサポート専用顔処理を切り替える設定はない。
