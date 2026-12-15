@@ -60,6 +60,7 @@ fn migrate_old_sqlite_profile_without_resetting_pending_debits() -> anyhow::Resu
     let view = || -> Value {
         let out = Command::new(env!("CARGO_BIN_EXE_farm-status"))
             .current_dir(&root)
+            .env("PATH", "/nonexistent")
             .arg("--root")
             .arg(&root)
             .args(["--profile", "q.yaml", "--run", "old"])

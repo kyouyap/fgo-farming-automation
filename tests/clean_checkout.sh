@@ -24,6 +24,10 @@ for name in Monitor target/debug/{fgo,farm-status,panel-action,review-actions,re
         exit 1
     fi
 done
+# Recreate the old SQLite format here, never in the caller's live workspace.
+# The test executes the new CLI and status binary against the same private fixture.
+/usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network*)' \
+    cargo test --offline --locked --test migrate
 tests/native_runtime.sh
 tests/monitor_bundle.sh
 echo "clean source smoke passed $revision"
