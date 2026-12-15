@@ -288,6 +288,32 @@ impl Journal {
         read_usage(&self.db)
     }
 
+    // Recognition of a repeated receipt must use the budget from just before
+    // that receipt, even when the journal already contains its reservation.
+    pub(crate) fn playback_usage(
+        &self,
+        policy: &Policy,
+        wanted: &std::collections::BTreeSet<&str>,
+    ) -> Result<(Usage, std::collections::BTreeMap<String, Usage>)> {
+        ensure!(&self.policy == policy, "操作の設定が記録と一致しません");
+        let mut prior = std::collections::BTreeMap::new();
+        let mut usage = Usage::default();
+        let mut stmt = self
+            .db
+            .prepare("SELECT receipt,screen FROM action_receipts ORDER BY rowid")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let receipt: String = row.get(0)?;
+            if wanted.contains(receipt.as_str()) {
+                prior.insert(receipt, usage.clone());
+            }
+            let screen: String = row.get(1)?;
+            policy.review(&serde_json::from_str(&screen)?, &mut usage)?;
+        }
+        ensure!(usage == self.usage()?, "照合用台帳の消費合計が一致しません");
+        Ok((usage, prior))
+    }
+
     pub fn replay(&mut self, review: &Review) -> Result<Usage> {
         ensure!(
             self.policy == review.policy,

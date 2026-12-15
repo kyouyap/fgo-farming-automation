@@ -139,40 +139,6 @@ impl Input for Mirror {
     }
 }
 
-fn is_transfer(screen: &super::Screen) -> bool {
-    matches!(
-        screen,
-        super::Screen::LotteryFull { .. }
-            | super::Screen::ScrollGifts { .. }
-            | super::Screen::PickMaterial { .. }
-    )
-}
-
-// The staged state is already reserved. Recovery must enforce the exact
-// destination checks used by an uninterrupted operation before settling it.
-fn validate_arrival(
-    journal: &Journal,
-    reader: &Reader<'_>,
-    before: &super::Screen,
-    panel: &Reading,
-) -> Result<()> {
-    if matches!(before, super::Screen::ScrollGifts { .. })
-        && (panel.fields["screen"] == "gift_end" || panel.fields["screen"] == "scroll_gifts")
-    {
-        // Arrival is proven by the overlap even if the next move exceeds the budget.
-        return Ok(());
-    }
-    if is_transfer(before) {
-        let next = panel.checked()?;
-        if panel.opens_dialog() {
-            reader.require_dialog(&next)?;
-        }
-        reader.require_result(&next)?;
-        journal.policy.review(&next, &mut journal.usage()?)?;
-    }
-    Ok(())
-}
-
 fn result(
     input: &mut impl Input,
     reader: &mut Reader<'_>,
@@ -195,7 +161,7 @@ fn result(
         }
         let second = Sample::read(input.next()?, reader)?;
         first.recheck(&second)?;
-        validate_arrival(journal, reader, &screen, &second.panel)?;
+        reader.validate_arrival(&journal.policy, &journal.usage()?, &screen, &second.panel)?;
         // Distinct live transitions may have pixel-identical acknowledgements.
         // Only this device-generated reservation can be settled by this read.
         let proof = result_proof(&receipt, &second);
@@ -223,7 +189,7 @@ fn reconcile(
     ensure!(first.panel.proves(&screen), "結果未確認。再送を保留");
     let second = Sample::read(input.next()?, reader)?;
     first.recheck(&second)?;
-    validate_arrival(journal, reader, &screen, &second.panel)?;
+    reader.validate_arrival(&journal.policy, &journal.usage()?, &screen, &second.panel)?;
     let mut data = json!({"job":job,"policy":journal.policy,"usage":journal.usage()?,"sent":false});
     let relocated = saved != second.mapping;
     if relocated {
@@ -413,7 +379,7 @@ fn step(
         // preflight must not leave a debit for an input we never attempted.
         journal.consume_approval(&receipt)?;
         let current = journal.usage()?;
-        let transfer = is_transfer(&before);
+        let transfer = before.is_transfer();
         progress(
             if opens || transfer {
                 "opening"

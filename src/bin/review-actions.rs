@@ -20,7 +20,16 @@ fn main() -> Result<()> {
     let _: serde_yaml_ng::Value = serde_yaml_ng::from_slice(&data)?;
     let review: Review = if args.frames {
         let playback: fgo::native_vision::panel::Playback = serde_yaml_ng::from_slice(&data)?;
-        playback.review(args.yaml.parent().unwrap_or(std::path::Path::new(".")))?
+        let existing = args
+            .journal
+            .as_ref()
+            .filter(|p| p.is_file())
+            .map(|p| Journal::open(p, &playback.policy))
+            .transpose()?;
+        playback.review_with_journal(
+            args.yaml.parent().unwrap_or(std::path::Path::new(".")),
+            existing.as_ref(),
+        )?
     } else {
         serde_yaml_ng::from_slice(&data)?
     };

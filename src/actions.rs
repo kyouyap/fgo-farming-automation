@@ -334,6 +334,15 @@ fn at_cap(
         && state.remaining_exp.is_none()
 }
 
+impl Screen {
+    pub(crate) fn is_transfer(&self) -> bool {
+        matches!(
+            self,
+            Self::LotteryFull { .. } | Self::ScrollGifts { .. } | Self::PickMaterial { .. }
+        )
+    }
+}
+
 impl Policy {
     pub(crate) fn review(&self, screen: &Screen, state: &mut Usage) -> Result<()> {
         ensure!(

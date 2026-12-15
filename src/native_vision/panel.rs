@@ -675,20 +675,63 @@ impl Reading {
     }
 }
 
+impl Reader<'_> {
+    // The staged state is already reserved. Recovery must enforce the exact
+    // destination checks used by an uninterrupted operation before settling it.
+    pub(crate) fn validate_arrival(
+        &self,
+        policy: &crate::actions::Policy,
+        reserved: &crate::actions::Usage,
+        before: &crate::actions::Screen,
+        panel: &Reading,
+    ) -> Result<()> {
+        if matches!(before, crate::actions::Screen::ScrollGifts { .. })
+            && (panel.fields["screen"] == "gift_end" || panel.fields["screen"] == "scroll_gifts")
+        {
+            // Arrival is proven by the overlap even if the next move exceeds the budget.
+            return Ok(());
+        }
+        if before.is_transfer() {
+            let next = panel.checked()?;
+            if panel.opens_dialog() {
+                self.require_dialog(&next)?;
+            }
+            self.require_result(&next)?;
+            policy.review(&next, &mut reserved.clone())?;
+        }
+        Ok(())
+    }
+}
 impl Playback {
     pub fn review(self, root: &Path) -> Result<crate::actions::Review> {
+        self.review_with_journal(root, None)
+    }
+    pub fn review_with_journal(
+        self,
+        root: &Path,
+        journal: Option<&crate::actions::Journal>,
+    ) -> Result<crate::actions::Review> {
         use crate::actions::{Pair, Review};
         let mut reader = self.profile.reader(root);
         reader.select_policy(&self.policy);
         reader.pin(&[])?;
         let mut observations = Vec::new();
-        let mut received = 0u32;
-        let mut gifts = BTreeMap::new();
-        for step in self.observations {
-            reader.remaining_gifts(
+        let (mut usage, mut snapshots) = if let Some(db) = journal {
+            db.playback_usage(
                 &self.policy,
-                gifts.get(&step.receipt).copied().unwrap_or(received),
-            );
+                &self
+                    .observations
+                    .iter()
+                    .map(|s| s.receipt.as_str())
+                    .collect(),
+            )?
+        } else {
+            Default::default()
+        };
+        for step in self.observations {
+            let prior = snapshots.get(&step.receipt).unwrap_or(&usage).clone();
+            reader.remaining_gifts(&self.policy, prior.received.unwrap_or(prior.count));
+            reader.material_budget(&self.policy, &prior);
             let mut read = |path: PathBuf| reader.read(&std::fs::read(root.join(path))?);
             let first = read(step.before)?;
             let second = read(step.recheck)?;
@@ -706,19 +749,23 @@ impl Playback {
                 (false, None, None) => {}
                 _ => anyhow::bail!("確認画面の画像指定が不正です"),
             }
+            let mut reserved = prior.clone();
+            self.policy.review(&before, &mut reserved)?;
             let proof = step.result.and_then(|path| {
                 let png = std::fs::read(root.join(path)).ok()?;
                 let (result, digest) = reader.read_evidence(&png).ok()?;
-                (result.size == first.size && result.proves(&before)).then_some(digest)
+                (result.size == first.size
+                    && result.proves(&before)
+                    && reader
+                        .validate_arrival(&self.policy, &reserved, &before, &result)
+                        .is_ok())
+                .then_some(digest)
             });
-            if let crate::actions::Screen::Gift { quantity, .. } = &before
-                && let std::collections::btree_map::Entry::Vacant(entry) =
-                    gifts.entry(step.receipt.clone())
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                snapshots.entry(step.receipt.clone())
             {
-                entry.insert(received);
-                received = received
-                    .checked_add(*quantity)
-                    .context("受取数が上限を超えています")?;
+                entry.insert(prior);
+                usage = reserved;
             }
             observations.push(Pair {
                 receipt: step.receipt,

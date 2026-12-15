@@ -169,3 +169,45 @@ fn panel_actions_verify_conditions_results_and_recovery_with_mock_mcp() {
         String::from_utf8_lossy(&result.stderr)
     );
 }
+
+#[test]
+fn resumed_frame_review_selects_with_the_original_remaining_budget() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for (name, seed) in [("before", 1), ("success", 2), ("list", 3), ("next", 4)] {
+        sample_png(&root.join(name), seed);
+    }
+    let run = |yaml: String| {
+        fs::write(
+            root.join("job.yaml"),
+            yaml.replace("max_stack: 5", "max_stack: 6"),
+        )
+        .unwrap();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_review-actions"))
+            .args(["job.yaml", "--frames", "--journal", "offline.sqlite3"])
+            .current_dir(root)
+            .env("PATH", "/nonexistent")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let first = format!(
+        "{}observations:\n  - {{receipt: a, before: before, recheck: before, result: success}}\n",
+        include_str!("data/gift-panel.yaml").replace("value: r1", "value: prior")
+    );
+    let second = format!(
+        "{}observations:\n  - {{receipt: b, before: list, recheck: list, result: next}}\n",
+        include_str!("data/gift-list.yaml")
+            .split_once('\n')
+            .unwrap()
+            .1
+            .replace("image: before", "image: list")
+            .replace("image: success", "image: next")
+    );
+    assert!(run(first.clone()).contains("抽選・受取数 5"));
+    // Stack 6 comes first but only stack 5 fits after the previous invocation.
+    for job in [second.clone(), first, second] {
+        assert!(run(job).contains("抽選・受取数 10"));
+    }
+}
