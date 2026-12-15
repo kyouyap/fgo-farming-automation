@@ -311,6 +311,7 @@ impl Recognizer {
 
     fn read_confirmation(&self, frame: &Pixels) -> Option<Recognition> {
         let button = self.locate(frame, &CONFIRM_BUTTON)?;
+        let [x, y] = confirm_button_center(frame, button.point)?;
         let (kind, name) = match (
             self.locate(frame, &CONFIRM_BRONZE).is_some(),
             self.locate(frame, &CONFIRM_SILVER).is_some(),
@@ -319,19 +320,20 @@ impl Recognizer {
             (false, true) => ("silver", "白銀"),
             _ => return None,
         };
-        let count_regions = self.count_regions.as_ref()?;
-        let (ap, cap) = ocr::ap(&count_patch(frame, count_regions.ap?)?).or_else(|| {
-            ocr::japanese(&frame.patch(Rect(246, 209, 189, 21))?, |text| {
-                ocr::ap_ratio(text.strip_prefix("現在のAP:")?)
-            })
-        })?;
-        let (after_ap, after_cap) = ocr::ap(&frame.patch(Rect(345, 244, 81, 20))?)?;
-        let quantity = ocr::japanese(&frame.patch(Rect(236, 191, 200, 19))?, |text| {
-            let prefix = format!("{name}の果実の消費数:");
-            ocr::count(text.strip_prefix(&prefix)?.strip_suffix('個')?)
-                .filter(|value| (1..=100).contains(value))
-        })?;
-        let stock = ocr::number(&frame.patch(Rect(427, 60, 47, 24))?)?;
+        let Rect(left, top, width, height) = count_rect(self.count_regions.as_ref()?.ap?)?;
+        let current_ap = frame.patch(Rect(left.checked_sub(20)?, top, width + 35, height))?;
+        let (ap, cap) = ocr::ap(&current_ap)?;
+        let (after_ap, after_cap) = ocr::ap(&frame.patch(Rect(330, 244, 107, 20))?)?;
+        let prefix = format!("{name}の果実の消費数:");
+        let quantity = ocr::japanese_at_scales(
+            &frame.patch(Rect(226, 191, 220, 19))?,
+            &[2, 3, 4, 5, 7],
+            |text| {
+                ocr::count(text.strip_prefix(&prefix)?.strip_suffix('個')?)
+                    .filter(|value| (1..=100).contains(value))
+            },
+        )?;
+        let stock = ocr::number(&frame.patch(Rect(401, 60, 73, 24))?)?;
         let quantity_max = ocr::number(&frame.patch(Rect(518, 150, 32, 24))?)?;
         let recovered = if kind == "bronze" { 10 } else { cap / 2 };
         if cap != after_cap
@@ -343,7 +345,6 @@ impl Recognizer {
         {
             return None;
         }
-        let [x, y] = button.point;
         Some(Recognition {
             screen: "confirm",
             ap: Some(ap),
@@ -359,7 +360,24 @@ impl Recognizer {
     }
 }
 
-fn count_patch(frame: &Pixels, [x, y, w, h]: [f64; 4]) -> Option<Pixels> {
+fn confirm_button_center(frame: &Pixels, [x, y]: [usize; 2]) -> Option<[usize; 2]> {
+    let area = CONFIRM_BUTTON.area;
+    let (right, _) = area.end();
+    let light = |column| frame.pixel(column, y) >= 120;
+    let (left_face, right_face) = (x - 32, x + 32);
+    if !light(left_face) || !light(right_face) {
+        return None;
+    }
+    let left_edge = (area.0..left_face).rev().find(|&column| !light(column))? + 1;
+    let right_edge = (right_face + 1..right).find(|&column| !light(column))? - 1;
+    Some([(left_edge + right_edge) / 2, y])
+}
+
+fn count_patch(frame: &Pixels, region: [f64; 4]) -> Option<Pixels> {
+    frame.patch(count_rect(region)?)
+}
+
+fn count_rect([x, y, w, h]: [f64; 4]) -> Option<Rect> {
     let values = [x, y, x + w, y + h];
     if !values.iter().all(|v| (0.0..=1.0).contains(v)) || w <= 0.0 || h <= 0.0 {
         return None;
@@ -370,5 +388,5 @@ fn count_patch(frame: &Pixels, [x, y, w, h]: [f64; 4]) -> Option<Pixels> {
         ((x + w) * 697.0).round() as usize,
         ((y + h) * 392.0).round() as usize,
     ];
-    frame.patch(Rect(left, top, right - left, bottom - top))
+    (left < right && top < bottom).then(|| Rect(left, top, right - left, bottom - top))
 }
