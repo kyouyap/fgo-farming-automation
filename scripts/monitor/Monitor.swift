@@ -465,6 +465,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
 @main
 #endif
 enum FarmMonitor {
+    @MainActor
     static func main() {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
