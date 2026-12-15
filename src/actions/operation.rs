@@ -44,6 +44,11 @@ impl Task {
     }
 }
 
+pub(crate) fn parse_detection_task(data: &[u8]) -> Result<(Policy, Profile)> {
+    let task = Task::parse(data)?;
+    Ok((task.policy, task.profile))
+}
+
 pub fn validate(yaml: &Path, data: &[u8]) -> Result<()> {
     let task = Task::parse(data)?;
     let mut reader = task.reader(yaml)?;

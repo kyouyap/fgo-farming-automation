@@ -34,6 +34,8 @@ pub struct Suggestion {
     mode: Mode,
     screen: String,
     profile: PathBuf,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    recognition_only: bool,
 }
 
 #[derive(Deserialize)]
@@ -301,6 +303,7 @@ fn classify(
                     _ => bail!("この周回画面からはモードを提案できません"),
                 };
                 Ok(Some(Suggestion {
+                    recognition_only: false,
                     mode,
                     screen: observation.screen,
                     profile: path.clone(),
@@ -313,12 +316,27 @@ fn classify(
     for path in panels {
         let found = (|| {
             let yaml = fs::read(path)?;
-            let PanelSettings { policy, profile } = serde_yaml_ng::from_slice(&yaml)?;
-            policy.validate_plan()?;
+            let document: serde_yaml_ng::Value = serde_yaml_ng::from_slice(&yaml)?;
+            let recognition_only = document.get("job").is_none();
+            let (policy, profile) = if recognition_only {
+                // Preserve read-only profiles used by the PNG inspection CLI.
+                let PanelSettings { policy, profile } = serde_yaml_ng::from_slice(&yaml)?;
+                policy.validate_plan()?;
+                (policy, profile)
+            } else {
+                ensure!(
+                    document["job"].as_str().is_some(),
+                    "job名は文字列で指定してください"
+                );
+                crate::actions::operation::parse_detection_task(&yaml)?
+            };
             let dir = path.parent().unwrap_or_else(|| Path::new("."));
             let mut reader = profile.reader(dir);
             reader.select_policy(&policy);
             reader.validate_skill_profile(&policy)?;
+            if !recognition_only {
+                reader.validate_result_advances()?;
+            }
 
             reader.pin(&yaml)?;
             let reading = match reader.read(&frame.png) {
@@ -327,6 +345,7 @@ fn classify(
                 Err(err) => return Err(err),
             };
             Ok(Some(Suggestion {
+                recognition_only,
                 mode: panel_mode(&reading, &policy)?,
                 screen: reading.fields["screen"]
                     .as_str()

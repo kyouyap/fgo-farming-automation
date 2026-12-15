@@ -73,7 +73,7 @@ fn setup(root: &Path) {
 
 fn panel_fields(policy: &str, screen: &str, fields: &str) -> String {
     format!(
-        "policy: {policy}\nprofile:\n  size: [868,440]\n  panels:\n    - screen: {screen}\n      title: {{image: title.png, rect: [180,92,16,16]}}\n      button: {{image: button.png, rect: [680,319,16,16]}}\n      fields:\n{fields}"
+        "job: detect_fixture\npolicy: {policy}\nprofile:\n  size: [868,440]\n  panels:\n    - screen: {screen}\n      title: {{image: title.png, rect: [180,92,16,16]}}\n      button: {{image: button.png, rect: [680,319,16,16]}}\n      fields:\n{fields}"
     )
 }
 
@@ -156,6 +156,32 @@ fn single_saved_frame_suggests_only_the_positively_matched_profile() {
     );
     assert!(!root.join(".local/runs.sqlite3").exists());
     assert!(!root.join(".local/actions").exists());
+}
+
+#[test]
+fn distinguish_an_identification_profile_from_a_valid_task() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    setup(root);
+    panel(
+        root,
+        "{mode: gifts, item: ember, max_stack: 5, max_total: 10}",
+        "gift",
+        "item",
+        "ember",
+    );
+    frame(root, &[TITLE, BUTTON, IDENTITY]);
+    let path = root.join("panel.yaml");
+    let config = fs::read_to_string(&path).unwrap();
+    let detect_panel = || detect(root, &["--panel", "panel.yaml"]);
+    fs::write(&path, config.split_once('\n').unwrap().1).unwrap();
+    assert_eq!(json_output(detect_panel())["recognition_only"], true);
+    for bad in ["job: ../bad", "job: null", "job: valid\nunexpected: field"] {
+        fs::write(&path, config.replace("job: detect_fixture", bad)).unwrap();
+        let output = detect_panel();
+        assert!(!output.status.success(), "unexpected task: {bad}");
+        assert_refused(output, "周回外の設定");
+    }
 }
 
 #[test]
