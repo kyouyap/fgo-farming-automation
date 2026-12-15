@@ -286,6 +286,14 @@ struct Dashboard: View {
                     .foregroundStyle(update.hasUpdate ? Color.orange : Color.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if updates.checkingGitHub {
+                Text("GitHub の更新状況を確認中…").font(.caption).foregroundStyle(.secondary)
+            } else if let update = updates.githubStatus {
+                Text(update.message)
+                    .font(.caption)
+                    .foregroundStyle(update.hasUpdate ? Color.orange : Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Divider()
             Button("周回外の操作…", action: panelActions).fixedSize()
             HStack {
@@ -318,6 +326,9 @@ struct Dashboard: View {
                     Toggle("ローカルの更新通知", isOn: Binding(get: { updates.enabled }, set: updates.setEnabled))
                     Button(updates.checking ? "確認中…" : "ローカルの更新状況を確認", action: updates.refresh)
                         .disabled(!updates.enabled || updates.checking)
+                    Button("GitHubで更新を確認", action: updates.checkGitHub)
+                        .help("GitHub CLI のログインを使って kyouyap/fgo-farming-automation の main を確認します。")
+                        .disabled(updates.checkingGitHub)
                 }.fixedSize().controlSize(.small)
                 Button("モニターを終了", action: quit).controlSize(.small)
                     .help("周回は停止しません")
