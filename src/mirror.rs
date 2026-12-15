@@ -98,7 +98,7 @@ impl Geometry {
             .all(|(points, pixels)| points > 0 && points.checked_mul(2) == Some(pixels))
     }
 
-    fn calibrated_viewport(&self, canvas: Option<[u32; 4]>) -> bool {
+    pub(crate) fn calibrated_viewport(&self, canvas: Option<[u32; 4]>) -> bool {
         let [pw, ph] = self.pixels;
         let [left, top, w, h] = canvas.unwrap_or([0, 0, pw, ph]).map(u64::from);
         let [x, y, rw, rh] = self.rect.map(u64::from);
@@ -1090,17 +1090,15 @@ impl Mirror {
         let mut calibration_retry = 0;
         let mut target_retry = 0;
         loop {
-            let ((status, id), waited) = self
-                .status()
-                .inspect_err(|_| vision.screen_recording_gap())?;
+            let ((status, id), waited) = self.status().inspect_err(|_| vision.observation_gap())?;
             if waited {
-                vision.screen_recording_gap();
+                vision.observation_gap();
             }
-            check(&status, id, waited).inspect_err(|_| vision.screen_recording_gap())?;
+            check(&status, id, waited).inspect_err(|_| vision.observation_gap())?;
             let result = match self.capture_at(status, id, catalog.mirrored) {
                 Ok(frame) => vision.observe_live(&frame, catalog, collect_clip),
                 Err(error) => {
-                    vision.screen_recording_gap();
+                    vision.observation_gap();
                     Err(error)
                 }
             };

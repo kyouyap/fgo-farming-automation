@@ -585,6 +585,50 @@ def test_explicit_stop_checks_profile_run_and_process(repo, profiles, hold_runne
     assert_stop_received(repo)
 
 
+def test_recognition_area_is_fresh_and_bound_to_live_process(repo, profiles, hold_runner):
+    invoke, add_run, _, _, _, _, read_launch = profiles
+    update_run(repo, finished=True)
+    add_run('area-check')
+    invoke('control', 'area-check', '0', 'support')
+    assert read_launch() == ['resume', 'area-check']
+    pid_file, = (repo / '.local/monitor').glob('*/run.pid')
+    log = pid_file.with_suffix('.log')
+    with log.open('a') as out:
+        out.write('area-check / 2周 / Wave None / Scroll / 使用・予約 {}\n')
+
+    def append_area(data):
+        with log.open('a') as out:
+            out.write(f'@recognition-area {json.dumps(data, separators=(",", ":"))}\n')
+
+    area = dict(pixels=[650, 330], canvas=[0, 0, 650, 330],
+                viewport=[73, 29, 522, 294], cards=[64, 29, 522, 294],
+                captured_at_ms=time.time_ns() // 1_000_000)
+    append_area(area)
+    snapshot = invoke()
+    assert snapshot['recognition_area'] == area
+    assert '一覧を下へ' in snapshot['detail']
+    assert '@recognition-area' not in snapshot['detail']
+
+    append_area(None)
+    assert 'recognition_area' not in invoke()
+    append_area(dict(area, captured_at_ms=1))
+    assert 'recognition_area' not in invoke()
+
+    append_area(dict(area, captured_at_ms=time.time_ns() // 1_000_000))
+    assert 'recognition_area' in invoke()
+    record = pid_file.with_suffix('.process.json')
+    original = record.read_text()
+    stale = json.loads(original)
+    stale['identity']['started'] = 'unknown-start-time'
+    record.write_text(json.dumps(stale))
+    assert 'recognition_area' not in invoke()
+    record.write_text(original)
+
+    invoke('control', 'area-check', str(snapshot['pid']), 'stop',
+           '--process-token', snapshot['processToken'])
+    assert_stop_received(repo)
+
+
 def test_stop_after_run_is_authenticated_and_immediate_stop_takes_priority(repo, profiles, hold_runner):
     invoke, add_run, profile, other, *_ = profiles
     update_run(repo, finished=True)

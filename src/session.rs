@@ -3,6 +3,7 @@ pub mod confirmation;
 mod import_turns;
 mod migrate;
 pub mod monitor_stop;
+pub mod recognition_area;
 pub(crate) mod recording;
 mod replay;
 
@@ -373,10 +374,13 @@ impl Device for Live {
             &self.cancel,
             || admit_with_stop_check(monitor_stop, stop_at_boundary, admit),
         )?;
-        if let Some(observation) = observation
-            && observation.screen != "loot"
-        {
-            self.save_diagnostic(&observation);
+        if let Some(observation) = observation {
+            if observation.screen != "loot" {
+                self.save_diagnostic(&observation);
+            }
+            if let Some(area) = self.vision.recognition_area.as_mut() {
+                area.action_logged();
+            }
         }
         Ok(())
     }
@@ -1482,6 +1486,9 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         runner.recover_results(&mut j, &first)?;
     }
     live.vision.capture_bond = runner.q.screenshot_bond;
+    if live.monitor_stop.is_some() {
+        live.vision.recognition_area = Some(recognition_area::Publisher::new());
+    }
     if runner.q.diagnostic_frames > 0 {
         live.diagnostics = Some(recording::Recorder::new(root, runner.q.diagnostic_frames));
         live.vision.capture_diagnostics = true;
@@ -1495,6 +1502,9 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         ));
     }
     let outcome = drive(&mut live, &mut runner, &mut j, &cancel);
+    if let Some(area) = live.vision.recognition_area.as_mut() {
+        area.clear();
+    }
     if let Some(movie) = live.vision.screen_movie.take() {
         match movie.finish(root) {
             Ok(Some(path)) => eprintln!("ゲーム画面の録画 {}", path.display()),

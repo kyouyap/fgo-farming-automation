@@ -8,6 +8,7 @@ use fgo::{
     session::{
         confirmation::{Answer, Prompt},
         monitor_stop::{self, Request},
+        recognition_area::{self, RecognitionArea},
     },
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -132,6 +133,8 @@ struct Snapshot {
     stop_request: Option<StopRequest>,
     #[serde(skip_serializing_if = "Option::is_none")]
     confirmation: Option<Prompt>,
+    #[serde(rename = "recognition_area", skip_serializing_if = "Option::is_none")]
+    recognition_area: Option<RecognitionArea>,
     #[serde(skip_serializing_if = "Option::is_none")]
     stop_after_run: Option<&'static str>,
     modes: Vec<&'static str>,
@@ -402,7 +405,7 @@ fn log_error(log: &str) -> Option<String> {
     let detail: String = log
         .trim()
         .lines()
-        .next_back()?
+        .rfind(|line| !recognition_area::is_record(line))?
         .strip_prefix("Error: ")?
         .chars()
         .take(173)
@@ -619,6 +622,7 @@ fn read_snapshot(
         }
         None => None,
     };
+    let mut recognition_area = None;
     let (mut state, mut detail) = if run.finished {
         ("終了", "この周回は終了しました".into())
     } else if let Some(start) = start.filter(|_| live) {
@@ -627,7 +631,11 @@ fn read_snapshot(
         if let Some(mut file) = open_if_present(&selection.log_file)? {
             let modified = file.metadata()?.modified()?;
             if modified >= start {
-                action = last_action(&tail(&mut file, 65_536)?, &run.id, quest);
+                let log = tail(&mut file, 65_536)?;
+                action = last_action(&log, &run.id, quest);
+                if selection.explicit && selected.is_some() && stop_request.is_some() {
+                    recognition_area = recognition_area::latest(&log, start, SystemTime::now());
+                }
                 if !action.is_empty() {
                     updated = modified;
                 }
@@ -899,6 +907,7 @@ fn read_snapshot(
         process_token,
         stop_request,
         confirmation,
+        recognition_area,
         stop_after_run,
         modes,
         state,

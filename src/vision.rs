@@ -9,7 +9,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 pub(crate) const MAX_DIAGNOSTIC_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Default)]
@@ -410,6 +410,7 @@ pub struct Vision {
     pub(crate) capture_diagnostics: bool,
     pub(crate) diagnostic_png: Option<(u64, Vec<u8>)>,
     pub(crate) screen_movie: Option<crate::session::recording::ScreenMovie>,
+    pub(crate) recognition_area: Option<crate::session::recognition_area::Publisher>,
     requests: mpsc::SyncSender<(Frame, Catalog)>,
     replies: mpsc::Receiver<Result<(Observation, Option<CalibratedLoot>)>>,
     cancel: Arc<AtomicBool>,
@@ -450,13 +451,17 @@ impl Vision {
             capture_diagnostics: false,
             diagnostic_png: None,
             screen_movie: None,
+            recognition_area: None,
             requests,
             replies,
             cancel,
         })
     }
 
-    pub(crate) fn screen_recording_gap(&mut self) {
+    pub(crate) fn observation_gap(&mut self) {
+        if let Some(area) = &mut self.recognition_area {
+            area.clear();
+        }
         if let Some(movie) = &mut self.screen_movie {
             movie.gap(Instant::now());
         }
@@ -468,7 +473,14 @@ impl Vision {
         catalog: &Catalog,
         collect_clip: bool,
     ) -> Result<Observation> {
+        let captured_at = self.recognition_area.as_ref().map(|_| SystemTime::now());
         let result = self.observe(frame, catalog);
+        if let Some((area, captured_at)) = self.recognition_area.as_mut().zip(captured_at) {
+            match &result {
+                Ok(observation) => area.observe(observation, captured_at, collect_clip),
+                Err(_) => area.clear(),
+            }
+        }
         if let Some(movie) = &mut self.screen_movie {
             let now = Instant::now();
             match &result {
@@ -589,6 +601,7 @@ mod tests {
             capture_diagnostics: false,
             diagnostic_png: None,
             screen_movie: None,
+            recognition_area: None,
         };
         let worker = std::thread::spawn(move || {
             let (frame, _) = rx.recv().unwrap();
