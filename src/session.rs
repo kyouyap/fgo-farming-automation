@@ -524,8 +524,8 @@ pub fn drive(
     let mut last = d.now();
     let mut entering = false;
     let timing = r.q.timing;
-    let mut raid_departure = None;
-    let mut delayed_raid_turns = std::collections::BTreeSet::new();
+    let mut timing_departure = None;
+    let mut delayed_turns = std::collections::BTreeSet::new();
     let accelerate =
         r.q.mirrored && timing.skip_skill && std::env::var_os("FGO_NO_SKILL_SKIP").is_none();
     let mut pending_skill: Option<Observation> = None;
@@ -600,9 +600,6 @@ pub fn drive(
         // Refreshing the list can change a row even when the scrollbar is still.
         // Verify before step() commits a pick, scroll or refresh to the runner.
         let verified_list = if verify_list_or_opening {
-            if opening {
-                wait_for_feedback(d, timing.scaled(timing.before_turn_ms), cancel)?;
-            }
             let check = d.observe()?;
             ensure!(
                 before.geometry == check.geometry && check.id > before.id,
@@ -725,25 +722,27 @@ pub fn drive(
             }
             Decision::Act(intent) => intent,
         };
-        if timing.raid_turn_delay_secs > 0
+        if (timing.raid_turn_delay_secs > 0 || (r.q.mirrored && timing.before_turn_ms > 0))
             && r.run.active
             && before.screen == "battle"
             && let (Some(wave), Some(turn)) = (before.wave, before.turn)
         {
-            if raid_departure != Some(r.run.departure) {
-                raid_departure = Some(r.run.departure);
-                delayed_raid_turns.clear();
+            if timing_departure != Some(r.run.departure) {
+                timing_departure = Some(r.run.departure);
+                delayed_turns.clear();
             }
-            if delayed_raid_turns.insert((wave, turn)) {
+            if delayed_turns.insert((wave, turn)) {
+                // Same boundary as Battle.performBattle: once per turn,
+                // before any skill, and always before the input recheck.
+                let mut delay = Duration::from_secs(timing.raid_turn_delay_secs.into());
+                if r.q.mirrored {
+                    delay += timing.scaled(timing.before_turn_ms);
+                }
                 eprintln!(
-                    "レイド追加待機 Wave {wave} / ターン {turn} / {}秒",
-                    timing.raid_turn_delay_secs
+                    "ターン開始待機 Wave {wave} / ターン {turn} / {}ms",
+                    delay.as_millis()
                 );
-                wait_for_feedback(
-                    d,
-                    Duration::from_secs(timing.raid_turn_delay_secs.into()),
-                    cancel,
-                )?;
+                wait_for_feedback(d, delay, cancel)?;
                 ensure!(
                     !cancel.load(Ordering::SeqCst) && d.stop_request()? != Some(Request::Immediate),
                     "手動停止"

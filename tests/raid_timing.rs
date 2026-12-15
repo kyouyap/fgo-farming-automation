@@ -160,7 +160,8 @@ fn applies_raid_delay_once_per_turn_without_scaling_profile_seconds() -> Result<
             &mut journal,
             &AtomicBool::new(false),
         )?;
-        let delay = Duration::from_secs(seconds.into());
+        // 450ms scaled to 25%, rounded up, plus the unscaled raid timer.
+        let delay = Duration::from_secs(seconds.into()) + Duration::from_millis(113);
         assert_eq!(
             device.sent,
             [
@@ -206,7 +207,10 @@ fn stops_during_wait_and_requires_a_fresh_matching_frame_before_sending() -> Res
         )
         .is_err()
     );
-    assert_eq!((device.id, device.elapsed), (2, Duration::from_secs(1)));
+    assert_eq!(
+        (device.id, device.elapsed),
+        (2, Duration::from_millis(1113))
+    );
     assert!(device.sent.is_empty());
     Ok(())
 }
