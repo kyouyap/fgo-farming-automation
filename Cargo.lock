@@ -330,6 +330,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "ctrlc",
+ "libc",
  "ort",
  "png",
  "rusqlite",

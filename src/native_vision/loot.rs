@@ -219,12 +219,18 @@ fn scan(
                 None => false,
             };
             let item = if complete_grid {
-                let mut identities = icons.iter().filter(|(_, template)| {
-                    template.locate(game, Rect(x, y, 177, 130), MATCH).is_some()
-                });
-                let item = identities.next().map(|(key, _)| key);
-                if identities.next().is_some() || (five_star_ce && item.is_some()) {
-                    return Ok(None);
+                let mut item = None;
+                for (key, template) in &icons {
+                    // A degraded registration (e.g. a Retina crop from a
+                    // different downsampling path) cannot prove zero drops.
+                    if let Some((hit, unique)) =
+                        template.locate_with_uniqueness(game, Rect(x, y, 177, 130), 0.94)
+                    {
+                        if !unique || hit.score < MATCH || item.is_some() || five_star_ce {
+                            return Ok(None);
+                        }
+                        item = Some(*key);
+                    }
                 }
                 item
             } else {
@@ -591,7 +597,13 @@ mod tests {
             root.into(),
             "  templates: {ghost_lantern: [1]}\n  stop_at_materials: {items: [ghost_lantern], total: 1}",
         );
-        for [w, h] in [[2560, 1440], [1394, 784], [697, 392]] {
+        for [w, h] in [
+            [2560, 1440],
+            [1394, 784],
+            [697, 392],
+            [643, 363],
+            [522, 294],
+        ] {
             let frame = original.resize_area(w, h);
             let path = root.join("saved.png");
             std::fs::write(&path, encode(w, h, frame.bytes())).unwrap();
@@ -603,7 +615,29 @@ mod tests {
                 .unwrap_or_else(|| panic!("no lantern at {w}"));
             let data = STANDARD.decode(hit["icon_png"].as_str().unwrap()).unwrap();
             std::fs::write(root.join("loot-ghost_lantern-icon.png"), data).unwrap();
-            let scaled = frame.resize_area(1920, 1080);
+            let scaled = if w == 2560 {
+                frame.resize_area(1920, 1080)
+            } else {
+                let (mw, mh) = match w {
+                    1394 => (1736, 880),
+                    697 => (868, 440),
+                    643 => (801, 407),
+                    522 => (650, 330),
+                    _ => unreachable!(),
+                };
+                let mut raw = vec![0; mw * mh];
+                let x = (86. * mw as f64 / 868.).round_ties_even() as usize;
+                let y = (39. * mh as f64 / 440.).round_ties_even() as usize;
+                for row in 0..h {
+                    let at = (y + row) * mw + x;
+                    raw[at..at + w].copy_from_slice(&frame.bytes()[row * w..row * w + w]);
+                }
+                let raw = Pixels::read(Cursor::new(encode(mw, mh, &raw))).unwrap();
+                super::super::live::mirror_size(raw)
+                    .patch(Rect(86, 39, 697, 392))
+                    .unwrap()
+                    .resize_area(1920, 1080)
+            };
             // The JP fixture is an event reward page, not a regular loot
             // receipt. Only use its icon in a synthetic regular second slot.
             let normal = jp_loot();
@@ -621,8 +655,29 @@ mod tests {
                 data[range.clone()].copy_from_slice(&scaled.bytes()[range]);
             }
             let composite = Pixels::read(Cursor::new(encode(1920, 1080, &data))).unwrap();
-            let row = read(&composite, &config).unwrap().unwrap();
+            let observation = read(&composite, &config).unwrap();
+            if w == 522 {
+                // At minimum size the game-area crop lost fractional edge
+                // information. Refuse an ambiguous count rather than record 0.
+                assert!(observation.is_none());
+                continue;
+            }
+            let row = observation.unwrap();
             assert_eq!(row.get("ghost_lantern"), Some(&1), "{w}");
+            if w == 1394 {
+                // A pre-fix Retina crop resembles the target, but falls short
+                // of acceptance. It cannot safely prove a zero count either.
+                template(
+                    root,
+                    "loot-ghost_lantern-icon",
+                    &frame.resize_area(1920, 1080),
+                    Rect(470, 151, 112, 96),
+                );
+                assert!(
+                    read(&composite, &config).unwrap().is_none(),
+                    "near match mistaken for zero"
+                );
+            }
         }
     }
 

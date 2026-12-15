@@ -4,18 +4,33 @@ use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{fs, io::Cursor, path::Path};
+use std::{
+    fs,
+    io::{Cursor, Read},
+    os::unix::fs::OpenOptionsExt,
+    path::Path,
+};
 
 fn file(path: &Path, limit: u64) -> Result<Vec<u8>> {
-    let meta = fs::symlink_metadata(path)?;
+    let input = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = input.metadata()?;
     ensure!(
         meta.is_file() && meta.len() <= limit,
         "画像が通常ファイルでないか大きすぎます"
     );
-    Ok(fs::read(path)?)
+    let mut bytes = Vec::new();
+    input.take(limit + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 == meta.len(),
+        "画像の読み込み中に長さが変わりました"
+    );
+    Ok(bytes)
 }
 
-fn library(dir: &Path) -> Result<Vec<(&'static str, &'static str, Template)>> {
+fn library(dir: &Path, source: &Pixels) -> Result<Vec<(&'static str, &'static str, Template)>> {
     let mut lib = Vec::new();
     for line in PINS.lines() {
         let mut parts = line.split_ascii_whitespace();
@@ -28,6 +43,18 @@ fn library(dir: &Path) -> Result<Vec<(&'static str, &'static str, Template)>> {
             "手本の版が異なります"
         );
         let pixels = Pixels::read(Cursor::new(bytes))?;
+        // Give the reference the same pixel density as the game-area PNG
+        // before interpolating to the common search grid.
+        let pixels = if source.width < 1280 {
+            pixels
+                .resize_area(
+                    ((pixels.width * source.width + 640) / 1280).max(1),
+                    ((pixels.height * source.height + 360) / 720).max(1),
+                )
+                .resize_area(pixels.width, pixels.height)
+        } else {
+            pixels
+        };
         lib.push((name, key, Template::new(&pixels).context("invalid icon")?));
     }
     ensure!(lib.len() == 97, "素材辞書が不完全です");
@@ -49,15 +76,21 @@ pub(crate) fn candidates(frame: &Path, drawable: &Path) -> Result<Value> {
     let png = file(frame, 64 * 1024 * 1024)?;
     let image = Pixels::read(Cursor::new(&png))?;
     ensure!(
-        (image.width * 9).abs_diff(image.height * 16) <= 16
-            && image.width >= 640
-            && image.height >= 360,
-        "戦利品の16:9のゲーム領域を640×360以上で指定してください"
+        (image.width * 9).abs_diff(image.height * 16) <= 28
+            && image.width >= 522
+            && image.height >= 294,
+        "戦利品の16:9のゲーム領域を522×294以上で指定してください"
     );
-    let lib =
-        library(drawable).context("FGA 972ff4c の drawable 内の素材画像を確認してください")?;
+    let lib = library(drawable, &image)
+        .context("FGA 972ff4c の drawable 内の素材画像を確認してください")?;
     let search = image.resize_area(1280, 720);
-    let game = image.resize_area(1920, 1080);
+    // An exact 16:9 export uses the ordinary reader. A game-area crop
+    // follows the calibrated mirror's 697 x 392 intermediate representation.
+    let game = if image.width * 9 == image.height * 16 {
+        image.resize_area(1920, 1080)
+    } else {
+        image.resize_area(697, 392).resize_area(1920, 1080)
+    };
     let mut candidates = vec![];
     for (r, &y) in ROWS.iter().enumerate() {
         for (c, &x) in COLUMNS.iter().enumerate() {
