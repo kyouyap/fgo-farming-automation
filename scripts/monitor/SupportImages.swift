@@ -9,6 +9,7 @@ struct SupportImages: View {
         let status: Status
         let group: String?
         let rect: [Int]
+        let png: Data?
     }
 
     struct Crop: Identifiable {
@@ -17,6 +18,7 @@ struct SupportImages: View {
         let label: String
         let registration: String
         let image: CGImage
+        let normalizedPNG: Data?
 
         func save(root: URL, group: String) throws -> URL {
             let name = group.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -26,7 +28,7 @@ struct SupportImages: View {
             let dir = root.appendingPathComponent(".local/support-library").appendingPathComponent(name)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let path = dir.appendingPathComponent(kind + "-" + UUID().uuidString + ".png")
-            guard let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+            guard let data = normalizedPNG ?? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
                 throw CocoaError(.fileWriteUnknown)
             }
             try data.write(to: path, options: .withoutOverwriting)
@@ -41,7 +43,7 @@ struct SupportImages: View {
         let library = root.appendingPathComponent(".local/support-library")
         try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
-        p.arguments = [file.path, "--library", library.path]
+        p.arguments = [file.path, "--library", library.path, "--include-crops"]
         p.standardOutput = pipe
         try p.run()
         let json = pipe.fileHandleForReading.readDataToEndOfFile()
@@ -73,7 +75,7 @@ struct SupportImages: View {
                 }
                 result.append(Crop(id: "\(index)-\(kind)", kind: kind,
                                    label: "\(index + 1)行目  " + label,
-                                   registration: registration, image: crop))
+                                   registration: registration, image: crop, normalizedPNG: match.png))
             }
         }
         return result

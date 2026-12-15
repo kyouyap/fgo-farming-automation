@@ -528,10 +528,6 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
     let s = &q.support;
     use crate::native_vision::support::CropKind::*;
     ensure!(
-        s.images.is_empty() || q.mirrored,
-        "support.images はミラーリング専用です"
-    );
-    ensure!(
         s.images.values().all(|n| !n.trim().is_empty()),
         "サポート画像の登録名が空です"
     );

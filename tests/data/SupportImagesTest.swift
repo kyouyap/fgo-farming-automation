@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 
 @main
 enum SupportImagesTest {
@@ -12,18 +13,24 @@ enum SupportImagesTest {
             try fm.createSymbolicLink(at: dir.appendingPathComponent(name),
                                       withDestinationURL: URL(fileURLWithPath: CommandLine.arguments[arg]))
         }
-        let crops = try SupportImages.read(root: dir, file: URL(fileURLWithPath: CommandLine.arguments[3]))
+        let frame = URL(fileURLWithPath: CommandLine.arguments[3])
+        let crops = try SupportImages.read(root: dir, file: frame)
         precondition(crops.count == 12)
         let portrait = crops[0]
         precondition(portrait.kind == "portrait")
         let path = try portrait.save(root: dir, group: "sample")
+        let source = CGImageSourceCreateWithURL(frame as CFURL, nil)!
+        let original = CGImageSourceCreateImageAtIndex(source, 0, nil)!
+        let saved = CGImageSourceCreateWithURL(path as CFURL, nil)!
+        let image = CGImageSourceCreateImageAtIndex(saved, 0, nil)!
+        let scale = original.width == 1736 && original.height == 880 ? 2 : 1
+        precondition(image.width == 85 * scale && image.height == 68 * scale)
         let files = try fm.contentsOfDirectory(atPath: path.deletingLastPathComponent().path)
         precondition(files.count == 1)
         do {
             _ = try portrait.save(root: dir, group: "../test")
             fatalError("path traversal")
         } catch {}
-        let frame = URL(fileURLWithPath: CommandLine.arguments[3])
         precondition(crops.allSatisfy { $0.registration == "一致なし" })
         _ = try portrait.save(root: dir, group: "sample")
         _ = try crops[3].save(root: dir, group: "礼装")

@@ -20,6 +20,12 @@ struct Args {
     anchor: PathBuf,
     #[arg(long, help = "登録済み画像のディレクトリを指定して各行と照合します")]
     library: Option<PathBuf>,
+    #[arg(
+        long,
+        requires = "library",
+        help = "正規化が必要な候補に登録用PNGを含めます"
+    )]
+    include_crops: bool,
 }
 
 fn main() -> Result<()> {
@@ -30,9 +36,12 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let json = match args.library {
-        Some(path) => {
-            serde_json::to_string(&support::match_library(&args.image, &args.anchor, &path)?)?
-        }
+        Some(path) => serde_json::to_string(&support::match_library(
+            &args.image,
+            &args.anchor,
+            &path,
+            args.include_crops,
+        )?)?,
         None => serde_json::to_string(&support::candidates(&args.image, &args.anchor)?)?,
     };
     println!("{json}");

@@ -175,27 +175,52 @@ fn support_library_matches_variants_and_rejects_conflicting_groups() {
     png(&variant, 85, 68, &portrait);
     copy(&variant, group.join("portrait-second.png")).unwrap();
 
-    let inspect = || {
+    let inspect = |source: &std::path::Path, flags: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_support-crops"))
-            .arg(&source)
+            .arg(source)
             .arg("--anchor")
             .arg(&anchor)
             .arg("--library")
             .arg(&library)
+            .args(flags)
             .output()
             .unwrap();
         assert!(output.status.success(), "{:?}", output);
         serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
     };
-    let matched = inspect();
+    let matched = inspect(&source, &["--include-crops"]);
     assert_eq!(matched[0][0]["status"], "matched");
     assert_eq!(matched[0][0]["group"], "same-group");
     assert_eq!(matched[0][1]["status"], "unmatched");
+    assert!(matched[0][0].get("png").is_none());
+
+    let scaled = root.join("scaled.png");
+    let scaled_pixels = (0..1302 * 660)
+        .map(|index| frame[(index / 1302 * 2 / 3) * 868 + index % 1302 * 2 / 3])
+        .collect::<Vec<_>>();
+    png(&scaled, 1302, 660, &scaled_pixels);
+    let before = inspect(&scaled, &[]);
+    let previews = inspect(&scaled, &["--include-crops"]);
+    assert_eq!(previews[0][0]["rect"][0], 186);
+    assert_eq!(previews[0][0]["rect"][2], 128);
+    assert_eq!(previews[0][0]["rect"], before[0][0]["rect"]);
+    assert!(before[0][0].get("png").is_none());
+    let encoded = previews[0][0]["png"].as_str().unwrap();
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .unwrap();
+    let decoder = png::Decoder::new(std::io::Cursor::new(&bytes))
+        .read_info()
+        .unwrap();
+    assert_eq!((decoder.info().width, decoder.info().height), (85, 68));
+    std::fs::write(group.join("portrait-scaled.png"), bytes).unwrap();
+    assert_eq!(inspect(&scaled, &[])[0][0]["group"], "same-group");
 
     let conflict = library.join("other-group");
     create_dir_all(&conflict).unwrap();
     copy(&variant, conflict.join("portrait-conflict.png")).unwrap();
-    let ambiguous = inspect();
+    let ambiguous = inspect(&source, &[]);
     assert_eq!(ambiguous[0][0]["status"], "ambiguous");
     assert!(ambiguous[0][0].get("group").is_none());
 }

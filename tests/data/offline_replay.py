@@ -1,4 +1,5 @@
 """Drive the real CLI and recognizer over pinned Mash PNGs."""
+import base64
 import json
 from pathlib import Path
 import subprocess
@@ -187,6 +188,43 @@ def exercise(binary):
         result, unconfirmed = replay([frame(grand_friend)] * 3)
         assert result.returncode == 0, result.stderr
         assert unconfirmed[0]["intent"] == "Scroll", unconfirmed
+
+        library = local / "support-library"
+        second = library / "second"
+        first = library / "first"
+        second.mkdir(parents=True)
+        first.mkdir()
+        crop_command = [str(Path(binary).with_name("support-crops")), str(grand_friend),
+                        "--library", str(library)]
+
+        def inspect_crops(*options):
+            return json.loads(subprocess.check_output([*crop_command, *options], cwd=root))
+
+        crops = inspect_crops("--include-crops")
+        assert len(crops) == 2 and all(len(row) == 6 for row in crops), crops
+        assert all("png" not in crop for row in inspect_crops() for crop in row)
+
+        def save_crop(row, kind, destination):
+            crop = next(item for item in crops[row] if item["kind"] == kind)
+            destination.write_bytes(base64.b64decode(crop["png"]))
+
+        save_crop(1, "portrait", second / "portrait-a.png")
+        save_crop(1, "portrait", second / "portrait-b.png")
+        save_crop(1, "grand_ce1", second / "grand-1-a.png")
+        save_crop(0, "grand_ce1", first / "grand-1-a.png")
+        configure("{images: {portrait: second, grand_ce1: second}}")
+        for source in [grand_friend, at_one_x(grand_friend)]:
+            result, matched = replay([frame(source)] * 3)
+            assert result.returncode == 0 and matched[0]["intent"] == "Pick(1)", (result.stderr, matched)
+        configure("{images: {portrait: second, grand_ce1: first}}")
+        result, split = replay([frame(grand_friend)] * 3)
+        assert result.returncode == 0 and split[0]["intent"] == "Scroll", (result.stderr, split)
+
+        save_crop(1, "portrait", first / "portrait-a.png")
+        configure("{images: {portrait: second, grand_ce1: second}}")
+        assert inspect_crops()[1][0]["status"] == "ambiguous"
+        result, ambiguous = replay([frame(grand_friend)] * 3)
+        assert result.returncode == 0 and ambiguous[0]["intent"] == "Scroll", (result.stderr, ambiguous)
 
 
 if __name__ == "__main__":

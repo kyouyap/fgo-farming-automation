@@ -3,7 +3,7 @@
 //! This module owns only stable visual facts. Text is delegated to `text` so
 //! that a portrait never inherits an identity from a neighbouring row.
 
-use super::{Pixels, Rect, Template, text};
+use super::{Pixels, Rect, Template, support, text};
 use crate::{
     catalog::Catalog,
     vision::{Observation, Row},
@@ -12,7 +12,7 @@ use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{fs::File, path::Path};
 
-const SIZE: [usize; 2] = [1920, 1080];
+pub(super) const SIZE: [usize; 2] = [1920, 1080];
 const CONFIRM: &str = ".local/upstream/mash/src-tauri/resources/servers/jp/templates/screen_support/button_support_form_confirm.png";
 const GRAND: &str = ".local/upstream/mash/src-tauri/resources/servers/shared/templates/icon_grand_craft_essence.png";
 const BOND: &str =
@@ -36,10 +36,10 @@ pub(crate) fn observe(
         frame.contains(Rect(rect[0], rect[1], rect[2], rect[3])),
         "invalid game viewport"
     );
-    let game = frame
+    let viewport = frame
         .patch(Rect(rect[0], rect[1], rect[2], rect[3]))
-        .context("empty game viewport")?
-        .resize_cubic(SIZE[0], SIZE[1]);
+        .context("empty game viewport")?;
+    let game = viewport.resize_cubic(SIZE[0], SIZE[1]);
     if let Some(tab) = catalog.class_tab {
         let [x, y] = tab.center();
         let area = Rect(x - 55, y - 55, 110, 110);
@@ -67,12 +67,7 @@ pub(crate) fn observe(
         SIZE,
     );
     let source = if catalog.mirrored { &game } else { frame };
-    let size = [
-        (source.width * 179 + 1280) / 2560,
-        (source.height * 88 + 720) / 1440,
-    ];
-    let button = template(CONFIRM, size)?;
-    let grand = template(GRAND, [32, 38])?;
+    let grand = grand_template()?;
     let mark = |name| {
         variant_template(
             &catalog.templates,
@@ -101,7 +96,7 @@ pub(crate) fn observe(
     )
     .context("invalid bond icon")?;
 
-    let tops = button_tops(source, &button, size[1]);
+    let tops = button_tops(source, Path::new(CONFIRM))?;
     if tops.is_empty() {
         out.screen = "unknown".into();
         return Ok(());
@@ -136,14 +131,15 @@ pub(crate) fn observe(
                 .is_some_and(|t| t.locate(frame, area, threshold).is_some())
         })
     };
+    let registration = catalog
+        .registration
+        .as_ref()
+        .map(|groups| (groups, support::registration_frame(viewport)));
     let mut last = None;
     for source_y in tops {
-        let top = source_y as f64 / source.height as f64;
-        let button_top = (top * 1080.).round() as usize;
-        let y = top + 0.116;
-        if !(0.25..=0.86).contains(&y) || button_top + 260 > 1080 {
+        let Some((top, button_top, y)) = complete_row(source_y, source.height) else {
             continue;
-        }
+        };
         if catalog.class_tab.is_some() && out.first_portrait.is_empty() {
             out.first_portrait = game
                 .patch(Rect(78, button_top + 24, 192, 168))
@@ -152,9 +148,7 @@ pub(crate) fn observe(
                 .bytes()
                 .to_vec();
         }
-        let grand = grand
-            .locate(&game, Rect(300, button_top - 25, 100, 90), 0.80)
-            .is_some();
+        let grand = grand_row(&game, &grand, button_top);
         let matches_badge = |reference: &Option<Template>| {
             reference.as_ref().is_some_and(|mark| {
                 mark.locate(&game, Rect(1600, button_top + 90, 220, 165), 0.94)
@@ -170,8 +164,13 @@ pub(crate) fn observe(
         let mut row = Row {
             y,
             grand: Some(grand),
-            images_match: catalog.registration.as_ref().map(|groups| {
-                groups.accepts(frame, rect[1] + source_y * rect[3] / source.height, grand)
+            images_match: registration.as_ref().map(|(groups, frame)| {
+                groups.accepts(
+                    frame,
+                    source_y * frame.height / source.height,
+                    catalog.mirrored,
+                    grand,
+                )
             }),
             fingerprint: Some(fingerprint(
                 game.patch(Rect(576, button_top + 2, 508, 44))
@@ -246,7 +245,22 @@ pub(crate) fn observe(
     Ok(())
 }
 
-fn button_tops(game: &Pixels, button: &Template, height: usize) -> Vec<usize> {
+pub(super) fn complete_row(source_y: usize, height: usize) -> Option<(f64, usize, f64)> {
+    let top = source_y as f64 / height as f64;
+    let button_top = (top * 1080.).round() as usize;
+    let y = top + 0.116;
+    ((0.25..=0.86).contains(&y) && button_top + 260 <= 1080).then_some((top, button_top, y))
+}
+
+pub(super) fn button_tops(game: &Pixels, anchor: &Path) -> Result<Vec<usize>> {
+    let icon = support::confirm_button(anchor)?;
+    let width = (game.width * 179 + 1280) / 2560;
+    let height = (game.height * 88 + 720) / 1440;
+    if width == 0 || height == 0 {
+        return Ok(vec![]);
+    }
+    let button =
+        Template::new(&icon.resize_area(width, height)).context("blank support template")?;
     let mut tops: Vec<(usize, f64)> = Vec::new();
     // Overlap by more than a full button so a row can straddle any search boundary.
     let left = game.width * 84 / 100;
@@ -266,7 +280,16 @@ fn button_tops(game: &Pixels, button: &Template, height: usize) -> Vec<usize> {
             tops.push((top, hit.score));
         }
     }
-    tops.into_iter().map(|(top, _)| top).collect()
+    Ok(tops.into_iter().map(|(top, _)| top).collect())
+}
+
+pub(super) fn grand_template() -> Result<Template> {
+    template(GRAND, [32, 38])
+}
+
+pub(super) fn grand_row(game: &Pixels, mark: &Template, button_top: usize) -> bool {
+    mark.locate(game, Rect(300, button_top - 25, 100, 90), 0.80)
+        .is_some()
 }
 
 fn grand_slot(top: usize, slot: usize) -> Rect {

@@ -41,7 +41,7 @@ impl LiveReader {
         let (w, h) = (raw.width, raw.height);
         if catalog.mirrored {
             ensure!(
-                (330..=1320).contains(&h) && (w * 440).abs_diff(h * 868) <= 868,
+                mirrored_dimensions(w, h),
                 "missing or mismatched mirroring calibration ({w}x{h}px)"
             );
             if self
@@ -103,28 +103,8 @@ impl LiveReader {
             }
         } else {
             self.faces = None;
-            let x = if w as f64 / h as f64 > 1.81 {
-                ((w as f64 - h as f64 * 16. / 9.) / 2.).round_ties_even() as usize
-            } else {
-                0
-            };
-            ensure!(
-                ((w - 2 * x) as f64 / h as f64 - 16. / 9.).abs() <= 0.04,
-                "unknown viewport"
-            );
-            if x > 0 {
-                for edge in [0, w - x] {
-                    let sum: u64 = (0..h)
-                        .map(|y| {
-                            (edge..edge + x)
-                                .map(|xx| u64::from(raw.pixel(xx, y)))
-                                .sum::<u64>()
-                        })
-                        .sum();
-                    ensure!(sum <= 15 * (h * x) as u64, "unverified wide viewport");
-                }
-            }
-            let area = Rect(x, 0, w - 2 * x, h);
+            let area = normal_view(&raw)?;
+            let x = area.0;
             let game = if x == 0 {
                 raw
             } else {
@@ -364,6 +344,36 @@ fn read_loot(game: &Pixels, catalog: &Catalog) -> Result<Option<BTreeMap<String,
 }
 
 pub(super) const SUPPORT_VIEW: Rect = Rect(98, 39, 697, 392);
+pub(super) fn mirrored_dimensions(width: usize, height: usize) -> bool {
+    (330..=1320).contains(&height) && (width * 440).abs_diff(height * 868) <= 868
+}
+
+pub(super) fn normal_view(raw: &Pixels) -> Result<Rect> {
+    let (w, h) = (raw.width, raw.height);
+    let x = if w as f64 / h as f64 > 1.81 {
+        ((w as f64 - h as f64 * 16. / 9.) / 2.).round_ties_even() as usize
+    } else {
+        0
+    };
+    ensure!(
+        ((w - 2 * x) as f64 / h as f64 - 16. / 9.).abs() <= 0.04,
+        "unknown viewport"
+    );
+    if x > 0 {
+        for edge in [0, w - x] {
+            let sum: u64 = (0..h)
+                .map(|y| {
+                    (edge..edge + x)
+                        .map(|xx| u64::from(raw.pixel(xx, y)))
+                        .sum::<u64>()
+                })
+                .sum();
+            ensure!(sum <= 15 * (h * x) as u64, "unverified wide viewport");
+        }
+    }
+    Ok(Rect(x, 0, w - 2 * x, h))
+}
+
 pub(super) fn mirror_size(raw: Pixels) -> Pixels {
     match (raw.width, raw.height) {
         (868, 440) => raw,

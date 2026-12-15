@@ -1,5 +1,6 @@
-use super::{Pixels, Rect, Template};
+use super::{Pixels, Rect, Template, live, rows};
 use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -19,25 +20,107 @@ pub struct Candidate {
 
 /// Return candidate rectangles in source pixels. Only the user selects what to keep.
 pub fn candidates(source: &Path, anchor: &Path) -> Result<Vec<Candidate>> {
-    let (frame, scale) = read_frame(source)?;
-    find_rows(&frame, scale, anchor)
+    let saved = SavedRows::read(source, anchor)?;
+    Ok(saved
+        .rows
+        .iter()
+        .map(|row| Candidate {
+            portrait: saved.source_rect(row.portrait),
+            player: saved.source_rect(row.player),
+            grand_ce: row.grand_ce.map(|rect| saved.source_rect(rect)),
+            normal_ce: saved.source_rect(row.normal_ce),
+        })
+        .collect())
 }
 
-fn read_frame(source: &Path) -> Result<(Pixels, usize)> {
-    let frame = Pixels::read(File::open(source)?)?;
-    match (frame.width, frame.height) {
-        (868, 440) => Ok((frame, 1)),
-        (1736, 880) => Ok((frame.half_size(), 2)),
-        _ => anyhow::bail!("未対応の画面サイズ"),
+struct SavedRows {
+    image: Pixels,
+    rows: Vec<Candidate>,
+    source: Rect,
+    mirrored: bool,
+}
+
+impl SavedRows {
+    fn read(source: &Path, anchor: &Path) -> Result<Self> {
+        let frame = Pixels::read(File::open(source)?)?;
+        let mirrored = live::mirrored_dimensions(frame.width, frame.height);
+        let (viewport, rows, source) = if mirrored {
+            let source = Rect(0, 0, frame.width, frame.height);
+            let frame = live::mirror_size(frame);
+            let rows = mirror_rows(&frame, anchor)?;
+            let viewport = frame.patch(live::SUPPORT_VIEW).context("ゲーム領域不明")?;
+            (viewport, rows, source)
+        } else {
+            let source = live::normal_view(&frame).context("未対応の画面サイズ")?;
+            let viewport = frame.patch(source).context("ゲーム領域不明")?;
+            let game = viewport.resize_cubic(rows::SIZE[0], rows::SIZE[1]);
+            let mark = rows::grand_template()?;
+            let rows = rows::button_tops(&viewport, anchor)?
+                .into_iter()
+                .filter_map(|y| {
+                    let (_, top, _) = rows::complete_row(y, viewport.height)?;
+                    let grand = rows::grand_row(&game, &mark, top);
+                    Some(candidate(
+                        y * live::SUPPORT_VIEW.3 / viewport.height,
+                        false,
+                        grand,
+                    ))
+                })
+                .collect();
+            (viewport, rows, source)
+        };
+        Ok(Self {
+            image: registration_frame(viewport),
+            rows,
+            source,
+            mirrored,
+        })
+    }
+
+    fn source_rect(&self, [x, y, width, height]: [usize; 4]) -> [usize; 4] {
+        let (x, y, w, h) = if self.mirrored {
+            (x + live::SUPPORT_VIEW.0, y + live::SUPPORT_VIEW.1, 868, 440)
+        } else {
+            (x, y, self.image.width, self.image.height)
+        };
+        let Rect(left, top, source_width, source_height) = self.source;
+        let sx = |value| (value * source_width + w / 2) / w;
+        let sy = |value| (value * source_height + h / 2) / h;
+        [
+            left + sx(x),
+            top + sy(y),
+            sx(x + width) - sx(x),
+            sy(y + height) - sy(y),
+        ]
+    }
+
+    fn needs_normalized_crop(&self) -> bool {
+        !self.mirrored || !matches!((self.source.2, self.source.3), (868, 440) | (1736, 880))
     }
 }
 
-fn find_rows(frame: &Pixels, scale: usize, anchor: &Path) -> Result<Vec<Candidate>> {
+pub(super) fn registration_frame(viewport: Pixels) -> Pixels {
+    let Rect(_, _, width, height) = live::SUPPORT_VIEW;
+    match (viewport.width, viewport.height) {
+        size if size == (width, height) => viewport,
+        size if size == (2 * width, 2 * height) => viewport.half_size(),
+        _ => viewport.resize_area(width, height),
+    }
+}
+
+pub(super) fn confirm_button(anchor: &Path) -> Result<Pixels> {
     let icon = Pixels::read(File::open(anchor)?)?;
     ensure!(
         (icon.width, icon.height) == (179, 88),
         "サポート確認ボタンの寸法が異なります"
     );
+    Ok(icon)
+}
+
+const MIRROR_VISIBLE_TOPS: std::ops::RangeInclusive<usize> = 111..=298;
+
+fn mirror_rows(frame: &Pixels, anchor: &Path) -> Result<Vec<Candidate>> {
+    let icon = confirm_button(anchor)?;
     let button = Template::new(&icon.resize_area(49, 24)).context("確認ボタンの画像が不正です")?;
     let mut rows = vec![];
     // Overlapping strips include buttons crossing a strip boundary.
@@ -46,30 +129,37 @@ fn find_rows(frame: &Pixels, scale: usize, anchor: &Path) -> Result<Vec<Candidat
         let Some(hit) = button.locate(frame, Rect(680, y, 78, 48), 0.80) else {
             continue;
         };
-        let top = hit.point[1] - 12;
-        if top < 150 || top + 94 > 431 || top < previous + 70 {
+        let top = hit.point[1] - 12 - live::SUPPORT_VIEW.1;
+        if !MIRROR_VISIBLE_TOPS.contains(&top) || top < previous + 70 {
             continue;
         }
         previous = top;
-        rows.push(candidate(top, scale));
+        rows.push(candidate(top, true, false));
     }
     Ok(rows)
 }
-fn candidate(top: usize, scale: usize) -> Candidate {
+fn candidate(top: usize, mirrored: bool, grand: bool) -> Candidate {
     let rect = |kind: CropKind, x, y| {
         let (width, height) = kind.size();
-        [x, y, width, height].map(|coord| coord * scale)
+        [x, y, width, height]
+    };
+    let (portrait_y, player_x, player_y, ce_x, ce_y) = if mirrored {
+        (top + 8, 208, top - 7, 22, top + 63)
+    } else if grand {
+        (top + 8, 208, top, 22, top + 63)
+    } else {
+        (top - 6, 130, top, 24, top + 58)
     };
     Candidate {
-        portrait: rect(CropKind::Portrait, 124, top + 8),
-        player: rect(CropKind::Player, 306, top - 7),
+        portrait: rect(CropKind::Portrait, 26, portrait_y),
+        player: rect(CropKind::Player, player_x, player_y),
         grand_ce: [
             (CropKind::GrandCe1, 8),
             (CropKind::GrandCe2, 33),
             (CropKind::GrandCe3, 58),
         ]
-        .map(|(kind, dy)| rect(kind, 218, top + dy)),
-        normal_ce: rect(CropKind::NormalCe, 120, top + 63),
+        .map(|(kind, dy)| rect(kind, 120, top + dy)),
+        normal_ce: rect(CropKind::NormalCe, ce_x, ce_y),
     }
 }
 
@@ -125,6 +215,8 @@ pub struct CropMatch {
     pub rect: [usize; 4],
     #[serde(flatten)]
     pub result: MatchStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub png: Option<String>,
 }
 
 type Library = BTreeMap<CropKind, BTreeMap<String, Vec<Template>>>;
@@ -136,24 +228,41 @@ pub fn match_library(
     source: &Path,
     anchor: &Path,
     library_root: &Path,
-) -> Result<Vec<[CropMatch; 6]>> {
-    let (frame, scale) = read_frame(source)?;
-    let rows = find_rows(&frame, scale, anchor)?;
+    include_crops: bool,
+) -> Result<Vec<Vec<CropMatch>>> {
+    let saved = SavedRows::read(source, anchor)?;
     let (library, _) = read_library(library_root)?;
-    Ok(rows
-        .into_iter()
+    let include_crops = include_crops && saved.needs_normalized_crop();
+    saved
+        .rows
+        .iter()
         .map(|row| {
-            row.regions().map(|(kind, rect)| {
-                let [x, y, width, height] = rect.map(|coord| coord / scale);
-                let area = Rect(x, y, width, height);
-                CropMatch {
-                    kind,
-                    rect,
-                    result: match_crop(&frame, area, library.get(&kind)),
-                }
-            })
+            row.regions()
+                .into_iter()
+                .map(|(kind, rect)| {
+                    let [x, y, width, height] = rect;
+                    let area = Rect(x, y, width, height);
+                    Ok(CropMatch {
+                        kind,
+                        rect: saved.source_rect(rect),
+                        result: match_crop(&saved.image, area, library.get(&kind)),
+                        png: include_crops
+                            .then(|| encode_crop(&saved.image, area))
+                            .transpose()?,
+                    })
+                })
+                .collect()
         })
-        .collect())
+        .collect()
+}
+
+fn encode_crop(frame: &Pixels, area: Rect) -> Result<String> {
+    let crop = frame.patch(area).context("登録画像の範囲が不正です")?;
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, crop.width as u32, crop.height as u32);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.write_header()?.write_image_data(crop.bytes())?;
+    Ok(STANDARD.encode(bytes))
 }
 
 impl Candidate {
@@ -199,20 +308,25 @@ impl Registration {
         hash.update(digest);
         Ok(Self { library, required })
     }
-    pub(super) fn accepts(&self, frame: &Pixels, top: usize, grand: bool) -> bool {
-        if !(150..=337).contains(&top) {
+    pub(super) fn accepts(&self, frame: &Pixels, top: usize, mirrored: bool, grand: bool) -> bool {
+        if mirrored && !MIRROR_VISIBLE_TOPS.contains(&top) {
             return false;
         }
-        let regions = candidate(top, 1).regions();
-        self.required.iter().all(|(kind,name)|{
-            match kind{
-                CropKind::NormalCe if grand=>return false,
-                CropKind::GrandCe1|CropKind::GrandCe2|CropKind::GrandCe3 if !grand=>return false,
-                _=>{}
+        let regions = candidate(top, mirrored, grand).regions();
+        self.required.iter().all(|(kind, name)| {
+            match kind {
+                CropKind::NormalCe if grand => return false,
+                CropKind::GrandCe1 | CropKind::GrandCe2 | CropKind::GrandCe3 if !grand => {
+                    return false;
+                }
+                _ => {}
             }
-            regions.iter().any(|(k,rect)| k==kind && {
-                let [x,y,w,h]=*rect;
-                matches!(match_crop(frame,Rect(x,y,w,h),self.library.get(kind)),MatchStatus::Matched{group} if group==*name)
+            regions.into_iter().any(|(crop, [x, y, w, h])| {
+                crop == *kind
+                    && matches!(
+                        match_crop(frame, Rect(x, y, w, h), self.library.get(kind)),
+                        MatchStatus::Matched { group } if group == *name
+                    )
             })
         })
     }

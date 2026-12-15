@@ -177,7 +177,7 @@ fn first_fallback_requires_mirroring_and_cannot_replace_a_battle_route() {
 }
 
 #[test]
-fn support_images_require_consistent_mirrored_slots() {
+fn support_images_require_consistent_slots() {
     let quest = |images: &str| {
         format!(
             "version: 1\nquest: q\nparty: p\nmirrored: true\nruns: 1\nsupport: {{images: {{{images}}}}}\nturns: [{{wave: 1, actions: []}}]"
@@ -186,7 +186,7 @@ fn support_images_require_consistent_mirrored_slots() {
     let valid =
         quest("portrait: group, grand_ce1: one, grand_ce2: two, grand_ce3: three, player: friend");
     assert!(parse(&valid).is_ok());
-    assert!(parse(&valid.replace("mirrored: true", "mirrored: false")).is_err());
+    assert!(parse(&valid.replace("mirrored: true", "mirrored: false")).is_ok());
     for bad in [
         "portrait: ''",
         "portrait: a, portrait: b",
