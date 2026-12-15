@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const PREFIX: &str = "@recognition-area ";
+const ACTION_PREFIX: &str = "@farm-action-ms ";
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_SAMPLE_AGE_MS: u64 = 4_000;
 // Bound the bytes appended even if the observation loop runs indefinitely
@@ -41,7 +42,36 @@ fn contains(outer: Rect, inner: Rect) -> bool {
 }
 
 pub fn is_record(line: &str) -> bool {
-    line.starts_with(PREFIX)
+    line.starts_with(PREFIX) || line.starts_with(ACTION_PREFIX)
+}
+
+fn launch_lines(log: &str) -> impl Iterator<Item = &str> {
+    log.lines()
+        .rev()
+        .take_while(|line| *line != "周回モニター起動")
+}
+
+pub fn action_time(
+    log: &str,
+    started: SystemTime,
+    modified: SystemTime,
+    now: SystemTime,
+) -> SystemTime {
+    let mut has_area_updates = false;
+    for line in launch_lines(log) {
+        if let Some(epoch) = line.strip_prefix(ACTION_PREFIX) {
+            return epoch
+                .parse()
+                .ok()
+                .and_then(|ms| UNIX_EPOCH.checked_add(Duration::from_millis(ms)))
+                .filter(|time| started <= *time && *time <= now)
+                .unwrap_or(started);
+        }
+        has_area_updates |= line.starts_with(PREFIX);
+    }
+    // Old logs have no independent action timestamp. Their mtime is useful
+    // only when a diagnostic could not have refreshed it.
+    if has_area_updates { started } else { modified }
 }
 
 impl RecognitionArea {
@@ -56,8 +86,17 @@ impl RecognitionArea {
             || h == 0
             || pw <= ph
             || ph == 0
-            || (w * ph).abs_diff(h * pw) > w
         {
+            return None;
+        }
+        if let Some(canvas) = observation.mirror_canvas {
+            // Mirroir maps both axes with the width-derived backing scale.
+            // Extra PNG rows do not enlarge the visible window.
+            let bottom = u64::from(canvas[1].checked_add(canvas[3])?);
+            if bottom * pw > ph * w {
+                return None;
+            }
+        } else if (w * ph).abs_diff(h * pw) > w {
             return None;
         }
         let is_cards = match observation.screen.as_str() {
@@ -112,11 +151,7 @@ impl RecognitionArea {
 }
 
 pub fn latest(log: &str, started: SystemTime, now: SystemTime) -> Option<RecognitionArea> {
-    let payload = log
-        .lines()
-        .rev()
-        .take_while(|line| *line != "周回モニター起動")
-        .find_map(|line| line.strip_prefix(PREFIX))?;
+    let payload = launch_lines(log).find_map(|line| line.strip_prefix(PREFIX))?;
     let area: RecognitionArea = serde_json::from_str(payload).ok()?;
     let elapsed = epoch_ms(now)?.checked_sub(area.captured_at_ms)?;
     // The child begins observing only after the launcher publishes the PID.
@@ -139,7 +174,10 @@ impl Publisher {
         }
     }
 
-    pub(crate) fn action_logged(&mut self) {
+    pub(crate) fn action_completed(&mut self) {
+        if let Some(epoch) = epoch_ms(SystemTime::now()) {
+            eprintln!("{ACTION_PREFIX}{epoch}");
+        }
         self.samples = SAMPLES_BETWEEN_ACTIONS;
     }
 
@@ -250,6 +288,47 @@ mod tests {
                 "canvas": [0, 0, 2048, 1080], "viewport": [64, 0, 1920, 1080]
             })
         );
+    }
+
+    #[test]
+    fn accepts_calibrated_viewport_above_extra_capture_rows() {
+        let mut frame: Observation = serde_json::from_value(json!({
+            "id": 3, "screen": "battle", "master_open": true,
+            "geometry": {
+                "window": 7, "points_size": [868, 440],
+                "pixels": [1736, 900], "rect": [196, 78, 1394, 784]
+            },
+            "capture_origins": { "skills": 86, "master": 234, "cards": 172 }
+        }))
+        .unwrap();
+        assert!(RecognitionArea::from_observation(&frame, time(9005)).is_none());
+        frame.mirror_canvas = Some([0, 0, 1736, 880]);
+        let area = RecognitionArea::from_observation(&frame, time(9005)).unwrap();
+        assert_eq!(area.canvas, [0, 0, 1736, 880]);
+        assert_eq!(area.skills, Some([86, 78, 1394, 784]));
+        assert_eq!(area.master, Some([234, 78, 1394, 784]));
+
+        // A one-pixel move still fits the PNG but extends past the window.
+        frame.mirror_canvas = Some([0, 1, 1736, 880]);
+        frame.geometry.rect[1] += 1;
+        assert!(RecognitionArea::from_observation(&frame, time(9005)).is_none());
+    }
+
+    #[test]
+    fn activity_ignores_telemetry_and_prior_launches() {
+        let age_from = |log| action_time(log, time(1000), time(5500), time(6000));
+        assert_eq!(age_from("legacy action"), time(5500));
+        assert_eq!(
+            age_from("@farm-action-ms 2000\n@recognition-area null"),
+            time(2000)
+        );
+        for log in [
+            "@farm-action-ms 2000\n周回モニター起動\n@recognition-area null",
+            "@farm-action-ms 999\n@recognition-area null",
+            "@farm-action-ms 6001\n@recognition-area null",
+        ] {
+            assert_eq!(age_from(log), time(1000));
+        }
     }
 
     #[test]

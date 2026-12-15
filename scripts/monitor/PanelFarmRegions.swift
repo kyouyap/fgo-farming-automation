@@ -13,7 +13,7 @@ struct FarmRecognitionArea: Decodable, Equatable {
             case .viewport: return "ゲーム領域"
             case .skills: return "サーヴァントスキル"
             case .master: return "マスタースキル"
-            case .cards: return "コマンドカード"
+            case .cards: return "中央のゲーム領域"
             }
         }
 

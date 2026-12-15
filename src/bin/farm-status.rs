@@ -633,11 +633,12 @@ fn read_snapshot(
             if modified >= start {
                 let log = tail(&mut file, 65_536)?;
                 action = last_action(&log, &run.id, quest);
+                let now = SystemTime::now();
                 if selection.explicit && selected.is_some() && stop_request.is_some() {
-                    recognition_area = recognition_area::latest(&log, start, SystemTime::now());
+                    recognition_area = recognition_area::latest(&log, start, now);
                 }
                 if !action.is_empty() {
-                    updated = modified;
+                    updated = recognition_area::action_time(&log, start, modified, now);
                 }
             }
         }

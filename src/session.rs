@@ -375,11 +375,11 @@ impl Device for Live {
             || admit_with_stop_check(monitor_stop, stop_at_boundary, admit),
         )?;
         if let Some(observation) = observation {
+            if let Some(area) = self.vision.recognition_area.as_mut() {
+                area.action_completed();
+            }
             if observation.screen != "loot" {
                 self.save_diagnostic(&observation);
-            }
-            if let Some(area) = self.vision.recognition_area.as_mut() {
-                area.action_logged();
             }
         }
         Ok(())

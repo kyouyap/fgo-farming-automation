@@ -633,6 +633,40 @@ def test_recognition_area_is_fresh_and_bound_to_live_process(repo, profiles, hol
     assert_stop_received(repo)
 
 
+def test_recognition_updates_do_not_refresh_the_age_of_a_completed_input(repo, profiles, hold_runner):
+    invoke, add_run, _, _, _, _, read_launch = profiles
+    update_run(repo, finished=True)
+    add_run('area-age')
+    invoke('control', 'area-age', '0', 'support')
+    assert read_launch() == ['resume', 'area-age']
+    pid_file, = (repo / '.local/monitor').glob('*/run.pid')
+    log = pid_file.with_suffix('.log')
+    now = time.time_ns() // 1_000_000
+    started = (now - 90_000) * 1_000_000
+    os.utime(pid_file, ns=(started, started))
+    with log.open('a') as out:
+        out.write('area-age / 2周 / Wave None / Scroll / 使用・予約 {}\n')
+    assert invoke()['state'] == '実行中'  # Logs without telemetry still use their mtime.
+
+    area = dict(pixels=[650, 330], canvas=[0, 0, 650, 330],
+                viewport=[73, 29, 522, 294], captured_at_ms=now)
+    with log.open('a') as out:
+        out.write(f'@farm-action-ms {now - 65_000}\n')
+        out.write(f'@recognition-area {json.dumps(area, separators=(",", ":"))}\n')
+    snapshot = invoke()
+    assert snapshot['recognition_area'] == area
+    assert snapshot['state'] == '応答確認'
+    assert '一覧を下へ' in snapshot['detail']
+
+    with log.open('a') as out:
+        out.write(f'@farm-action-ms {time.time_ns() // 1_000_000}\n')
+        out.write('@recognition-area null\n')
+    assert invoke()['state'] == '実行中'
+    invoke('control', 'area-age', str(snapshot['pid']), 'stop',
+           '--process-token', snapshot['processToken'])
+    assert_stop_received(repo)
+
+
 def test_stop_after_run_is_authenticated_and_immediate_stop_takes_priority(repo, profiles, hold_runner):
     invoke, add_run, profile, other, *_ = profiles
     update_run(repo, finished=True)
