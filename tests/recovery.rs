@@ -512,3 +512,85 @@ fn disabled_budget_keeps_batch_preferences_inert() {
         assert!(matches!(next(&q, &Usage::default(), &o), Decision::Stop(_)));
     }
 }
+
+#[test]
+fn gold_receipt_uses_the_upper_list_once_and_never_reselects_on_return() -> anyhow::Result<()> {
+    use fgo::{
+        journal::{Event, Journal},
+        runner::Runner,
+        vision::CaptureOrigins,
+    };
+    use std::{path::Path, time::Duration};
+    for changed in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let q = parse(
+            "version: 1\nquest: receipt\nmirrored: true\nparty: p\nruns: unlimited\nsupport: {}\nturns: [{wave: 1, actions: []}]\nap_cost: 40\napples: [{type: gold, limit: 1}, {type: bronze, limit: 20}]",
+        )?;
+        let mut journal = Journal::open(dir.path())?;
+        let id = journal.start(Path::new("q"), "digest")?.id;
+        journal.apply(&id, Event::Depart)?;
+        let mut r = Runner::new(q, journal.apply(&id, Event::Victory)?, None);
+        let mut o = Observation {
+            id: 1,
+            screen: "support".into(),
+            capture_origins: Some(CaptureOrigins {
+                skills: 43,
+                master: 117,
+                cards: 86,
+            }),
+            ..Default::default()
+        };
+        o.geometry.window = 12;
+        r.resume_repeat_support(&o)?;
+        r.record(&mut journal, Event::Select(Gold, None, 8))?;
+        o.screen = "confirm".into();
+        o.selected = Some(Gold);
+        o.ap = Some(5);
+        o.ap_cap = Some(142);
+        o.after_ap = Some(147);
+        o.quantity = Some(1);
+        o.quantity_max = Some(1);
+        o.confirm_at = Some([0.64, 0.81]);
+        o.stock.insert(Gold, 8);
+        assert_eq!(
+            r.step(&o, Duration::ZERO, &mut journal)?,
+            Decision::Act(Intent::Confirm(Gold))
+        );
+        r.record(
+            &mut journal,
+            Event::ReserveBatch(
+                Gold,
+                1,
+                RefillAp {
+                    current: 5,
+                    cap: 142,
+                },
+                40,
+            ),
+        )?;
+        let mut top = Observation {
+            screen: "refill_top".into(),
+            geometry: o.geometry.clone(),
+            ..Default::default()
+        };
+        for (id, n) in [(2, 8), (3, 6)] {
+            top.id = id;
+            top.stock.insert(Gold, n);
+            assert_eq!(r.step(&top, Duration::ZERO, &mut journal)?, Decision::Wait);
+        }
+        top.id = 4;
+        top.stock.insert(Gold, 7);
+        if changed {
+            top.geometry.window += 1;
+        }
+        assert!(matches!(
+            r.step(&top, Duration::ZERO, &mut journal)?,
+            Decision::Stop(_)
+        ));
+        let usage = journal.get(&id)?.usage;
+        assert_eq!(usage.pending, changed.then_some(Gold));
+        assert_eq!(usage.counts[&Gold], 1);
+        assert!(!usage.counts.contains_key(&Bronze));
+    }
+    Ok(())
+}

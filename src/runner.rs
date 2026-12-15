@@ -67,6 +67,7 @@ pub struct Runner {
     checking_all: bool,
     swipes: u32,
     adjusting_from: Option<u32>,
+    debit_window: Option<u32>,
     gold_page: Option<Geometry>,
     gold_empty: bool,
     natural_wait: recovery::NaturalWait,
@@ -111,6 +112,7 @@ impl Runner {
             checking_all: false,
             swipes: 0,
             adjusting_from: None,
+            debit_window: None,
             gold_page: None,
             gold_empty: false,
             natural_wait: Default::default(),
@@ -758,6 +760,10 @@ impl Runner {
                 self.phase = Phase::Stopped;
                 self.record(j, Event::Stop((*why).into()))?;
             }
+            Act(Confirm(_)) => {
+                self.debit_window = Some(o.geometry.window);
+                self.last = Some(o.screen.clone());
+            }
             Act(IncreaseFruit(_)) => self.adjusting_from = o.quantity,
             Act(_) => self.last = Some(o.screen.clone()),
             Wait => {}
@@ -1018,9 +1024,10 @@ impl Runner {
         if self.phase == Phase::Repeating
             && o.screen == "refill_top"
             && self.q.mirrored
+            && u.pending.is_none()
             && self.q.apples.iter().any(|a| recovery::remaining(a, u) > 0)
         {
-            if u.pending.is_some() || u.selection.is_some() {
+            if u.selection.is_some() {
                 return Ok(Wait);
             }
             if let Some(previous) = self.gold_page.take() {
@@ -1051,7 +1058,15 @@ impl Runner {
             });
         }
         if let Some(f) = u.pending {
-            let debited = o.screen == "refill"
+            if self.q.mirrored && self.debit_window != Some(o.geometry.window) {
+                return Ok(Stop("回復の確定後にウィンドウが変わりました"));
+            }
+            let page = if self.q.mirrored && f == config::Fruit::Gold {
+                "refill_top"
+            } else {
+                "refill"
+            };
+            let debited = o.screen == page
                 && u.before_stock
                     .and_then(|stock| stock.checked_sub(u.pending_quantity.unwrap_or(1)))
                     .zip(o.stock.get(&f).copied())
@@ -1066,7 +1081,10 @@ impl Runner {
                 };
             if o.screen_overlap || !(debited || advanced) {
                 return Ok(
-                    if matches!(o.screen.as_str(), "confirm" | "refill" | "support") {
+                    if matches!(
+                        o.screen.as_str(),
+                        "confirm" | "refill_top" | "refill" | "support"
+                    ) {
                         Wait
                     } else {
                         Stop("回復の成否不明")
@@ -1074,6 +1092,12 @@ impl Runner {
                 );
             }
             self.record(j, Event::Confirmed)?;
+            self.debit_window = None;
+            if debited && self.q.mirrored {
+                return Ok(Stop(
+                    "回復の消費を確認しました。一覧に戻ったため、次の出撃前にAPを確認してください",
+                ));
+            }
         }
         if let Some(previous) = self.adjusting_from {
             if o.screen != "confirm" || o.selected != self.run.usage.selection {
