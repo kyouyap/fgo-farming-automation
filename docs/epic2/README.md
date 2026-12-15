@@ -99,4 +99,4 @@ cargo test --locked --test action_frames
 
 ### Macでのモニターのオフライン検証
 
-`cargo build --locked --bins` の後に `tests/monitor_offline.sh` を実行すると、開始条件、更新案内、画像登録、モード判定、操作承認、パネル編集、周回設定、サポートのサーバー設定を順番に検査する。YAMLの検証にはビルドしたRustの実行ファイルを使う。サポート画像の実データ照合、実際のウィンドウ表示、端末操作は含まない。`tests/clean_checkout.sh` もこの検査を実行する。
+`cargo build --locked --bins` の後に `tests/monitor_offline.sh` を実行すると、開始条件、更新案内、画像登録、モード判定、操作承認、パネル編集、周回設定、サポートのサーバー設定を順番に検査する。YAMLの検証にはビルドしたRustの実行ファイルを使う。サポート画像の実データ照合、実際のウィンドウ表示、端末操作は含まない。更新案内・モード判定・操作承認の3本は開発時の模擬サービスにPythonを使用する。`tests/clean_checkout.sh` はRustとSwiftの必要なソースを新しいフォルダに抽出し、`tests/monitor_offline.sh --native-only` で残り5本を実行する。旧画像やPythonファイルは抽出しない。

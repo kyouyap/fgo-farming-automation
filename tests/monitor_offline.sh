@@ -1,6 +1,13 @@
 #!/bin/bash
 # Exercise the standalone monitor tests without opening the app or connecting a phone.
 set -euo pipefail
+native_only=false
+if [[ "$#" == 1 && "$1" == --native-only ]]; then
+    native_only=true
+elif [[ "$#" != 0 ]]; then
+    echo "usage: $0 [--native-only]" >&2
+    exit 2
+fi
 cd "$(dirname "$0")/.."
 bin="$(cd "${CARGO_TARGET_DIR:-target}/debug" && pwd -P)"
 for name in fgo panel-action; do
@@ -18,16 +25,24 @@ compile_test() {
     /usr/bin/swiftc -swift-version 5 -warnings-as-errors -module-cache-path "$scratch/modules" \
         "$@" "tests/data/${name}Test.swift" -o "$scratch/$name"
 }
-for name in MonitorStart UpdateNotice TemplateEditor ModeDetector; do
+for name in MonitorStart TemplateEditor; do
     compile_test "$name" "scripts/monitor/$name.swift"
     "$scratch/$name"
 done
-compile_test PanelSession scripts/monitor/Panel{Response,Session}.swift
-"$scratch/PanelSession"
 compile_test PanelTaskEditor scripts/monitor/PanelTaskEditor.swift
 "$scratch/PanelTaskEditor" "$bin/panel-action"
 compile_test QuestFile scripts/monitor/QuestEditor.swift
 "$scratch/QuestFile" "$bin/fgo"
 compile_test SupportImages scripts/monitor/SupportImages.swift
 "$scratch/SupportImages" --mock-only
-echo "Monitor offline tests passed (8 harnesses)"
+echo "Monitor native checks passed (5 harnesses)"
+if ! "$native_only"; then
+    # These harnesses launch Python stand-ins for services or helpers.
+    for name in UpdateNotice ModeDetector; do
+        compile_test "$name" "scripts/monitor/$name.swift"
+        "$scratch/$name"
+    done
+    compile_test PanelSession scripts/monitor/Panel{Response,Session}.swift
+    "$scratch/PanelSession"
+    echo "Monitor offline tests passed (8 harnesses)"
+fi
