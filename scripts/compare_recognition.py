@@ -13,7 +13,7 @@ from vision.support import Recognizer
 from vision.worker import recognize
 
 
-NUMBERS = ("wave", "turn", "ap", "quantity", "quantity_max", "after_ap", "bronze_required", "stock")
+NUMBERS = ("wave", "turn", "ap", "ap_cap", "selected", "quantity", "quantity_max", "after_ap", "bronze_required", "stock")
 POSITIONS = ("items", "confirm_at")
 
 

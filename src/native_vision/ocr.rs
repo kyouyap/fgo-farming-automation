@@ -65,16 +65,16 @@ pub(super) fn japanese<T: PartialEq>(
     concordant(image, "jpn", None, |text| parse(&normalize_japanese(text)))
 }
 
-pub(super) fn ap(image: &Pixels) -> Option<u32> {
+pub(super) fn ap(image: &Pixels) -> Option<(u32, u32)> {
     concordant(image, "eng", Some("0123456789:/"), ap_ratio)
 }
 
-pub(super) fn ap_ratio(text: &str) -> Option<u32> {
+pub(super) fn ap_ratio(text: &str) -> Option<(u32, u32)> {
     let (current, capacity) = text.trim_start_matches(':').split_once('/')?;
-    if capacity != "142" || current.len() > 3 {
+    if capacity.starts_with('0') || capacity.len() > 3 || current.len() > 4 {
         return None;
     }
-    count(current)
+    Some((count(current)?, count(capacity)?))
 }
 
 pub(super) fn count(text: &str) -> Option<u32> {
@@ -99,4 +99,12 @@ fn normalize_japanese(text: &str) -> String {
         }
     }
     normalized
+}
+
+#[test]
+fn ap_reading_preserves_the_denominator() {
+    assert_eq!(ap_ratio("37/160"), Some((37, 160)));
+    for bad in ["37/", "37/0", "37/016", "37/16O", "37/160/5"] {
+        assert!(ap_ratio(bad).is_none());
+    }
 }

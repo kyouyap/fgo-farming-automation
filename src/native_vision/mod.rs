@@ -1,6 +1,6 @@
-pub mod support;
 mod ocr;
 mod pixels;
+pub mod support;
 
 use anyhow::{Result, ensure};
 use pixels::{Match, Pixels, Rect, Template};
@@ -15,6 +15,7 @@ pub struct Recognition {
     pub wave: Option<u32>,
     pub turn: Option<u32>,
     pub ap: Option<u32>,
+    pub ap_cap: Option<u32>,
     pub after_ap: Option<u32>,
     pub quantity: Option<u32>,
     pub quantity_max: Option<u32>,
@@ -123,16 +124,18 @@ impl Recognizer {
             }
         }
         // Mash compares this JP template after scaling from its static reference width of 2560.
-        let bond = Pixels::read(std::io::Cursor::new(include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/.local/upstream/mash/src-tauri/resources/servers/jp/templates/battle-result/text_battle_result_bond.png"
-        ))))?;
-        let bond = bond.resize_area(
-            (bond.width * 697 + 1280) / 2560,
-            (bond.height * 697 + 1280) / 2560,
+        let path = Path::new(
+            ".local/upstream/mash/src-tauri/resources/servers/jp/templates/battle-result/text_battle_result_bond.png",
         );
-        if let Some(template) = Template::new(&bond) {
-            templates.insert(WIN.label.to_owned(), template);
+        if path.is_file() {
+            let bond = Pixels::read(File::open(path)?)?;
+            let bond = bond.resize_area(
+                (bond.width * 697 + 1280) / 2560,
+                (bond.height * 697 + 1280) / 2560,
+            );
+            if let Some(template) = Template::new(&bond) {
+                templates.insert(WIN.label.to_owned(), template);
+            }
         }
         let count_regions = match fs::read(root.join("counts.json")) {
             Ok(bytes) => Some(serde_json::from_slice(&bytes)?),
@@ -272,7 +275,7 @@ impl Recognizer {
         }
         result.bronze_required = ocr::japanese(&frame.patch(Rect(235, 277, 34, 20))?, |text| {
             let first = text.strip_suffix("個消")?;
-            ocr::count(first).filter(|value| (1..=4).contains(value))
+            ocr::count(first).filter(|value| (1..=100).contains(value))
         });
         result.bronze_required?;
         Some(result)
@@ -280,31 +283,35 @@ impl Recognizer {
 
     fn read_confirmation(&self, frame: &Pixels) -> Option<Recognition> {
         let button = self.locate(frame, &CONFIRM_BUTTON)?;
-        let (kind, name, recovered) = match (
+        let (kind, name) = match (
             self.locate(frame, &CONFIRM_BRONZE).is_some(),
             self.locate(frame, &CONFIRM_SILVER).is_some(),
         ) {
-            (true, false) => ("bronze", "赤銅", 10),
-            (false, true) => ("silver", "白銀", 71),
+            (true, false) => ("bronze", "赤銅"),
+            (false, true) => ("silver", "白銀"),
             _ => return None,
         };
         let count_regions = self.count_regions.as_ref()?;
-        let ap = ocr::ap(&count_patch(frame, count_regions.ap?)?).or_else(|| {
+        let (ap, cap) = ocr::ap(&count_patch(frame, count_regions.ap?)?).or_else(|| {
             ocr::japanese(&frame.patch(Rect(246, 209, 189, 21))?, |text| {
                 ocr::ap_ratio(text.strip_prefix("現在のAP:")?)
             })
         })?;
-        let after_ap = ocr::ap(&frame.patch(Rect(345, 244, 81, 20))?)?;
+        let (after_ap, after_cap) = ocr::ap(&frame.patch(Rect(345, 244, 81, 20))?)?;
         let quantity = ocr::japanese(&frame.patch(Rect(236, 191, 200, 19))?, |text| {
             let prefix = format!("{name}の果実の消費数:");
             ocr::count(text.strip_prefix(&prefix)?.strip_suffix('個')?)
-                .filter(|value| (1..=15).contains(value))
+                .filter(|value| (1..=100).contains(value))
         })?;
         let stock = ocr::number(&frame.patch(Rect(427, 60, 47, 24))?)?;
         let quantity_max = ocr::number(&frame.patch(Rect(518, 150, 32, 24))?)?;
-        if !(quantity..=15).contains(&quantity_max)
-            || quantity > stock
-            || after_ap != (ap + quantity * recovered).min(999)
+        let recovered = if kind == "bronze" { 10 } else { cap / 2 };
+        if cap != after_cap
+            || recovered == 0
+            || ap >= cap
+            || !(quantity..=(cap - ap).div_ceil(recovered)).contains(&quantity_max)
+            || quantity_max > stock
+            || after_ap != ap + quantity * recovered
         {
             return None;
         }
@@ -312,6 +319,7 @@ impl Recognizer {
         Some(Recognition {
             screen: "confirm",
             ap: Some(ap),
+            ap_cap: Some(cap),
             after_ap: Some(after_ap),
             quantity: Some(quantity),
             quantity_max: Some(quantity_max),

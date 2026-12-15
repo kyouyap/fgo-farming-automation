@@ -2,9 +2,9 @@ pub mod battle;
 pub mod catalog;
 pub mod config;
 mod mash;
+pub mod native_vision;
 pub mod support;
 pub mod vision;
-pub mod native_vision;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Decision {
