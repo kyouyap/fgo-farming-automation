@@ -37,6 +37,7 @@ pub struct Catalog {
     pub reward_ce: Option<u32>,
     pub read_details: bool,
     pub mirrored: bool,
+    pub loot: Option<crate::config::LootPolicy>,
     pub min_level: Option<u32>,
     pub party: PathBuf,
     pub templates: PathBuf,
@@ -208,6 +209,7 @@ fn resolve_in(
         ce,
         reward_ce,
         mirrored: q.mirrored,
+        loot: q.loot.clone(),
         min_level: q.support.min_level,
         read_details: q.support.grand
             || q.support.min_level.is_some()
@@ -315,6 +317,16 @@ impl Catalog {
         }
         add("selected-1");
         add("selected-2");
+        if let Some(loot) = &q.loot {
+            if !loot.templates.is_empty() {
+                add("loot-layout");
+            }
+            for (key, quantities) in &loot.templates {
+                for quantity in quantities {
+                    add(&format!("loot-{key}-{quantity}"));
+                }
+            }
+        }
         for action in q.turns.iter().flat_map(|t| &t.actions) {
             match action {
                 Action::Skill { skill } => {

@@ -148,9 +148,10 @@ pub(super) fn execute(yaml: &Path, manifest: &Path, root: &Path) -> Result<()> {
         planned: 0,
     };
     drive(&mut device, &mut runner, &mut journal, &cancel)?;
-    println!(
-        "{}",
-        json!({"planned_count": device.planned, "wins": runner.run.wins, "finished": runner.run.finished})
-    );
+    let mut summary = json!({"planned_count": device.planned, "wins": runner.run.wins, "finished": runner.run.finished});
+    if runner.q.loot.is_some() {
+        summary["loot"] = json!(runner.run.loot);
+    }
+    println!("{summary}");
     Ok(())
 }

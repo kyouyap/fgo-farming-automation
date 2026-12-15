@@ -167,6 +167,24 @@ cargo run --locked -- replay .local/quest.yaml .local/replay/frames.json
 
 送信可能と判定した操作を、`intent`、`method`、ポイント単位の `arguments` を持つJSON行で出力します。`frame` は最後に照合した画像の通し番号です。末尾の `finished` は指定した周回数に達したかを示します。再生は一時台帳を使い、端末への接続や入力は行いません。
 
+### 戦利品の集計と保存
+
+集計するアイテムと報酬スロットに表示される数量を `loot.templates` に登録します。以下は `event_ce` が累計2枚に達したとき、報酬を確認した画面で周回を終了する設定です。`save_png` は任意です。
+
+```yaml
+loot:
+  templates:
+    event_ce: [1]
+    dust: [1, 2]
+  stop_at:
+    event_ce: 2
+  save_png: true
+```
+
+報酬画面のゲーム領域を1920×1080にそろえ、ヘッダー左側の目印を `loot-layout.png` に登録します。上から2行の各スロットからアイテムと数量の表示を含む部分を切り抜き、`loot-event_ce-1.png`、`loot-dust-1.png`、`loot-dust-2.png` として編成の手本フォルダに置きます。報酬一覧のスクロールや、手本に含めなかった数量・配置の集計には対応していません。レイアウトの相違や複数の手本に一致した場合は、集計と次の出撃を保留します。
+
+`save_png: true` の実行では、照合したPNGを `.local/loot/<実行ID>/<出撃番号>.png` に保存します。画像保存だけを行う場合は `loot: {save_png: true}` を設定します。戦利品画面で中断した実行は、その画面を保ったまま `fgo resume <実行ID> --results` で再開できます。
+
 ### 実機で実行する
 
 実機の読取にはMacでiPhoneミラーリングを接続・認証し、横向きで同じクエストのサポート選択を表示します。macOSの画面収録権限、操作する場合はアクセシビリティ権限も確認します。標準の接続先のみ対応します。

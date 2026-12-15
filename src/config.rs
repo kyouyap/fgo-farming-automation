@@ -135,6 +135,17 @@ impl<'de> Deserialize<'de> for Runs {
         }
     }
 }
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LootPolicy {
+    #[serde(default)]
+    pub templates: std::collections::BTreeMap<String, Vec<std::num::NonZeroU32>>,
+    #[serde(default)]
+    pub stop_at: std::collections::BTreeMap<String, std::num::NonZeroU32>,
+    #[serde(default)]
+    pub save_png: bool,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Quest {
@@ -154,6 +165,7 @@ pub struct Quest {
     #[serde(default)]
     pub batch_refill: bool,
     pub support: Support,
+    pub loot: Option<LootPolicy>,
     #[serde(default = "priority")]
     pub card_priority: Priority,
     pub turns: Vec<Turn>,
@@ -200,6 +212,24 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
                     .any(|a| { a.limit > 0 && matches!(a.kind, Fruit::Bronze | Fruit::Silver) })),
         "batch recovery requires mirrored bronze or silver"
     );
+    if let Some(loot) = &q.loot {
+        ensure!(
+            (loot.save_png || !loot.templates.is_empty())
+                && loot
+                    .stop_at
+                    .keys()
+                    .all(|key| loot.templates.contains_key(key))
+                && loot.templates.iter().all(|(key, quantities)| {
+                    !key.is_empty()
+                        && key
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                        && !quantities.is_empty()
+                        && quantities.iter().collect::<HashSet<_>>().len() == quantities.len()
+                }),
+            "loot の手本・数量・停止条件が不正です"
+        );
+    }
     ensure!(colors(q.card_priority), "card_priority");
     ensure!(
         q.support
@@ -378,6 +408,7 @@ impl Quest {
         q.support.routes.clear();
         // AP and support recognition always use the parent catalog.
         q.apples.clear();
+        q.loot = None;
         q.batch_refill = false;
         Some(q)
     }

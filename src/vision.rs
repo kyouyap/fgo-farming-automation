@@ -49,6 +49,7 @@ pub struct CaptureOrigins {
 #[serde(default)]
 pub struct Observation {
     pub bond_prompt: bool,
+    pub loot: Option<std::collections::BTreeMap<String, u32>>,
     pub capture_origins: Option<CaptureOrigins>,
     pub id: u64,
     pub geometry: crate::mirror::Geometry,
@@ -109,6 +110,7 @@ pub fn reply(expected: u64, line: &str) -> Result<Observation> {
     Ok(serde_json::from_value(v)?)
 }
 pub struct Vision {
+    pub(crate) loot_png: Option<(u64, Vec<u8>)>,
     child: Child,
     requests: mpsc::Sender<String>,
     replies: mpsc::Receiver<String>,
@@ -142,6 +144,7 @@ impl Vision {
             }
         });
         Ok(Self {
+            loot_png: None,
             child,
             requests,
             replies,
@@ -168,6 +171,9 @@ impl Vision {
         };
         let mut obs = reply(frame.id, &line)?;
         obs.filter_ready_skills(catalog);
+        self.loot_png = (obs.screen == "loot"
+            && catalog.loot.as_ref().is_some_and(|loot| loot.save_png))
+        .then(|| (frame.id, frame.png.clone()));
         let rect = obs.geometry.rect;
         obs.geometry = frame.geometry.clone();
         obs.geometry.rect = rect;

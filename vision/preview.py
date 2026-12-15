@@ -174,6 +174,9 @@ def preview(reader, image, catalog):
 
     # The battle HUD remains visible behind some result overlays.
     if mirrored:
+        if badge("defeat", .31, .20, .69, .60):
+            result.update(screen="defeat")
+            return result
         if badge("repeat", .24, .10, .73, .21) and badge("repeat-button", .50, .74, .76, .90):
             result.update(screen="repeat")
             return result

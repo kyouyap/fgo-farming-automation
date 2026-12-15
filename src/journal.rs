@@ -7,6 +7,7 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     fs::{File, OpenOptions},
     path::{Path, PathBuf},
 };
@@ -20,6 +21,10 @@ pub struct Run {
     pub departure: u64,
     #[serde(default)]
     pub last_victory: Option<u64>,
+    #[serde(default)]
+    pub last_loot: Option<u64>,
+    #[serde(default)]
+    pub loot: BTreeMap<String, u64>,
     #[serde(default)]
     pub support_refreshes: u32,
     #[serde(default)]
@@ -44,6 +49,7 @@ pub enum Event {
     RefreshSupport,
     Depart,
     Victory,
+    Loot(BTreeMap<String, u32>),
     Abort,
     Select(Fruit, Option<u32>, u32),
     Reserve(Fruit),
@@ -194,6 +200,7 @@ impl Journal {
         let mut r = self.get(id)?;
         ensure!(!r.finished, "終了済み");
         let label = format!("{event:?}");
+        let won = r.just_won();
         let u = &mut r.usage;
         match event {
             Event::ChooseRoute(index) => {
@@ -222,6 +229,19 @@ impl Journal {
                 r.last_victory = Some(r.departure);
                 r.reason.clear();
                 r.active = false;
+            }
+            Event::Loot(counts) => {
+                ensure!(won, "未確定の勝利に戦利品を登録できません");
+                if r.last_loot == Some(r.departure) {
+                    return Ok(r);
+                }
+                for (item, quantity) in counts {
+                    let total = r.loot.entry(item).or_default();
+                    *total = total
+                        .checked_add(quantity.into())
+                        .context("戦利品の集計上限")?;
+                }
+                r.last_loot = Some(r.departure);
             }
             Event::Abort => {
                 ensure!(r.active, "出撃なし");

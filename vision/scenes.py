@@ -124,6 +124,8 @@ def scene(reader,img,catalog):
     result={"screen":"unknown","rows":[]}
     if img.std()<3:
         return result
+    if local("defeat", (.5, .5)):
+        return dict(screen="defeat", rows=[])
     if local("loading") or local("animation"):
         return dict(screen="loading", rows=[])
     detected=_detect_screen(sess.settings,reader.store,img)["screen"]

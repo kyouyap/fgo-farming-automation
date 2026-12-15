@@ -94,6 +94,9 @@ pub trait Device {
     }
     fn observe(&mut self) -> Result<Observation>;
     fn send(&mut self, input: CheckedIntent) -> Result<()>;
+    fn save_loot(&self, _run: &Run, _frame_id: u64) -> Result<()> {
+        Ok(())
+    }
     fn accept_departure(&mut self, quest: &Quest, wins: u64) -> Result<()> {
         println!(
             "出撃確認待ち　{} / {} / {}周目。実機の条件を確認し「出撃」と入力。空欄で中止",
@@ -129,6 +132,24 @@ impl Device for Live {
     fn observe(&mut self) -> Result<Observation> {
         self.mirror.observe_live(&mut self.vision, &self.catalog)
     }
+    fn save_loot(&self, run: &Run, frame_id: u64) -> Result<()> {
+        let (_, png) = self
+            .vision
+            .loot_png
+            .as_ref()
+            .filter(|(id, _)| *id == frame_id)
+            .context("照合した戦利品画像がありません")?;
+        let dir = self.root.join("loot").join(&run.id);
+        fs::create_dir_all(&dir)?;
+        let mut image = tempfile::NamedTempFile::new_in(&dir)?;
+        std::io::Write::write_all(&mut image, png)?;
+        let path = dir.join(format!("{}.png", run.departure));
+        match image.persist_noclobber(&path) {
+            Ok(_) => Ok(()),
+            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
     fn send(&mut self, input: CheckedIntent) -> Result<()> {
         unchanged(&self.path, &self.root, &self.digest)?;
         self.mirror
@@ -138,6 +159,9 @@ impl Device for Live {
 
 fn report(o: &Observation, q: &Quest, ce: Option<u32>) {
     println!("画面 {} / Wave {:?} / AP {:?}", o.screen, o.wave, o.ap);
+    if let Some(loot) = &o.loot {
+        println!("照合した戦利品 {loot:?}");
+    }
     if o.screen == "party" {
         println!(
             "編成と開始ボタンの照合 {}",
@@ -345,6 +369,16 @@ pub fn drive(
         } else {
             None
         };
+        let verified_loot = if before.screen == "loot" && r.awaiting_loot() {
+            let check = d.observe()?;
+            crate::mirror::same_target(&before, &check)?;
+            if before.loot.is_some() && r.q.loot.as_ref().is_some_and(|loot| loot.save_png) {
+                d.save_loot(&r.run, check.id)?;
+            }
+            Some(check)
+        } else {
+            None
+        };
         let started = d.now();
         if r.needs_confirmation(&before) {
             d.accept_departure(&r.q, r.run.wins)?;
@@ -365,6 +399,9 @@ pub fn drive(
             Decision::Stop(why) => bail!("{why}"),
             Decision::Done => {
                 println!("完了 {}周 / 使用 {:?}", r.run.wins, r.run.usage.counts);
+                if r.q.loot.is_some() {
+                    println!("戦利品累計 {:?}", r.run.loot);
+                }
                 return Ok(());
             }
             Decision::Wait => {
@@ -389,7 +426,7 @@ pub fn drive(
         let card = r.q.mirrored
             && before.capture_origins.is_some()
             && matches!(action, Intent::Card(_) | Intent::Np(_));
-        let now = match verified_list {
+        let now = match verified_list.or(verified_loot) {
             None if card => before.clone(),
             Some(check) => check,
             None => d.observe()?,

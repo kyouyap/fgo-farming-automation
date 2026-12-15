@@ -6,6 +6,7 @@ import numpy as np
 from vision.support import Recognizer
 from vision.scenes import scene
 from vision.preview import preview
+from vision.loot import read_loot
 
 
 def recognize(reader, png: bytes, catalog: dict, pixels) -> dict:
@@ -16,6 +17,15 @@ def recognize(reader, png: bytes, catalog: dict, pixels) -> dict:
     mirrored = catalog.get("mirrored") is True
     if pixels != [0,0] and (pixels != [w,h] or w<=h or (not mirrored and image.std()<3)):
         raise ValueError("inactive or mismatched window")
+    def with_loot(result):
+        if result["screen"] == "loot" and catalog.get("loot") is not None:
+            rect = result["geometry"]["rect"]
+            # Result controls use the cards viewport in mirrored sessions.
+            x, y, width, height = rect
+            x = result.get("capture_origins", {}).get("cards", x)
+            result["loot"] = read_loot(image[y:y + height, x:x + width], catalog)
+        return result
+
     if pixels == [0, 0] or mirrored:
         # The same 868 x 440 pt window can move between 1x and 2x displays.
         saved = preview(reader, image, catalog)
@@ -31,7 +41,7 @@ def recognize(reader, png: bytes, catalog: dict, pixels) -> dict:
                 saved["capture_origins"] = {
                     k:round(v * scale[0]) for k,v in saved["capture_origins"].items()}
         if saved is not None:
-            return saved
+            return with_loot(saved)
         if mirrored:
             raise ValueError(f"missing or mismatched mirroring calibration ({w}x{h}px)")
     # Remove symmetric black side bars only when they bound a 16:9 game.
@@ -44,7 +54,7 @@ def recognize(reader, png: bytes, catalog: dict, pixels) -> dict:
         raise ValueError("unknown viewport")
     result=scene(reader,image[:,x:w-x],catalog)
     result["geometry"]={"rect":[x,0,w-2*x,h]}
-    return result
+    return with_loot(result)
 
 
 def main():

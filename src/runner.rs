@@ -110,14 +110,7 @@ impl Runner {
     pub fn recover_results(&mut self, j: &mut Journal, o: &Observation) -> Result<()> {
         if self.run.active {
             anyhow::ensure!(
-                self.phase == Phase::Search
-                    && self.q.mirrored
-                    && (self.q.confirm_departure || matches!(self.q.runs, Runs::Unlimited))
-                    && o.capture_origins.is_some()
-                    && matches!(
-                        o.screen.as_str(),
-                        "win" | "bond_up" | "exp" | "loot" | "repeat"
-                    ),
+                self.phase == Phase::Search && self.valid_results_resume(o),
                 "勝敗未確定。勝利後の絆・経験値・報酬・連続出撃確認で再開してください"
             );
             self.run = j.resolve_battle(&self.run.id, self.run.departure, true)?;
@@ -128,23 +121,28 @@ impl Runner {
         let r = &self.run;
         anyhow::ensure!(
             self.phase == Phase::Search
-                && self.q.mirrored
-                && (self.q.confirm_departure || matches!(self.q.runs, Runs::Unlimited))
+                && self.valid_results_resume(o)
                 && !r.active
                 && !r.finished
                 && r.just_won()
                 && r.usage.pending.is_none()
-                && r.usage.selection.is_none()
-                && o.capture_origins.is_some()
-                && matches!(
-                    o.screen.as_str(),
-                    "win" | "bond_up" | "exp" | "loot" | "repeat"
-                ),
+                && r.usage.selection.is_none(),
             "勝利記録とリザルト画面を確認できません"
         );
         self.phase = Phase::Results;
         Ok(())
     }
+    fn valid_results_resume(&self, o: &Observation) -> bool {
+        (self.q.loot.is_some()
+            || (self.q.mirrored
+                && (self.q.confirm_departure || matches!(self.q.runs, Runs::Unlimited))))
+            && (!self.q.mirrored || o.capture_origins.is_some())
+            && matches!(
+                o.screen.as_str(),
+                "win" | "bond_up" | "exp" | "loot" | "repeat"
+            )
+    }
+
     fn select_route(&mut self, index: usize) -> Result<()> {
         let route = self
             .q
@@ -215,6 +213,8 @@ impl Runner {
     pub fn needs_confirmation(&self, o: &Observation) -> bool {
         self.q.confirm_departure
             && !self.run.finished
+            && !self.awaiting_loot()
+            && !self.target_met()
             && ((self.phase == Phase::Picked && o.screen == "party" && o.party_ok)
                 || (self.phase == Phase::Results && o.screen == "repeat"))
     }
@@ -222,6 +222,20 @@ impl Runner {
         self.run = j.apply(&self.run.id, e)?;
         Ok(())
     }
+    fn target_met(&self) -> bool {
+        self.q.loot.as_ref().is_some_and(|loot| {
+            loot.stop_at.iter().any(|(item, limit)| {
+                self.run.loot.get(item).copied().unwrap_or(0) >= u64::from(limit.get())
+            })
+        })
+    }
+
+    pub(crate) fn awaiting_loot(&self) -> bool {
+        self.q.loot.is_some()
+            && self.run.just_won()
+            && self.run.last_loot != Some(self.run.departure)
+    }
+
     pub fn step(
         &mut self,
         o: &Observation,
@@ -234,10 +248,16 @@ impl Runner {
         if self.phase == Phase::Stopped {
             return Ok(Stop("停止済み"));
         }
-        let d = if matches!(self.q.runs,Runs::Count(n) if self.run.wins>=n) {
+        let d = if self.target_met()
+            || (!self.awaiting_loot() && matches!(self.q.runs,Runs::Count(n) if self.run.wins>=n))
+        {
             Done
         } else if elapsed >= Duration::from_secs(120) {
-            Stop("画面待機タイムアウト")
+            if self.run.active {
+                Stop("勝敗未確定。画面待機タイムアウト")
+            } else {
+                Stop("画面待機タイムアウト")
+            }
         } else if self.last_id.is_some_and(|id| id >= o.id) {
             Wait
         } else {
@@ -257,6 +277,17 @@ impl Runner {
         Ok(d)
     }
     fn decide(&mut self, o: &Observation, j: &mut Journal, elapsed: Duration) -> Result<Decision> {
+        if o.screen == "defeat" {
+            return Ok(Stop("敗北。出撃結果を照合してください"));
+        }
+        if o.screen == "unknown" && self.run.active && !self.q.mirrored {
+            return Ok(Stop("勝敗未確定。画面を照合できません"));
+        }
+        if self.awaiting_loot()
+            && matches!(o.screen.as_str(), "support" | "repeat" | "friend_request")
+        {
+            return Ok(Stop("戦利品未確認。報酬画面から再開してください"));
+        }
         if self.run.active
             && o.screen == "battle"
             && o.turn.is_some_and(|n| n > 1)
@@ -472,7 +503,8 @@ impl Runner {
             "win" | "bond_up" if self.phase == Phase::Playing => {
                 self.record(j, Event::Victory)?;
                 self.phase = Phase::Results;
-                if matches!(self.q.runs,Runs::Count(n) if self.run.wins>=n) {
+                if !self.awaiting_loot() && matches!(self.q.runs,Runs::Count(n) if self.run.wins>=n)
+                {
                     Done
                 } else {
                     Act(Bond)
@@ -480,7 +512,19 @@ impl Runner {
             }
             "win" | "bond_up" if self.phase == Phase::Results => Act(Bond),
             "exp" | "master_up" | "exp_up" if self.phase == Phase::Results => Act(Exp),
-            "loot" if self.phase == Phase::Results => Act(Loot),
+            "loot" if self.phase == Phase::Results => {
+                if self.awaiting_loot() {
+                    let Some(counts) = o.loot.as_ref() else {
+                        return Ok(Stop("戦利品の照合に失敗しました"));
+                    };
+                    self.record(j, Event::Loot(counts.clone()))?;
+                    if self.target_met() || matches!(self.q.runs,Runs::Count(n) if self.run.wins>=n)
+                    {
+                        return Ok(Done);
+                    }
+                }
+                Act(Loot)
+            }
             "friend_request" if self.phase == Phase::Results => Act(SkipFriend),
             "repeat" if self.phase == Phase::Results => {
                 self.phase = Phase::Repeating;

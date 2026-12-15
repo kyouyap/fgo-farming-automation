@@ -33,7 +33,7 @@ fn transient_calibration_error(error: &anyhow::Error) -> bool {
     let message = error.to_string();
     matches!(
         message.as_str(),
-        "寸法変更" | "ミラーリング未接続・非表示・縦向き"
+        "寸法変更" | "ミラーリング未接続・非表示・縦向き" | "ミラーリング未接続（接続断）"
     ) || message.contains("mirroring calibration")
 }
 
@@ -45,6 +45,9 @@ impl Geometry {
             window > 0 && !status.contains("Paused by the owner"),
             "ミラーリングが一時停止中です"
         );
+        if status.starts_with("Disconnected") {
+            bail!("ミラーリング未接続（接続断）");
+        }
         if status.starts_with("Paused") && status.contains("iPhoneが使用され") {
             bail!("iPhone本体の使用によりミラーリングが終了しました");
         }
@@ -321,6 +324,7 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
         quantity_max,
         after_ap,
         bronze_required,
+        loot,
         confirm_at
     );
     changed
