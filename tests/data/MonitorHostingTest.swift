@@ -133,6 +133,16 @@ enum MonitorHostingTest {
         session.dismissApproval()
         try require(session.approval == nil, "Dismissal must clear approval")
 
+        guard case .offer(let combined) = try decoder.decode(PanelResponse.self, from: Data(batchGifts.utf8)) else {
+            throw HostingFailure(description: "Fixture must produce a gift batch")
+        }
+        try require(combined.confirmation.giftPlan.map(\.quantity) == [2, 5], "The offer lost a gift")
+        let approval = PanelApprovalSheet(preview: PanelSession.Preview(file: file, offer: combined),
+            cancel: { fatalError("Layout cancelled approval") },
+            send: { _, _ in fatalError("Layout approved gifts") })
+        let combinedSize = try measure("Multi-row gift approval", width: 570, approval)
+        try require(abs(combinedSize.height - 500) < 1, "Gift plan must fit approval sheet")
+
         guard case .offer(let scrolling) = try decoder.decode(PanelResponse.self, from: Data(scrollJSON.utf8)) else {
             throw HostingFailure(description: "Fixture must produce a scroll offer")
         }
@@ -165,6 +175,19 @@ enum MonitorHostingTest {
             _ = try measure("Saved PNG detector suggestion", width: width, view)
         }
     }
+
+    private static let batchGifts = """
+    {
+      "job":"fixture-multiple",
+      "policy":{"mode":"gifts","item":"種火","max_stack":5,"max_total":7,"select_gifts":true,"max_gift_rows":2},
+      "usage":{"count":0,"spent":0,"resets":0,"materials":{}},
+      "projected":{"count":0,"spent":0,"resets":0,"materials":{},"selected_gift":{"row":"r1","item":"種火","quantity":2}},
+      "confirmation":{"screen":"select_gift","free_slots":7,"selected_total":0,
+        "gift":{"row":"r1","item":"種火","quantity":2},
+        "gift_plan":[{"row":"r1","item":"種火","quantity":2},{"row":"r2","item":"種火","quantity":5}]},
+      "approve_batch":"\(String(repeating: "b", count: 64))","batch_limit":3,"sent":false
+    }
+    """
 
     private static let scrollJSON = """
     {
