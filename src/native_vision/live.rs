@@ -352,7 +352,10 @@ impl Recognizer {
                     has(&HUD) || has(&CARDS) || classic::classify(&centered, catalog, out, true);
             }
             if out.screen == "cards" {
-                (out.nps, out.picks) = cards::selection(&centered, root, catalog.similarity)?;
+                let selected = cards::selection(&centered, root, catalog.similarity)?;
+                out.nps = selected.nps;
+                out.picks = selected.count;
+                out.selected_widgets = Some(selected.widgets);
                 if !catalog.spam.is_empty() {
                     faces::observe_cast_actors(frame, root, &catalog.cast_actors, out)?;
                     out.spam_nps = cards::named_nps(&centered, root, catalog, &out.front_actors)?;

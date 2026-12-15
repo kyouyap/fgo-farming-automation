@@ -578,3 +578,93 @@ fn chain_preferences_fill_the_one_free_card_without_reordering_two_nps() {
         }
     }
 }
+
+#[test]
+fn native_card_sequence_requires_the_expected_widget_at_each_ordinal() {
+    use fgo::vision::CardWidget::{Face, Np};
+
+    let quest = parse(
+        "version: 1
+quest: q
+party: p
+support: {}
+runs: 1
+mirrored: true
+turns: [{wave: 1, cards_before_np: 1, actions: [{np: 3}, {np: 1}]}]",
+    )
+    .unwrap();
+    let hud: Observation = serde_json::from_str(
+        r#"{"id":1,"screen":"battle","wave":1,"turn":1,"master_open":false,
+        "capture_origins":{"skills":43,"master":117,"cards":86},
+        "geometry":{"rect":[98,39,697,392],"window":1,"points_size":[868,440],"pixels":[868,440]}}"#,
+    )
+    .unwrap();
+    let fresh_hand = || {
+        let mut battle = Battle::default();
+        assert_eq!(
+            next(&quest, &mut battle, &hud),
+            Decision::Act(Intent::Attack)
+        );
+        let mut hand = hud.clone();
+        hand.id = 2;
+        hand.screen = "cards".into();
+        hand.nps = vec![1, 3];
+        hand.cards[1] = Some(fgo::config::Color::Buster);
+        hand.selected_widgets = Some([None, None]);
+        assert_eq!(
+            next(&quest, &mut battle, &hand),
+            Decision::Act(Intent::Card(2))
+        );
+        hand.id += 1;
+        hand.picks = 1;
+        (battle, hand)
+    };
+
+    let (mut battle, mut hand) = fresh_hand();
+    assert_eq!(next(&quest, &mut battle, &hand), Decision::Wait);
+    hand.id += 1;
+    hand.selected_widgets = Some([Some(Face(2)), None]);
+    assert_eq!(
+        next(&quest, &mut battle, &hand),
+        Decision::Act(Intent::Np(3))
+    );
+    hand.id += 1;
+    hand.picks = 2;
+    hand.selected_widgets = Some([Some(Face(2)), Some(Np(3))]);
+    assert_eq!(
+        next(&quest, &mut battle, &hand),
+        Decision::Act(Intent::Np(1))
+    );
+    hand.id += 1;
+    assert_eq!(next(&quest, &mut battle, &hand), Decision::Wait);
+
+    for bad in [Some([Some(Np(2)), None]), Some([Some(Face(3)), None]), None] {
+        let (mut battle, mut hand) = fresh_hand();
+        hand.selected_widgets = bad;
+        assert!(matches!(
+            next(&quest, &mut battle, &hand),
+            Decision::Stop(_)
+        ));
+    }
+    let (mut battle, mut hand) = fresh_hand();
+    hand.selected_widgets = Some([Some(Face(2)), None]);
+    hand.capture_origins.as_mut().unwrap().cards += 1;
+    assert!(matches!(
+        next(&quest, &mut battle, &hand),
+        Decision::Stop(_)
+    ));
+
+    let (mut battle, mut hand) = fresh_hand();
+    hand.selected_widgets = Some([Some(Face(2)), None]);
+    assert_eq!(
+        next(&quest, &mut battle, &hand),
+        Decision::Act(Intent::Np(3))
+    );
+    hand.id += 1;
+    hand.picks = 2;
+    hand.selected_widgets = Some([Some(Np(3)), Some(Face(2))]);
+    assert!(matches!(
+        next(&quest, &mut battle, &hand),
+        Decision::Stop(_)
+    ));
+}

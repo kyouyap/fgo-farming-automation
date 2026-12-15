@@ -942,7 +942,10 @@ turns: [{wave: 1, actions: [{np: 1}]}]",
                     &Frame {
                         id,
                         png: fs::read(local.join("verify2").join(format!("{name}.png"))).unwrap(),
-                        ..Default::default()
+                        geometry: Geometry {
+                            window: 1,
+                            ..Default::default()
+                        },
                     },
                     &Catalog {
                         mirrored: true,

@@ -382,7 +382,10 @@ mod tests {
                     &Frame {
                         id,
                         png: read(name),
-                        ..Default::default()
+                        geometry: crate::mirror::Geometry {
+                            window: 1,
+                            ..Default::default()
+                        },
                     },
                     &catalog,
                 )

@@ -367,12 +367,27 @@ impl Template {
     }
 
     pub fn locate(&self, image: &Pixels, area: Rect, min_score: f64) -> Option<Match> {
-        self.find(image, area, min_score, true)
+        self.locate_with_uniqueness(image, area, min_score)
+            .and_then(|(hit, unique)| unique.then_some(hit))
     }
     pub(super) fn locate_best(&self, image: &Pixels, area: Rect, min_score: f64) -> Option<Match> {
-        self.find(image, area, min_score, false)
+        self.find(image, area, min_score, false).map(|(hit, _)| hit)
     }
-    fn find(&self, image: &Pixels, area: Rect, min_score: f64, unique: bool) -> Option<Match> {
+    pub(super) fn locate_with_uniqueness(
+        &self,
+        image: &Pixels,
+        area: Rect,
+        min_score: f64,
+    ) -> Option<(Match, bool)> {
+        self.find(image, area, min_score, true)
+    }
+    fn find(
+        &self,
+        image: &Pixels,
+        area: Rect,
+        min_score: f64,
+        check_uniqueness: bool,
+    ) -> Option<(Match, bool)> {
         let [width, height] = self.size;
         if !image.contains(area) || !self.fits(area) {
             return None;
@@ -411,18 +426,18 @@ impl Template {
             }
         }
         let best = matches.iter().max_by(|a, b| a.score.total_cmp(&b.score))?;
-        if unique
-            && matches.iter().any(|hit| {
-                hit.point[0].abs_diff(best.point[0]) > width / 2
-                    || hit.point[1].abs_diff(best.point[1]) > height / 2
-            })
-        {
-            return None;
-        }
-        Some(Match {
-            point: best.point,
-            score: best.score,
-        })
+        let unique = !check_uniqueness
+            || matches.iter().all(|hit| {
+                hit.point[0].abs_diff(best.point[0]) <= width / 2
+                    && hit.point[1].abs_diff(best.point[1]) <= height / 2
+            });
+        Some((
+            Match {
+                point: best.point,
+                score: best.score,
+            },
+            unique,
+        ))
     }
 }
 

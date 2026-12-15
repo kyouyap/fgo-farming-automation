@@ -143,6 +143,13 @@ impl OrderChangeSelection {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CardWidget {
+    Face(u8),
+    Np(u8),
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Observation {
@@ -190,6 +197,7 @@ pub struct Observation {
     pub spam_nps: Vec<u8>,
     pub np_colors: [Option<crate::config::Color>; 3],
     pub picks: u8,
+    pub selected_widgets: Option<[Option<CardWidget>; 2]>,
     pub card_back: Option<[usize; 2]>,
     pub cards: [Option<crate::config::Color>; 5],
     pub disabled_cards: [bool; 5],
@@ -267,6 +275,15 @@ impl TurnView {
 }
 
 impl Observation {
+    pub(crate) fn card_selection_complete(&self) -> bool {
+        self.selected_widgets
+            .is_none_or(|selected| match (self.picks, selected) {
+                (0, [None, None]) | (1, [Some(_), None]) => true,
+                (2, [Some(first), Some(second)]) => first != second,
+                _ => false,
+            })
+    }
+
     pub(crate) fn verified_party_selection(&self, target: u8) -> Option<PartySelection> {
         self.party_selection.filter(|selection| {
             self.screen == "party"

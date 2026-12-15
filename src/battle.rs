@@ -1,4 +1,10 @@
-use crate::{Decision, Decision::*, Intent, config::*, vision::Observation};
+use crate::{
+    Decision,
+    Decision::*,
+    Intent,
+    config::*,
+    vision::{CaptureView, CardWidget, Observation},
+};
 
 mod cards;
 mod shuffle;
@@ -124,7 +130,9 @@ pub struct Battle {
     choose_at_start: bool,
     pub(crate) spell: Option<crate::command_spell::Cast>,
     attack: Option<Attack>,
-    picks: usize,
+    hand_view: Option<CaptureView>,
+    observing_widgets: bool,
+    picked: Vec<CardWidget>,
     card_plan: Option<CardPlan>,
     np_check: Option<NpCheck>,
     shuffle: shuffle::Stage,
@@ -329,7 +337,7 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
         && (o.screen != "cards"
             || o.geometry != check.geometry
             || o.capture_origins.as_ref() != Some(&check.origins)
-            || o.picks as usize != s.picks)
+            || usize::from(o.picks) != s.picked.len())
     {
         return Stop("宝具再確認中に画面・選択数が変化");
     }
@@ -362,7 +370,9 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
                 || wave == 0
                 || wave < s.wave
                 || wave > s.wave.saturating_add(1)
-                || (s.turn > 0 && s.picks != 3)
+                || (s.turn > 0 && s.picked.len() != 3)
+                || (s.observing_widgets
+                    && !s.hand_view.as_ref().is_some_and(|view| view.continues(o)))
             {
                 return Stop("戦闘進行が一致しません");
             }
@@ -457,19 +467,35 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
         }
         return decision;
     }
-    if o.picks as usize > s.picks {
+    let picks = s.picked.len();
+    if usize::from(o.picks) > picks {
         return Stop("カード選択数不一致");
     }
-    if (o.picks as usize) < s.picks || s.picks == 3 {
+    if let Some(selected) = o.selected_widgets {
+        s.observing_widgets = true;
+        if !s.hand_view.as_ref().is_some_and(|view| view.continues(o)) {
+            return Stop("カード選択中に画面位置が変わりました");
+        }
+        if selected
+            .into_iter()
+            .zip(&s.picked)
+            .any(|(observed, expected)| observed.is_some_and(|widget| widget != *expected))
+        {
+            return Stop("選択済みカードの位置または順番が不一致");
+        }
+        if !o.card_selection_complete() {
+            return Wait;
+        }
+    } else if s.observing_widgets {
+        return Stop("選択済みカードの位置を確認できません");
+    }
+    if usize::from(o.picks) < picks || picks == 3 {
         return Wait;
     }
     let attack = s.attack.as_mut().unwrap();
     // Portraits can still be animating after the card controls appear.
     // Never combine partial detections or retry an input.
-    let nps_picked = s
-        .picks
-        .saturating_sub(cards_before_np)
-        .min(attack.nps.len());
+    let nps_picked = picks.saturating_sub(cards_before_np).min(attack.nps.len());
     let required = &attack.nps[nps_picked..];
     if required
         .iter()
@@ -542,7 +568,7 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
         return decision;
     }
     let remaining = &planned[nps_picked..];
-    let faces_picked = s.picks - nps_picked;
+    let faces_picked = picks - nps_picked;
     let servant_priority = policy.servants.unwrap_or_default();
     let ranked = !servant_priority.is_empty();
     let needed = 3 - planned.len();
@@ -576,7 +602,7 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
             return Stop("カード選択中に宝具の色が変化");
         }
     }
-    let next_np = remaining.first().filter(|_| s.picks >= cards_before_np);
+    let next_np = remaining.first().filter(|_| picks >= cards_before_np);
     let only_listed_owners = policy.servants.is_none() && !q.card_owner_priority.is_empty();
     let fga_without_chains = q.card_order.fga_without_chains(policy.chains);
     let preferred_np_owner = if fga_without_chains && policy.brave == BraveChain::WithNp {
@@ -697,12 +723,15 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
             roster,
         });
     }
-    let pick = match next_np {
-        Some(n) => Intent::Np(*n),
-        None => Intent::Card(s.card_plan.as_ref().unwrap().faces[faces_picked].slot),
+    let (widget, intent) = match next_np {
+        Some(&slot) => (CardWidget::Np(slot), Intent::Np(slot)),
+        None => {
+            let slot = s.card_plan.as_ref().unwrap().faces[faces_picked].slot;
+            (CardWidget::Face(slot), Intent::Card(slot))
+        }
     };
-    s.picks += 1;
-    Act(pick)
+    s.picked.push(widget);
+    Act(intent)
 }
 
 fn advance_order_change(s: &mut Battle, o: &Observation) -> Option<Decision> {
@@ -1280,5 +1309,6 @@ fn open_hand(s: &mut Battle, o: &Observation, details: bool) -> Decision {
         });
         return Act(Intent::DetailOpen(slot));
     }
+    s.hand_view = CaptureView::capture(o);
     Act(Intent::Attack)
 }

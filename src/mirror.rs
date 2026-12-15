@@ -331,6 +331,7 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
         spam_nps,
         np_colors,
         picks,
+        selected_widgets,
         card_back,
         cards,
         disabled_cards,
@@ -675,10 +676,22 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
             Point(x as f64 / 697., y as f64 / 392.)
         }
         ("battle", Attack) if now.master_open != Some(true) => ATTACK_BUTTON,
-        ("cards", Card(n @ 1..=5)) if !now.disabled_cards[usize::from(n - 1)] => {
+        ("cards", Card(n @ 1..=5))
+            if now.card_selection_complete()
+                && !now.disabled_cards[usize::from(n - 1)]
+                && now.selected_widgets.is_none_or(|selected| {
+                    !selected.contains(&Some(crate::vision::CardWidget::Face(n)))
+                }) =>
+        {
             COMMAND_CARDS[usize::from(n - 1)]
         }
-        ("cards", Np(n @ 1..=3)) if now.nps.contains(&n) || now.spam_nps.contains(&n) => {
+        ("cards", Np(n @ 1..=3))
+            if now.card_selection_complete()
+                && (now.nps.contains(&n) || now.spam_nps.contains(&n))
+                && now.selected_widgets.is_none_or(|selected| {
+                    !selected.contains(&Some(crate::vision::CardWidget::Np(n)))
+                }) =>
+        {
             NOBLE_PHANTASMS[n as usize - 1]
         }
         ("win" | "bond_up", Bond) => BATTLE_RESULT_BOND_NEXT,
@@ -1312,6 +1325,25 @@ mod report_tests {
         frame.picks = 3;
         assert!(last.verify_latest(&frame).is_err());
         assert!(prepare_card(&frame, Intent::Card(1)).is_err());
+    }
+
+    #[test]
+    fn card_guard_requires_the_same_widget_evidence() {
+        use crate::vision::CardWidget::{Face, Np};
+        let mut o: Observation = serde_json::from_str(
+            r#"{"id":1,"screen":"cards","picks":1,"nps":[1,3],"capture_origins":{"skills":43,"master":117,"cards":86},"geometry":{"rect":[98,39,697,392],"window":1,"points_size":[868,440],"pixels":[868,440]}}"#,
+        ).unwrap();
+        o.selected_widgets = Some([None, None]);
+        assert!(prepare_card(&o, Intent::Np(1)).is_err());
+        o.selected_widgets = Some([Some(Np(3)), None]);
+        assert!(prepare_card(&o, Intent::Np(3)).is_err());
+        let checked = prepare_card(&o, Intent::Np(1)).unwrap();
+        o.id += 1;
+        assert!(checked.verify_latest(&o).is_ok());
+        o.selected_widgets = Some([Some(Face(3)), None]);
+        assert!(checked.verify_latest(&o).is_err());
+        o.selected_widgets = None;
+        assert!(checked.verify_latest(&o).is_err());
     }
 
     #[test]

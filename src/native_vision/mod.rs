@@ -371,10 +371,10 @@ impl Recognizer {
             let Some(crop) = frame.patch(Rect(left, 39, 697, 392)) else {
                 return Ok(unknown());
             };
-            let (nps, picks) = cards::selection(&crop, &self.root, Default::default())?;
+            let selected = cards::selection(&crop, &self.root, Default::default())?;
             result.cards = Some(cards::suits(&info, &bytes, left)?);
-            result.nps = Some(nps);
-            result.picks = Some(picks);
+            result.nps = Some(selected.nps);
+            result.picks = Some(selected.count);
         }
         Ok(result)
     }

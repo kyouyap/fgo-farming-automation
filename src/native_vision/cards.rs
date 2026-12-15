@@ -1,11 +1,37 @@
 //! Card observations on the calibrated JP cards viewport.
 //! Mash command card slots and saturation-weighted suit signatures (see THIRD_PARTY_NOTICES).
 use super::pixels::{Pixels, Rect, Template, decode};
-use crate::config::{Affinity, Color};
+use crate::{
+    config::{Affinity, Color},
+    vision::CardWidget,
+};
 use anyhow::{Context, Result, ensure};
 use std::{fs::File, path::Path};
 
 const NP_CENTERS: [usize; 3] = [222, 346, 474];
+const FACE_CENTERS: [usize; 5] = [68, 211, 351, 491, 632];
+
+pub(super) struct Selection {
+    pub nps: Vec<u8>,
+    pub count: u8,
+    pub widgets: [Option<CardWidget>; 2],
+}
+
+fn selected_widget([x, y]: [usize; 2]) -> Option<CardWidget> {
+    let slot = |centers: &[usize], radius| {
+        centers
+            .iter()
+            .position(|center| x.abs_diff(*center) <= radius)
+            .map(|i| i as u8 + 1)
+    };
+    if (61..=139).contains(&y) {
+        slot(&NP_CENTERS, 28).map(CardWidget::Np)
+    } else if (194..=317).contains(&y) {
+        slot(&FACE_CENTERS, 51).map(CardWidget::Face)
+    } else {
+        None
+    }
+}
 const ASSETS: &str = ".local/upstream/mash/src-tauri/resources/servers/shared/templates/battle";
 type Signature = [f64; 3];
 
@@ -194,7 +220,7 @@ pub(super) fn selection(
     frame: &Pixels,
     root: &Path,
     similarity: crate::config::Similarity,
-) -> Result<(Vec<u8>, u8)> {
+) -> Result<Selection> {
     let mut nps = vec![];
     for (i, center) in NP_CENTERS.into_iter().enumerate() {
         for suffix in ["", "-alt", "-1x"] {
@@ -210,14 +236,24 @@ pub(super) fn selection(
             }
         }
     }
-    let mut picks = 0;
+    let mut count = 0;
+    let mut widgets = [None; 2];
     for number in 1..=2 {
         let template = small_template(&root.join(format!("selected-{number}.png")))?;
-        if template.locate(frame, Rect(0, 0, 697, 392), 0.94).is_some() {
-            picks = number;
+        if let Some((hit, unique)) =
+            template.locate_with_uniqueness(frame, Rect(0, 0, 697, 392), 0.94)
+        {
+            count = number;
+            if unique {
+                widgets[usize::from(number - 1)] = selected_widget(hit.point);
+            }
         }
     }
-    Ok((nps, picks))
+    Ok(Selection {
+        nps,
+        count,
+        widgets,
+    })
 }
 
 pub(super) fn named_nps(
@@ -661,6 +697,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(out.picks, 1);
+        assert_eq!(out.selected_widgets, Some([Some(CardWidget::Np(3)), None]));
         assert_eq!(out.np_colors, [Some(Color::Buster), None, None]);
     }
 
@@ -762,6 +799,63 @@ mod tests {
         std::fs::remove_file(path.join("np-2-arts.png")).unwrap();
         assert_eq!(reads(Default::default()), Some(Color::Buster));
         assert_eq!(reads(strict), None);
+    }
+
+    #[test]
+    fn selection_badges_must_be_unique_and_centered_on_a_widget() {
+        let dir = tempfile::tempdir().unwrap();
+        let markers: Vec<_> = [17u64, 47]
+            .into_iter()
+            .enumerate()
+            .map(|(index, seed)| {
+                let rgb: Vec<_> = (0..22 * 22)
+                    .scan(seed, |state, _| {
+                        *state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                        Some((*state >> 56) as u8)
+                    })
+                    .flat_map(|pixel| [pixel; 3])
+                    .collect();
+                let marker = Pixels::resize_rgb(&rgb, 22, Rect(0, 0, 22, 22), [61, 61]);
+                let png = rgb_png(&marker, 61, 61);
+                std::fs::write(dir.path().join(format!("selected-{}.png", index + 1)), &png)
+                    .unwrap();
+                let marker = Pixels::read(std::io::Cursor::new(png))
+                    .unwrap()
+                    .resize_area(22, 22);
+                marker
+                    .bytes()
+                    .iter()
+                    .flat_map(|&pixel| [pixel; 3])
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let observe = |positions: &[(usize, [usize; 2])]| {
+            let mut rgb = vec![40; 697 * 392 * 3];
+            for &(index, [x, y]) in positions {
+                paint(&mut rgb, 697, [x - 11, y - 11], 22, &markers[index]);
+            }
+            let png = rgb_png(&rgb, 697, 392);
+            let pixels = Pixels::read(std::io::Cursor::new(png)).unwrap();
+            selection(&pixels, dir.path(), Default::default()).unwrap()
+        };
+        let selected = observe(&[(0, [632, 260]), (1, [222, 96])]);
+        assert_eq!(selected.count, 2);
+        assert_eq!(
+            selected.widgets,
+            [Some(CardWidget::Face(5)), Some(CardWidget::Np(1))]
+        );
+
+        let between_rows = observe(&[(0, [222, 165])]);
+        assert_eq!(between_rows.count, 1);
+        assert_eq!(between_rows.widgets, [None, None]);
+
+        let duplicate = observe(&[(0, [211, 260]), (0, [632, 260])]);
+        assert_eq!(duplicate.count, 1);
+        assert_eq!(duplicate.widgets, [None, None]);
+
+        let only_second = observe(&[(1, [351, 260])]);
+        assert_eq!(only_second.count, 2);
+        assert_eq!(only_second.widgets, [None, Some(CardWidget::Face(3))]);
     }
 
     #[test]
