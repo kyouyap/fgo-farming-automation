@@ -10,6 +10,7 @@ private enum PanelKey: String, CodingKey {
     case resetWhen, prizeClaimed, remaining, resetAvailable, row, item, quantity, target, current, after, levelCap, qp, selected, selectedTotal
     case maxDraws, maxPoints, firstBox, maxBoxes, maxCurrency, maxStack, maxTotal, goal, maxQp, materials
     case allowDailyFree, free, exp, gain
+    case ceBomb, rarity, maxBases, baseRarity, duplicateRarity, duplicateLevel, duplicateId
 }
 
 private typealias PanelValues = KeyedDecodingContainer<PanelKey>
@@ -117,9 +118,16 @@ struct PanelConfirmation: Decodable {
             mode = .enhance
             title = "強化"
             var progress: [PanelField] = []
+            if values.contains(.ceBomb) {
+                let bomb = try values.nestedContainer(keyedBy: PanelKey.self, forKey: .ceBomb)
+                progress = try [bomb.field(.baseRarity, "ベースの星", UInt32.self),
+                                bomb.field(.duplicateId, "消費する同名礼装", String.self),
+                                bomb.field(.duplicateRarity, "同名礼装の星", UInt32.self),
+                                bomb.field(.duplicateLevel, "同名礼装のレベル", UInt32.self)]
+            }
             if values.contains(.exp) {
                 let exp = try values.nestedContainer(keyedBy: PanelKey.self, forKey: .exp)
-                progress = try [exp.field(.remaining, "次のレベルまでの経験値", UInt32.self),
+                progress += try [exp.field(.remaining, "次のレベルまでの経験値", UInt32.self),
                                 exp.field(.gain, "獲得予定の経験値", UInt32.self)]
             }
             fields = try values.decode(PanelTarget.self, forKey: .target).fields
@@ -192,10 +200,18 @@ struct PanelPolicy: Decodable {
             fields = try [values.field(.maxStack, "1回の受取上限", UInt32.self)]
         case .enhance:
             let materialLimits = try values.decode([String: UInt32].self, forKey: .materials)
-            limits = try [limit(.maxQp, "QP", \.spent)] + materialLimits.sorted { $0.key < $1.key }.map { item, maximum in
+            var bases: [PanelLimit] = []
+            var bombFields: [PanelField] = []
+            if values.contains(.ceBomb) {
+                let bomb = try values.nestedContainer(keyedBy: PanelKey.self, forKey: .ceBomb)
+                let count = try bomb.decode(UInt32.self, forKey: .maxBases)
+                bases = [PanelLimit(label: "経験値礼装の作成数", maximum: count, used: { $0.count })]
+                bombFields = try [bomb.field(.rarity, "作成する礼装の星", UInt32.self)]
+            }
+            limits = try bases + [limit(.maxQp, "QP", \.spent)] + materialLimits.sorted { $0.key < $1.key }.map { item, maximum in
                 PanelLimit(label: "素材 \(item)", maximum: maximum, used: { $0.materials[item, default: 0] })
             }
-            fields = try [values.field(.goal, "目標レベル", UInt32.self)]
+            fields = try bombFields + [values.field(.goal, "目標レベル", UInt32.self)]
         }
     }
 }

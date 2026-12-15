@@ -173,6 +173,7 @@ fn expected_result(screen: &crate::actions::Screen) -> Option<Value> {
         } => json!({"screen":"gift_result","item":item,"quantity":quantity,"row":row}),
         Enhance {
             current,
+            ce_bomb,
             exp,
             target,
             after,
@@ -181,6 +182,9 @@ fn expected_result(screen: &crate::actions::Screen) -> Option<Value> {
             ..
         } => {
             let mut proof = json!({"screen":"enhance_result","target":target,"level":after,"qp":qp.checked_sub(*cost)?});
+            if let Some(bomb) = ce_bomb {
+                proof["base_rarity"] = bomb.base_rarity.into();
+            }
             if current == after {
                 let progress = exp.as_ref()?;
                 proof["remaining_exp"] = progress.remaining.checked_sub(progress.gain)?.into();

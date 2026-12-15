@@ -223,6 +223,18 @@ def exercise_lottery_and_enhancement(root, run):
 
         if kind == "craft_essence":
             double_check("enhance", policy, before, dict(before, selected=[dict(material, protected=True)]), result)
+            bomb = workspace("bomb")
+            plan = dict(policy, materials={"base": 1}, ce_bomb=dict(rarity=2, max_bases=1))
+            extra = dict(base_rarity=2, duplicate_id="base", duplicate_level=1, duplicate_rarity=2)
+            pair = dict(before, current=1, selected_total=1, ce_bomb=extra,
+                        selected=[dict(material, item="base", quantity=1, stock=2)])
+            outcome = panel("enhance_result", "success", dict(result, base_rarity=2))
+            for wrong in [dict(duplicate_id="other"), dict(duplicate_rarity=1),
+                          dict(base_rarity=1), dict(duplicate_level=2)]:
+                task(bomb, plan, panel("enhance", "before", dict(pair, ce_bomb=dict(extra, **wrong))), outcome)
+                reject(bomb, "before", "経験値礼装" if "base_rarity" not in wrong else "結果に必要")
+            task(bomb, plan, panel("enhance", "before", pair), outcome)
+            confirm(bomb, "before", "success", dict(usage, count=1, spent=90, level=9, materials={"base": 1}))
             # Normal success can consume CE fodder without crossing a level.
             cwd = workspace("progress")
             same = dict(before, after=8, exp=dict(remaining=24400, gain=1000))

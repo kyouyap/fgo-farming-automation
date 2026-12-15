@@ -78,3 +78,21 @@ Mash の中国版の礼装強化見本は強化前後で同レベルの表示を
 - 強化は画面の選択総数を `selected_total` で読み、`selected` の全行の quantity 合計と一致することを確認する。総数の表示がない場合は停止する。旧設定は総数の登録が必要。
 - 予約と決定タップ直前の記録を分けた。確認画面を開いただけの予約、決定前に照合が失敗した予約、送信段階が不明な旧予約は結果画面だけで確定しない。いずれも自動再送しない。
 - 決定の直前にウィンドウID・位置・寸法・ゲーム領域を台帳に記録する。結果の照合には再起動後も同じ条件で連続した2枚が必要。位置が変わった場合は未確定のまま止める。送信直前の記録と実際の入力は原子的に実行できないため、この間の中断では送信の有無は不明のまま。
+
+### 星1・2の経験値礼装
+
+[固定版FGAの AutoCEBomb.kt](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/entrypoints/AutoCEBomb.kt) はLv.1の同名礼装を2枚以上探し、うち1枚を素材にする。登録したベースと同名素材の照合には次の設定を使う。
+
+```yaml
+policy:
+  mode: enhance
+  target: {kind: craft_essence, id: base}
+  ce_bomb: {rarity: 2, max_bases: 2}
+  goal: 9
+  max_qp: 300
+  materials: {base: 2, other: 6}
+```
+
+通常強化では同名素材を拒否する。この指定がある場合だけ、Lv.1の星1または星2の同名礼装を1枚だけ素材にできる。対象の在庫 `stock` はベースを含む2枚以上必要。素材の保護、装備、全選択数、許可した素材の累計上限、QPを別々に確認する。1回で目標レベルに達する予測が必要。次のLv.1のベースに切り替わっても作成数、素材、QPの累計をリセットしない。
+
+確認画面に `ce_bomb: !group` として `base_rarity`、`duplicate_id`、`duplicate_level`、`duplicate_rarity` の手本を登録する。結果画面では対象・レベル・QPに加えて `base_rarity` を照合する。これらを画面から読めない場合は実行しない。模擬MCPと一時台帳で検証した。日本版での素材選択画面の巡回やベースの自動選択は未対応。

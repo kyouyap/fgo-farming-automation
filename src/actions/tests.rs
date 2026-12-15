@@ -202,6 +202,7 @@ fn rejected_batches_leave_usage_available_and_cannot_change_the_policy() {
         "{mode: enhance, target: {kind: servant, id: a}, goal: 9, max_qp: 90, materials: {x: 2}}";
     let mut journal = Journal::open(&path, &serde_yaml_ng::from_str(policy).unwrap()).unwrap();
     let mut screen = Screen::Enhance {
+        ce_bomb: None,
         exp: None,
         target: Target::Servant { id: "a".into() },
         current: 8,
@@ -398,4 +399,58 @@ fn experience_only_progress_is_pinned_to_the_next_attempt_even_after_restart() {
         (used.spent, used.level, used.remaining_exp),
         (120, Some(33), None)
     );
+}
+
+#[test]
+fn ce_bomb_requires_a_second_allowed_level_one_copy_per_base() {
+    let plan = "mode: enhance, target: {kind: craft_essence, id: a}, goal: 9, max_qp: 300, materials: {a: 3}, ce_bomb: {rarity: 1, max_bases: 2}";
+    let screen = "screen: enhance, target: {kind: craft_essence, id: a}, current: 1, after: 9, level_cap: 10, qp: 300, cost: 90, selected_total: 1, selected: [{item: a, quantity: 1, stock: 2, protected: false, equipped: false}], ce_bomb: {base_rarity: 1, duplicate_rarity: 1, duplicate_id: a, duplicate_level: 1}";
+    assert_eq!(check(plan, screen).unwrap().count, 1);
+    for invalid in [
+        "stock: 1",
+        "protected: true",
+        "equipped: true",
+        "duplicate_level: 2",
+        "duplicate_id: b",
+        "current: 2",
+        "after: 8",
+        "base_rarity: 2",
+        "duplicate_rarity: 2",
+    ] {
+        let key = invalid.split(':').next().unwrap();
+        let original = screen
+            .split(['{', ',', '}'])
+            .map(str::trim)
+            .find(|s| s.starts_with(&format!("{key}:")))
+            .unwrap();
+        assert!(
+            check(plan, &screen.replace(original, invalid)).is_err(),
+            "{invalid}"
+        );
+    }
+    assert!(
+        check(
+            &plan.replace("craft_essence", "servant"),
+            &screen.replace("craft_essence", "servant")
+        )
+        .is_err()
+    );
+    let policy = serde_yaml_ng::from_str(&format!("{{{plan}}}")).unwrap();
+    let mut journal = Journal::memory(&policy).unwrap();
+    for (i, balance) in [300, 210, 120].iter().enumerate() {
+        let obs = serde_yaml_ng::from_str(&format!(
+            "{{{}}}",
+            screen.replace("qp: 300", &format!("qp: {balance}"))
+        ))
+        .unwrap();
+        let receipt = i.to_string();
+        let reserved = journal.reserve(&receipt, &obs, &obs);
+        if i == 2 {
+            assert!(reserved.is_err());
+        } else {
+            assert_eq!(reserved.unwrap(), Reservation::Reserved);
+            assert_eq!(journal.confirm(&receipt).unwrap().count, i as u32 + 1);
+        }
+    }
+    assert_eq!(journal.usage().unwrap().spent, 180);
 }

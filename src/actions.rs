@@ -50,6 +50,8 @@ pub enum Policy {
         target: Target,
         goal: u32,
         max_qp: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ce_bomb: Option<BombPlan>,
         materials: BTreeMap<String, u32>,
     },
 }
@@ -82,6 +84,22 @@ pub struct Material {
     pub stock: u32,
     pub protected: bool,
     pub equipped: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BombPlan {
+    pub rarity: u8,
+    pub max_bases: u32,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BombProof {
+    pub(crate) base_rarity: u8,
+    duplicate_rarity: u8,
+    duplicate_level: u32,
+    duplicate_id: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
@@ -136,6 +154,8 @@ pub enum Screen {
         level_cap: u32,
         qp: u32,
         cost: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ce_bomb: Option<BombProof>,
         selected_total: u32,
         selected: Vec<Material>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -316,6 +336,7 @@ impl Policy {
                     target,
                     goal,
                     max_qp,
+                    ce_bomb,
                     materials,
                 },
                 Screen::Enhance {
@@ -325,6 +346,7 @@ impl Policy {
                     level_cap,
                     qp,
                     cost,
+                    ce_bomb: observed_bomb,
                     selected_total,
                     selected,
                     exp,
@@ -338,7 +360,7 @@ impl Policy {
                         && current <= after
                         && after <= goal
                         && after <= level_cap
-                        && state.level.is_none_or(|last| last == *current),
+                        && (ce_bomb.is_some() || state.level.is_none_or(|last| last == *current)),
                     "強化対象またはレベル"
                 );
                 let remaining = match exp {
@@ -377,6 +399,28 @@ impl Policy {
                     !id.trim().is_empty() && cost <= qp && !selected.is_empty(),
                     "対象・QP・素材"
                 );
+                match (ce_bomb, observed_bomb) {
+                    (None, None) => {}
+                    (Some(plan), Some(proof)) => {
+                        ensure!(
+                            matches!(target, Target::CraftEssence { .. })
+                                && (1..=2).contains(&plan.rarity)
+                                && proof.base_rarity == plan.rarity
+                                && proof.duplicate_rarity == plan.rarity
+                                && proof.duplicate_level == 1
+                                && proof.duplicate_id == *id
+                                && *current == 1
+                                && after == goal
+                                && *after > 1
+                                && selected
+                                    .iter()
+                                    .any(|m| m.item == *id && m.quantity == 1 && m.stock >= 2),
+                            "経験値礼装の種類・星・同名素材・目標レベルが不一致です"
+                        );
+                        debit(&mut state.count, 1, plan.max_bases)?;
+                    }
+                    _ => bail!("経験値礼装の設定と画面が一致しません"),
+                }
                 debit(&mut state.spent, *cost, *max_qp)?;
                 let mut seen = std::collections::BTreeSet::new();
                 ensure!(
@@ -389,7 +433,7 @@ impl Policy {
                 for m in selected {
                     ensure!(
                         !m.item.trim().is_empty()
-                            && m.item != *id
+                            && (m.item != *id || ce_bomb.is_some())
                             && seen.insert(&m.item)
                             && !m.protected
                             && !m.equipped

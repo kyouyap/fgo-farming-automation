@@ -171,8 +171,17 @@ fn reached(policy: &Policy, usage: &Usage) -> bool {
             ..
         } => usage.count >= *max_draws || usage.spent >= *max_currency,
         Policy::Gifts { max_total, .. } => usage.count >= *max_total,
-        Policy::Enhance { goal, max_qp, .. } => {
-            usage.spent >= *max_qp || usage.level.is_some_and(|level| level >= *goal)
+        Policy::Enhance {
+            goal,
+            max_qp,
+            ce_bomb,
+            ..
+        } => {
+            usage.spent >= *max_qp
+                || match ce_bomb {
+                    Some(plan) => usage.count >= plan.max_bases,
+                    None => usage.level.is_some_and(|level| level >= *goal),
+                }
         }
     }
 }
