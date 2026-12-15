@@ -36,6 +36,7 @@ pub struct Row {
     pub skills: [Option<u32>; 3],
     pub panel: Option<String>,
     pub ce: Option<u32>,
+    pub route_ce: Option<String>,
     pub mlb: Option<bool>,
     pub friend: Option<bool>,
 }

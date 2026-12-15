@@ -2,6 +2,7 @@ use crate::config::{Chain, Quest};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::{
     collections::HashMap,
     fs,
@@ -36,6 +37,7 @@ pub struct Catalog {
     pub battle_templates: Option<PathBuf>,
     pub nps: Vec<String>,
     pub ce: Option<u32>,
+    pub route_ces: BTreeMap<String, u32>,
     pub reward_ce: Option<u32>,
     pub read_details: bool,
     #[serde(skip)]
@@ -98,13 +100,29 @@ fn resolve_in(
             .copied()
             .with_context(|| format!("未登録の礼装 ces {n}"))
     };
-    let ce = q
+    let mut route_ces = BTreeMap::new();
+    for name in q
         .support
-        .ce
-        .as_ref()
-        .or_else(|| q.support.routes.iter().find_map(|r| r.mlb_ce.as_ref()))
-        .map(lookup_ce)
-        .transpose()?;
+        .routes
+        .iter()
+        .filter_map(|route| route.mlb_ce.as_ref())
+    {
+        route_ces.insert(name.clone(), lookup_ce(name)?);
+    }
+    ensure!(
+        route_ces
+            .values()
+            .copied()
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            == route_ces.len(),
+        "分岐ごとの礼装名に同じ礼装IDが登録されています"
+    );
+    let ce = if route_ces.len() == 1 {
+        route_ces.pop_first().map(|(_, id)| id)
+    } else {
+        q.support.ce.as_ref().map(lookup_ce).transpose()?
+    };
     for alias in q
         .support
         .routes
@@ -274,6 +292,7 @@ fn resolve_in(
         name: q.support.servant.clone(),
         nps,
         ce,
+        route_ces,
         reward_ce,
         mirrored: q.mirrored,
         require_max_ascended: q.support.max_ascended,
@@ -290,7 +309,8 @@ fn resolve_in(
         class_tab: q.support.class_tab,
         keep_unmatched_supports: q.support.mode == crate::config::SupportMode::First
             || q.support.fallback == Some(crate::config::SupportFallback::First),
-        read_details: q.support.grand
+        read_details: !q.support.routes.is_empty()
+            || q.support.grand
             || q.support.min_level.is_some()
             || q.support.min_np_level.is_some()
             || q.support.min_class_score.is_some(),
@@ -397,7 +417,11 @@ impl Catalog {
         if q.support.friends_only {
             add("friend");
         }
-        for id in [self.ce, self.reward_ce].into_iter().flatten() {
+        for id in [self.ce, self.reward_ce]
+            .into_iter()
+            .flatten()
+            .chain(self.route_ces.values().copied())
+        {
             ensure!(id > 0, "礼装IDは正の整数です");
             add(&format!("ce-{id}"));
         }

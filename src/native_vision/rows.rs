@@ -83,6 +83,11 @@ pub(crate) fn observe(
         .ce
         .map(|id| ce_template(&catalog.templates, id))
         .transpose()?;
+    let alternatives = catalog
+        .route_ces
+        .iter()
+        .map(|(name, &id)| Ok((name, id, ce_template(&catalog.templates, id)?)))
+        .collect::<Result<Vec<_>>>()?;
     let reward = catalog
         .reward_ce
         .map(|id| ce_template(&catalog.templates, id))
@@ -202,6 +207,15 @@ pub(crate) fn observe(
             Rect(50, button_top + 165, 294, 102)
         };
         (row.ce, row.mlb) = check_ce(&game, main, ce.as_ref(), &mlb, catalog.ce);
+        for (name, id, reference) in &alternatives {
+            let (matched, broken) = check_ce(&game, main, Some(reference), &mlb, Some(*id));
+            if matched.is_some() {
+                ensure!(row.ce.is_none(), "同じ装備欄に複数の分岐礼装が一致しました");
+                row.ce = matched;
+                row.mlb = broken;
+                row.route_ce = Some((*name).clone());
+            }
+        }
         if grand {
             let mark = Rect(310, button_top + 65, 105, 81);
             row.bond_np50 = match (

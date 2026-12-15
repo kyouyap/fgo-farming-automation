@@ -94,6 +94,40 @@ turns: [{wave: 1, actions: []}]",
         ..Default::default()
     };
     assert_eq!(choose(&obs.rows, &q, &mut search), Choice::Pick(1));
+    // The reward CE must not count as the equipped CE, even when both are in the catalog.
+    let alternative = parse(
+        "version: 1
+quest: saved
+party: test
+runs: 1
+confirm_departure: true
+support:
+  servant: 謎の代行者C.I.E.L
+  grand: true
+  max_ascended: true
+  routes:
+    - {label: tea, min_level: 1, min_np_level: 1, mlb_ce: ティータイム}
+    - {label: grail, min_level: 1, min_np_level: 1, mlb_ce: 黒の聖杯}
+turns: [{wave: 1, actions: []}]",
+    )
+    .unwrap();
+    let cat = fgo::catalog::resolve(&alternative, root.path()).unwrap();
+    let mut reader = Vision::open().unwrap();
+    assert_eq!(cat.ce, None);
+    let rows = reader.observe(&frame, &cat).unwrap().rows;
+    let row = rows
+        .iter()
+        .find(|r| r.route_ce.as_deref() == Some("黒の聖杯"))
+        .unwrap();
+    assert_eq!(fgo::support::route(row, &alternative, None), Some(1));
+    let mut missing = row.clone();
+    missing.route_ce = None;
+    assert_eq!(fgo::support::route(&missing, &alternative, Some(48)), None);
+    missing.route_ce = Some("黒の聖杯".into());
+    missing.mlb = None;
+    assert_eq!(fgo::support::route(&missing, &alternative, None), None);
+    std::fs::copy(templates.join("ce-48.png"), templates.join("ce-910.png")).unwrap();
+    assert!(reader.observe(&frame, &cat).is_err());
     q.support.min_class_score = Some(1);
     assert_eq!(choose(&obs.rows, &q, &mut search), Choice::Scroll);
 }

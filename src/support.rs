@@ -54,7 +54,21 @@ pub(crate) fn eligible_route(row: &Row, q: &Quest, ce: Option<u32>, repeat: bool
             && r.player_alias
                 .as_ref()
                 .is_none_or(|a| row.player_alias.as_ref() == Some(a))
-            && (r.mlb_ce.is_none() || (ce.is_some() && row.ce == ce && row.mlb == Some(true)))
+            && r.mlb_ce.as_ref().is_none_or(|wanted| {
+                row.mlb == Some(true)
+                    && row.ce.is_some()
+                    && if q
+                        .support
+                        .routes
+                        .iter()
+                        .filter_map(|r| r.mlb_ce.as_ref())
+                        .any(|n| n != wanted)
+                    {
+                        row.route_ce.as_ref() == Some(wanted)
+                    } else {
+                        row.ce == ce
+                    }
+            })
     })
 }
 pub fn reason(row: &Row, q: &Quest, ce: Option<u32>) -> Option<&'static str> {

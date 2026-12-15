@@ -830,14 +830,14 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
                 .iter()
                 .all(|r| r.servant.as_ref().is_some_and(|v| !v.trim().is_empty()));
         ensure!(
-            s.friends_only
-                && q.mirrored
-                && ((q.confirm_departure && matches!(q.runs, Runs::Count(_)))
-                    || (multi
-                        && s.grand
-                        && !q.confirm_departure
-                        && matches!(q.runs, Runs::Unlimited))),
-            "自動分岐は冠位フレンド限定で全分岐にサーヴァントを指定してください"
+            (q.confirm_departure && matches!(q.runs, Runs::Count(_)))
+                || (multi
+                    && q.mirrored
+                    && s.friends_only
+                    && s.grand
+                    && !q.confirm_departure
+                    && matches!(q.runs, Runs::Unlimited)),
+            "分岐には回数指定と出撃確認、または冠位フレンド限定の自動分岐設定が必要です"
         );
         ensure!(
             multi || (s.servant.is_some() && s.routes.iter().all(|r| r.servant.is_none())),
@@ -847,7 +847,6 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
             s.ce.is_none() && s.mlb.is_none(),
             "routes と共通礼装条件は併用できません"
         );
-        let mut ces = HashSet::new();
         for route in &s.routes {
             ensure!(
                 !route.label.trim().is_empty()
@@ -879,11 +878,7 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
                 );
             }
             if let Some(ce) = &route.mlb_ce {
-                ces.insert(ce);
-                ensure!(
-                    !ce.trim().is_empty() && ces.len() == 1,
-                    "分岐で照合できる礼装は1種です"
-                );
+                ensure!(!ce.trim().is_empty(), "分岐の礼装を指定してください");
             }
         }
     }
