@@ -5,7 +5,7 @@ use crate::{
     Decision, Intent,
     catalog::{self, Catalog},
     config::{self, Quest},
-    journal::{Event, Journal, Run},
+    journal::{Event, Journal, Run, RunProfile},
     mirror::{CheckedIntent, Mirror, guard, guard_animation_skip},
     runner::Runner,
     support,
@@ -534,10 +534,13 @@ pub fn drive(
 }
 fn load(path: &Path, root: &Path, inspect_only: bool) -> Result<(Quest, Catalog, String)> {
     let text = fs::read_to_string(path).with_context(|| path.display().to_string())?;
+    load_yaml(&text, root, inspect_only)
+}
+fn load_yaml(text: &str, root: &Path, inspect_only: bool) -> Result<(Quest, Catalog, String)> {
     let q = if inspect_only {
-        config::parse_for_inspect(&text)?
+        config::parse_for_inspect(text)?
     } else {
-        config::parse(&text)?
+        config::parse(text)?
     };
     let cat = catalog::resolve(&q, root)?;
     let mut hash = Sha256::new();
@@ -692,7 +695,8 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
             previous.path
         }
     };
-    let (q, cat, digest) = load(&path, root, matches!(cmd, Command::Inspect { .. }))?;
+    let yaml = fs::read_to_string(&path).with_context(|| path.display().to_string())?;
+    let (q, cat, digest) = load_yaml(&yaml, root, matches!(cmd, Command::Inspect { .. }))?;
     if let Command::Run {
         expected_digest: Some(expected),
         ..
@@ -833,7 +837,7 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
             safe_resume(&mut j, &id, &digest, &live.observe()?)?
         }
     } else {
-        j.start(&path.canonicalize()?, &digest)?
+        j.start_configured(&path.canonicalize()?, &digest, RunProfile::new(&q, &yaml))?
     };
     println!(
         "実行ID {} / 完了 {}周 / 使用 {:?}",

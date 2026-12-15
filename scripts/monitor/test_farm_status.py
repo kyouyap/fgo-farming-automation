@@ -1,4 +1,5 @@
 """Replay the monitor's Python contract against the installed CLI entry point."""
+import hashlib
 import json
 import os
 import re
@@ -7,6 +8,7 @@ import sqlite3
 import subprocess
 
 import pytest
+import yaml
 
 from scripts.monitor import test_status
 from scripts.monitor.test_status import repo
@@ -18,6 +20,40 @@ def binary():
     if not path.is_file():
         pytest.skip('build farm-status or set FARM_STATUS_BIN')
     return path
+
+
+def run_profile(path):
+    text = path.read_bytes()
+    settings = yaml.safe_load(text)
+    return dict(quest=settings['quest'], apples=settings.get('apples', []),
+                target_wins=None if settings['runs'] == 'unlimited' else settings['runs'],
+                support_routes=[], yaml_sha256=hashlib.sha256(text).hexdigest())
+
+
+@pytest.fixture
+def default_profile(repo):
+    path = repo / 'examples/lancer-vi.yaml'
+    with path.open('a') as yaml_file:
+        yaml_file.write("""
+version: 1
+party: テスト編成
+runs: unlimited
+mirrored: true
+ap_cost: 40
+support: {}
+turns: [{wave: 1, actions: [{np: 1}]}]
+""")
+    update_run(repo, profile=run_profile(path), digest='a' * 64)
+
+
+def mock_check():
+    return """if [ "$1" = check ]; then
+    [ "$3" = --print-digest ] || exit 1
+    printf 'check\n' >> .local/checks
+    cat .local/digest
+    exit
+fi
+"""
 
 
 @pytest.fixture
@@ -37,12 +73,11 @@ def fake_process(tmp_path):
     test_status.test_equivalent_japanese_path,
     test_status.test_new_launcher_start_is_above_previous_stop,
     test_status.test_animation_tap_only_updates_the_corresponding_skill,
-    test_status.test_unresolved_battle_never_offers_refill_or_support,
     test_status.test_only_sent_animation_shows_as_sent,
     test_status.test_bond_transition_and_level_up,
     test_status.test_verified_manual_use_exhausts_budget_without_negative_remainder,
 ], ids=lambda contract: contract.__name__.removeprefix('test_'))
-def test_snapshot_contract(repo, binary, fake_process, monkeypatch, contract):
+def test_snapshot_contract(repo, default_profile, binary, fake_process, monkeypatch, contract):
     reference = test_status.snapshot
 
     def snapshot(root, check):
@@ -60,9 +95,12 @@ def test_snapshot_contract(repo, binary, fake_process, monkeypatch, contract):
         assert re.fullmatch(r'\d\d:\d\d:\d\d', actual['updated'])
         # Either invocation can cross a second boundary while calculating log age.
         normalize_age = lambda detail: re.sub(r'ログ更新\d+秒前$', 'ログ更新0秒前', detail)
-        assert {**actual, 'updated': expected['updated'], 'detail': normalize_age(actual['detail'])} == {
-            **expected, 'detail': normalize_age(expected['detail']),
-        }
+        detail = normalize_age(actual['detail'])
+        assert detail == normalize_age(expected['detail'])
+        comparison = {key: actual[key] for key in expected if key not in ('modes', 'detail', 'updated')}
+        assert comparison == {key: expected[key] for key in comparison}
+        assert actual['modes'] == []
+        assert actual['canCheckResume'] == (not check(None, None) and bool(expected['modes']))
         return actual
 
     monkeypatch.setattr(test_status, 'snapshot', snapshot)
@@ -85,10 +123,11 @@ def test_refuses_missing_or_ambiguous_ledger(repo, binary):
 
 
 @pytest.fixture
-def control(repo, binary):
+def control(repo, default_profile, binary):
     exe = repo / 'target/debug/fgo'
     exe.parent.mkdir(parents=True)
-    exe.write_text('#!/bin/sh\necho "$@"\n')
+    (repo / '.local/digest').write_text('a' * 64)
+    exe.write_text('#!/bin/sh\n' + mock_check() + 'echo "$@"\n')
     exe.chmod(0o700)
     (repo / '.local/verify2/vi.pid').write_text('0')
 
@@ -185,14 +224,8 @@ turns: [{wave: 1, actions: [{np: 1}]}]
     launches = local / 'mock-launches'
     mock = repo / 'target/debug/fgo'
     mock.parent.mkdir(parents=True)
-    mock.write_text('''#!/bin/sh
-if [ "$1" = check ]; then
-    [ "$3" = --print-digest ] || exit 1
-    cat .local/digest
-    exit
-fi
-printf '%s\\n' "$@" >> .local/mock-launches
-''')
+    mock.write_text('#!/bin/sh\n' + mock_check() + """printf '%s\\n' "$@" >> .local/mock-launches
+""")
     mock.chmod(0o700)
 
     def invoke(*arguments, selected=profile, run=None, ok=True):
@@ -209,7 +242,7 @@ printf '%s\\n' "$@" >> .local/mock-launches
 
     def add_run(id, path=profile, **updates):
         state = dict(id=id, path=str(path.resolve()), digest=digest, finished=False,
-                     wins=2, departure=2, reason='表示確認が必要',
+                     profile=run_profile(path), wins=2, departure=2, reason='表示確認が必要',
                      usage={'counts': {'gold': 1, 'blue': 8}})
         state.update(updates)
         with sqlite3.connect(local / 'runs.sqlite3') as db:
@@ -240,7 +273,8 @@ def test_select_profile_and_history_with_separate_budgets(repo, profiles):
     assert current['quest'] == '三波テスト'
     assert current['runId'] == 'current' and current['wins'] == 2
     assert current['detail'] == '表示確認が必要'
-    assert current['modes'] == ['support', 'repeat', 'results']
+    assert current['modes'] == [] and current['canCheckResume']
+    assert invoke('resume-options')['modes'] == ['support']
     assert current['budgets'] == [
         {'kind': 'gold', 'left': 3, 'limit': 4},
         {'kind': 'blue', 'left': 0, 'limit': 6},
@@ -256,6 +290,63 @@ def test_select_profile_and_history_with_separate_budgets(repo, profiles):
     assert ledger.read_bytes() == before
 
 
+def test_yaml_edits_keep_original_budget_and_identity(repo, profiles):
+    invoke, add_run, profile, *_ = profiles
+    update_run(repo, finished=True)
+    add_run('old', finished=True)
+    add_run('current')
+    ledger = repo / '.local/runs.sqlite3'
+    original = ledger.read_bytes()
+
+    for edited in [profile.read_text().replace('三波テスト', '別クエスト').replace('limit: 4', 'limit: 40'),
+                   'quest: 設定不足', None]:
+        if edited is None:
+            profile.unlink()
+        else:
+            profile.write_text(edited)
+        status = invoke()
+        assert status['quest'] == '三波テスト'
+        assert status['budgets'][0] == {'kind': 'gold', 'left': 3, 'limit': 4}
+        assert not status['canCheckResume'] and status['modes'] == []
+        assert invoke('resume-options')['modes'] == []
+        assert invoke(run='old')['state'] == '終了'
+        assert invoke(run='old')['budgets'] == status['budgets']
+
+    assert not (repo / '.local/checks').exists()
+    assert original == ledger.read_bytes()
+
+
+def test_legacy_budgets_stay_unknown(repo, profiles):
+    invoke, add_run, *_ = profiles
+    update_run(repo, finished=True)
+    add_run('legacy', profile=None)
+    status = invoke()
+    assert status['quest'] == 'クエスト名不明'
+    assert status.get('budgets') is None and status['limits'] is None and status['left'] is None
+    assert status['canCheckResume'] and invoke('resume-options')['modes'] == ['support']
+    assert invoke('resume-options').get('budgets') is None
+
+
+@pytest.mark.parametrize('extra,active,modes', [
+    ('', False, ['support']),
+    ('', True, []),
+    ('mirrored: true\nap_cost: 40', True, []),
+    ('mirrored: true\nap_cost: 40\nconfirm_departure: true', True, ['battle', 'results']),
+    ('mirrored: true\nap_cost: 40\nconfirm_departure: true', False, ['results']),
+    ('mirrored: true\nap_cost: 40\nruns: unlimited', True, ['battle', 'results']),
+    ('mirrored: true\nap_cost: 40\nruns: unlimited', False, ['support', 'repeat', 'results', 'refill']),
+])
+def test_resume_options_require_runner_compatible_profile(repo, profiles, extra, active, modes):
+    invoke, add_run, path, *_ = profiles
+    update_run(repo, finished=True)
+    text = path.read_text()
+    if 'runs: unlimited' in extra:
+        text = text.replace('runs: 2\n', '')
+    path.write_text(text + extra)
+    add_run('current', active=active, departure=3 if active else 2)
+    assert invoke('resume-options')['modes'] == modes
+
+
 def test_explicit_resume_uses_selected_digest_and_budget(repo, profiles):
     invoke, add_run, profile, _, digest_file, launches, read_launch = profiles
     update_run(repo, finished=True)
@@ -268,9 +359,17 @@ def test_explicit_resume_uses_selected_digest_and_budget(repo, profiles):
     invoke('control', 'live-budget', '0', 'refill', ok=False)
     digest = digest_file.read_text()
     digest_file.write_text('b' * 64)
+    checks = repo / '.local/checks'
+    before_checks = checks.read_text()
+    assert invoke()['modes'] == [] and invoke()['canCheckResume']
+    assert checks.read_text() == before_checks
+    stale = invoke('resume-options')
+    assert stale['modes'] == [] and not stale['canCheckResume']
+    assert stale['state'] == '設定を確認'
     invoke('control', 'live-budget', '0', 'support', ok=False)
     assert not launches.exists()
     digest_file.write_text(digest)
+    assert invoke('resume-options')['modes'] == ['support']
     invoke('control', 'live-budget', '0', 'support', run='live-budget')
     assert read_launch() == ['resume', 'live-budget']
     invoke('control', 'live-budget', '0', 'support', ok=False)

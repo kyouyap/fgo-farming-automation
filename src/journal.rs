@@ -1,22 +1,58 @@
 //! Only the lock holder may mutate a run. Debit before sending the confirm gesture.
 use crate::{
-    config::Fruit,
+    config::{Apple, Fruit, Quest, Runs},
     recovery::{RefillAp, Usage},
 };
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::{File, OpenOptions},
     path::{Path, PathBuf},
 };
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RunProfile {
+    pub quest: String,
+    pub apples: Vec<Apple>,
+    pub target_wins: Option<u64>,
+    pub support_routes: Vec<String>,
+    pub yaml_sha256: String,
+}
+
+impl RunProfile {
+    pub fn new(quest: &Quest, yaml: &str) -> Self {
+        Self {
+            quest: quest.quest.clone(),
+            apples: quest.apples.clone(),
+            target_wins: match quest.runs {
+                Runs::Count(wins) => Some(wins),
+                Runs::Unlimited => None,
+            },
+            support_routes: quest
+                .support
+                .routes
+                .iter()
+                .map(|route| route.label.clone())
+                .collect(),
+            yaml_sha256: format!("{:x}", Sha256::digest(yaml)),
+        }
+    }
+
+    pub fn matches_yaml(&self, yaml: &str) -> bool {
+        self.yaml_sha256 == format!("{:x}", Sha256::digest(yaml))
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Run {
     pub id: String,
     pub path: PathBuf,
     pub digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<RunProfile>,
     pub wins: u64,
     pub departure: u64,
     #[serde(default)]
@@ -116,6 +152,22 @@ impl Journal {
         Ok(())
     }
     pub fn start(&mut self, path: &Path, digest: &str) -> Result<Run> {
+        self.start_inner(path, digest, None)
+    }
+    pub fn start_configured(
+        &mut self,
+        path: &Path,
+        digest: &str,
+        profile: RunProfile,
+    ) -> Result<Run> {
+        self.start_inner(path, digest, Some(profile))
+    }
+    fn start_inner(
+        &mut self,
+        path: &Path,
+        digest: &str,
+        profile: Option<RunProfile>,
+    ) -> Result<Run> {
         let pending: Option<String> = self
             .db
             .query_row("SELECT id FROM runs WHERE finished=0", [], |row| row.get(0))
@@ -129,6 +181,7 @@ impl Journal {
                 .query_row("SELECT lower(hex(randomblob(12)))", [], |row| row.get(0))?,
             path: path.into(),
             digest: digest.into(),
+            profile,
             ..Default::default()
         };
         self.db.execute(

@@ -9,8 +9,8 @@ struct Snapshot: Decodable {
     let wins, departures, refresh, pid: Int
     let profile: String
     let runs: [RunChoice]
-    let budgets: [Budget]
-    let canStart: Bool
+    let budgets: [Budget]?
+    let canStart, canCheckResume: Bool
     let events: [String]
     var tone: Color {
         switch state {
@@ -142,16 +142,10 @@ struct Dashboard: View {
                     Button { control("start") } label: {
                         Label("新しい周回を開始…", systemImage: "play.fill")
                     }.disabled(!capture || !input)
-                } else if s.state == "停止" && !s.modes.isEmpty {
-                    Menu {
-                        ForEach(s.modes, id: \.self) { mode in
-                            Button(Self.labels[mode] ?? mode) { control(mode) }
-                        }
-                    } label: {
-                        Label("再開する画面を選ぶ", systemImage: "play.fill")
-                    }.disabled(!capture || !input).menuStyle(.borderlessButton).padding(10)
-                        .background(Color.teal.opacity(0.14), in: RoundedRectangle(cornerRadius:8))
-                    Text("現在の画面を選択すると、表示中の実行を残り予算で再開します。").font(.caption).foregroundStyle(.secondary)
+                } else if s.canCheckResume {
+                    Button { control("resume-options") } label: {
+                        Label("再開条件を確認…", systemImage: "play.fill")
+                    }.disabled(!capture || !input)
                 }
                 HStack(spacing: 0) {
                     metric("勝利", s.wins)
@@ -165,10 +159,12 @@ struct Dashboard: View {
                 }
                 Divider()
                 Text("りんごの残り予算").font(.headline)
-                if s.budgets.isEmpty && s.state != "設定を確認" {
+                if s.budgets == nil {
+                    Text("回復予算は不明です").foregroundStyle(.secondary)
+                } else if s.budgets?.isEmpty == true {
                     Text("回復予算の設定なし").foregroundStyle(.secondary)
                 }
-                ForEach(s.budgets) { budget in
+                ForEach(s.budgets ?? []) { budget in
                     HStack {
                         Text(budget.label)
                         ProgressView(value: Double(budget.left), total: Double(max(budget.limit, 1)))
@@ -264,6 +260,10 @@ final class Monitor: NSObject, NSApplicationDelegate {
         render(snapshot)
         let target = Selection(profile: URL(fileURLWithPath: snapshot.profile),
                                run: snapshot.runId.isEmpty ? nil : snapshot.runId)
+        if mode == "resume-options" {
+            checkResume(snapshot, target)
+            return
+        }
         guard mode == "start" else {
             sendControl(mode, snapshot, target)
             return
@@ -291,6 +291,47 @@ final class Monitor: NSObject, NSApplicationDelegate {
                     NSApp.activate(ignoringOtherApps: true)
                     if alert.runModal() == .alertSecondButtonReturn {
                         self.sendControl(mode, snapshot, target, digest: checked.digest)
+                    } else {
+                        self.controlFinished("")
+                    }
+                case .failure(let error):
+                    self.controlFinished(error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    func checkResume(_ snapshot: Snapshot, _ target: Selection) {
+        let base = root
+        DispatchQueue.global(qos:.userInitiated).async {
+            let result = Result {
+                let data = try Self.request(root: base, arguments: target.arguments + ["resume-options"])
+                return try JSONDecoder().decode(Snapshot.self, from: data)
+            }
+            DispatchQueue.main.async {
+                switch result {
+                case .success(let checked):
+                    guard checked.runId == snapshot.runId, checked.pid == snapshot.pid else {
+                        self.controlFinished("台帳または実行プロセスが変わりました")
+                        return
+                    }
+                    guard !checked.modes.isEmpty else {
+                        self.controlFinished(checked.detail)
+                        return
+                    }
+                    let choices = NSPopUpButton()
+                    choices.addItems(withTitles: checked.modes.map { Dashboard.labels[$0] ?? $0 })
+                    choices.sizeToFit()
+                    let alert = NSAlert()
+                    alert.messageText = "再開する画面を選ぶ"
+                    alert.informativeText = "iPhoneで表示中の画面を選択してください。"
+                    alert.accessoryView = choices
+                    alert.addButton(withTitle: "キャンセル")
+                    alert.addButton(withTitle: "再開")
+                    NSApp.activate(ignoringOtherApps: true)
+                    if alert.runModal() == .alertSecondButtonReturn,
+                       checked.modes.indices.contains(choices.indexOfSelectedItem) {
+                        self.sendControl(checked.modes[choices.indexOfSelectedItem], checked, target)
                     } else {
                         self.controlFinished("")
                     }

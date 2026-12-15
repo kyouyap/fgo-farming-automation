@@ -3,6 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
 use fgo::{
     config::{self, Apple, Fruit, Runs},
+    journal::RunProfile,
     recovery::Usage,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -41,32 +42,7 @@ enum Action {
         digest: Option<String>,
     },
     Preflight,
-}
-
-#[derive(Deserialize)]
-struct Profile {
-    quest: String,
-    #[serde(default)]
-    apples: Vec<Apple>,
-    #[serde(skip)]
-    can_refill_on_repeat: bool,
-    #[serde(skip)]
-    target_wins: Option<u64>,
-    #[serde(skip)]
-    confirm_departure: bool,
-    #[serde(default)]
-    support: Support,
-}
-
-#[derive(Default, Deserialize)]
-struct Support {
-    #[serde(default)]
-    routes: Vec<Route>,
-}
-
-#[derive(Deserialize)]
-struct Route {
-    label: String,
+    ResumeOptions,
 }
 
 #[derive(Default, Deserialize)]
@@ -74,6 +50,8 @@ struct Run {
     id: String,
     #[serde(default)]
     digest: String,
+    #[serde(default)]
+    profile: Option<RunProfile>,
     wins: u64,
     departure: u64,
     // Only ledgers without this field fall back to the accumulated win count.
@@ -104,8 +82,6 @@ struct Snapshot {
     live: bool,
     #[serde(skip)]
     finished: bool,
-    #[serde(skip)]
-    digest: String,
     run_id: String,
     pid: i32,
     modes: Vec<&'static str>,
@@ -115,8 +91,8 @@ struct Snapshot {
     departures: u64,
     refresh: u32,
     victory: String,
-    left: [u32; 2],
-    limits: [u32; 2],
+    left: Option<[u32; 2]>,
+    limits: Option<[u32; 2]>,
     events: Vec<String>,
     updated: String,
     quest: String,
@@ -128,6 +104,7 @@ struct Snapshot {
     budgets: Option<Vec<Budget>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     can_start: Option<bool>,
+    can_check_resume: bool,
 }
 
 #[derive(Serialize)]
@@ -172,7 +149,7 @@ impl Selection {
             .unwrap_or_else(|| default.clone());
         let profile = match requested.canonicalize() {
             Ok(path) => path,
-            Err(error) if error.kind() == io::ErrorKind::NotFound && explicit => {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 match (requested.parent(), requested.file_name()) {
                     (Some(parent), Some(name)) => parent
                         .canonicalize()
@@ -203,43 +180,10 @@ impl Selection {
             log_file: folder.join(format!("{stem}.log")),
         })
     }
-
-    fn config(&self) -> Result<Profile> {
-        self.parse_config(&fs::read_to_string(&self.profile)?)
-    }
-
-    fn parse_config(&self, text: &str) -> Result<Profile> {
-        if !self.explicit {
-            return Ok(serde_yaml_ng::from_str(text)?);
-        }
-        let quest = config::parse(text)?;
-        Ok(Profile {
-            quest: quest.quest,
-            can_refill_on_repeat: quest.mirrored
-                && !quest.confirm_departure
-                && quest.apples.iter().any(|apple| apple.limit > 0)
-                && quest.runs == Runs::Unlimited,
-            target_wins: match quest.runs {
-                Runs::Count(target) => Some(target),
-                Runs::Unlimited => None,
-            },
-            confirm_departure: quest.confirm_departure,
-            apples: quest.apples,
-            support: Support {
-                routes: quest
-                    .support
-                    .routes
-                    .into_iter()
-                    .map(|route| Route { label: route.label })
-                    .collect(),
-            },
-        })
-    }
 }
 
-fn budgets(config: &Profile, usage: &Usage) -> Vec<Budget> {
-    config
-        .apples
+fn budgets(apples: &[Apple], usage: &Usage) -> Vec<Budget> {
+    apples
         .iter()
         .map(|apple| Budget {
             kind: apple.kind,
@@ -472,13 +416,17 @@ fn runner_busy(root: &Path) -> Result<bool> {
     }
 }
 
-fn read_snapshot(selection: &Selection, check_runner: bool) -> Result<Snapshot> {
-    let config = selection.config();
-    if !selection.explicit
-        && let Err(error) = &config
-    {
-        bail!("{error:#}");
-    }
+fn read_snapshot(
+    selection: &Selection,
+    check_runner: bool,
+    verify_resume: bool,
+) -> Result<Snapshot> {
+    let current = (|| {
+        let yaml = fs::read_to_string(&selection.profile)?;
+        let config = config::parse(&yaml)?;
+        Ok::<_, anyhow::Error>((yaml, config))
+    })();
+    let config = current.as_ref().map(|(_, config)| config);
     let ledger = selection.root.join(".local/runs.sqlite3");
     let no_ledger = selection.explicit && !ledger.try_exists()?;
     let mut db = if no_ledger {
@@ -509,6 +457,15 @@ fn read_snapshot(selection: &Selection, check_runner: bool) -> Result<Snapshot> 
     };
     let no_run = Run::default();
     let run = selected.unwrap_or(&no_run);
+    let quest = if let Some(run) = selected {
+        run.profile
+            .as_ref()
+            .map_or("クエスト名不明", |profile| &profile.quest)
+    } else {
+        config
+            .as_ref()
+            .map_or("クエスト名不明", |config| &config.quest)
+    };
     let (events, victory) = if let Some(run) = selected {
         let events = transaction
             .prepare(
@@ -569,11 +526,7 @@ fn read_snapshot(selection: &Selection, check_runner: bool) -> Result<Snapshot> 
         if let Some(mut file) = open_if_present(&selection.log_file)? {
             let modified = file.metadata()?.modified()?;
             if modified >= start {
-                action = last_action(
-                    &tail(&mut file, 65_536)?,
-                    &run.id,
-                    config.as_ref().map_or("", |config| config.quest.as_str()),
-                );
+                action = last_action(&tail(&mut file, 65_536)?, &run.id, quest);
                 if !action.is_empty() {
                     updated = modified;
                 }
@@ -612,9 +565,9 @@ fn read_snapshot(selection: &Selection, check_runner: bool) -> Result<Snapshot> 
                     .as_u64()
                     .and_then(|index| usize::try_from(index).ok())
                     .filter(|_| step == "戦闘中")
-                    .and_then(|index| config.as_ref().ok()?.support.routes.get(index));
+                    .and_then(|index| run.profile.as_ref()?.support_routes.get(index));
                 match route {
-                    Some(route) => format!("{step} · {}  /  {action}", route.label),
+                    Some(route) => format!("{step} · {route}  /  {action}"),
                     None => format!("{step}  /  {action}"),
                 }
             }
@@ -647,6 +600,7 @@ fn read_snapshot(selection: &Selection, check_runner: bool) -> Result<Snapshot> 
     };
 
     let mut modes = if selected.is_none()
+        || live
         || run.finished
         || run.usage.pending.is_some()
         || run.usage.selection.is_some()
@@ -654,10 +608,7 @@ fn read_snapshot(selection: &Selection, check_runner: bool) -> Result<Snapshot> 
         Vec::new()
     } else if run.active {
         if !live {
-            detail = format!(
-                "第{}戦の勝敗未確定。{detail}。手動勝利後は報酬画面で「勝利後」を選択。AP回復中は要照合。",
-                run.departure
-            );
+            detail = format!("第{}戦の勝敗未確定。{detail}。", run.departure);
         }
         vec!["battle", "results"]
     } else if run.departure != 0
@@ -676,21 +627,12 @@ fn read_snapshot(selection: &Selection, check_runner: bool) -> Result<Snapshot> 
     let busy = selection.explicit
         && !live
         && (other_pending || (check_runner && runner_busy(&selection.root)?));
-    if selection.explicit {
-        if let Ok(config) = &config {
-            modes.retain(|mode| match *mode {
-                "support" | "repeat" => !config.confirm_departure,
-                "refill" => config.can_refill_on_repeat,
-                _ => true,
-            });
-        }
-        if let Err(error) = &config {
-            if !live {
-                state = "設定を確認";
-            }
+    if !live && !run.finished {
+        if let Err(error) = &current {
+            state = "設定を確認";
             detail = format!("周回YAMLを確認してください。{error:#}");
             modes.clear();
-        } else if busy && !run.finished {
+        } else if busy {
             state = "実行を確認";
             detail = if other_pending {
                 "別の設定の未完了実行があります"
@@ -699,32 +641,97 @@ fn read_snapshot(selection: &Selection, check_runner: bool) -> Result<Snapshot> 
             }
             .into();
             modes.clear();
-        } else if selected.is_none() && !live {
+        } else if selected.is_none() {
             state = "開始可能";
             if start.is_none() {
                 detail = "対象の実行履歴はありません".into();
             }
-        } else if state == "停止" && modes.is_empty() {
-            if run.usage.pending.is_some() || run.usage.selection.is_some() {
-                detail = format!("{detail}。回復履歴を照合してください");
-            } else if config.as_ref().is_ok_and(|config| config.confirm_departure) {
-                detail = format!("{detail}。出撃確認が必要な設定ではCLIから再開してください");
+        } else if let Ok((yaml, config)) = &current {
+            let automatic_repeat =
+                config.mirrored && config.runs == Runs::Unlimited && !config.confirm_departure;
+            let mirrored_resume =
+                config.mirrored && (config.confirm_departure || config.runs == Runs::Unlimited);
+            modes.retain(|mode| match *mode {
+                "support" => !config.confirm_departure,
+                "repeat" => automatic_repeat,
+                "refill" => automatic_repeat && config.apples.iter().any(|apple| apple.limit > 0),
+                "battle" => {
+                    mirrored_resume
+                        && (!config
+                            .support
+                            .routes
+                            .iter()
+                            .any(|route| route.party.is_some())
+                            || run
+                                .battle_route
+                                .as_u64()
+                                .and_then(|index| usize::try_from(index).ok())
+                                .and_then(|index| config.support.routes.get(index))
+                                .is_some_and(|route| route.party.is_some()))
+                }
+                "results" => config.loot.is_some() || mirrored_resume,
+                _ => false,
+            });
+
+            let problem = if run
+                .profile
+                .as_ref()
+                .is_some_and(|profile| !profile.matches_yaml(yaml))
+            {
+                Some("実行開始時のYAMLと一致しません".into())
+            } else if !valid_digest(&run.digest) {
+                Some("実行開始時の設定・手本の識別値が不明です".into())
+            } else if verify_resume && !modes.is_empty() {
+                match check_yaml(selection, yaml) {
+                    Ok(digest) if digest == run.digest => None,
+                    Ok(_) => Some("実行開始時の設定・手本と一致しません".into()),
+                    Err(error) => Some(format!("設定・手本を確認できません。{error:#}")),
+                }
+            } else {
+                None
+            };
+            if let Some(problem) = problem {
+                state = "設定を確認";
+                detail = problem;
+                modes.clear();
+            } else if modes.is_empty() {
+                if run.usage.pending.is_some() || run.usage.selection.is_some() {
+                    detail = format!("{detail}。回復履歴を照合してください");
+                } else if run.active {
+                    detail.push_str("この設定ではモニターから戦闘・リザルトを再開できません");
+                } else if config.confirm_departure {
+                    detail = format!("{detail}。出撃確認はCLIで操作してください");
+                }
             }
         }
     }
-    let budget = config
-        .as_ref()
-        .map_or_else(|_| Vec::new(), |q| budgets(q, &run.usage));
-    let legacy_budget = |kind| budget.iter().find(|entry| entry.kind == kind);
-    let kinds = [Fruit::Bronze, Fruit::Silver];
-    let limits = kinds.map(|kind| legacy_budget(kind).map_or(0, |entry| entry.limit));
-    if !selection.explicit {
-        ensure!(
-            kinds.iter().all(|kind| legacy_budget(*kind).is_some()),
-            "りんごの上限を確認できません"
-        );
+
+    let can_check_resume = !modes.is_empty();
+    if !verify_resume {
+        modes.clear();
     }
-    let left = kinds.map(|kind| legacy_budget(kind).map_or(0, |entry| entry.left));
+
+    let apples = match selected {
+        Some(run) => run
+            .profile
+            .as_ref()
+            .map(|profile| profile.apples.as_slice()),
+        None if !live => config.as_ref().ok().map(|config| config.apples.as_slice()),
+        None => None,
+    };
+    let budget = apples.map(|apples| budgets(apples, &run.usage));
+    let legacy = |field: fn(&Budget) -> u32| {
+        budget.as_ref().map(|budget| {
+            [Fruit::Bronze, Fruit::Silver].map(|kind| {
+                budget
+                    .iter()
+                    .find(|entry| entry.kind == kind)
+                    .map_or(0, field)
+            })
+        })
+    };
+    let limits = legacy(|entry| entry.limit);
+    let left = legacy(|entry| entry.left);
     let can_start = selection.explicit
         && runs.is_empty()
         && !busy
@@ -746,7 +753,6 @@ fn read_snapshot(selection: &Selection, check_runner: bool) -> Result<Snapshot> 
     Ok(Snapshot {
         live,
         finished: run.finished,
-        digest: run.digest.clone(),
         run_id: run.id.clone(),
         pid,
         modes,
@@ -760,17 +766,7 @@ fn read_snapshot(selection: &Selection, check_runner: bool) -> Result<Snapshot> 
         limits,
         events: events_for_display(&events, started.as_deref()),
         updated,
-        quest: config.map_or_else(
-            |_| {
-                selection
-                    .profile
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned()
-            },
-            |config| config.quest,
-        ),
+        quest: quest.into(),
         profile: selection.explicit.then(|| selection.profile.clone()),
         runs: selection.explicit.then(|| {
             runs.into_iter()
@@ -781,8 +777,9 @@ fn read_snapshot(selection: &Selection, check_runner: bool) -> Result<Snapshot> 
                 })
                 .collect()
         }),
-        budgets: selection.explicit.then_some(budget),
+        budgets: budget,
         can_start: selection.explicit.then_some(can_start),
+        can_check_resume,
     })
 }
 
@@ -804,26 +801,33 @@ fn check_profile(selection: &Selection, path: &Path) -> Result<String> {
     Ok(digest.into())
 }
 
+fn check_yaml(selection: &Selection, yaml: &str) -> Result<String> {
+    let mut pinned = tempfile::NamedTempFile::new()?;
+    pinned.write_all(yaml.as_bytes())?;
+    check_profile(selection, pinned.path())
+}
+
 fn preflight(selection: &Selection) -> Result<Preflight> {
     ensure!(selection.explicit, "周回YAMLを指定してください");
     ensure!(
-        read_snapshot(selection, true)?.can_start == Some(true),
+        read_snapshot(selection, true, false)?.can_start == Some(true),
         "実行履歴・実行中の処理・周回YAMLを確認してください"
     );
     let yaml = fs::read_to_string(&selection.profile)?;
-    let config = selection.parse_config(&yaml)?;
+    let config = config::parse(&yaml)?;
     ensure!(
         !config.confirm_departure,
         "出撃確認が必要な設定ではCLIから開始してください"
     );
-    let mut pinned = tempfile::NamedTempFile::new()?;
-    pinned.write_all(yaml.as_bytes())?;
-    let digest = check_profile(selection, pinned.path())?;
+    let digest = check_yaml(selection, &yaml)?;
     Ok(Preflight {
         digest,
-        budgets: budgets(&config, &Usage::default()),
+        budgets: budgets(&config.apples, &Usage::default()),
         quest: config.quest,
-        target_wins: config.target_wins,
+        target_wins: match config.runs {
+            Runs::Count(wins) => Some(wins),
+            Runs::Unlimited => None,
+        },
     })
 }
 
@@ -856,7 +860,7 @@ fn control(
     let runner = (mode != "stop")
         .then(|| lock(&local.join("run.lock")))
         .transpose()?;
-    let snapshot = read_snapshot(selection, false)?;
+    let snapshot = read_snapshot(selection, false, !matches!(mode, "start" | "stop"))?;
     ensure!(
         snapshot.run_id == id && snapshot.pid == expected_pid,
         "実行プロセスまたは台帳が変わりました。再確認してください"
@@ -898,14 +902,9 @@ fn control(
     } else {
         ensure!(
             !snapshot.live && !snapshot.finished && snapshot.modes.contains(&mode),
-            "台帳と再開位置が一致しません。回復・出撃履歴を確認してください"
+            "台帳と再開位置が一致しません。{}",
+            snapshot.detail
         );
-        if selection.explicit {
-            ensure!(
-                check_profile(selection, &selection.profile)? == snapshot.digest,
-                "設定・手本が台帳と一致しません"
-            );
-        }
         let flag = match mode {
             "support" => None,
             "repeat" => Some("--repeat-support"),
@@ -972,11 +971,13 @@ fn main() -> Result<()> {
             println!("{}", serde_json::to_string(&preflight(&selection)?)?);
             Ok(())
         }
-        None => {
-            println!(
-                "{}",
-                serde_json::to_string(&read_snapshot(&selection, true)?)?
-            );
+        action => {
+            let snapshot = read_snapshot(
+                &selection,
+                true,
+                matches!(action, Some(Action::ResumeOptions)),
+            )?;
+            println!("{}", serde_json::to_string(&snapshot)?);
             Ok(())
         }
     }

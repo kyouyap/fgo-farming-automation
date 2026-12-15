@@ -204,3 +204,43 @@ fn manual_refill_fails_closed_when_battle_or_recovery_is_unresolved() {
     );
     assert!(j.get(&other).unwrap().usage.counts.is_empty());
 }
+
+#[test]
+fn configured_run_keeps_initial_profile_after_stop_and_restart() {
+    let yaml = "version: 1
+quest: 元のクエスト
+party: 編成
+runs: 4
+support: {}
+apples: [{type: gold, limit: 6}]
+turns: [{wave: 1, actions: [{np: 1}]}]";
+    let original = fgo::config::parse(yaml).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("quest.yaml");
+    std::fs::write(&path, yaml).unwrap();
+    let mut journal = Journal::open(tmp.path()).unwrap();
+    let run = journal
+        .start_configured(&path, "digest", RunProfile::new(&original, yaml))
+        .unwrap();
+    journal
+        .apply(&run.id, Event::Select(Gold, None, 4))
+        .unwrap();
+    journal.apply(&run.id, Event::Reserve(Gold)).unwrap();
+    journal.apply(&run.id, Event::Confirmed).unwrap();
+    journal.apply(&run.id, Event::Stop("停止".into())).unwrap();
+    drop(journal);
+
+    let edited = yaml
+        .replace("元のクエスト", "次のクエスト")
+        .replace("limit: 6", "limit: 60");
+    std::fs::write(&path, &edited).unwrap();
+    let journal = Journal::open(tmp.path()).unwrap();
+    let saved = journal.get(&run.id).unwrap();
+    assert_eq!(saved.usage.counts[&Gold], 1);
+    let profile = saved.profile.unwrap();
+    assert!(profile.matches_yaml(yaml));
+    assert!(!profile.matches_yaml(&edited));
+    assert_eq!(profile.quest, "元のクエスト");
+    assert_eq!(profile.target_wins, Some(4));
+    assert_eq!(profile.apples[0].limit, 6);
+}
