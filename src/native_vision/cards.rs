@@ -156,6 +156,9 @@ impl AffinityMarkers {
             // AttackScreenLocations.affinityRegion in the pinned FGA source.
             let x = [80, 221, 360, 499, 639][slot];
             let area = Rect(x, 160, 68.min(red.width - x), 72);
+            if !header_has_detail(rgb, Rect(x + 13, 178, 40, 48)) {
+                return None;
+            }
             match (
                 self.weak.locate_best(&red, area, 0.76),
                 self.resist.locate_best(&blue, area, 0.76),
@@ -167,6 +170,24 @@ impl AffinityMarkers {
             }
         })
     }
+}
+
+fn header_has_detail(rgb: &[u8], Rect(x, y, width, height): Rect) -> bool {
+    // Keep the edges out of the sample so a flat cover stays flat after resizing.
+    let mut sums = [0u64; 3];
+    let mut squares = [0u64; 3];
+    for row in y..y + height {
+        let start = (row * 697 + x) * 3;
+        for pixel in rgb[start..start + width * 3].chunks_exact(3) {
+            for (channel, &value) in pixel.iter().enumerate() {
+                let value = u64::from(value);
+                sums[channel] += value;
+                squares[channel] += value * value;
+            }
+        }
+    }
+    let n = (width * height) as u64;
+    (0..3).any(|i| squares[i] * n - sums[i] * sums[i] >= 8 * 8 * n * n)
 }
 
 pub(super) fn selection(frame: &Pixels, root: &Path) -> Result<(Vec<u8>, u8)> {
@@ -383,9 +404,26 @@ mod tests {
                 Some(Affinity::Weak),
             ]
         );
+        let mut occluded = Pixels::resize_rgb(&rgb, 697, Rect(0, 0, 697, 392), [1920, 1080]);
+        let cover = [70, 160, 204].repeat(194 * 204);
+        paint(&mut occluded, 1920, [605, 438], 194, &cover);
+        let occluded = reader
+            .observe(
+                &Frame {
+                    id: 2,
+                    png: rgb_png(&occluded, 1920, 1080),
+                    ..Default::default()
+                },
+                &catalog,
+            )
+            .unwrap();
+        assert_eq!(occluded.screen, "cards");
+        assert_eq!(occluded.cards, out.cards);
+        assert_eq!(occluded.card_affinities[1], None);
+
         let png = fs::read(root.join("jp_command.png")).unwrap();
         let mut frame = Frame {
-            id: 2,
+            id: 3,
             png,
             ..Default::default()
         };
@@ -397,7 +435,7 @@ mod tests {
         let viewport = Rect(0, 0, info.width as usize, info.height as usize);
         let mut rgb = Pixels::rgb(&info, &bytes, viewport, [1920, 1080]).unwrap();
         paint(&mut rgb, 1920, [658, 549], 66, &resist);
-        frame.id = 3;
+        frame.id = 4;
         frame.png = rgb_png(&rgb, 1920, 1080);
         let marked = reader.observe(&frame, &catalog).unwrap();
         assert_eq!(marked.screen, "cards");
@@ -422,7 +460,7 @@ mod tests {
 
         let mut conflicting = Pixels::resize_rgb(&rgb, 697, Rect(0, 0, 697, 392), [1920, 1080]);
         paint(&mut conflicting, 1920, [658, 477], 66, &weak);
-        frame.id = 4;
+        frame.id = 5;
         frame.png = rgb_png(&conflicting, 1920, 1080);
         let ambiguous = reader.observe(&frame, &catalog).unwrap();
         assert_eq!(ambiguous.card_affinities[1], None);
@@ -452,7 +490,7 @@ mod tests {
         }
         let mut padded = vec![0; 868 * 440 * 3];
         paint(&mut padded, 868, [86, 39], 697, &rgb);
-        frame.id = 5;
+        frame.id = 6;
         frame.png = rgb_png(&padded, 868, 440);
         let mirrored = Catalog {
             mirrored: true,

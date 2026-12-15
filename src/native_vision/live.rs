@@ -80,7 +80,13 @@ impl LiveReader {
                     .battle_templates
                     .as_ref()
                     .unwrap_or(&catalog.templates);
-                self.faces = faces::Faces::observe(self.faces.take(), &frame, root, &mut out);
+                self.faces = faces::Faces::observe(
+                    self.faces.take(),
+                    &frame,
+                    root,
+                    catalog.use_card_owner_templates,
+                    &mut out,
+                );
             } else {
                 self.faces = None;
             }

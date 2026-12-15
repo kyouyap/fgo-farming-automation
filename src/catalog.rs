@@ -45,6 +45,8 @@ pub struct Catalog {
     #[serde(skip)]
     pub track_card_owners: bool,
     #[serde(skip)]
+    pub use_card_owner_templates: bool,
+    #[serde(skip)]
     pub track_card_affinities: bool,
     #[serde(skip)]
     pub natural_ap_wait: bool,
@@ -271,9 +273,9 @@ fn resolve_in(
         mirrored: q.mirrored,
         natural_ap_wait: q.natural_ap_wait_secs.is_some(),
         track_card_owners: !q.card_owner_priority.is_empty()
-            || q.shuffle
-                .is_some_and(|r| matches!(r.when, crate::config::ShuffleWhen::NoNpMatching))
+            || q.requires_card_owner_templates()
             || chains.clone().any(|chain| *chain == Chain::Brave),
+        use_card_owner_templates: q.requires_card_owner_templates(),
         track_card_affinities,
         track_np_colors: chains.any(|chain| *chain != Chain::Brave),
         loot: q.loot.clone(),
@@ -341,6 +343,9 @@ impl Catalog {
                 );
                 sub.preflight(&variant)?;
             }
+        }
+        if q.requires_card_owner_templates() {
+            crate::native_vision::OwnerTemplates::open(&self.templates)?;
         }
         use crate::config::Action;
         let mut files = std::collections::BTreeSet::new();

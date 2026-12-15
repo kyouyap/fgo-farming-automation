@@ -14,6 +14,7 @@ mod cards;
 pub(crate) use cards::AffinityMarkers;
 mod faces;
 use crate::{config::Fruit, vision::CaptureOrigins};
+pub(crate) use faces::OwnerTemplates;
 use std::collections::HashMap;
 mod ocr;
 mod pixels;

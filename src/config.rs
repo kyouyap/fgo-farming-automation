@@ -886,6 +886,11 @@ impl Quest {
         })
     }
 
+    pub(crate) fn requires_card_owner_templates(&self) -> bool {
+        self.shuffle
+            .is_some_and(|rule| matches!(rule.when, ShuffleWhen::NoNpMatching))
+    }
+
     pub(crate) fn uses_card_affinity(&self) -> bool {
         matches!(
             self.shuffle,

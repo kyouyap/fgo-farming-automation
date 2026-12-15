@@ -27,6 +27,6 @@ turns:
 
 宝具色を使うには、編成の手本ディレクトリに `np-3-buster.png` のような画像を置く。ファイル名に前衛の枠番号 `1`、`2`、`3` と色 `arts`、`buster`、`quick` を指定する。既存の `np-3.png` などと同じ 1920×1080 相当の倍率で、宝具カードの色付き部分を切り出す。後続のカード選択の表示が重ならない部分を使う。使用可能な宝具に対して形と色が一致する手本が1色だけある場合、その色を使う。
 
-通常カードの所属照合は現在表示されている宝具の顔を参照する。宝具色の手本と通常カードの所属照合にはミラーリング用の画像が必要になる。
+通常カードの所属照合は現在表示されている宝具の顔を参照する。`shuffle.when: no_np_matching` を使う編成では、前衛の名前と通常カードの顔を登録する。 [シャッフルの手本](shuffle.md)
 
 FGA では色チェインと Mighty チェインの候補に宝具色を含める。Brave チェインは前衛枠を照合する。FGA の宝具色は詳細ダイアログで読み、形態変化などに応じて読み直す。Rust は戦闘手順にダイアログ操作を追加せず、カード画面で確認した宝具色を使う。Rust では YAML の優先順に `Brave` を置く。 [チェイン判定の比較元](https://github.com/Fate-Grand-Automata/FGA/tree/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/attack) [宝具色の読み取り](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/ServantTracker.kt)

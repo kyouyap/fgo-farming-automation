@@ -3,14 +3,67 @@ use crate::{
     mirror::Geometry,
     vision::{CaptureOrigins, Observation},
 };
-use std::path::{Path, PathBuf};
+use anyhow::{Context, Result, ensure};
+use std::{
+    fs::File,
+    path::{Path, PathBuf},
+};
 
 const FIELD_CENTERS: [usize; 3] = [94, 267, 438];
 const NP_CENTERS: [usize; 3] = [222, 346, 474];
 
+struct OwnerTemplate {
+    name: Template,
+    portrait: Template,
+}
+
+pub(crate) struct OwnerTemplates([OwnerTemplate; 3]);
+
+impl OwnerTemplates {
+    pub(crate) fn open(root: &Path) -> Result<Self> {
+        let slot = |n| -> Result<OwnerTemplate> {
+            let load = |part, size| -> Result<Template> {
+                let path = root.join(format!("card-owner-{n}-{part}.png"));
+                let pixels =
+                    Pixels::read(File::open(&path).with_context(|| path.display().to_string())?)
+                        .with_context(|| path.display().to_string())?;
+                ensure!(
+                    [pixels.width, pixels.height] == size,
+                    "前衛手本の寸法が不正です {}",
+                    path.display()
+                );
+                Template::new(&pixels)
+                    .with_context(|| format!("前衛手本が不鮮明です {}", path.display()))
+            };
+            Ok(OwnerTemplate {
+                name: load("name", [82, 12])?,
+                portrait: load("face", [23, 25])?,
+            })
+        };
+        Ok(Self([slot(1)?, slot(2)?, slot(3)?]))
+    }
+
+    fn match_roster(self, frame: &Pixels, areas: &[Rect; 3]) -> Option<[Template; 3]> {
+        for (i, entry) in self.0.iter().enumerate() {
+            entry.name.locate(frame, areas[i], 0.94)?;
+            if areas.iter().enumerate().any(|(other, &area)| {
+                i != other && entry.name.locate_best(frame, area, 0.77).is_some()
+            }) {
+                return None;
+            }
+        }
+        Some(self.0.map(|entry| entry.portrait))
+    }
+}
+
+enum Portraits {
+    ReadyNp([Option<Template>; 3]),
+    Registered([Template; 3]),
+}
+
 pub(super) struct Faces {
     roster: [Template; 3],
-    portraits: [Option<Template>; 3],
+    portraits: Portraits,
     geometry: Geometry,
     origins: CaptureOrigins,
     root: PathBuf,
@@ -23,19 +76,27 @@ impl Faces {
         previous: Option<Self>,
         frame: &Pixels,
         root: &Path,
+        registered: bool,
         out: &mut Observation,
     ) -> Option<Self> {
         let origins = out.capture_origins.as_ref()?;
         let skills = origins.skills as usize;
         let cards = origins.cards as usize;
+        let name_search = FIELD_CENTERS.map(|x| Rect(skills + x - 20, 405, 88, 16));
         if out.screen == "battle" && out.wave.is_some() && out.turn.is_some() {
             // The cards screen dims the persistent HUD, including these name strips.
             let [a, b, c] = FIELD_CENTERS.map(|x| {
                 Template::new(&frame.patch(Rect(skills + x - 17, 407, 82, 12))?.dimmed(70))
             });
+            let portraits = if registered {
+                let templates = OwnerTemplates::open(root).ok()?;
+                Portraits::Registered(templates.match_roster(frame, &name_search)?)
+            } else {
+                Portraits::ReadyNp(Default::default())
+            };
             return Some(Self {
                 roster: [a?, b?, c?],
-                portraits: Default::default(),
+                portraits,
                 geometry: out.geometry.clone(),
                 origins: origins.clone(),
                 root: root.into(),
@@ -50,11 +111,11 @@ impl Faces {
             || root != hand.root
             || out.id <= hand.id
             || out.picks < hand.picks
+            || registered != matches!(hand.portraits, Portraits::Registered(_))
         {
             return None;
         }
 
-        let name_search = FIELD_CENTERS.map(|x| Rect(skills + x - 20, 405, 88, 16));
         let mut unique = [true; 3];
         for (i, name) in hand.roster.iter().enumerate() {
             name.locate_best(frame, name_search[i], 0.94)?;
@@ -67,8 +128,10 @@ impl Faces {
         }
 
         // After the first pick the NP art can be covered by card-chain effects.
-        if out.picks == 0 {
-            hand.portraits = std::array::from_fn(|i| {
+        if out.picks == 0
+            && let Portraits::ReadyNp(portraits) = &mut hand.portraits
+        {
+            *portraits = std::array::from_fn(|i| {
                 if !out.nps.contains(&(i as u8 + 1)) {
                     return None;
                 }
@@ -81,8 +144,11 @@ impl Faces {
             out.cards[index]?;
             let area = Rect(cards + index * 697 / 5 + 24, 240, 90, 70);
             let scores = std::array::from_fn(|i| {
-                hand.portraits[i]
-                    .as_ref()
+                let portrait = match &hand.portraits {
+                    Portraits::ReadyNp(portraits) => portraits[i].as_ref(),
+                    Portraits::Registered(portraits) => Some(&portraits[i]),
+                };
+                portrait
                     .and_then(|p| p.locate_best(frame, area, 0.80))
                     .map_or(0.0, |hit| hit.score)
             });
@@ -127,6 +193,171 @@ mod tests {
         assert_eq!(owner([0.89, 0.47, 0.0], [true; 3]), None);
         assert_eq!(owner([0.98, 0.47, 0.0], [false, true, false]), None);
         assert_eq!(owner([0.98, 0.47, 0.0], [true; 3]), Some(1));
+    }
+
+    #[test]
+    #[ignore = "requires local JP battle and selection captures"]
+    fn registered_faces_allow_shuffling_when_the_only_ready_np_has_no_face_card() {
+        use crate::{catalog, mirror::guard, native_vision::pixels::decode};
+        use std::io::Cursor;
+
+        let data = std::env::var_os("FGO_FACE_FRAMES").expect("FGO_FACE_FRAMES");
+        let source = Path::new(&data).canonicalize().unwrap();
+        let local = tempfile::tempdir().unwrap();
+        let templates = local.path().join("templates");
+        fs::create_dir(&templates).unwrap();
+        for entry in fs::read_dir(source.join("templates-karna"))
+            .unwrap()
+            .flatten()
+        {
+            if entry.path().is_file() {
+                std::os::unix::fs::symlink(entry.path(), templates.join(entry.file_name()))
+                    .unwrap();
+            }
+        }
+        for prefix in ["master-ready", "master-spent"] {
+            fs::copy(
+                templates.join(format!("{prefix}-1.png")),
+                templates.join(format!("{prefix}-3.png")),
+            )
+            .unwrap();
+        }
+        fs::write(
+            local.path().join("catalog.json"),
+            r#"{"parties":{"p":"party.png"}}"#,
+        )
+        .unwrap();
+        fs::copy(
+            templates.join("preview-party.png"),
+            local.path().join("party.png"),
+        )
+        .unwrap();
+        let fixture = |name: &str| {
+            let png = fs::read(source.join("verify2").join(format!("{name}.png"))).unwrap();
+            let (info, bytes) = decode(Cursor::new(&png)).unwrap();
+            let area = Rect(0, 0, info.width as usize, info.height as usize);
+            Pixels::rgb(&info, &bytes, area, [868, 440]).unwrap()
+        };
+        let png = |rgb: &[u8], width: usize, height: usize| {
+            let mut bytes = Vec::new();
+            let mut encoder = png::Encoder::new(&mut bytes, width as u32, height as u32);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(rgb)
+                .unwrap();
+            bytes
+        };
+        let crop = |rgb: &[u8], area: Rect| Pixels::resize_rgb(rgb, 868, area, [area.2, area.3]);
+        let save = |name: &str, rgb: &[u8], area: Rect| {
+            fs::write(templates.join(name), png(&crop(rgb, area), area.2, area.3)).unwrap();
+        };
+
+        let hud = fixture("k-initial");
+        let cards = fixture("k-cards");
+        save("preview-card-back.png", &cards, Rect(738, 385, 32, 24));
+        let q = config::parse(
+            "version: 1
+quest: q
+party: p
+runs: 1
+mirrored: true
+support: {max_refreshes: 0}
+shuffle: {wave: 1, when: no_np_matching}
+turns: [{wave: 1, actions: [{np: 1}]}]",
+        )
+        .unwrap();
+        let incomplete = catalog::resolve(&q, local.path()).unwrap();
+        let error = incomplete.preflight(&q).unwrap_err();
+        assert!(format!("{error:#}").contains("card-owner-1-name.png"));
+        for (slot, (cx, x)) in FIELD_CENTERS.into_iter().zip([415, 276, 135]).enumerate() {
+            let n = slot + 1;
+            save(
+                &format!("card-owner-{n}-name.png"),
+                &hud,
+                Rect(43 + cx - 17, 407, 82, 12),
+            );
+            save(
+                &format!("card-owner-{n}-face.png"),
+                &cards,
+                Rect(x, 265, 23, 25),
+            );
+        }
+        let catalog = catalog::resolve(&q, local.path()).unwrap();
+        catalog.preflight(&q).unwrap();
+        let (catalog, _frozen) = catalog.pin(&q, local.path()).unwrap();
+
+        let geometry = Geometry {
+            window: 1,
+            pixels: [868, 440],
+            points_size: [868, 440],
+            ..Default::default()
+        };
+        let frame = |id, rgb: &[u8]| Frame {
+            id,
+            geometry: geometry.clone(),
+            png: png(rgb, 868, 440),
+        };
+        let mut reader = LiveReader::default();
+        let before = reader.observe(&frame(1, &hud), &catalog).unwrap();
+        let original = reader.observe(&frame(2, &cards), &catalog).unwrap();
+        assert_eq!(
+            original.card_owners,
+            [Some(3), Some(2), Some(1), Some(3), Some(2)]
+        );
+        let mut kept = battle::Battle::default();
+        assert_eq!(
+            battle::next(&q, &mut kept, &before),
+            Decision::Act(Intent::Attack)
+        );
+        assert_eq!(
+            battle::next(&q, &mut kept, &original),
+            Decision::Act(Intent::Np(1))
+        );
+
+        let mut no_match = cards.clone();
+        let blond = crop(&cards, Rect(249, 240, 90, 65));
+        for (j, row) in blond.chunks_exact(90 * 3).enumerate() {
+            let i = ((240 + j) * 868 + 388) * 3;
+            no_match[i..i + row.len()].copy_from_slice(row);
+        }
+        for y in 100..168 {
+            no_match[(y * 868 + 519) * 3..(y * 868 + 601) * 3].fill(0);
+        }
+        let hand = reader.observe(&frame(3, &no_match), &catalog).unwrap();
+        assert_eq!(hand.nps, [1]);
+        assert_eq!(
+            hand.card_owners,
+            [Some(3), Some(2), Some(2), Some(3), Some(2)]
+        );
+        let mut battle = battle::Battle::default();
+        assert_eq!(
+            battle::next(&q, &mut battle, &before),
+            Decision::Act(Intent::Attack)
+        );
+        assert_eq!(
+            battle::next(&q, &mut battle, &hand),
+            Decision::Act(Intent::CardBack)
+        );
+        let latest = reader.observe(&frame(4, &no_match), &catalog).unwrap();
+        assert!(guard(&hand, &latest, Intent::CardBack).is_ok());
+
+        let mut wrong_hud = hud;
+        for y in 407..419 {
+            let start = (y * 868 + 120) * 3;
+            wrong_hud.copy_within(start..start + 82 * 3, (y * 868 + 293) * 3);
+        }
+        assert_eq!(
+            reader
+                .observe(&frame(5, &wrong_hud), &catalog)
+                .unwrap()
+                .screen,
+            "battle"
+        );
+        let unverified = reader.observe(&frame(6, &no_match), &catalog).unwrap();
+        assert_eq!(unverified.card_owners, [None; 5]);
+        assert!(guard(&hand, &unverified, Intent::CardBack).is_err());
     }
 
     #[test]
