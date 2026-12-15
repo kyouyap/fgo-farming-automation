@@ -25,6 +25,20 @@ policy:
 
 強化確認を開いた後に上限超過が判明した場合、`--check-result` またはGUIの結果照合で、対象と選択素材が一致する画面を確認できる。一致した場合は、消費を伴わない画面移動だけを確定する。選択記録と既存の消費は保持し、上限を超える強化の承認は表示しない。
 
-一覧全体の選択数、登録した素材枠、強化前のレベル、保護・装備・数量、QPの条件が合う場合だけ強化する。素材は品目ごとに1枠まで。経験値礼装の作成では同名のレベル1礼装を含める条件を維持し、その1枠分を確保する。一覧内で選択済みの枠を見失うページ移動は行わない。
+一覧全体の選択数、登録した素材枠、強化前のレベル、保護・装備・数量、QPの条件が合う場合だけ強化する。素材は品目ごとに1枠まで。経験値礼装の作成では同名のレベル1礼装を含める条件を維持し、その1枠分を確保する。
+
+## 複数ページの素材一覧
+
+通常のサーヴァントまたは概念礼装の強化でページを移動する場合は、各 `material_list` にページ固有の `title` と `material_page` を登録する。1〜20の連番を使い、すべてのページで素材枠IDを一意にする。1ページ目の未選択状態から開始する。
+
+```yaml
+material_page:
+  number: 1
+  next_button: { image: material-page-1.png, rect: [270, 44, 34, 20] }
+```
+
+`next_button` は登録した次のページを開くボタンで、最後のページでは省く。座標例は合成画像用。枠を追加できる間は現在のページで追加し、追加できる枠がなくなったらページ移動をプレビューする。連続実行中でもページ移動には個別の承認を使い、移動結果を確認した時点で停止する。
+
+移動時は表示中の選択済み枠と一覧全体の選択数を照合し、別ページの素材は台帳の選択記録から引き継ぐ。強化を確定する前に、強化確認画面で全ページ分の素材を個別に再照合する。応答が途切れた場合は、登録した移動先と選択数が確認できる画面で `--check-result` を使う。経験値礼装の作成には同じページ内の選択手順を使う。
 
 固定版FGAの素材選択と強化確認の手順を参照した。座標と表示は実機未検証で、合成画像と模擬MCPで検証した。 [AutoServantLevel.kt](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/entrypoints/AutoServantLevel.kt) [AutoCEBomb.kt](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/entrypoints/AutoCEBomb.kt)

@@ -75,6 +75,16 @@ def server():
                 Path("screen").write_text(next_frame)
                 if case in ("inventory-lost", "inventory-base-lost"):
                     return
+            elif case.startswith("pages"):
+                frame = Path("screen").read_text()
+                destination = {
+                    "page-one-empty": "page-two-empty" if case == "pages-empty" else "page-one-selected",
+                    "page-one-selected": "page-two-empty" if case == "pages-lost" else "page-two-one",
+                    "page-two-one": "page-two-two", "page-two-two": "other", "other": "success",
+                }[frame]
+                Path("screen").write_text(destination)
+                if case == "pages-lost":
+                    return
             elif case == "checkbox-two":
                 frame = Path("screen").read_text()
                 Path("screen").write_text({"checkbox-base": "checkbox-wrong", "checkbox-wrong": "checkbox-two",
@@ -782,7 +792,7 @@ def exercise_checkboxes(root, run):
     print("Checked gift flow preserved the reserved row, rejected multiple/unknown selections, and received only after approval")
 
 
-def exercise_material_inventory(root, run, *, ce_base=False):
+def exercise_material_inventory(root, run, *, ce_base=False, pages_only=False):
     rng = random.Random(91)
     base = rng.randbytes(320 * 180)
     total = [122, 40, 20, 20]
@@ -990,6 +1000,93 @@ def exercise_material_inventory(root, run, *, ce_base=False):
         print("CE base, bound copy details and legacy pending receipt guard verified without sending stale input")
         return
 
+    title_one, title_two = patch([0, 0, 40, 32]), patch([0, 0, 40, 32])
+    nav = patch([270, 44, 34, 20])
+    frame("page-one-empty", title_one, nav)
+    frame("page-one-selected", title_one, nav, first, one, enabled)
+    frame("page-two-empty", title_two)
+    frame("page-two-one", title_two, one, enabled)
+    frame("page-two-two", title_two, second, two, enabled)
+    _, rows = header.split("      candidates:\n", 1)
+    row_one, row_two = rows.split("        - slot: [5,150", 1)
+    row_two = "        - slot: [5,150" + row_two
+
+    def page(number, name, row):
+        record = panel("material_list", name, common)
+        record = record[:record.index("selected_total:")] + "selected_total: !choices " + json.dumps(choices) + "}\n"
+        record += f"      material_page: {{number: {number}"
+        if number == 1:
+            record += f", next_button: {{image: page-one-empty, rect: {nav[0]}}}"
+        return (record + "}\n" + f"      selection_done: {{image: inventory-two, rect: {done}}}\n"
+                + "      candidates:\n" + row)
+
+    def paged_workspace(name, *, plan=policy):
+        cwd = workspace(name)
+        for path in root.glob("page-*"):
+            (cwd / path.name).symlink_to(path)
+        (cwd / "task.yaml").write_text(
+            f"job: {name}\npolicy: {json.dumps(plan)}\nprofile:\n  size: [320,180]\n  panels:\n"
+            + page(1, "page-one-empty", row_one) + page(2, "page-two-empty", row_two) + confirm + result)
+        (cwd / "screen").write_text("page-one-empty")
+        return cwd
+
+    cwd = paged_workspace("paged-material")
+    screen = cwd / "screen"
+    (cwd / "last").symlink_to(root / "last")
+    screen.write_text("page-two-empty")
+    run("preview", ok=False, cwd=cwd)
+    screen.write_text("page-one-empty")
+    path = cwd / "task.yaml"
+    original = path.read_text()
+    path.write_text(original.replace("id: second\n", "id: first\n"))
+    run("preview", ok=False, error="ページ間で重複", cwd=cwd)
+    wrong_review = (confirm.replace("image: other", "image: last")
+                    .replace('"image": "other"', '"image": "last"')
+                    .replace('"value": "ember"', '"value": "unrelated"'))
+    path.write_text(original + wrong_review)
+    approval = run("preview", limit=4, cwd=cwd)
+    picked = run("pages", approval["approve_batch"], limit=4, cwd=cwd)
+    assert picked["completed"] == 1 and picked["usage"]["material_inventory"]["selected"] == {"first": material}
+    assert touches(cwd) == [first_click]
+    approval = run("preview", cwd=cwd)
+    assert approval["confirmation"]["screen"] == "advance_material_page"
+    assert approval["confirmation"]["next_page"] == 2
+    assert approval["projected"]["material_inventory"]["page"] == 2
+    run("pages-lost", approval["approve_once"], ok=False, cwd=cwd)
+    run("normal", approval["approve_once"], ok=False, error="結果確認のみ可能", cwd=cwd)
+    run("normal", check=True, ok=False, cwd=cwd)
+    screen.write_text("page-one-selected")
+    run("normal", check=True, ok=False, cwd=cwd)
+    screen.write_text("page-two-one")
+    moved = run("relocated", check=True, cwd=cwd)
+    settled = run("relocated", check=True, accept=moved["relocation"]["token"], cwd=cwd)
+    assert settled["usage"] == approval["projected"] and not settled["sent"]
+    assert touches(cwd) == [first_click, {"x": 287, "y": 54}]
+    approval = run("preview", cwd=cwd)
+    assert approval["confirmation"]["selection"]["selected"] == {"first": material}
+    chosen = run("pages", approval["approve_once"], cwd=cwd)
+    assert chosen["usage"]["material_inventory"]["selected"] == selections
+    screen.write_text("last")
+    run("preview", ok=False, error="素材一覧の選択記録と強化画面が不一致", cwd=cwd)
+    assert touches(cwd) == [first_click, {"x": 287, "y": 54}, second_click]
+    screen.write_text("page-two-two")
+    approval = run("preview", limit=4, cwd=cwd)
+    final = run("pages", approval["approve_batch"], limit=4, cwd=cwd)
+    assert final["completed"] == 2 and final["usage"]["spent"] == 90
+    assert final["usage"]["materials"] == {"ember": 1, "fou": 1}
+    assert touches(cwd) == [first_click, {"x": 287, "y": 54}, second_click, finish_click, enhance_click]
+
+    cwd = paged_workspace("paged-material-empty", plan=dict(policy, materials={"fou": 1}))
+    approval = run("preview", limit=4, cwd=cwd)
+    moved = run("pages-empty", approval["approve_batch"], limit=4, cwd=cwd)
+    assert moved["completed"] == 1 and moved["usage"]["material_inventory"]["selected"] == {}
+    assert moved["usage"]["material_inventory"]["page"] == 2
+    assert touches(cwd) == [{"x": 287, "y": 54}]
+    assert run("preview", cwd=cwd)["confirmation"]["slot"] == "second"
+    print("Material page transitions preserve selected identity and require separate approval")
+    if pages_only:
+        return
+
     cwd = workspace("inventory-batch")
     approval = run("preview", limit=4, cwd=cwd)
     assert approval["confirmation"]["slot"] == "first"
@@ -1133,8 +1230,8 @@ def exercise(binary, root, *, only=None):
     if only == "checkbox":
         exercise_checkboxes(root, run)
         return
-    if only in ("inventory", "ce-base"):
-        exercise_material_inventory(root, run, ce_base=only == "ce-base")
+    if only in ("inventory", "ce-base", "pages"):
+        exercise_material_inventory(root, run, ce_base=only == "ce-base", pages_only=only == "pages")
         return
 
     Path("screen").write_text("before")

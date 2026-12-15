@@ -26,7 +26,7 @@ enum PanelSessionTest {
                         "checkbox-list", "checkbox-missing", "checkbox-two", "checkbox-duplicate", "checkbox-pick", "checkbox-receive", "checkbox-wrong-row", "checkbox-wrong-total",
                         "checkbox-disabled", "checkbox-wrong-projection",
                         "inventory-add", "inventory-review", "inventory-enhance", "inventory-wrong", "inventory-duplicate",
-                        "inventory-blocked",
+                        "inventory-blocked", "page-move", "page-bad-destination", "page-extra-action", "page-relocation",
                         "ce-base-pick", "ce-base-open", "ce-base-duplicate", "ce-base-wrong-slot", "ce-base-bad-result",
                         "ce-base-confirm", "ce-base-copy-missing", "ce-base-copy-slot", "ce-base-copy-level", "ce-base-copy-rarity",
                         "skill-menu", "skill-menu-bad", "skill-menu-bad-suffix", "skill-suffix-final",
@@ -166,6 +166,7 @@ enum PanelSessionTest {
         try await verifyCheckboxGift(root)
         print("プレゼントの単一選択と受取、選択行と予算の一致を確認")
         try await verifyMultipleMaterials(root)
+        try await verifyMaterialPages(root)
         print("複数素材の選択と強化確認への移動、素材・レベルの照合を確認")
         try await verifyCEBase(root)
         print("ベース礼装と同名素材の別枠、素材一覧への移動前後、利用量の整合性を確認")
@@ -314,6 +315,43 @@ enum PanelSessionTest {
             guard case .failed(_, requiresResult: false) = session.phase else { fatalError("Invalid material inventory armed approval") }
             precondition(session.approval == nil)
         }
+    }
+
+    private static func verifyMaterialPages(_ root: URL) async throws {
+        let session = PanelSession(root: root) { _ in nil }
+        for name in ["page-move", "page-extra-action"] {
+            session.choose(root.appendingPathComponent(name + ".yaml"))
+            session.setRun(.batch(4))
+            session.preview()
+            try await finish(session)
+            let preview = previewOf(session)
+            precondition(preview.offer.confirmation.movesMaterialPage)
+            precondition(preview.offer.projected.materialInventory?.page == 2)
+            precondition(preview.offer.projected.materialInventory?.selected.isEmpty == true)
+            session.requestApproval(preview.id)
+            session.approve(preview.id, reviewed: true)
+            try await finish(session)
+            if name == "page-extra-action" {
+                guard case .failed(_, requiresResult: true) = session.phase else { fatalError("Extra page action was accepted") }
+            } else {
+                guard case .completed(let message, let summary) = session.phase else { fatalError("Material page was not confirmed") }
+                precondition(message.contains("次のページ") && summary.usage == preview.offer.projected)
+            }
+        }
+        session.choose(root.appendingPathComponent("page-bad-destination.yaml"))
+        session.preview()
+        try await finish(session)
+        guard case .failed(_, requiresResult: false) = session.phase else { fatalError("Skipped page was accepted") }
+
+        session.choose(root.appendingPathComponent("page-relocation.yaml"))
+        session.checkResult()
+        try await finish(session)
+        guard case .relocation(let relocation) = session.phase else { fatalError("Page relocation was not offered") }
+        session.reviewRelocation(relocation.id)
+        session.acceptRelocation(relocation.id, attested: true)
+        try await finish(session)
+        guard case .completed(_, let summary) = session.phase else { fatalError("Page relocation did not reconcile") }
+        precondition(summary.usage.materialInventory?.page == 2 && summary.usage.materialInventory?.selected.count == 1)
     }
 
     private static func verifyCheckboxGift(_ root: URL) async throws {
@@ -941,6 +979,39 @@ enum PanelSessionTest {
                 response.update(usage=changed, sent=True, confirmed=True, completed=1)
             else:
                 response.update(confirmation=confirmation, projected=projected, approve_once=token)
+            print(json.dumps(response))
+            sys.exit()
+
+        if path.stem.startswith("page-"):
+            name = path.stem
+            target = dict(kind="servant", id="fixture")
+            policy = dict(mode="enhance", target=target, goal=9, max_qp=100, pick_materials=True,
+                          max_pick_materials=2, materials={"種火": 1})
+            prior = dict(target=target, current=8, level_cap=10, selected={}, page=1)
+            if name == "page-relocation":
+                prior["selected"] = dict(first=dict(item="種火", stock=3, quantity=1, equipped=False, protected=False))
+            usage = dict(count=0, spent=0, resets=0, level=None, materials={})
+            projected = dict(usage, material_inventory=dict(prior, page=2))
+            confirmation = dict(screen="advance_material_page", selection=prior,
+                                next_page=3 if name == "page-bad-destination" else 2)
+            response = dict(job="fixture", policy=policy, usage=usage, sent=False)
+            if check:
+                assert name == "page-relocation"
+                response["usage"] = projected
+                if accept:
+                    response["confirmed"] = True
+                else:
+                    previous = dict(window=20, origin=[-80, 25], points_size=[868, 440], pixels=[868, 440], rect=[0, 0, 868, 440])
+                    response["relocation"] = dict(token="c"*64, previous=previous,
+                                                  current=dict(previous, window=25), action=confirmation)
+            elif approved:
+                response.update(usage=projected, sent=True, confirmed=True, completed=2 if name == "page-extra-action" else 1)
+            else:
+                response.update(confirmation=confirmation, projected=projected)
+                if batch:
+                    response.update(approve_batch=token, batch_limit=limit)
+                else:
+                    response["approve_once"] = token
             print(json.dumps(response))
             sys.exit()
 

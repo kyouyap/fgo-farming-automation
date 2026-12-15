@@ -300,15 +300,24 @@ final class PanelSession: ObservableObject {
                     phase = .completed(message, summary)
                     return
                 }
+                if preview.offer.confirmation.movesMaterialPage && count != 1 {
+                    phase = .failed("素材のページ移動後に追加操作が行われました。", requiresResult: true)
+                    return
+                }
                 if count == 1, let planned = preview.offer.confirmation.plannedInventory {
                     guard summary.policy.maxPickMaterials == prior.policy.maxPickMaterials,
                           summary.usage.matchesInventory(planned, from: prior.usage) else {
                         phase = .failed("素材一覧の操作結果が承認内容と一致しませんでした。", requiresResult: true)
                         return
                     }
-                    let message = preview.offer.confirmation.selectsMaterial
-                        ? "素材を1件追加しました。続けるには画面を再確認してください。"
-                        : "強化の確認画面へ移動しました。強化には別の承認が必要です。"
+                    let message: String
+                    if preview.offer.confirmation.movesMaterialPage {
+                        message = "素材の次のページに移動しました。続けるには画面を再確認してください。"
+                    } else if preview.offer.confirmation.selectsMaterial {
+                        message = "素材を1件追加しました。続けるには画面を再確認してください。"
+                    } else {
+                        message = "強化の確認画面へ移動しました。強化には別の承認が必要です。"
+                    }
                     phase = .completed(message, summary)
                     return
                 }

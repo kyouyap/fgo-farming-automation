@@ -290,9 +290,15 @@ private struct PanelOfferDetails: View {
                         Text("ベース礼装の選択と素材一覧への移動は、それぞれ1回に数えます。別枠で確認した同名礼装だけを素材に使います。")
                             .foregroundStyle(.orange)
                     }
-                    if offer.summary.policy.maxPickMaterials != nil {
+                    if offer.confirmation.movesMaterialPage {
+                        Text("次の素材ページを開くと停止します。移動先で続けるには別の承認が必要です。")
+                            .foregroundStyle(.orange)
+                    } else if offer.summary.policy.maxPickMaterials != nil {
                         Text("素材1件の追加、一覧から強化確認への移動、強化の確定は、それぞれ1回に数えます。選択内容と予算が合えばQPと素材を消費して強化します。")
                             .foregroundStyle(.orange)
+                        if offer.confirmation.materialInventory?.page != nil {
+                            Text("素材の次のページへ進む場合は改めて承認します。")
+                        }
                     } else if offer.summary.policy.pickMaterials {
                         Text("素材の選択も1回に数えます。次の回で選択内容と予算を照合し、条件が合えばQPと素材を消費して強化します。")
                             .foregroundStyle(.orange)
@@ -321,7 +327,9 @@ private struct PanelOfferDetails: View {
             if offer.run == .once && (offer.confirmation.ceBase != nil || offer.confirmation.opensCEMaterials) {
                 Text("今回はベース礼装の選択または素材一覧への移動までです。素材とQPを消費する強化には別の承認が必要です。")
             }
-            if offer.selectsMaterialOnly {
+            if offer.confirmation.movesMaterialPage && offer.run == .once {
+                Text("次の素材ページを開きます。続けるには画面を再確認してください。")
+            } else if offer.selectsMaterialOnly {
                 Text("今回は素材の選択までです。QPと素材を消費する強化には別の承認が必要です。")
             } else if offer.run == .once && offer.confirmation.materialInventory != nil {
                 Text("今回は強化の確認画面への移動までです。強化には別の承認が必要です。")
@@ -424,7 +432,12 @@ private struct PanelBudgetView: View {
                 LabeledContent("素材一覧", value: stage.materialsOpen ? "確認済み" : "移動前")
             }
             if let inventory = (confirmedUsage ?? summary.usage).materialInventory {
-                Text("選択済みの素材").font(.headline)
+                if let page = inventory.page {
+                    LabeledContent("素材ページ", value: String(page))
+                }
+                if !inventory.selected.isEmpty {
+                    Text("選択済みの素材").font(.headline)
+                }
                 ForEach(inventory.selected.keys.sorted(), id: \.self) { slot in
                     if let material = inventory.selected[slot] {
                         PanelMaterialDetails(material: material, quantityLabel: "選択")

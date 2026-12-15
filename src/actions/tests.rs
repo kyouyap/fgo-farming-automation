@@ -611,6 +611,7 @@ materials: {base: 1, other: 1, extra: 1}",
     .unwrap();
     let target = Target::CraftEssence { id: "base".into() };
     let empty = InventorySelection {
+        page: None,
         base_slot: None,
         target: target.clone(),
         current: 1,
@@ -787,6 +788,7 @@ materials: {base: 1, filler: 1}",
     policy.review(&open, &mut usage).unwrap();
     assert!(policy.review(&open, &mut usage).is_err());
     let inventory = InventorySelection {
+        page: None,
         base_slot: Some(base.slot.clone()),
         target: target.clone(),
         current: 1,

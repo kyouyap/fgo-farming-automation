@@ -43,6 +43,7 @@ struct Panel {
     end_mark: Option<Mark>,
     #[serde(default)]
     candidates: Vec<picker::Candidate>,
+    material_page: Option<picker::MaterialPage>,
     #[serde(default)]
     selection_done: Option<Mark>,
     #[serde(default)]
@@ -373,6 +374,7 @@ impl Reader<'_> {
             Ok(())
         }
         let size = self.profile.size;
+        self.validate_material_pages()?;
         let mut marks = vec![];
         let multi_pick = matches!(
             self.material_plan.as_ref(),
@@ -578,6 +580,7 @@ impl Reader<'_> {
             crate::actions::Screen::PickMaterial { .. }
                 | crate::actions::Screen::SelectMaterial { .. }
                 | crate::actions::Screen::ReviewMaterials { .. }
+                | crate::actions::Screen::AdvanceMaterialPage { .. }
         ) {
             ensure!(
                 self.profile
@@ -887,6 +890,17 @@ impl Reading {
                 matches!(reading, Screen::Enhance { .. }) && selection.matches(&reading)
             });
         }
+        if let Screen::AdvanceMaterialPage {
+            selection,
+            next_page,
+            ..
+        } = screen
+        {
+            return selection.advancing(*next_page).is_ok_and(|expected| {
+                self.checked()
+                    .is_ok_and(|reading| expected.matches(&reading))
+            });
+        }
         if let Screen::SelectGift {
             gift,
             previous_gifts,
@@ -980,10 +994,18 @@ impl Reader<'_> {
             // Arrival is proven by the overlap even if the next move exceeds the budget.
             return Ok(());
         }
-        // A skill menu tap has no cost. Settle only its arrival even if
-        // this enhancement is too expensive. Every spend has a separate review.
-        if matches!(before, crate::actions::Screen::OpenSkill { .. }) {
-            ensure!(panel.proves(before), "選択したスキルが一致しません");
+        // These moves settle independently of whether the next action is allowed.
+        if matches!(
+            before,
+            crate::actions::Screen::OpenSkill { .. }
+                | crate::actions::Screen::AdvanceMaterialPage { .. }
+        ) {
+            ensure!(panel.proves(before), "操作後の移動先が一致しません");
+            return Ok(());
+        }
+        if matches!(before, crate::actions::Screen::SelectMaterial { selection, .. } if selection.page.is_some())
+        {
+            ensure!(panel.proves(before), "ページの素材選択が一致しません");
             return Ok(());
         }
         if before.is_transfer() {

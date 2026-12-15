@@ -156,8 +156,14 @@ fn panel_mode(reading: &Reading, policy: &Policy) -> Result<Mode> {
         }
         (
             Some(
-                "pick_material" | "select_material" | "review_materials" | "enhance_ready"
-                | "enhance" | "enhance_result",
+                "pick_material"
+                | "select_material"
+                | "review_materials"
+                | "advance_material_page"
+                | "material_page_arrived"
+                | "enhance_ready"
+                | "enhance"
+                | "enhance_result",
             ),
             Policy::Enhance { target, .. },
         ) if data["target"]

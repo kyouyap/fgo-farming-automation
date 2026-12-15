@@ -346,11 +346,21 @@ fn step(
             return Ok(json!({"confirmed":true,"usage":projected,"sent":true,"completed":round-1}));
         }
         let before = first.panel.checked()?;
-        // A second menu visit could silently switch slots if the selected
-        // servant's level changed. Renew approval at every menu boundary.
-        if round > 1 && matches!(before, Screen::OpenSkill { .. }) {
+        // Require new approval at a skill menu or material page boundary.
+        if round > 1
+            && matches!(
+                before,
+                Screen::OpenSkill { .. }
+                    | Screen::AdvanceMaterialPage { .. }
+                    | Screen::MaterialPageArrived { .. }
+            )
+        {
             return Ok(json!({"confirmed":true,"usage":projected,"sent":true,"completed":round-1}));
         }
+        ensure!(
+            !matches!(before, Screen::MaterialPageArrived { .. }),
+            "この素材ページで実行できる操作がありません"
+        );
         let opens = first.panel.opens_dialog();
         if opens {
             reader.require_dialog(&before)?;
@@ -449,9 +459,10 @@ fn step(
             // device changed. Reserve the zero-cost move before dispatch.
             input.send(&dispatch, reader, &mut reserve)?;
             std::thread::sleep(Duration::from_millis(350));
-            let (usage, arrived) = result(input, reader, journal, 1)?;
+            let moves_page = matches!(before, Screen::AdvanceMaterialPage { .. });
+            let (usage, arrived) = result(input, reader, journal, if moves_page { 16 } else { 1 })?;
             progress("confirmed", &usage);
-            if round == limit || arrived.panel.fields["screen"] == "gift_end" {
+            if round == limit || moves_page || arrived.panel.fields["screen"] == "gift_end" {
                 return Ok(json!({"confirmed":true,"usage":usage,"sent":true,"completed":round}));
             }
             landing = Some(arrived);

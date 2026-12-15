@@ -7,7 +7,7 @@ struct PanelField: Equatable {
 
 private enum PanelKey: String, CodingKey {
     case material, pickMaterials, rows, maxScrolls, gift, giftPlan, previousGifts, maxGiftRows, selectGifts, maxPickMaterials, selection, slot
-    case levels, screen, mode, pool, draws, points, cost, freeSlots, event, boxNumber, currency, giftSlots
+    case nextPage, levels, screen, mode, pool, draws, points, cost, freeSlots, event, boxNumber, currency, giftSlots
     case resetWhen, prizeClaimed, remaining, resetAvailable, row, item, quantity, target, current, after, levelCap, qp, selected, selectedTotal
     case maxDraws, maxPoints, firstBox, maxBoxes, maxCurrency, maxStack, maxTotal, goal, maxQp, materials
     case allowDailyFree, maxSummons, free, exp, gain
@@ -129,12 +129,14 @@ struct PanelCEBaseStage: Decodable, Equatable {
 
 struct PanelMaterialInventory: Decodable, Equatable {
     let baseSlot: String?
+    var page: Int?
     let target: PanelTarget
     let current, levelCap: UInt32
     var selected: [String: PanelMaterial]
 
     var valid: Bool {
         current > 0 && current < levelCap && selected.keys.allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            && (page.map { (1...20).contains($0) && baseSlot == nil } ?? true)
             && selected.values.allSatisfy(\.canSelect) && Set(selected.values.map(\.item)).count == selected.count
     }
 
@@ -143,6 +145,13 @@ struct PanelMaterialInventory: Decodable, Equatable {
         var next = self
         next.selected[slot] = material
         return next.valid ? next : nil
+    }
+
+    func advancing(to destination: Int) -> Self? {
+        guard let page, (1..<20).contains(page), destination == page + 1 else { return nil }
+        var next = self
+        next.page = destination
+        return next
     }
 
     func matchesMaterials(_ materials: [PanelMaterial]) -> Bool {
@@ -192,6 +201,7 @@ struct PanelConfirmation: Decodable {
         case pickMaterial = "pick_material", scrollGifts = "scroll_gifts"
         case selectGift = "select_gift", receiveGift = "receive_gift"
         case selectMaterial = "select_material", reviewMaterials = "review_materials"
+        case advanceMaterialPage = "advance_material_page"
         case selectCEBase = "select_ce_base", openCEMaterials = "open_ce_materials"
     }
 
@@ -238,6 +248,7 @@ struct PanelConfirmation: Decodable {
 
     var opensCEMaterials: Bool { screen == .openCEMaterials }
     var selectsMaterial: Bool { screen == .pickMaterial || screen == .selectMaterial }
+    var movesMaterialPage: Bool { screen == .advanceMaterialPage }
     let giftScroll: PanelGiftScroll?
     let checkboxGift: PanelGiftRow?
     let giftPlan: [PanelGiftRow]
@@ -297,7 +308,7 @@ struct PanelConfirmation: Decodable {
             openBaseRarity = nil
         }
         materialSelection = screen == .pickMaterial ? try PanelMaterialSelection(values: values) : nil
-        if screen == .selectMaterial || screen == .reviewMaterials {
+        if screen == .selectMaterial || screen == .reviewMaterials || screen == .advanceMaterialPage {
             let inventory = try values.decode(PanelMaterialInventory.self, forKey: .selection)
             guard inventory.valid else {
                 throw DecodingError.dataCorruptedError(forKey: .selection, in: values, debugDescription: "選択済み素材が不正")
@@ -308,6 +319,12 @@ struct PanelConfirmation: Decodable {
                 let material = try values.decode(PanelMaterial.self, forKey: .material)
                 guard let planned = inventory.adding(slot: slot, material: material) else {
                     throw DecodingError.dataCorruptedError(forKey: .selection, in: values, debugDescription: "追加する素材が不正")
+                }
+                plannedInventory = planned
+            } else if screen == .advanceMaterialPage {
+                let destination = try values.decode(Int.self, forKey: .nextPage)
+                guard let planned = inventory.advancing(to: destination) else {
+                    throw DecodingError.dataCorruptedError(forKey: .nextPage, in: values, debugDescription: "次の素材ページが不正")
                 }
                 plannedInventory = planned
             } else {
@@ -438,16 +455,26 @@ struct PanelConfirmation: Decodable {
                 fields = try values.decode(PanelTarget.self, forKey: .target).fields
                     + [values.field(.baseSlot, "ベースの枠", String.self)]
             }
-        case .selectMaterial, .reviewMaterials:
+        case .selectMaterial, .reviewMaterials, .advanceMaterialPage:
             mode = .enhance
-            title = screen == .selectMaterial ? "強化素材を1件追加" : "素材一覧から強化確認へ"
+            switch screen {
+            case .selectMaterial: title = "強化素材を1件追加"
+            case .advanceMaterialPage: title = "素材一覧の次のページへ"
+            default: title = "素材一覧から強化確認へ"
+            }
             guard let inventory = materialInventory else {
                 throw DecodingError.dataCorruptedError(forKey: .selection, in: values, debugDescription: "選択済みの素材が不明")
             }
             var projectedFields: [PanelField] = []
+            if let page = inventory.page {
+                projectedFields.append(PanelField(label: "素材ページ", value: String(page)))
+            }
+            if screen == .advanceMaterialPage, let page = plannedInventory?.page {
+                projectedFields.append(PanelField(label: "移動先のページ", value: String(page)))
+            }
             if values.contains(.projection) {
                 let projection = try values.nestedContainer(keyedBy: PanelKey.self, forKey: .projection)
-                projectedFields = try [projection.field(.level, "選択済み素材での強化予定レベル", UInt32.self),
+                projectedFields += try [projection.field(.level, "選択済み素材での強化予定レベル", UInt32.self),
                                        projection.field(.qp, "選択済み素材での消費見込みQP", UInt32.self)]
             }
             fields = inventory.target.fields + [
@@ -756,7 +783,8 @@ struct PanelPolicy: Decodable {
             && (usage.staged == nil || (pickMaterials && maxPickMaterials == nil))
             && (usage.ceBase.map { acceptsCEBase($0.base) } ?? true)
             && (usage.materialInventory.map { inventory in
-                return inventory.valid && !inventory.selected.isEmpty && inventory.selected.count <= Int(maxPickMaterials ?? 0)
+                return inventory.valid && maxPickMaterials != nil && (!inventory.selected.isEmpty || inventory.page != nil)
+                    && inventory.selected.count <= Int(maxPickMaterials ?? 0)
                     && inventory.baseSlot == usage.ceBase?.base.slot && (!selectsCEBase || usage.ceBase?.materialsOpen == true)
             } ?? true)
             && usage.scrollCount <= (maxScrolls ?? 0)
@@ -806,8 +834,10 @@ struct PanelPolicy: Decodable {
         if action.isLotteryFull { return mode == .lottery && onFull != nil && usage.received == nil }
         if let inventory = action.materialInventory {
             guard mode == .enhance, let maximum = maxPickMaterials, let planned = action.plannedInventory,
-                  !planned.selected.isEmpty, planned.selected.count <= Int(maximum) else { return false }
-            return usage.materialInventory.map { $0 == inventory } ?? inventory.selected.isEmpty
+                  planned.selected.count <= Int(maximum),
+                  action.movesMaterialPage ? (planned.selected.count < Int(maximum) && !selectsCEBase) : !planned.selected.isEmpty else { return false }
+            return usage.materialInventory.map { $0 == inventory }
+                ?? (inventory.selected.isEmpty && (inventory.page == nil || inventory.page == 1))
         }
         if action.materialSelection != nil { return mode == .enhance && pickMaterials && maxPickMaterials == nil && usage.staged == nil }
         if let scroll = action.giftScroll {

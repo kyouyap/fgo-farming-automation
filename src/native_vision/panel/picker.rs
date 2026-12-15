@@ -18,6 +18,13 @@ pub(super) struct Candidate {
     fields: BTreeMap<String, Field>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MaterialPage {
+    number: u8,
+    next_button: Option<Mark>,
+}
+
 fn regions(field: &Field) -> Result<Vec<Rect>> {
     if let Field::Group(children) = field {
         let mut out = vec![];
@@ -46,6 +53,10 @@ impl Panel {
             "素材選択は material_list と candidates で登録してください"
         );
         let base_list = self.screen == "ce_base_list";
+        ensure!(
+            self.material_page.is_none() || self.screen == "material_list",
+            "material_page は material_list 専用です"
+        );
         if self.screen != "material_list" && !base_list {
             ensure!(
                 self.candidates.is_empty() && self.selection_done.is_none(),
@@ -108,6 +119,19 @@ impl Panel {
             );
             forbidden.push(area);
             marks.push(done);
+        }
+        if let Some(button) = self
+            .material_page
+            .as_ref()
+            .and_then(|page| page.next_button.as_ref())
+        {
+            let area = rect(button.rect);
+            ensure!(
+                !forbidden.iter().any(|&region| overlaps(region, area)),
+                "次の素材ページへのボタンが他の項目と重なっています"
+            );
+            forbidden.push(area);
+            marks.push(button);
         }
         let mut ids = std::collections::BTreeSet::new();
         for row in &self.candidates {
@@ -185,6 +209,55 @@ impl Panel {
 }
 
 impl Reader<'_> {
+    pub(super) fn validate_material_pages(&self) -> Result<()> {
+        use std::collections::BTreeSet;
+        let lists: Vec<_> = self
+            .profile
+            .panels
+            .iter()
+            .filter(|p| p.screen == "material_list")
+            .collect();
+        if lists.iter().all(|panel| panel.material_page.is_none()) {
+            return Ok(());
+        }
+        ensure!(
+            matches!(
+                &self.material_plan,
+                Some((
+                    Policy::Enhance {
+                        max_pick_materials: Some(_),
+                        ce_bomb: None,
+                        ..
+                    },
+                    _
+                ))
+            ) && (2..=20).contains(&lists.len()),
+            "素材一覧のページ移動には通常の複数素材選択と2〜20ページの登録が必要です"
+        );
+        let mut pages = BTreeSet::new();
+        let mut slots = BTreeSet::new();
+        for panel in &lists {
+            let page = panel
+                .material_page
+                .as_ref()
+                .context("素材一覧のページ番号が未登録です")?;
+            ensure!(
+                (1..=lists.len() as u8).contains(&page.number)
+                    && pages.insert(page.number)
+                    && page.next_button.is_some() == (usize::from(page.number) < lists.len()),
+                "素材一覧のページ番号または移動ボタンが不正です"
+            );
+            ensure!(
+                panel
+                    .candidates
+                    .iter()
+                    .all(|candidate| candidate.id.as_ref().is_some_and(|id| slots.insert(id))),
+                "素材枠IDがページ間で重複しています"
+            );
+        }
+        Ok(())
+    }
+
     pub(crate) fn material_budget(&mut self, policy: &Policy, usage: &Usage) {
         self.material_plan = matches!(
             policy,
@@ -324,6 +397,7 @@ impl Reader<'_> {
             .transpose()?;
         let mut selection = InventorySelection {
             base_slot: serde_json::from_value(data["base_slot"].clone())?,
+            page: panel.material_page.as_ref().map(|page| page.number),
             target: serde_json::from_value(data["target"].clone())?,
             current: serde_json::from_value(data["current"].clone())?,
             level_cap: serde_json::from_value(data["level_cap"].clone())?,
@@ -395,6 +469,28 @@ impl Reader<'_> {
                 candidates.push((slot, material, row.button.rect));
             }
         }
+        if let Some(page) = selection.page {
+            if let Some(saved) = &usage.material_inventory {
+                for (slot, material) in &saved.selected {
+                    if panel
+                        .candidates
+                        .iter()
+                        .all(|row| row.id.as_ref() != Some(slot))
+                    {
+                        selection.selected.insert(slot.clone(), material.clone());
+                    }
+                }
+                ensure!(
+                    selection == *saved,
+                    "素材一覧のページまたは選択記録が変わりました"
+                );
+            } else {
+                ensure!(
+                    page == 1 && selection.selected.is_empty(),
+                    "素材一覧は1ページ目の未選択状態から開始してください"
+                );
+            }
+        }
         ensure!(
             data["selected_total"].as_u64() == Some(selection.selected.len() as u64),
             "一覧全体の選択総数と選択済みの素材枠が一致しません"
@@ -410,19 +506,38 @@ impl Reader<'_> {
                 return Ok((serde_json::to_value(screen)?, button));
             }
         }
+        if let Some(page) = &panel.material_page
+            && let Some(button) = &page.next_button
+        {
+            let screen = Screen::AdvanceMaterialPage {
+                selection: selection.clone(),
+                next_page: page.number + 1,
+                projection,
+            };
+            if policy.review(&screen, &mut usage.clone()).is_ok() && button.matches(self, image)? {
+                return Ok((serde_json::to_value(screen)?, button.rect));
+            }
+        }
         let screen = Screen::ReviewMaterials {
-            selection,
+            selection: selection.clone(),
             projection,
         };
-        policy.review(&screen, &mut usage.clone())?;
         let done = panel
             .selection_done
             .as_ref()
             .context("素材選択完了ボタンが未登録です")?;
-        ensure!(
-            done.matches(self, image)?,
-            "有効な素材選択完了ボタンが不明です"
-        );
+        let review = policy.review(&screen, &mut usage.clone()).and_then(|()| {
+            ensure!(
+                done.matches(self, image)?,
+                "有効な素材選択完了ボタンが不明です"
+            );
+            Ok(())
+        });
+        if review.is_err() && selection.page.is_some() {
+            let arrived = Screen::MaterialPageArrived { selection };
+            return Ok((serde_json::to_value(arrived)?, panel.button.rect));
+        }
+        review?;
         Ok((serde_json::to_value(screen)?, done.rect))
     }
 }

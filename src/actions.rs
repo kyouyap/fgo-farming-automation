@@ -340,6 +340,15 @@ pub enum Screen {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         projection: Option<MaterialProjection>,
     },
+    AdvanceMaterialPage {
+        selection: InventorySelection,
+        next_page: u8,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        projection: Option<MaterialProjection>,
+    },
+    MaterialPageArrived {
+        selection: InventorySelection,
+    },
     Enhance {
         target: Target,
         current: u32,
@@ -413,6 +422,8 @@ pub struct MaterialProjection {
 pub struct InventorySelection {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) base_slot: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) page: Option<u8>,
     pub(crate) target: Target,
     pub(crate) current: u32,
     pub(crate) level_cap: u32,
@@ -420,6 +431,16 @@ pub struct InventorySelection {
 }
 
 impl InventorySelection {
+    pub(crate) fn advancing(&self, page: u8) -> Result<Self> {
+        ensure!(
+            self.page.and_then(|p| p.checked_add(1)) == Some(page) && (2..=20).contains(&page),
+            "素材一覧の移動先が不正です"
+        );
+        let mut next = self.clone();
+        next.page = Some(page);
+        Ok(next)
+    }
+
     pub(crate) fn adding(&self, slot: &str, material: &Material) -> Result<Self> {
         ensure!(
             !slot.trim().is_empty() && !self.selected.contains_key(slot),
@@ -433,6 +454,8 @@ impl InventorySelection {
     pub(crate) fn matches(&self, screen: &Screen) -> bool {
         match screen {
             Screen::SelectMaterial { selection, .. }
+            | Screen::AdvanceMaterialPage { selection, .. }
+            | Screen::MaterialPageArrived { selection }
             | Screen::ReviewMaterials { selection, .. } => self == selection,
             Screen::Enhance {
                 target,
@@ -596,6 +619,7 @@ impl Screen {
                 | Self::OpenCeMaterials { .. }
                 | Self::SelectMaterial { .. }
                 | Self::ReviewMaterials { .. }
+                | Self::AdvanceMaterialPage { .. }
         )
     }
 }
@@ -749,17 +773,22 @@ impl Policy {
         else {
             bail!("複数素材の選択が無効です");
         };
-        let (selection, projection, candidate) = match screen {
+        let (selection, projection, candidate, destination) = match screen {
             Screen::SelectMaterial {
                 selection,
                 slot,
                 material,
                 projection,
-            } => (selection, projection, Some((slot, material))),
+            } => (selection, projection, Some((slot, material)), None),
             Screen::ReviewMaterials {
                 selection,
                 projection,
-            } => (selection, projection, None),
+            } => (selection, projection, None, None),
+            Screen::AdvanceMaterialPage {
+                selection,
+                next_page,
+                projection,
+            } => (selection, projection, None, Some(*next_page)),
             _ => bail!("素材一覧の操作が不明です"),
         };
         let id = match target {
@@ -777,10 +806,10 @@ impl Policy {
                 && state.staged.is_none()
                 && state.spent < *max_qp
                 && state.cap.is_none_or(|cap| cap == selection.level_cap)
-                && state
-                    .material_inventory
-                    .as_ref()
-                    .map_or(selection.selected.is_empty(), |saved| saved == selection),
+                && state.material_inventory.as_ref().map_or(
+                    selection.selected.is_empty() && selection.page.is_none_or(|n| n == 1),
+                    |saved| saved == selection
+                ),
             "素材一覧の選択内容・対象・上限が一致しません"
         );
         if let Some(projection) = projection {
@@ -788,7 +817,7 @@ impl Policy {
                 projection.level >= selection.current,
                 "強化予定のレベルが不一致です"
             );
-            if candidate.is_some() {
+            if candidate.is_some() || destination.is_some() {
                 ensure!(
                     projection.level < *goal
                         && projection.level < selection.level_cap
@@ -802,6 +831,12 @@ impl Policy {
         }
         let next = if let Some((slot, material)) = candidate {
             selection.adding(slot, material)?
+        } else if let Some(page) = destination {
+            ensure!(
+                ce_bomb.is_none() && selection.selected.len() < *maximum as usize,
+                "素材一覧の移動が許可されていません"
+            );
+            selection.advancing(page)?
         } else {
             selection.clone()
         };
@@ -856,14 +891,16 @@ impl Policy {
                 "強化前のレベルが不一致です"
             );
         }
-        verify_materials(
-            &mut state.clone(),
-            id,
-            ce_bomb.is_some(),
-            materials,
-            selected.len() as u32,
-            &selected,
-        )?;
+        if destination.is_none() || !selected.is_empty() {
+            verify_materials(
+                &mut state.clone(),
+                id,
+                ce_bomb.is_some(),
+                materials,
+                selected.len() as u32,
+                &selected,
+            )?;
+        }
         state.material_inventory = Some(next);
         Ok(())
     }
@@ -1041,7 +1078,9 @@ impl Policy {
         }
         if matches!(
             screen,
-            Screen::SelectMaterial { .. } | Screen::ReviewMaterials { .. }
+            Screen::SelectMaterial { .. }
+                | Screen::ReviewMaterials { .. }
+                | Screen::AdvanceMaterialPage { .. }
         ) {
             return self.review_material_inventory(screen, state);
         }
