@@ -140,6 +140,115 @@ impl Panel {
         Ok(())
     }
 }
+impl Panel {
+    pub(super) fn validate_gift_result(&self, size: [usize; 2]) -> Result<()> {
+        if self.screen != "gift_result"
+            || (!self.fields.contains_key("rows") && !self.fields.contains_key("row_count"))
+        {
+            return Ok(());
+        }
+        let Some(Field::Rows(rows)) = self.fields.get("rows") else {
+            anyhow::bail!("複数行の受取結果には rows が必要です");
+        };
+        let count = self
+            .fields
+            .get("row_count")
+            .context("複数行の受取結果には row_count が必要です")?;
+        ensure!(
+            self.fields.len() == 2
+                && (2..=99).contains(&rows.len())
+                && count.accepts(&serde_json::json!(rows.len())),
+            "受取結果の row_count と登録行数が一致しません"
+        );
+        let regions = [self.title.rect, self.button.rect].map(|[x, y, w, h]| Rect(x, y, w, h));
+        let count_bounds = receipt_field_bounds(count, true, size)?;
+        ensure!(
+            regions
+                .iter()
+                .all(|&region| !materials::overlaps(region, count_bounds)),
+            "受取結果の row_count は見出しやボタンと別の範囲に登録してください"
+        );
+        let mut used = Vec::from(regions);
+        used.push(count_bounds);
+        for row in rows {
+            ensure!(
+                row.len() == 3,
+                "受取結果の行には row・item・quantity が必要です"
+            );
+            let columns = [("row", false), ("item", false), ("quantity", true)]
+                .into_iter()
+                .map(|(key, numeric)| {
+                    receipt_field_bounds(
+                        row.get(key)
+                            .with_context(|| format!("受取結果の {key} が未登録です"))?,
+                        numeric,
+                        size,
+                    )
+                })
+                .collect::<Result<Vec<_>>>()?;
+            ensure!(
+                columns.iter().enumerate().all(|(i, &column)| columns[..i]
+                    .iter()
+                    .all(|&previous| !materials::overlaps(column, previous))),
+                "受取結果の同じ行の項目には別の画像範囲が必要です"
+            );
+            let bounds = columns.into_iter().reduce(combine_receipt_regions).unwrap();
+            ensure!(
+                used.iter()
+                    .all(|&previous| !materials::overlaps(previous, bounds)),
+                "受取結果の行・件数・見出し・ボタンには重ならない画像範囲が必要です"
+            );
+            used.push(bounds);
+        }
+        Ok(())
+    }
+}
+
+fn receipt_field_bounds(field: &Field, numeric: bool, [width, height]: [usize; 2]) -> Result<Rect> {
+    let regions: Vec<_> = match field {
+        Field::Choices(choices)
+            if choices.iter().all(|choice| {
+                if numeric {
+                    choice
+                        .value
+                        .as_u64()
+                        .is_some_and(|n| (1..=u64::from(u32::MAX)).contains(&n))
+                } else {
+                    choice
+                        .value
+                        .as_str()
+                        .is_some_and(|name| !name.trim().is_empty())
+                }
+            }) =>
+        {
+            choices.iter().map(|choice| choice.mark.rect).collect()
+        }
+        Field::Digits(rect) if numeric => vec![*rect],
+        _ => anyhow::bail!("受取結果の行または件数を照合できません"),
+    };
+    let mut bounds = None;
+    for [x, y, w, h] in regions {
+        ensure!(
+            w > 0 && w <= width && h > 0 && h <= height && x <= width - w && y <= height - h,
+            "受取結果の画像範囲が不正です"
+        );
+        let rect = Rect(x, y, w, h);
+        bounds = Some(bounds.map_or(rect, |previous| combine_receipt_regions(previous, rect)));
+    }
+    bounds.context("受取結果の画像範囲がありません")
+}
+
+fn combine_receipt_regions(a: Rect, b: Rect) -> Rect {
+    let (left, top) = (a.0.min(b.0), a.1.min(b.1));
+    let ((a_right, a_bottom), (b_right, b_bottom)) = (a.end(), b.end());
+    Rect(
+        left,
+        top,
+        a_right.max(b_right) - left,
+        a_bottom.max(b_bottom) - top,
+    )
+}
+
 #[derive(Clone)]
 pub(super) struct Limits {
     item: String,

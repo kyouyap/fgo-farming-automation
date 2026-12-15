@@ -390,8 +390,8 @@ def exercise_checkboxes(root, run):
     other_receive = noise.randbytes(receive[2] * receive[3])
     checked_boxes = [noise.randbytes(w * h) for _, _, w, h in boxes]
 
-    def with_patches(*patches):
-        image = bytearray(base)
+    def with_patches(*patches, source=base):
+        image = bytearray(source)
         for (x, y, w, h), data in patches:
             for line in range(h):
                 start = (y + line) * 320 + x
@@ -403,7 +403,16 @@ def exercise_checkboxes(root, run):
     one = (total, other_total)
     enabled = (receive, other_receive)
     preceding_title = ([0, 0, 40, 32], noise.randbytes(40 * 32))
+    receipt_count = [10, 40, 20, 20]
+    extra_row = [15, 84, 208, 24]
+    receipt_image = noise.randbytes(320 * 180)
     pictures = {
+        "checkbox-receipt": receipt_image,
+        "checkbox-extra-receipt": with_patches(
+            (receipt_count, noise.randbytes(receipt_count[2] * receipt_count[3])),
+            (extra_row, noise.randbytes(extra_row[2] * extra_row[3])),
+            source=receipt_image,
+        ),
         "checkbox-base": base,
         "checkbox-prior": with_patches(preceding_title),
         "checkbox-checked": with_patches(second, one, enabled),
@@ -419,7 +428,7 @@ def exercise_checkboxes(root, run):
     policy = dict(mode="gifts", item="ember", max_stack=5, max_total=5, select_gifts=True)
     expected = dict(row="r1", item="ember", quantity=5)
 
-    def file(name, job_policy=policy, *, listing=None, receipt=expected):
+    def file(name, job_policy=policy, *, listing=None, result_panel=None):
         cwd = root / name
         local = cwd / ".local"
         local.mkdir(parents=True, exist_ok=True)
@@ -429,7 +438,7 @@ def exercise_checkboxes(root, run):
             for frame in (*pictures, "other", "success", "upstream.lock.json"):
                 (cwd / frame).symlink_to(root / frame)
             (cwd / "touches").touch()
-        results = panel("gift_result", "success", receipt)
+        results = result_panel if result_panel is not None else panel("gift_result", "success", expected)
         if job_policy["mode"] == "lottery":
             results += panel("lottery_full", "other", dict(event="winter", box_number=1, gift_slots=0, full=True))
         (cwd / "task.yaml").write_text(f"job: {name}\npolicy: {json.dumps(job_policy)}\n"
@@ -487,12 +496,23 @@ def exercise_checkboxes(root, run):
     previous = dict(row="r2", item="ember", quantity=2)
     many = checkboxes.replace("value: 6", "value: 2").replace(json.dumps(options),
            json.dumps(options + [dict(image="checkbox-two", rect=total, value=2)]))
-    for name, receipt in [("single-proof", expected), ("reversed-proof", dict(rows=[expected, previous]))]:
-        cwd = file(name, both, listing=many, receipt=receipt)
+    rows = [previous, expected]
+    proof = panel("gift_result", "checkbox-receipt", dict(row_count=2, rows=rows))
+    two_rows = dict(image="checkbox-receipt", rect=receipt_count, value=2)
+    three_rows = dict(image="checkbox-extra-receipt", rect=receipt_count, value=3)
+    proof = proof.replace(json.dumps([two_rows]), json.dumps([two_rows, three_rows]))
+    for name, bad_proof, error in [
+        ("single-proof", panel("gift_result", "success", expected), "結果に必要"),
+        ("reversed-proof", panel("gift_result", "success", dict(row_count=2, rows=rows[::-1])), "結果に必要"),
+        ("missing-count", panel("gift_result", "success", dict(rows=rows)), "row_count が必要"),
+        ("shared-count", proof.replace('rect": [10, 40, 20, 20]', 'rect": [38, 40, 20, 20]'), "重ならない画像範囲"),
+        ("shared-row", proof.replace('rect": [122, 40, 20, 20]', 'rect": [38, 40, 20, 20]'), "重ならない画像範囲"),
+    ]:
+        cwd = file(name, both, listing=many, result_panel=bad_proof)
         (cwd / "screen").write_text("checkbox-base")
-        run("preview", ok=False, cwd=cwd)
+        run("preview", ok=False, cwd=cwd, error=error)
         assert not touches(cwd)
-    cwd = file("checkbox-together", both, listing=many, receipt=dict(rows=[previous, expected]))
+    cwd = file("checkbox-together", both, listing=many, result_panel=proof)
     (cwd / "screen").write_text("checkbox-base")
     offer = run("preview", cwd=cwd)
     assert offer["confirmation"]["gift"] == previous
@@ -507,7 +527,14 @@ def exercise_checkboxes(root, run):
     (cwd / "screen").write_text("checkbox-two")
     offer = run("preview", cwd=cwd)
     assert offer["confirmation"]["selected_total"] == 2 and offer["projected"]["count"] == 7
-    result = run("checkbox-two", offer["approve_once"], cwd=cwd)
+    (cwd / "next-screen").write_text("checkbox-extra-receipt")
+    run("checkbox-two", offer["approve_once"], ok=False, cwd=cwd, error="結果未確認")
+    run("normal", check=True, ok=False, cwd=cwd, error="結果未確認")
+    with sqlite3.connect(cwd / ".local/actions/checkbox-together.sqlite3") as db:
+        assert db.execute("SELECT confirmed FROM action_receipts ORDER BY confirmed").fetchall() == [(0,), (1,), (1,)]
+    (cwd / "screen").write_text("checkbox-receipt")
+    result = run("normal", check=True, cwd=cwd)
+    assert result["confirmed"] and not result["sent"]
     assert result["usage"] == offer["projected"] and "previous_gifts" not in result["usage"]
     assert touches(cwd) == [{"x":230, "y":62}, click, receive_click]
 

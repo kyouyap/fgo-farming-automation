@@ -192,7 +192,8 @@ fn expected_result(screen: &crate::actions::Screen) -> Option<Value> {
             previous_gifts,
             ..
         } if !previous_gifts.is_empty() => {
-            json!({"screen":"gift_result","rows":previous_gifts.iter().chain(std::iter::once(gift)).collect::<Vec<_>>()})
+            let rows: Vec<_> = previous_gifts.iter().chain(std::iter::once(gift)).collect();
+            json!({"screen":"gift_result","row_count":rows.len(),"rows":rows})
         }
         Gift {
             item,
@@ -399,6 +400,7 @@ impl Reader<'_> {
                 .is_some_and(|(policy, _)| policy.selects_ce_base());
             panel.validate_candidates(&mut marks, size, multi_pick, select_ce_base)?;
             panel.validate_material_slots(size)?;
+            panel.validate_gift_result(size)?;
             collect(&panel.fields, &mut marks, size)?;
         }
         let mut hash = Sha256::new().chain_update(Sha256::digest(yaml));
