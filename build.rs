@@ -49,7 +49,7 @@ fn main() {
     ] {
         let p = root.join(path);
         println!("cargo:rerun-if-changed={}", p.display());
-        let src = fs::read_to_string(p).expect("Run uv run python scripts/prepare.py");
+        let src = fs::read_to_string(p).expect("Run scripts/prepare.sh");
         for name in names {
             let code = if name.starts_with(char::is_uppercase) {
                 let start = src.find(&format!("pub(crate) const {name}:")).unwrap();
