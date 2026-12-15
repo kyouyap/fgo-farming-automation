@@ -115,7 +115,14 @@ pub fn detect(
         for path in quests {
             let found = (|| {
                 let quest = config::parse(&fs::read_to_string(path)?)?;
-                if !(if quest.mirrored { mirrored } else { standard }) {
+                let fits = match quest.mirror_canvas {
+                    Some(canvas) => canvas
+                        .resolve([image.width as u32, image.height as u32])
+                        .is_ok(),
+                    None if quest.mirrored => mirrored,
+                    None => standard,
+                };
+                if !fits {
                     return Ok(None);
                 }
                 let catalog = catalog::resolve(&quest, root)?;

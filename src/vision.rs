@@ -139,6 +139,7 @@ impl Observation {
             && (w * ph).abs_diff(h * pw) <= w
             && self.rows.is_empty()
             && self.first_portrait.is_empty()
+            && !self.screen_overlap
             && !self.bond_prompt
             && self.flow_button.is_none()
             && match self.screen.as_str() {

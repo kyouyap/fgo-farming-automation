@@ -179,6 +179,9 @@ mod tests {
             assert!(recorder.save(&obs(1, name), &image).unwrap());
         }
         let mut ambiguous = obs(1, "battle");
+        ambiguous.screen_overlap = true;
+        assert!(recorder.save(&ambiguous, &image).unwrap());
+        ambiguous.screen_overlap = false;
         ambiguous.turn = None;
         assert!(recorder.save(&ambiguous, &image).unwrap());
         let mut overlay = obs(2, "cards");
