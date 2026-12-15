@@ -151,6 +151,31 @@ impl Journal {
         })
     }
 
+    /// Non-consuming transition. No debit or dangling pending action if the
+    /// destination could not be read after opening the list.
+    pub(super) fn record_arrival(
+        &mut self,
+        receipt: &str,
+        before: &Screen,
+        proof: &[u8; 32],
+    ) -> Result<()> {
+        ensure!(
+            matches!(before, Screen::LotteryFull { .. }),
+            "移動の対象ではありません"
+        );
+        let tx = self.db.transaction_with_behavior(Immediate)?;
+        let mut usage = read_usage(&tx)?;
+        self.policy.review(before, &mut usage)?;
+        ensure!(tx.execute("INSERT INTO action_receipts(receipt,screen,confirmed) SELECT ?,?,1 WHERE NOT EXISTS(SELECT 1 FROM action_receipts WHERE confirmed=0)",params![receipt,serde_json::to_string(before)?])?==1,"結果未確認");
+        bind_proof(&tx, receipt, Some(proof))?;
+        tx.execute(
+            "UPDATE action_policy SET usage=? WHERE id=1",
+            [serde_json::to_string(&usage)?],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Reserve under a stable receipt before dispatching input.
     pub fn reserve(
         &mut self,

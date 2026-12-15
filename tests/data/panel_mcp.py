@@ -47,6 +47,8 @@ def server():
                 print(json.dumps(msg["params"]["arguments"]), file=f)
             if Path("next-screen").is_file():
                 Path("screen").write_text(Path("next-screen").read_text())
+            elif case == "full":
+                Path("screen").write_text({"other":"before","before":"success"}[Path("screen").read_text()])
             elif case.startswith("dialog-"):
                 Path("screen").write_text({"before": "success" if case == "dialog-ok" else "last",
                                            "success": "other"}[Path("screen").read_text()])
@@ -502,6 +504,36 @@ def exercise(binary, root):
                 assert (review.returncode == 0) == accepted, review.stderr
 
     listing = Path(__file__).resolve().with_name("gift-list.yaml").read_text()
+    transfer = ("job: transfer\npolicy: {mode: lottery, event: winter, first_box: 1, max_boxes: 1, "
+                "max_draws: 10, max_currency: 20, on_full: {item: ember, max_stack: 5, max_total: 5}}\n"
+                + listing[listing.index("profile:"):]
+                + panel("lottery_full", "other", dict(event="winter", box_number=1, gift_slots=0, full=True)))
+    Path("screen").write_text("other")
+    Path("touches").write_text("")
+    for bad in [transfer.replace("first_box: 1","first_box: 2"),
+                transfer.replace('"value": true','"value": false'),
+                transfer.replace(", on_full: {item: ember, max_stack: 5, max_total: 5}","")]:
+        Path("task.yaml").write_text(bad)
+        run("preview",ok=False)
+    Path("task.yaml").write_text(transfer)
+    Path("screen").write_text("before")
+    run("preview", ok=False, error="満杯画面")
+    Path("screen").write_text("other")
+    offer = run("preview",limit=2)
+    assert offer["projected"]["received"] == 0 and not Path("touches").read_text()
+    switched = run("full",offer["approve_batch"],limit=2)
+    assert switched["completed"] == 2 and switched["usage"]["received"] == 5
+    assert switched["usage"]["spent"] == switched["usage"]["count"] == 0
+    assert len(Path("touches").read_text().splitlines()) == 2
+    for after in ["before","other"]:
+        Path("screen").write_text(after)
+        run("preview",ok=False)
+    assert run("ledger")["settled_count"] == 2
+    Path("task.yaml").write_text(transfer.replace("job: transfer","job: transfer-once"))
+    single = run("full",run("preview")["approve_once"])
+    assert single["usage"]["received"] == 0 and Path("screen").read_text() == "before"
+    assert run("preview")["projected"]["received"] == 5
+
     Path("screen").write_text("before")
     Path("touches").write_text("")
     for bad in [listing.replace("140,115", "140,48"),

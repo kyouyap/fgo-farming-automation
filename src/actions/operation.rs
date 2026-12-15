@@ -221,6 +221,10 @@ fn reached(policy: &Policy, usage: &Usage) -> bool {
             ..
         } => usage.count >= *max_draws || usage.spent >= *max_points,
         Policy::Lottery {
+            on_full: Some(plan),
+            ..
+        } if usage.received.is_some() => usage.received.unwrap_or_default() >= plan.max_total,
+        Policy::Lottery {
             max_draws,
             max_currency,
             ..
@@ -268,7 +272,14 @@ fn step(
             std::thread::sleep(Duration::from_millis(350));
         }
         let mut projected = journal.usage()?;
-        reader.remaining_gifts(&journal.policy, projected.count);
+        reader.remaining_gifts(
+            &journal.policy,
+            if matches!(journal.policy, Policy::Lottery { .. }) {
+                projected.received.unwrap_or_default()
+            } else {
+                projected.count
+            },
+        );
         let first = Sample::read(input.next()?, reader)?;
         let before = first.panel.checked()?;
         let opens = first.panel.opens_dialog();
@@ -337,6 +348,32 @@ fn step(
         journal.consume_approval(&receipt)?;
         let dispatch = Sample::read(input.next()?, reader)?;
         final_frame.recheck(&dispatch)?;
+        if matches!(before, super::Screen::LotteryFull { .. }) {
+            // Navigation alone never receives a gift. Commit the mode switch
+            // only after observing the same eligible row twice without input.
+            input.send(&dispatch, reader, || Ok(()))?;
+            std::thread::sleep(Duration::from_millis(350));
+            let list = Sample::read(input.next()?, reader)?;
+            ensure!(
+                dispatch.mapping == list.mapping
+                    && dispatch.id < list.id
+                    && list.panel.proves(&before),
+                "受取一覧の到着を確認できません"
+            );
+            let gift = list.panel.checked()?;
+            reader.require_result(&gift)?;
+            journal.policy.review(&gift, &mut projected)?;
+            let stable = Sample::read(input.next()?, reader)?;
+            list.recheck(&stable)?;
+            let proof = result_proof(&receipt, &stable);
+            journal.record_arrival(&receipt, &before, &proof)?;
+            if round == limit {
+                return Ok(
+                    json!({"confirmed":true,"usage":journal.usage()?,"sent":true,"completed":round}),
+                );
+            }
+            continue;
+        }
         // Only *_ready and friend_points_home may declare a non-consuming
         // navigation. A fresh approval is mandatory if the dialog is interrupted.
         let mut reserve = || -> Result<()> {

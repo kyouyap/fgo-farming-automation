@@ -78,6 +78,13 @@ impl Reader<'_> {
 
     pub(crate) fn remaining_gifts(&mut self, policy: &Policy, received: u32) {
         self.gifts = match policy {
+            Policy::Lottery {
+                on_full: Some(plan),
+                ..
+            } => Some((
+                plan.item.clone(),
+                plan.max_stack.min(plan.max_total.saturating_sub(received)),
+            )),
             Policy::Gifts {
                 item,
                 max_stack,

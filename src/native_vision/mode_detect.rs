@@ -67,11 +67,18 @@ fn panel_mode(reading: &Reading, policy: &Policy) -> Result<Mode> {
         ) if data["pool"].as_str() == Some(pool) => Mode::FriendPoints,
         (
             Some(
-                "lottery_ready" | "lottery" | "lottery_result" | "reset_ready" | "reset"
-                | "reset_result",
+                "lottery_full" | "lottery_ready" | "lottery" | "lottery_result" | "reset_ready"
+                | "reset" | "reset_result",
             ),
             Policy::Lottery { event, .. },
         ) if data["event"].as_str() == Some(event) => Mode::Lottery,
+        (
+            Some("gift" | "gift_result"),
+            Policy::Lottery {
+                on_full: Some(plan),
+                ..
+            },
+        ) if data["item"].as_str() == Some(&plan.item) => Mode::Gifts,
         (Some("gift" | "gift_result"), Policy::Gifts { item, .. })
             if data["item"].as_str() == Some(item) =>
         {

@@ -22,6 +22,14 @@ pub enum ResetWhen {
     Never,
 }
 
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct GiftPlan {
+    pub item: String,
+    pub max_stack: u32,
+    pub max_total: u32,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Destination {
@@ -47,6 +55,8 @@ pub enum Policy {
         max_boxes: u32,
         max_draws: u32,
         max_currency: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        on_full: Option<GiftPlan>,
     },
     Gifts {
         item: String,
@@ -152,6 +162,12 @@ pub enum Screen {
         #[serde(skip_serializing_if = "Option::is_none")]
         prize_claimed: Option<bool>,
     },
+    LotteryFull {
+        event: String,
+        box_number: u32,
+        gift_slots: u32,
+        full: bool,
+    },
     Gift {
         row: String,
         item: String,
@@ -200,6 +216,8 @@ pub struct Usage {
     pub count: u32,
     pub spent: u32,
     pub resets: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub received: Option<u32>,
     pub level: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stage: Option<u8>,
@@ -278,7 +296,69 @@ fn at_cap(
 
 impl Policy {
     fn review(&self, screen: &Screen, state: &mut Usage) -> Result<()> {
+        ensure!(
+            state.received.is_none() || matches!(screen, Screen::Gift { .. }),
+            "受取に移行した後は抽選・箱切替に戻れません"
+        );
         match (self, screen) {
+            (
+                Self::Lottery {
+                    event,
+                    first_box,
+                    max_boxes,
+                    max_draws,
+                    max_currency,
+                    on_full: Some(plan),
+                    ..
+                },
+                Screen::LotteryFull {
+                    event: shown,
+                    box_number,
+                    gift_slots: 0,
+                    full: true,
+                },
+            ) => {
+                ensure!(
+                    !event.trim().is_empty()
+                        && event == shown
+                        && *first_box > 0
+                        && state.resets < *max_boxes
+                        && first_box.checked_add(state.resets) == Some(*box_number)
+                        && state.count < *max_draws
+                        && state.spent < *max_currency
+                        && !plan.item.trim().is_empty()
+                        && plan.max_stack > 0
+                        && plan.max_total > 0,
+                    "プレゼント満杯時の条件または対象箱が不一致です"
+                );
+                state.received = Some(0);
+            }
+            (
+                Self::Lottery {
+                    on_full: Some(plan),
+                    ..
+                },
+                Screen::Gift {
+                    row,
+                    item,
+                    quantity,
+                    free_slots,
+                },
+            ) => {
+                let total = state
+                    .received
+                    .as_mut()
+                    .ok_or_else(|| anyhow::anyhow!("満杯画面からの移動が未確認です"))?;
+                ensure!(
+                    !row.trim().is_empty()
+                        && !item.trim().is_empty()
+                        && item == &plan.item
+                        && *quantity <= plan.max_stack
+                        && quantity <= free_slots,
+                    "受取対象・個数・空き枠"
+                );
+                debit(total, *quantity, plan.max_total)?;
+            }
             (
                 Self::FriendPoints {
                     pool,
@@ -369,6 +449,7 @@ impl Policy {
                     max_draws,
                     max_currency,
                     reset_when,
+                    ..
                 },
                 Screen::Reset {
                     event: shown,

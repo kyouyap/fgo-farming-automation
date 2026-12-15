@@ -129,3 +129,28 @@ policy:
 新旧のウィンドウを確認した場合のみ `--check-result --accept-relocation <token>`
 で再度2枚照合する。この処理は入力を送らない。移動先を確定時に記録し、元の送信先と
 予約済みの累計を保持する。未送信の旧記録や結果が読めない場合には使えない。
+
+### ボックス抽選からプレゼント受取への移動
+
+固定版の [AutoLottery.presentBoxFull](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/entrypoints/AutoLottery.kt#L35-L48)
+に従い、受取に移った後は抽選に戻らない。既定では満杯になると止まる。
+
+```yaml
+policy:
+  mode: lottery
+  event: winter
+  first_box: 1
+  max_boxes: 2
+  max_draws: 100
+  max_currency: 200
+  on_full: {item: ember, max_stack: 3, max_total: 12}
+```
+
+`lottery_full` には対象の `event` と `box_number`、`gift_slots: 0`、
+`full: true` を示す独立した表示と受取一覧を開くだけのボタンを登録する。
+`gift_list` と `gift_result` の登録も必要。移動は操作上限の1回に含める。
+移動先に条件を満たす行があり、2枚で一致すると受取段階を永続化する。
+単発ならここで終了する。複数回の承認では次の枠で行と残り予算を再照合する。
+`usage.received` は受取個数で、抽選回数・イベント通貨と別に集計する。
+到着を照合できない場合は受取を行わず、同じ承認値で再び開くこともできない。
+この経路は合成画像用で、日本版で満杯時にすべての値を読めるかは未確認。

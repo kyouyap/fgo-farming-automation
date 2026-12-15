@@ -376,6 +376,18 @@ impl Reader<'_> {
     }
 
     pub(crate) fn require_result(&self, screen: &crate::actions::Screen) -> Result<()> {
+        if matches!(screen, crate::actions::Screen::LotteryFull { .. }) {
+            ensure!(
+                self.profile.panels.iter().any(|p| p.screen == "gift_list")
+                    && self
+                        .profile
+                        .panels
+                        .iter()
+                        .any(|p| p.screen == "gift_result"),
+                "受取一覧と結果画面の登録が必要です"
+            );
+            return Ok(());
+        }
         let expected = expected_result(screen).context("操作後の残高・状態が不明です")?;
         ensure!(
             self.profile.panels.iter().any(|p| {
@@ -582,6 +594,9 @@ impl Reading {
     }
 
     pub(crate) fn proves(&self, screen: &crate::actions::Screen) -> bool {
+        if matches!(screen, crate::actions::Screen::LotteryFull { .. }) {
+            return matches!(self.checked(), Ok(crate::actions::Screen::Gift { .. }));
+        }
         expected_result(screen).is_some_and(|expected| {
             expected
                 .as_object()
