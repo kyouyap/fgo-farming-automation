@@ -438,11 +438,29 @@ impl Reader<'_> {
         let crate::actions::Policy::SkillUpgrade {
             servant,
             skill_goals,
+            skip_material_shortages,
             ..
         } = policy
         else {
             return Ok(());
         };
+        if *skip_material_shortages {
+            ensure!(
+                self.has_skill_menu(servant, skill_goals)
+                    && self.profile.panels.iter().any(|p| {
+                        p.screen == "skip_skill_shortage"
+                            && p.fields
+                                .get("servant")
+                                .is_some_and(|f| f.accepts(&Value::from(servant.as_str())))
+                            && skill_goals.keys().any(|&slot| {
+                                p.fields
+                                    .get("slot")
+                                    .is_some_and(|f| f.accepts(&Value::from(slot)))
+                            })
+                    }),
+                "素材不足時に進むには、対象のスキル一覧と素材不足画面を登録してください"
+            );
+        }
         let mut confirmations = BTreeSet::new();
         let mut results = BTreeSet::new();
         for panel in &self.profile.panels {
@@ -567,6 +585,19 @@ impl Reader<'_> {
                             .is_some_and(|f| f.accepts(&current.into()))
                 }),
                 "指定したスキル枠の現在レベルに対応する強化確認の手本がありません"
+            );
+            return Ok(());
+        }
+        if let crate::actions::Screen::SkipSkillShortage {
+            servant,
+            slot,
+            current,
+            ..
+        } = screen
+        {
+            ensure!(
+                self.can_verify_shortage_dismissal(servant, *slot, *current),
+                "素材不足を閉じた後のスキル枠と現在レベルの手本がありません"
             );
             return Ok(());
         }
@@ -852,16 +883,59 @@ impl Reading {
                 .enhancement_result(screen)
                 .is_ok_and(|proof| proof.is_some());
         }
-        if let crate::actions::Screen::OpenSkill {
+        use crate::actions::{Screen, Target};
+        if let Screen::OpenSkill {
             servant,
             slot,
             levels,
         } = screen
         {
-            return matches!(self.checked(),Ok(crate::actions::Screen::Enhance{
-                target:crate::actions::Target::Skill{id,slot:shown},current,level_cap:10,..})
-                if &id==servant && shown==*slot && (1..=3).contains(slot)
-                 && levels[usize::from(shown-1)]==Some(current));
+            let identity = match self.checked() {
+                Ok(Screen::Enhance {
+                    target: Target::Skill { id, slot },
+                    current,
+                    level_cap: 10,
+                    ..
+                }) => (id, slot, current),
+                Ok(Screen::SkipSkillShortage {
+                    servant,
+                    slot,
+                    current,
+                    shortage,
+                }) if shortage.verified() => (servant, slot, current),
+                _ => return false,
+            };
+            let (id, shown, current) = identity;
+            return &id == servant
+                && shown == *slot
+                && (1..=3).contains(slot)
+                && levels[usize::from(shown - 1)] == Some(current);
+        }
+        if let Screen::SkipSkillShortage {
+            servant,
+            slot,
+            current,
+            ..
+        } = screen
+        {
+            return match self.checked() {
+                Ok(
+                    Screen::OpenSkill {
+                        servant: id,
+                        levels,
+                        ..
+                    }
+                    | Screen::SkillMenuArrived {
+                        servant: id,
+                        levels,
+                    },
+                ) => {
+                    (1..=3).contains(slot)
+                        && &id == servant
+                        && levels[usize::from(*slot - 1)] == Some(*current)
+                }
+                _ => false,
+            };
         }
         if let crate::actions::Screen::PickMaterial {
             target,
@@ -873,7 +947,6 @@ impl Reading {
         {
             return matches!(self.checked(),Ok(crate::actions::Screen::Enhance{target:t,current:c,level_cap:l,selected_total:1,selected,..}) if target==&t && *current==c && *level_cap==l && selected.as_slice()==std::slice::from_ref(material));
         }
-        use crate::actions::Screen;
         if let Screen::SelectCeBase { base } = screen {
             return self.checked().is_ok_and(|reading| base.matches(&reading));
         }
@@ -1008,6 +1081,39 @@ impl Reader<'_> {
         {
             // Arrival is proven by the overlap even if the next move exceeds the budget.
             return Ok(());
+        }
+        if matches!(before, crate::actions::Screen::SkipSkillShortage { .. }) {
+            use crate::actions::Screen;
+            let levels = match panel.checked()? {
+                Screen::OpenSkill { levels, .. } | Screen::SkillMenuArrived { levels, .. } => {
+                    levels
+                }
+                _ => anyhow::bail!("素材不足を閉じた後のスキル一覧ではありません"),
+            };
+            ensure!(
+                panel.proves(before)
+                    && reserved.skill_levels.iter().all(|(&slot, level)| {
+                        (1..=3).contains(&slot)
+                            && levels[usize::from(slot - 1)].as_ref() == Some(level)
+                    }),
+                "素材不足を閉じた後のスキルレベルが一致しません"
+            );
+            return Ok(());
+        }
+        if matches!(before, crate::actions::Screen::OpenSkill { .. })
+            && panel.fields["screen"] == "skip_skill_shortage"
+        {
+            ensure!(
+                matches!(
+                    policy,
+                    crate::actions::Policy::SkillUpgrade {
+                        skip_material_shortages: true,
+                        ..
+                    }
+                ),
+                "素材不足時のスキップが無効です"
+            );
+            policy.review(&panel.checked()?, &mut reserved.clone())?;
         }
         // These moves settle independently of whether the next action is allowed.
         if matches!(

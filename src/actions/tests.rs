@@ -957,3 +957,49 @@ fn gift_checkbox_prefix_and_budget_are_required_for_every_row() {
     assert!(state.selected_gift.is_none() && state.previous_gifts.is_empty());
     assert!(p.review(&receipt, &mut state).is_err());
 }
+
+#[test]
+fn skill_shortage_is_opt_in_exact_and_durable_without_spend() {
+    let plan = "mode: skill_upgrade, servant: base, skill_goals: {1: 9, 2: 9}, max_qp: 100, materials: {stone: 4}";
+    let screen = "screen: skip_skill_shortage, servant: base, slot: 1, current: 8, shortage: {material: stone, required: 2, stock: 0}";
+    assert!(check(plan, screen).is_err());
+    let opt_in = format!("{plan}, skip_material_shortages: true");
+    for evidence in [
+        screen.replace("stock: 0", "stock: 2"),
+        screen.replace("stock: 0", "stock: null"),
+        screen.replace("servant: base", "servant: other"),
+        screen.replace("slot: 1", "slot: 2"),
+        screen.replace("current: 8", "current: 9"),
+    ] {
+        assert!(check(&opt_in, &evidence).is_err());
+    }
+    let usage = check(&opt_in, screen).unwrap();
+    assert_eq!(usage.spent, 0);
+    assert!(usage.materials.is_empty());
+    assert_eq!(usage.skill_levels, BTreeMap::from([(1, 8)]));
+    assert_eq!(usage.skill_shortages[&1].stock, 0);
+    check_restart(
+        &format!("{{{opt_in}}}"),
+        &format!("{{{screen}}}"),
+        usage.clone(),
+    );
+
+    let policy: Policy = serde_yaml_ng::from_str(&format!("{{{opt_in}}}")).unwrap();
+    let stale: Screen = serde_yaml_ng::from_str(&format!("{{{screen}}}")).unwrap();
+    assert_eq!(policy.next_skill(&usage), Some((2, 9)));
+    assert!(policy.review(&stale, &mut usage.clone()).is_err());
+    let wrong_menu = Screen::OpenSkill {
+        servant: "base".into(),
+        slot: 2,
+        levels: [Some(9), Some(7), None],
+    };
+    assert!(policy.review(&wrong_menu, &mut usage.clone()).is_err());
+    let next_menu = Screen::OpenSkill {
+        servant: "base".into(),
+        slot: 2,
+        levels: [Some(8), Some(7), None],
+    };
+    let mut continued = usage;
+    policy.review(&next_menu, &mut continued).unwrap();
+    assert_eq!(continued.skill_levels[&2], 7);
+}

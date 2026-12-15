@@ -284,7 +284,9 @@ private struct PanelOfferDetails: View {
                         Text("設定の範囲内で、抽選と箱の切替を行うことがあります。")
                     }
                 case .skillUpgrade:
-                    Text("表示したスキル枠だけを強化します。一覧からの枠選択も1回に数え、その後は目標と予算の範囲で素材とQPを消費します。次の枠は改めて承認します。")
+                    if offer.confirmation.skillSkip == nil {
+                        Text("表示したスキル枠だけを強化します。一覧からの枠選択も1回に数え、その後は目標と予算の範囲で素材とQPを消費します。次の枠は改めて承認します。")
+                    }
                 case .enhance:
                     if offer.summary.policy.selectsCEBase {
                         Text("ベース礼装の選択と素材一覧への移動は、それぞれ1回に数えます。別枠で確認した同名礼装だけを素材に使います。")
@@ -339,6 +341,9 @@ private struct PanelOfferDetails: View {
             }
             if offer.scrollsOnly {
                 Text("今回は一覧のスクロールまでです。プレゼントを受け取るには別の承認が必要です。")
+            }
+            if offer.confirmation.skillSkip != nil {
+                Text("素材不足の画面を閉じ、一覧に戻ると停止します。QPと素材の消費はありません。次の枠は改めて承認します。")
             }
             if offer.opensDialog {
                 Text("確認画面を開き、対象と消費条件を再照合してから決定します。1回の処理につき2回タップします。").foregroundStyle(.orange)
@@ -413,12 +418,17 @@ private struct PanelBudgetView: View {
             }
             PanelFields(fields: summary.policy.fields)
             if let plan = summary.policy.skillPlan {
-                let recorded = (confirmedUsage ?? summary.usage).skillProgress
+                let skillUsage = confirmedUsage ?? summary.usage
+                let recorded = skillUsage.skillProgress
                 ForEach(plan.goals.keys.sorted(), id: \.self) { slot in
                     let goal = plan.goals[slot, default: 0]
                     let level = recorded[slot].map { "Lv.\($0)" } ?? "未記録"
                     LabeledContent("スキル枠 \(slot)", value: "\(level) / 目標 Lv.\(goal)")
-                    if let next = projected?.skillProgress[slot], next != recorded[slot] {
+                    if let shortage = skillUsage.shortages[slot] {
+                        LabeledContent("素材不足で見送り", value: shortage.material)
+                    } else if let shortage = projected?.shortages[slot] {
+                        LabeledContent("見送りの見込み", value: shortage.material)
+                    } else if let next = projected?.skillProgress[slot], next != recorded[slot] {
                         LabeledContent("強化後の見込み", value: "Lv.\(next)")
                     }
                 }

@@ -94,6 +94,8 @@ pub enum Policy {
         servant: String,
         #[serde(deserialize_with = "deserialize_skill_goals")]
         skill_goals: BTreeMap<u8, u32>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        skip_material_shortages: bool,
         max_qp: u32,
         materials: BTreeMap<String, u32>,
     },
@@ -230,11 +232,35 @@ pub struct Experience {
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SkillShortage {
+    pub material: String,
+    pub required: u32,
+    pub stock: u32,
+}
+
+impl SkillShortage {
+    pub(crate) fn verified(&self) -> bool {
+        !self.material.trim().is_empty() && self.stock < self.required
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(tag = "screen", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Screen {
     OpenSkill {
         servant: String,
         slot: u8,
+        levels: [Option<u32>; 3],
+    },
+    SkipSkillShortage {
+        servant: String,
+        slot: u8,
+        current: u32,
+        shortage: SkillShortage,
+    },
+    SkillMenuArrived {
+        servant: String,
         levels: [Option<u32>; 3],
     },
     DailyFree {
@@ -512,6 +538,8 @@ pub struct Usage {
     pub level: Option<u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub skill_levels: BTreeMap<u8, u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub skill_shortages: BTreeMap<u8, SkillShortage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stage: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -614,6 +642,7 @@ impl Screen {
         matches!(
             self,
             Self::OpenSkill { .. }
+                | Self::SkipSkillShortage { .. }
                 | Self::LotteryFull { .. }
                 | Self::ScrollGifts { .. }
                 | Self::SelectGift { .. }
@@ -639,10 +668,11 @@ impl Policy {
         skill_goals
             .iter()
             .find(|(slot, goal)| {
-                usage
-                    .skill_levels
-                    .get(slot)
-                    .is_none_or(|level| level < *goal)
+                !usage.skill_shortages.contains_key(slot)
+                    && usage
+                        .skill_levels
+                        .get(slot)
+                        .is_none_or(|level| level < *goal)
             })
             .map(|(&slot, &goal)| (slot, goal))
     }
@@ -653,6 +683,7 @@ impl Policy {
             skill_goals,
             max_qp,
             materials,
+            ..
         } = self
         {
             ensure!(
@@ -1545,13 +1576,49 @@ impl Policy {
                     );
                     if level >= goal {
                         observed.insert(id, level);
-                    } else if next.is_none() {
+                    } else if next.is_none() && !state.skill_shortages.contains_key(&id) {
                         observed.insert(id, level);
                         next = Some(id);
                     }
                 }
                 ensure!(next == Some(*slot), "目標レベルまたは選択順が不一致です");
                 state.skill_levels = observed;
+            }
+            (
+                Self::SkillUpgrade {
+                    servant,
+                    skip_material_shortages,
+                    max_qp,
+                    ..
+                },
+                Screen::SkipSkillShortage {
+                    servant: shown,
+                    slot,
+                    current,
+                    shortage,
+                },
+            ) => {
+                ensure!(*skip_material_shortages, "素材不足時のスキップが無効です");
+                let (next, goal) = self
+                    .next_skill(state)
+                    .context("処理対象のスキル枠がありません")?;
+                ensure!(
+                    servant == shown
+                        && *slot == next
+                        && (1..goal).contains(current)
+                        && state
+                            .skill_levels
+                            .get(slot)
+                            .is_none_or(|last| last == current),
+                    "素材不足画面のサーヴァント・枠・現在レベルが不一致です"
+                );
+                ensure!(state.spent < *max_qp, "スキル強化のQP上限に達しました");
+                ensure!(
+                    shortage.verified(),
+                    "素材の必要数と在庫から不足を確認できません"
+                );
+                state.skill_levels.insert(*slot, *current);
+                state.skill_shortages.insert(*slot, shortage.clone());
             }
             (
                 Self::SkillUpgrade {

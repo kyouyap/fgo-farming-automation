@@ -31,7 +31,9 @@ enum PanelSessionTest {
                         "ce-base-confirm", "ce-base-copy-missing", "ce-base-copy-slot", "ce-base-copy-level", "ce-base-copy-rarity",
                         "skill-menu", "skill-menu-bad", "skill-menu-bad-suffix", "skill-suffix-final",
                         "skill-once", "skill-batch", "skill-wrong-slot", "skill-wrong-current", "skill-false-projection",
-                        "skill-false-result", "skill-relocation", "skill-wrong-relocation"]
+                        "skill-false-result", "skill-relocation", "skill-wrong-relocation",
+                        "skill-shortage", "skill-shortage-disabled", "skill-shortage-stock", "skill-shortage-cost",
+                        "skill-shortage-slot", "skill-shortage-extra", "skill-shortage-next", "skill-shortage-relocation"]
         for name in fixtures {
             try "fixture: true\n".write(to: root.appendingPathComponent(name + ".yaml"), atomically: true, encoding: .utf8)
         }
@@ -172,6 +174,8 @@ enum PanelSessionTest {
         print("ベース礼装と同名素材の別枠、素材一覧への移動前後、利用量の整合性を確認")
         try await verifySkillGoals(root)
         print("スキル枠の目標と共有予算、確定結果、移動後の結果照合を確認")
+        try await verifySkillShortages(root)
+        print("素材不足の個別承認、見送り後の枠選択と結果照合を確認")
     }
 
     private static func verifySkillGoals(_ root: URL) async throws {
@@ -234,6 +238,60 @@ enum PanelSessionTest {
         try await finish(session)
         guard case .completed(_, let settled) = session.phase else { fatalError("Skill result was not recovered") }
         precondition(settled.usage.skillProgress == [1: 9, 2: 7, 3: 9] && settled.usage.spent == 60)
+    }
+
+    private static func verifySkillShortages(_ root: URL) async throws {
+        let session = PanelSession(root: root) { _ in nil }
+        for name in ["disabled", "stock", "cost", "slot"] {
+            session.choose(root.appendingPathComponent("skill-shortage-" + name + ".yaml"))
+            session.setRun(.once)
+            session.preview()
+            try await finish(session)
+            guard case .failed(_, requiresResult: false) = session.phase else { fatalError("Invalid shortage armed approval") }
+        }
+
+        for (name, run) in [("skill-shortage", PanelRun.once), ("skill-shortage", .batch(3)), ("skill-shortage-extra", .batch(3))] {
+            session.choose(root.appendingPathComponent(name + ".yaml"))
+            session.setRun(run)
+            session.preview()
+            try await finish(session)
+            let offer = previewOf(session)
+            precondition(offer.offer.confirmation.skillSkip?.slot == 2)
+            precondition(offer.offer.projected.shortages[2]?.stock == 0)
+            precondition(offer.offer.projected.spent == offer.offer.summary.usage.spent)
+            session.requestApproval(offer.id)
+            session.approve(offer.id, reviewed: true)
+            try await finish(session)
+            if name == "skill-shortage-extra" {
+                guard case .failed(_, requiresResult: true) = session.phase else { fatalError("Extra action after a shortage skip") }
+            } else {
+                guard case .completed(let message, let summary) = session.phase else { fatalError("Missing shortage outcome") }
+                precondition(message.contains("素材不足") && message.contains("スキル枠 3"))
+                precondition(summary.usage.shortages[2]?.material == "石" && summary.usage.skillProgress[2] == 6)
+            }
+        }
+
+        session.choose(root.appendingPathComponent("skill-shortage-next.yaml"))
+        session.setRun(.once)
+        session.preview()
+        try await finish(session)
+        let next = previewOf(session)
+        precondition(next.offer.confirmation.skillMenu?.slot == 3 && next.offer.projected.shortages[2]?.stock == 0)
+        session.requestApproval(next.id)
+        session.approve(next.id, reviewed: true)
+        try await finish(session)
+        guard case .completed(_, let selected) = session.phase else { fatalError("Missing next skill selection") }
+        precondition(selected.usage.skillProgress == [1: 9, 2: 6, 3: 7])
+
+        session.choose(root.appendingPathComponent("skill-shortage-relocation.yaml"))
+        session.checkResult()
+        try await finish(session)
+        guard case .relocation(let relocation) = session.phase else { fatalError("Missing shortage relocation") }
+        session.reviewRelocation(relocation.id)
+        session.acceptRelocation(relocation.id, attested: true)
+        try await finish(session)
+        guard case .completed(_, let settled) = session.phase else { fatalError("Unreconciled shortage") }
+        precondition(settled.usage.shortages[2]?.stock == 0 && settled.usage.spent == 40)
     }
 
     private static func verifyCEBase(_ root: URL) async throws {
@@ -888,6 +946,35 @@ enum PanelSessionTest {
             policy = dict(mode="skill_upgrade", servant="fixture", skill_goals={1: 9, 2: 8 if batch else 7, 3: 9},
                           max_qp=100, materials={"石": 6})
             usage = dict(usage, count=0, spent=40, materials={"石": 2}, skill_levels={1: 9, 2: 6})
+            if name.startswith("skill-shortage"):
+                policy["skip_material_shortages"] = name != "skill-shortage-disabled"
+                shortage = dict(material="石", required=2, stock=2 if name == "skill-shortage-stock" else 0)
+                confirmation = dict(screen="skip_skill_shortage", servant="fixture",
+                                    slot=3 if name == "skill-shortage-slot" else 2, current=6, shortage=shortage)
+                projected = dict(usage, skill_shortages={2: shortage}, spent=41 if name == "skill-shortage-cost" else 40)
+                if name == "skill-shortage-next":
+                    usage["skill_shortages"] = {2: shortage}
+                    confirmation = dict(screen="open_skill", servant="fixture", slot=3, levels=[9,6,7])
+                    projected = dict(usage, skill_levels={1: 9, 2: 6, 3: 7})
+                response = dict(job="fixture", policy=policy, usage=usage, sent=False)
+                if check:
+                    response["usage"] = projected
+                    if accept:
+                        response["confirmed"] = True
+                    else:
+                        previous = dict(window=20, origin=[-80, 25], points_size=[868, 440], pixels=[868, 440], rect=[0, 0, 868, 440])
+                        response["relocation"] = dict(token="c"*64, previous=previous,
+                                                      current=dict(previous, window=25), action=confirmation)
+                elif approved:
+                    response.update(usage=projected, sent=True, confirmed=True, completed=2 if name == "skill-shortage-extra" else 1)
+                else:
+                    response.update(confirmation=confirmation, projected=projected)
+                    if batch:
+                        response.update(approve_batch=token, batch_limit=limit)
+                    else:
+                        response["approve_once"] = token
+                print(json.dumps(response))
+                sys.exit()
             if name in ("skill-menu", "skill-menu-bad", "skill-menu-bad-suffix"):
                 usage["skill_levels"] = {}
                 third = 5 if name == "skill-menu-bad-suffix" else 9

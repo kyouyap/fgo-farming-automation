@@ -108,7 +108,7 @@ def server():
                 Path("screen").write_text("other" if case == "batch-change" else "before")
             else:
                 Path("screen").write_text("success")
-            if case in ("lost","lost-pick"):
+            if case in ("lost", "lost-pick", "shortage-lost"):
                 return
             data = {"content": []}
         else:
@@ -433,15 +433,15 @@ def exercise_skill_upgrades(workspace, task, run, reject, touches):
                 png("unreadable", hidden)
         task(cwd, plan, *(profile for name, profile in profiles.items() if name != missing))
 
-    def menu(ceilings=(9, 8, 8)):
-        result = panel("skill_menu", "before", dict(servant="base"))
+    def menu(ceilings=(9, 8, 8), image="before"):
+        result = panel("skill_menu", image, dict(servant="base"))
         result += "      skill_rows:\n"
         for slot, level in enumerate(ceilings, 1):
             x = 10 + (slot - 1) * 90
             result += (f"        - slot: {slot}\n"
                        f"          area: [{x}, 65, 88, 50]\n"
-                       f"          button: {{image: before, rect: [{x}, 70, 35, 32]}}\n"
-                       f"          level: !choices [{{image: before, rect: [{x+40}, 70, 25, 25], value: {level}}}]\n")
+                       f"          button: {{image: {image}, rect: [{x}, 70, 35, 32]}}\n"
+                       f"          level: !choices [{{image: {image}, rect: [{x+40}, 70, 25, 25], value: {level}}}]\n")
         return result
 
     for name, fixture in [("locked", menu((9,0,8))), ("at-goal", menu((10,9,9))),
@@ -579,6 +579,85 @@ def exercise_skill_upgrades(workspace, task, run, reject, touches):
         assert touches(capped) == [point] * 3
         ledger = run("ledger", cwd=capped)
         assert ledger["settled_count"] == 2 and ledger["usage"]["skill_levels"] == {"1": 9}
+    shortage = dict(material="stone", required=2, stock=0)
+    shortage_fields = dict(servant="base", slot=2, current=8, shortage=shortage)
+    for name, details in [("shortage", shortage_fields),
+                          ("shortage-full", dict(shortage_fields, shortage=dict(shortage, stock=2))),
+                          ("shortage-slot", dict(shortage_fields, slot=3)),
+                          ("shortage-other", dict(shortage_fields, servant="other"))]:
+        profiles[name] = panel("skip_skill_shortage", name, details)
+    profiles["menu-stale"] = menu((10, 8, 8), image="menu-stale")
+    plan = dict(policy, skip_material_shortages=True)
+    cwd = workspace("shortage-disabled")
+    configure(cwd)
+    reject(cwd, "shortage", "スキップが無効")
+    for name, error in [("shortage-full", "不足を確認できません"),
+                        ("shortage-other", "現在レベルの手本がありません"),
+                        ("shortage-slot", "サーヴァント・枠")]:
+        cwd = workspace(name)
+        configure(cwd, plan)
+        # Set slot 1 to its goal so the expected shortage is in slot 2.
+        task(cwd, plan, *profiles.values(), menu())
+        (cwd / "screen").write_text("before")
+        (cwd / "next-screen").write_text("shortage")
+        opened = run("normal", run("preview", cwd=cwd)["approve_once"], cwd=cwd)
+        assert opened["usage"]["spent"] == 0
+        (cwd / "screen").write_text(name)
+        run("preview", ok=False, error=error, cwd=cwd)
+        assert touches(cwd) == [dict(x=117, y=86)]
+
+    cwd = workspace("shortage-restart")
+    configure(cwd, plan)
+    task(cwd, plan, *profiles.values(), menu())
+    if os.environ.get("FGO_TEST_MODE_CLI"):
+        cmd = [os.environ["FGO_TEST_MODE_CLI"], "shortage", "--panel", "task.yaml"]
+        detected = json.loads(subprocess.check_output(cmd, cwd=cwd))
+        assert detected["mode"] == "skill_enhance" and detected["screen"] == "skip_skill_shortage"
+        assert not touches(cwd)
+    (cwd / "screen").write_text("before")
+    (cwd / "next-screen").write_text("shortage")
+    opening = run("preview", limit=4, cwd=cwd)
+    arrived = run("normal", opening["approve_batch"], limit=4, cwd=cwd)
+    assert arrived["completed"] == 1 and "skill_shortages" not in arrived["usage"]
+    assert touches(cwd) == [dict(x=117, y=86)]  # Never dismiss from the batch that opened the slot.
+    run("normal", opening["approve_batch"], limit=4, ok=False, error="承認時", cwd=cwd)
+    skip = run("preview", limit=4, cwd=cwd)
+    assert skip["confirmation"] == dict(screen="skip_skill_shortage", **shortage_fields)
+    assert skip["projected"]["skill_shortages"] == {"2": shortage}
+    assert skip["projected"]["spent"] == 0 and skip["projected"]["materials"] == {}
+    (cwd / "next-screen").write_text("menu-stale")
+    run("shortage-lost", skip["approve_batch"], limit=4, ok=False, cwd=cwd)
+    run("normal", skip["approve_batch"], limit=4, ok=False, error="結果確認のみ可能", cwd=cwd)
+    run("normal", check=True, ok=False, error="スキルレベルが一致しません", cwd=cwd)
+    (cwd / "screen").write_text("before")
+    moved = run("relocated", check=True, cwd=cwd)
+    assert moved["relocation"]["action"] == skip["confirmation"] and not moved["sent"]
+    recovered = run("relocated", check=True, accept=moved["relocation"]["token"], cwd=cwd)
+    assert recovered["usage"] == skip["projected"] and not recovered["sent"]
+    assert touches(cwd) == [dict(x=117, y=86), point]
+    (cwd / "next-screen").write_text("slot3-lv8")
+    next_offer = run("preview", cwd=cwd)
+    assert next_offer["confirmation"]["slot"] == 3
+    run("normal", next_offer["approve_once"], cwd=cwd)
+    (cwd / "next-screen").write_text("slot3-result9")
+    final = run("normal", run("preview", cwd=cwd)["approve_once"], cwd=cwd)
+    assert final["usage"]["skill_shortages"] == {"2": shortage}
+    assert final["usage"]["skill_levels"] == {"1": 9, "2": 8, "3": 9}
+    assert final["usage"]["spent"] == 20 and final["usage"]["materials"] == {"stone": 1}
+    assert touches(cwd) == [dict(x=117, y=86), point, dict(x=207, y=86), point]
+
+    cwd = workspace("shortage-final-slot")
+    configure(cwd, plan)
+    task(cwd, plan, *profiles.values(), menu((9, 8, 9)))
+    (cwd / "screen").write_text("before")
+    (cwd / "next-screen").write_text("shortage")
+    run("normal", run("preview", cwd=cwd)["approve_once"], cwd=cwd)
+    (cwd / "next-screen").write_text("before")
+    skip = run("preview", limit=4, cwd=cwd)
+    result = run("normal", skip["approve_batch"], limit=4, cwd=cwd)
+    assert result["completed"] == 1 and result["usage"] == skip["projected"]
+    run("preview", ok=False, error="選択できる対象がありません", cwd=cwd)
+    assert touches(cwd) == [dict(x=117, y=86), point]
     print("Skill goals verify ordered slots, share budgets, and recover exactly one matching result")
 
 

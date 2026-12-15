@@ -367,12 +367,18 @@ fn step(
             && matches!(
                 before,
                 Screen::OpenSkill { .. }
+                    | Screen::SkipSkillShortage { .. }
+                    | Screen::SkillMenuArrived { .. }
                     | Screen::AdvanceMaterialPage { .. }
                     | Screen::MaterialPageArrived { .. }
             )
         {
             return Ok(json!({"confirmed":true,"usage":projected,"sent":true,"completed":round-1}));
         }
+        ensure!(
+            !matches!(before, Screen::SkillMenuArrived { .. }),
+            "スキル一覧に選択できる対象がありません"
+        );
         ensure!(
             !matches!(before, Screen::MaterialPageArrived { .. }),
             "この素材ページで実行できる操作がありません"
@@ -476,9 +482,26 @@ fn step(
             input.send(&dispatch, reader, &mut reserve)?;
             std::thread::sleep(Duration::from_millis(350));
             let moves_page = matches!(before, Screen::AdvanceMaterialPage { .. });
-            let (usage, arrived) = result(input, reader, journal, if moves_page { 16 } else { 1 })?;
+            let dismisses_shortage = matches!(before, Screen::SkipSkillShortage { .. });
+            let (usage, arrived) = result(
+                input,
+                reader,
+                journal,
+                if moves_page || dismisses_shortage {
+                    16
+                } else {
+                    1
+                },
+            )?;
             progress("confirmed", &usage);
-            if round == limit || moves_page || arrived.panel.fields["screen"] == "gift_end" {
+            if round == limit
+                || moves_page
+                || dismisses_shortage
+                || matches!(
+                    arrived.panel.fields["screen"].as_str(),
+                    Some("gift_end" | "skip_skill_shortage")
+                )
+            {
                 return Ok(json!({"confirmed":true,"usage":usage,"sent":true,"completed":round}));
             }
             landing = Some(arrived);

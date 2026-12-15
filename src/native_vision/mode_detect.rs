@@ -3,7 +3,7 @@ use super::{
     panel::{NoPanel, Profile, Reading},
 };
 use crate::{
-    actions::{Policy, Target},
+    actions::{Policy, Screen, Target},
     catalog, config,
     vision::{Frame, Vision},
 };
@@ -61,6 +61,21 @@ fn panel_mode(reading: &Reading, policy: &Policy) -> Result<Mode> {
     }
     ensure!(!unreadable(data), "登録した画面の項目を読み取れません");
     Ok(match (data["screen"].as_str(), policy) {
+        (
+            Some("skip_skill_shortage"),
+            Policy::SkillUpgrade {
+                servant,
+                skill_goals,
+                skip_material_shortages: true,
+                ..
+            },
+        ) if matches!(reading.checked(), Ok(Screen::SkipSkillShortage {
+            servant: ref id, slot, current, shortage,
+        }) if id == servant && skill_goals.get(&slot).is_some_and(|&goal| (1..goal).contains(&current))
+            && shortage.verified()) =>
+        {
+            Mode::SkillEnhance
+        }
         (
             Some("enhance_ready" | "enhance" | "enhance_result"),
             Policy::SkillUpgrade {

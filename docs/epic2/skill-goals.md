@@ -55,4 +55,26 @@ policy:
 
 進捗は `usage.skill_levels` に枠ごとに記録します。一覧から枠を選ぶときは、選んだ枠と、その時点ですでに目標に達している全枠のレベルを記録します。未記録の枠はレベルを表示しません。実行中に結果が不明になった場合は、GUIの結果照合または `panel-action <YAML> --check-result` を使います。予約した枠・レベル・QP残高が一致したときだけ確定し、確定済みの強化を再送しません。別の枠を表示した状態では照合できません。
 
+## 素材不足の枠を見送る
+
+`policy.skip_material_shortages: true` を設定すると、必要数より在庫が少ないことを画面で確認した枠を見送れます。既定は無効です。対象の全枠を含む `skill_menu` と、見送る枠用の `skip_skill_shortage` を登録します。次は合成画像の例です。実際の画面から素材不足の表示、閉じるボタン、各項目を個別に登録してください。
+
+```yaml
+- screen: skip_skill_shortage
+  title: {image: shortage.png, rect: [0, 0, 40, 32]}
+  button: {image: shortage.png, rect: [200, 120, 60, 25]}
+  fields:
+    servant: !choices [{image: shortage.png, rect: [10, 40, 20, 20], value: example}]
+    slot: !choices [{image: shortage.png, rect: [38, 40, 20, 20], value: 2}]
+    current: !digits [66, 40, 20, 20]
+    shortage: !group
+      material: !choices [{image: shortage.png, rect: [94, 40, 20, 20], value: stone}]
+      required: !digits [122, 40, 20, 20]
+      stock: !digits [150, 40, 20, 20]
+```
+
+見送れるのは、設定されたサーヴァントと処理順で選ばれた枠だけです。記録済みの現在レベルがあれば一致が必要です。QP不足、予算超過、数量の読み取り失敗から素材不足を推定することはありません。
+
+素材不足の画面に到着した時点で連続処理は止まります。別の承認でその画面を閉じ、同じサーヴァントの一覧と記録済みのレベルを照合します。素材やQPを消費せず、次の枠を開くには一覧で改めて承認します。見送った枠と不足の内訳は `usage.skill_shortages` に保存され、同じジョブを再開したときも飛ばします。応答が途切れた場合は結果照合で一覧を読み取り、閉じる操作は再送しません。
+
 固定版FGAの3枠それぞれの目標と処理順を参照しました。検証には合成画像と模擬MCPを使用しました。実機の日本版での証拠領域は未確認です。 [AutoSkillUpgrade.kt](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/entrypoints/AutoSkillUpgrade.kt)

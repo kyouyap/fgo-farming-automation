@@ -239,18 +239,22 @@ final class PanelSession: ObservableObject {
             if let count = preview.offer.run.confirmedCount(completed) {
                 let prior = preview.offer.summary
                 if let plan = prior.policy.skillPlan {
-                    guard preview.offer.matchesSkillOutcome(summary, rounds: count), let slot = preview.offer.confirmation.skillMenu?.slot ?? preview.offer.confirmation.skillStep?.slot else {
+                    let action = preview.offer.confirmation
+                    guard preview.offer.matchesSkillOutcome(summary, rounds: count),
+                          let slot = action.skillMenu?.slot ?? action.skillSkip?.slot ?? action.skillStep?.slot else {
                         phase = .failed("スキル強化の結果が承認内容と一致しませんでした。", requiresResult: true)
-                        return
-                    }
-                    if preview.offer.confirmation.skillMenu != nil && count == 1 {
-                        phase = .completed("スキル枠を選択しました。強化の消費はありません。", summary)
                         return
                     }
                     let next = plan.nextSlot(summary.usage)
                     let message: String
-                    if next == nil {
-                        message = "指定したスキル強化の目標に到達しました。"
+                    if action.skillSkip != nil {
+                        let followUp = next.map { "次はスキル枠 \($0) を確認してください。" } ?? ""
+                        message = "素材不足のためスキル枠 \(slot) を見送りました。" + followUp
+                    } else if action.skillMenu != nil && count == 1 {
+                        message = "スキル枠を選択しました。強化の消費はありません。"
+                    } else if next == nil {
+                        message = summary.usage.shortages.isEmpty ? "指定したスキル強化の目標に到達しました。"
+                            : "指定したスキル枠の処理が完了しました。素材不足で見送った枠は明細に表示しています。"
                     } else if let next, next != slot, summary.usage.spent < plan.maxQP {
                         message = "スキル枠 \(slot) の目標に到達しました。スキル枠 \(next) を選択して再確認してください。"
                     } else {

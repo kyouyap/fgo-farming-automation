@@ -20,9 +20,12 @@ impl Panel {
         size: [usize; 2],
     ) -> Result<()> {
         ensure!(
-            self.screen != "open_skill",
+            !matches!(self.screen.as_str(), "open_skill" | "skill_menu_arrived"),
             "スキル一覧には skill_menu を指定してください"
         );
+        if self.screen == "skip_skill_shortage" {
+            self.validate_skill_shortage()?;
+        }
         if self.screen != "skill_menu" {
             ensure!(
                 self.skill_rows.is_empty(),
@@ -83,9 +86,87 @@ impl Panel {
         }
         Ok(())
     }
+
+    fn validate_skill_shortage(&self) -> Result<()> {
+        let Some(Field::Group(shortage)) = self.fields.get("shortage") else {
+            anyhow::bail!("素材不足の読み取り範囲が未登録です");
+        };
+        ensure!(
+            self.fields.len() == 4 && shortage.len() == 3,
+            "素材不足画面の項目が不正です"
+        );
+        let mut occupied = vec![rect(self.title.rect), rect(self.button.rect)];
+        ensure!(
+            !overlaps(occupied[0], occupied[1]),
+            "素材不足の見出しと閉じるボタンが重なっています"
+        );
+        for (fields, key) in [
+            (&self.fields, "servant"),
+            (&self.fields, "slot"),
+            (&self.fields, "current"),
+            (shortage, "material"),
+            (shortage, "required"),
+            (shortage, "stock"),
+        ] {
+            let field = fields
+                .get(key)
+                .with_context(|| format!("素材不足画面の {key} が未登録です"))?;
+            if matches!(key, "servant" | "material") {
+                ensure!(
+                    matches!(field, Field::Choices(values) if !values.is_empty()
+                        && values.iter().all(|v| v.value.as_str().is_some_and(|s| !s.trim().is_empty()))),
+                    "素材とサーヴァントは識別画像で登録してください"
+                );
+            }
+            let regions = scalar_rects(field)?;
+            ensure!(
+                !regions.is_empty()
+                    && !regions
+                        .iter()
+                        .any(|&area| occupied.iter().any(|&other| overlaps(area, other))),
+                "素材不足の見出し・対象・枠・レベル・素材・数量・ボタンは別々の領域に登録してください"
+            );
+            occupied.extend(regions);
+        }
+        Ok(())
+    }
 }
 
 impl Reader<'_> {
+    pub(super) fn has_skill_menu(&self, servant: &str, goals: &BTreeMap<u8, u32>) -> bool {
+        self.profile.panels.iter().any(|panel| {
+            panel.screen == "skill_menu"
+                && panel
+                    .fields
+                    .get("servant")
+                    .is_some_and(|f| f.accepts(&Value::from(servant)))
+                && panel
+                    .skill_rows
+                    .iter()
+                    .map(|row| row.slot)
+                    .eq(goals.keys().copied())
+        })
+    }
+
+    pub(super) fn can_verify_shortage_dismissal(
+        &self,
+        servant: &str,
+        slot: u8,
+        current: u32,
+    ) -> bool {
+        self.profile.panels.iter().any(|panel| {
+            panel.screen == "skill_menu"
+                && panel
+                    .fields
+                    .get("servant")
+                    .is_some_and(|f| f.accepts(&Value::from(servant)))
+                && panel
+                    .skill_rows
+                    .iter()
+                    .any(|row| row.slot == slot && row.level.accepts(&Value::from(current)))
+        })
+    }
+
     pub(super) fn choose_skill(
         &mut self,
         image: &Pixels,
@@ -96,9 +177,10 @@ impl Reader<'_> {
             Policy::SkillUpgrade {
                 servant,
                 skill_goals,
+                skip_material_shortages,
                 ..
             },
-            _,
+            usage,
         )) = self.material_plan.clone()
         else {
             anyhow::bail!("スキル強化の設定を確認できません")
@@ -117,17 +199,32 @@ impl Reader<'_> {
                 anyhow::bail!("スキル枠 {} のレベルが不明です", row.slot)
             };
             levels[usize::from(row.slot - 1)] = Some(level as u32);
-            if level < u64::from(*goal) && next.is_none() {
-                ensure!(row.button.matches(self, image)?, "スキルを選択できません");
-                next = Some((row.slot, row.button.rect));
+            if level < u64::from(*goal)
+                && !usage.skill_shortages.contains_key(&row.slot)
+                && next.is_none()
+            {
+                next = Some(row);
             }
         }
-        let (slot, button) = next.context("指定した全スキルが目標に到達しています")?;
-        let screen = Screen::OpenSkill {
-            servant,
-            slot,
-            levels,
-        };
-        Ok((serde_json::to_value(screen)?, button))
+        if let Some(row) = next {
+            if row.button.matches(self, image)? {
+                let screen = Screen::OpenSkill {
+                    servant,
+                    slot: row.slot,
+                    levels,
+                };
+                return Ok((serde_json::to_value(screen)?, row.button.rect));
+            }
+            ensure!(skip_material_shortages, "スキルを選択できません");
+        } else {
+            ensure!(
+                skip_material_shortages,
+                "指定した全スキルが目標に到達しています"
+            );
+        }
+        // A positively read menu may settle the dismissal even when it has no
+        // next selectable row. This reading cannot authorize an input.
+        let screen = Screen::SkillMenuArrived { servant, levels };
+        Ok((serde_json::to_value(screen)?, panel.button.rect))
     }
 }
