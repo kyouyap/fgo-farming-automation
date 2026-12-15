@@ -7,6 +7,17 @@ extension PanelSession {
     }
 }
 
+extension PanelRegionsSession {
+    fileprivate func displayTestPreview(_ preview: PanelRegionPreview) {
+        phase = .ready(UUID(), preview)
+    }
+}
+extension PanelRegions {
+    fileprivate init(testSession: PanelRegionsSession) {
+        _session = StateObject(wrappedValue: testSession)
+    }
+}
+
 extension SupportImageSession {
     fileprivate func displayTestCrops(_ crops: [SupportImages.Crop]) {
         phase = .preview(UUID(), crops)
@@ -64,6 +75,7 @@ enum MonitorHostingTest {
             try panel(root: root)
             try detection(root: root)
             try registration(root: root)
+            try regions(root: root)
         } catch {
             FileHandle.standardError.write(Data("Hosting test failed. \(error)\n".utf8))
             exit(1)
@@ -89,6 +101,21 @@ enum MonitorHostingTest {
         try require(abs(bounds.width - width) < 1, "\(name) content was placed at a different width")
         print("\(name) laid out at \(Int(width))pt")
         return size
+    }
+
+    private static func regions(root: URL) throws {
+        let session = PanelRegionsSession(root: root)
+        guard let image = CGContext(data: nil, width: 868, height: 440, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)?.makeImage()
+        else { throw HostingFailure(description: "Cannot create overlay fixture") }
+        let report = try JSONDecoder().decode(PanelRegionReport.self, from: Data("""
+        {"size":[868,440],"sha256":"png","task_sha256":"yaml","panels":[
+        {"screen":"gift_list","regions":[{"label":"受取行1 選択済み","status":"conflict","rect":[852,424,16,16]}]}]}
+        """.utf8))
+        session.displayTestPreview(PanelRegionPreview(image: image, report: report))
+        for width: CGFloat in [730, 920] {
+            _ = try measure("Saved panel overlay", width: width, PanelRegions(testSession: session))
+        }
     }
 
     private static func panel(root: URL) throws {

@@ -8,6 +8,7 @@ cd "$scratch"
 
 # Compile the private SwiftUI views and the test in the same source file.
 cat "$repo/scripts/monitor/PanelResponse.swift" \
+    "$repo/scripts/monitor/PanelRegions.swift" \
     "$repo/scripts/monitor/PanelSession.swift" \
     "$repo/scripts/monitor/PanelWindow.swift" \
     "$repo/scripts/monitor/PanelTaskEditor.swift" \
