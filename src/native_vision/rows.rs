@@ -144,6 +144,14 @@ pub(crate) fn observe(
         if !(0.25..=0.86).contains(&y) || button_top + 260 > 1080 {
             continue;
         }
+        if catalog.class_tab.is_some() && out.first_portrait.is_empty() {
+            out.first_portrait = game
+                .patch(Rect(78, button_top + 24, 192, 168))
+                .context("クラス切替前後の一覧画像が不明")?
+                .resize_area(12, 12)
+                .bytes()
+                .to_vec();
+        }
         let grand = grand
             .locate(&game, Rect(300, button_top - 25, 100, 90), 0.80)
             .is_some();

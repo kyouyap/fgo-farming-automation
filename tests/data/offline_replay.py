@@ -144,6 +144,8 @@ def exercise(binary):
         on = page[144:240, 596:692].copy()
         off = page[144:240, 192:288].copy()
         page[144:240, 596:692] = off
+        stale = save("tab-old.png", page)
+        page[345:530, 72:296] = 20
         changed = save("tab-off.png", page)
         def register(png, state):
             return subprocess.run(
@@ -157,6 +159,8 @@ def exercise(binary):
             registered = register(source, state)
             assert registered.returncode == 0, registered.stderr
         assert register(changed, "on").returncode != 0
+        result, stalled = replay([frame(stale)] * 3 + [frame(support)] * 4)
+        assert [a["intent"] for a in stalled if "intent" in a] == ["SupportTab(Caster)"], stalled
         result, chosen = replay([frame(changed)] * 3 + [frame(support)] * 3)
         assert result.returncode == 0, (result.stderr, chosen)
         assert [a["intent"] for a in chosen[:-1]] == ["SupportTab(Caster)", "Pick(0)"], chosen

@@ -425,6 +425,7 @@ fn class_switch_never_picks_an_old_or_ambiguous_row() {
     let (mut r, mut j) = setup(t.path());
     r.q.support.class_tab = Some(Caster);
     let mut frame: Observation=serde_json::from_str(r#"{"screen":"support","rows":[{"y":0.41,"fingerprint":"old"}],"geometry":{"rect":[0,0,1280,720],"window":1,"points_size":[1280,720],"pixels":[1280,720]}}"#).unwrap();
+    frame.first_portrait = vec![80; 144];
     for (observed, expected) in [
         (None, Decision::Wait),
         (Some((Rider, true)), Decision::Wait),
@@ -434,7 +435,7 @@ fn class_switch_never_picks_an_old_or_ambiguous_row() {
         ),
         (Some((Caster, false)), Decision::Wait),
         (None, Decision::Wait),
-        (Some((Caster, true)), Decision::Act(Intent::Pick(0))),
+        (Some((Caster, true)), Decision::Wait),
     ] {
         frame.id += 1;
         frame.class_tab = observed;
@@ -451,4 +452,17 @@ fn class_switch_never_picks_an_old_or_ambiguous_row() {
         new.class_tab = Some((Caster, true));
         assert!(mirror::guard(&frame, &new, Intent::SupportTab(Caster)).is_err());
     }
+    frame.id += 1;
+    frame.first_portrait[0] = 255;
+    assert_eq!(
+        r.step(&frame, Duration::from_secs(2), &mut j).unwrap(),
+        Decision::Wait
+    );
+    frame.id += 1;
+    frame.rows[0].fingerprint = Some("new".into());
+    frame.first_portrait.fill(120);
+    assert_eq!(
+        r.step(&frame, Duration::from_secs(3), &mut j).unwrap(),
+        Decision::Act(Intent::Pick(0))
+    );
 }

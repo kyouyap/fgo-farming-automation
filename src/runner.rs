@@ -34,7 +34,7 @@ pub struct Runner {
     scroll_from: Option<u32>,
     correcting: Option<u32>,
     scroll_retries: u8,
-    class_sent: bool,
+    prior_portrait: Option<Vec<u8>>,
     adjusting_from: Option<u32>,
     natural_wait: recovery::NaturalWait,
 }
@@ -71,7 +71,7 @@ impl Runner {
             scroll_from: None,
             correcting: None,
             scroll_retries: 0,
-            class_sent: false,
+            prior_portrait: None,
             adjusting_from: None,
             natural_wait: Default::default(),
         }
@@ -216,12 +216,27 @@ impl Runner {
     }
     // A repeated quest may enter battle directly on choosing support.
     // Gate it before entering the repeat flow, not on the next party screen.
+    fn list_changed(&self, o: &Observation) -> bool {
+        // Header and rows can repaint separately. A new badge or a few
+        // animated pixels are insufficient evidence of a new list.
+        self.prior_portrait.as_ref().is_none_or(|old| {
+            let new = &o.first_portrait;
+            old.len() == 144
+                && old.len() == new.len()
+                && old
+                    .iter()
+                    .zip(new)
+                    .map(|(a, b)| u32::from(a.abs_diff(*b)))
+                    .sum::<u32>()
+                    > 12 * 144
+        })
+    }
     pub(crate) fn visible_support(&self, o: &Observation) -> Option<Choice> {
         if self
             .q
             .support
             .class_tab
-            .is_some_and(|tab| o.class_tab != Some((tab, true)))
+            .is_some_and(|tab| o.class_tab != Some((tab, true)) || !self.list_changed(o))
         {
             return Some(Choice::Wait);
         }
@@ -488,11 +503,16 @@ impl Runner {
                 self.phase = Phase::Search;
                 if let Some(tab) = self.q.support.class_tab {
                     match o.class_tab {
-                        Some((seen, true)) if seen == tab => self.class_sent = false,
+                        Some((seen, true)) if seen == tab && self.list_changed(o) => {
+                            self.prior_portrait = None
+                        }
                         Some((seen, false))
-                            if seen == tab && !self.class_sent && self.scroll_from.is_none() =>
+                            if seen == tab
+                                && self.prior_portrait.is_none()
+                                && o.first_portrait.len() == 144
+                                && self.scroll_from.is_none() =>
                         {
-                            self.class_sent = true;
+                            self.prior_portrait = Some(o.first_portrait.clone());
                             return Ok(Act(SupportTab(tab)));
                         }
                         _ if elapsed >= Duration::from_secs(10) => {
