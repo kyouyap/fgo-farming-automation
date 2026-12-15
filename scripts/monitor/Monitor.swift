@@ -24,6 +24,7 @@ struct Dashboard: View {
     let message: String
     let working: Bool
     let close: () -> Void
+    let edit: () -> Void
     let quit: () -> Void
     static let labels = [
         "support":"通常のサポート選択",
@@ -127,6 +128,7 @@ struct Dashboard: View {
             HStack {
                 Text(s.map { "確認 " + $0.updated } ?? "状態不明").foregroundStyle(.secondary)
                 Spacer()
+                Button("設定…", action: edit).controlSize(.small)
                 Button("モニターを終了", action: quit).controlSize(.small)
                     .help("周回は停止しません")
             }
@@ -235,7 +237,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
         let view = Dashboard(s:value, control:{ [weak self] mode in
             if let value { self?.control(mode, value) }
         }, message:message, working:working, close:{ [weak self] in self?.panel.orderOut(nil) },
-                             quit:{ NSApp.terminate(nil) })
+                             edit:{ [root] in QuestEditor.open(root: root) }, quit:{ NSApp.terminate(nil) })
         let first = host == nil
         if let host { host.rootView = view }
         else { host = NSHostingView(rootView:view); panel.contentView = host }
@@ -248,8 +250,14 @@ final class Monitor: NSObject, NSApplicationDelegate {
     }
 }
 
-let app = NSApplication.shared
-app.setActivationPolicy(.accessory)
-let monitor = Monitor()
-app.delegate = monitor
-app.run()
+@main
+enum FarmMonitor {
+    static func main() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        let monitor = Monitor()
+        app.delegate = monitor
+        app.run()
+        withExtendedLifetime(monitor) {}
+    }
+}

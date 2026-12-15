@@ -30,7 +30,12 @@ pub enum Command {
     /// Save one read-only window capture under .local/calibration (no taps)
     Capture,
     /// Validate YAML, registered assets and pinned dependencies without opening a device
-    Check { yaml: PathBuf },
+    Check {
+        yaml: PathBuf,
+        /// Check quest settings without requiring a local catalog or device
+        #[arg(long)]
+        yaml_only: bool,
+    },
     /// Read one frame, or classify a saved PNG offline
     Inspect {
         yaml: PathBuf,
@@ -559,7 +564,21 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
             );
             return Ok(ExitCode::SUCCESS);
         }
-        Command::Check { yaml } | Command::Inspect { yaml, .. } | Command::Run { yaml, .. } => {
+        Command::Check {
+            yaml,
+            yaml_only: true,
+        } => {
+            let quest = config::parse(&fs::read_to_string(yaml)?)?;
+            println!(
+                "{} / {} / 設定したターン数 {} / AP上限 {}",
+                quest.quest,
+                quest.party,
+                quest.turns.len(),
+                quest.recovery_ap_cap()
+            );
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::Check { yaml, .. } | Command::Inspect { yaml, .. } | Command::Run { yaml, .. } => {
             yaml.clone()
         }
         Command::Resume { id, close, .. } => {

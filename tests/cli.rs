@@ -316,3 +316,21 @@ fn bond_fade_and_consecutive_overlays_do_not_duplicate_victory() {
     assert_eq!(d.taps, vec![7, 9, 11, 13]);
     assert_eq!(j.get(&r.run.id).unwrap().wins, 1);
 }
+
+#[test]
+fn yaml_only_needs_neither_assets_nor_a_device_and_writes_no_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sample.yaml");
+    let check = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_fgo"))
+            .current_dir(dir.path())
+            .args(["check", "--yaml-only", "sample.yaml"])
+            .output()
+            .unwrap()
+    };
+    std::fs::write(&path, include_str!("../examples/lancer-vi.yaml")).unwrap();
+    assert!(check().status.success());
+    std::fs::write(&path, "quest: broken").unwrap();
+    assert!(!check().status.success());
+    assert!(!dir.path().join(".local").exists());
+}
