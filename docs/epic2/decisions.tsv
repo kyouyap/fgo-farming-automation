@@ -7,3 +7,7 @@ ts	phase	decision	why	evidence	result
 2026-12-15T22:34:54+09:00	#9	出撃ごとに報酬を記録	勝利と報酬の確定時点が異なる	tests/loot.rs	registered slots only
 2026-12-15T13:41:29Z	#5	Rust認識を単独検証に限定	AP確認3枚が判定不能	docs/epic2/recognition.tsv	9/12 matched
 2026-12-15T13:41:29Z	#11-16	消費条件の再生に限定	日本版の画面証跡が不足	src/bin/review-actions.rs	4 tests passed, device unverified
+2026-12-15T13:57:48Z	#5	認識の比較対象をカードまで拡大	双方の判定不能は一致に含めない	docs/epic2/recognition.tsv	17/17 matched, blank rejected
+2026-12-15T13:57:48Z	#10	確認画面の矛盾を拒否	回復の誤送信を防ぐ	tests/data/verify_ap_rejections.py	9/9 unknown without tap coordinates
+2026-12-15T13:57:48Z	#6	登録名をプレビューに表示	複数名への一致で自動選択しない	tests/data/SupportImagesTest.swift	1x and 2x passed
+2026-12-15T13:57:48Z	#17 #18	既存予算だけをモニターから再開	重複起動と古いPIDを拒否	scripts/monitor/test_farm_status.py	18 passed, mock runner only
