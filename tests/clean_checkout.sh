@@ -18,7 +18,7 @@ echo "source $revision"
 git archive "$revision" -- Cargo.toml Cargo.lock rust-toolchain.toml build.rs upstream.lock.json \
     THIRD_PARTY_NOTICES.md 'src/*.rs' 'examples/*.yaml' scripts/monitor/install.sh \
     'scripts/monitor/*.swift' tests/{native_runtime,monitor_bundle,monitor_offline}.sh \
-    tests/migrate.rs tests/monitor_roundtrip.swift tests/data/gift-panel.yaml \
+    tests/{migrate,pinned_ocr,detect_mode}.rs tests/monitor_roundtrip.swift tests/data/gift-panel.yaml \
     tests/data/{MonitorStart,TemplateEditor,PanelRegions,PanelMaterials,QuestFile,PanelTaskEditor,SupportImages}Test.swift \
     | tar -x -C "$tmp"
 if grep -nE '(^|/)(python[0-9.]*|java|kotlin)([[:space:]]|$)' "$tmp"/tests/data/*.swift; then
@@ -27,7 +27,14 @@ if grep -nE '(^|/)(python[0-9.]*|java|kotlin)([[:space:]]|$)' "$tmp"/tests/data/
 fi
 pin="$(/usr/bin/plutil -extract mash.sha raw -o - "$tmp/upstream.lock.json")"
 mkdir -p "$tmp/.local/upstream/mash"
-git -C .local/upstream/mash archive "$pin" src-tauri/src/runner |
+# Pull only fixed public inputs from the pinned source. No local screenshots,
+# templates from the user's library, or old Python services are copied.
+shots=sidecar/cv-code/tests/test_data/screenshots
+git -C .local/upstream/mash archive "$pin" src-tauri/src/runner \
+    src-tauri/resources/servers/{shared,jp}/templates \
+    sidecar/cv-runtime/models/{PP-OCRv6_rec_small.onnx,PP-OCRv6_small_rec_dict.txt} \
+    "$shots"/friend_point_summon/{confirmation_regular,confirmation_limited,home_limited}.png \
+    "$shots"/enhancement/craft_essence/confirm.png "$shots"/support/jp_select.png |
     tar -x -C "$tmp/.local/upstream/mash"
 cd "$tmp"
 export CARGO_TARGET_DIR="$tmp/target" CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
@@ -56,7 +63,11 @@ done
 # Recreate the old SQLite format here, never in the caller's live workspace.
 # The test executes the new CLI and status binary against the same private fixture.
 /usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network*)' \
-    cargo test --offline --locked --test migrate
+    cargo test --offline --locked --test migrate --test pinned_ocr
+/usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network*)' \
+    cargo test --offline --locked --test detect_mode -- --exact \
+        saved_support_list_suggests_image_crops_only_on_request | tee "$tmp/support.log"
+grep -q 'test result: ok. 1 passed;' "$tmp/support.log"
 tests/native_runtime.sh
 tests/monitor_offline.sh --native-only
 tests/monitor_bundle.sh
