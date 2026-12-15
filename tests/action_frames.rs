@@ -166,6 +166,11 @@ fn ce_bomb_allowlist_repeats_only_from_a_verified_base_list() {
     mock_panel_actions(Some("ce-repeat"));
 }
 
+#[test]
+fn skill_locks_require_positive_registration_and_survive_interrupted_selection() {
+    mock_panel_actions(Some("locked-skills"));
+}
+
 fn mock_panel_actions(only: Option<&str>) {
     let temp = tempfile::tempdir().unwrap();
     for (file, seed) in [("before", 1), ("success", 2), ("other", 3), ("last", 4)] {

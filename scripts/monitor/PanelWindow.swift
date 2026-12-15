@@ -426,12 +426,14 @@ private struct PanelBudgetView: View {
                 let recorded = skillUsage.skillProgress
                 ForEach(plan.goals.keys.sorted(), id: \.self) { slot in
                     let goal = plan.goals[slot, default: 0]
-                    let level = recorded[slot].map { "Lv.\($0)" } ?? "未記録"
+                    let level = skillUsage.locked.contains(slot) ? "未解放" : (recorded[slot].map { "Lv.\($0)" } ?? "未記録")
                     LabeledContent("スキル枠 \(slot)", value: "\(level) / 目標 Lv.\(goal)")
                     if let shortage = skillUsage.shortages[slot] {
                         LabeledContent("素材不足で見送り", value: shortage.material)
                     } else if let shortage = projected?.shortages[slot] {
                         LabeledContent("見送りの見込み", value: shortage.material)
+                    } else if projected?.locked.contains(slot) == true && !skillUsage.locked.contains(slot) {
+                        LabeledContent("見送りの見込み", value: "未解放")
                     } else if let next = projected?.skillProgress[slot], next != recorded[slot] {
                         LabeledContent("強化後の見込み", value: "Lv.\(next)")
                     }

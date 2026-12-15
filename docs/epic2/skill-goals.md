@@ -20,7 +20,7 @@ policy:
 
 - 強化確認では `target.kind: skill` に相当する表示、サーヴァント識別子、枠番号、現在レベル、強化後レベル、レベル上限10、QP残高、消費QP、全消費素材とその総数を読み取ります。強化後は現在値から1段階だけ上がる必要があります。
 - 結果では同じサーヴァントと枠、強化後レベル、消費差分と一致するQP残高を読み取ります。
-- 枠番号やレベルは選択位置から補完しません。未解放、読み取れないレベル、別のサーヴァント、順番違いは停止します。
+- 枠番号やレベルは選択位置から補完しません。読み取れないレベル、別のサーヴァント、順番違いは停止します。未解放の枠も、見送りを設定して表示を照合できた場合を除き停止します。
 
 ## 一覧から強化する枠を開く
 
@@ -78,3 +78,19 @@ policy:
 素材不足の画面に到着した時点で連続処理は止まります。別の承認でその画面を閉じ、同じサーヴァントの一覧と記録済みのレベルを照合します。素材やQPを消費せず、次の枠を開くには一覧で改めて承認します。見送った枠と不足の内訳は `usage.skill_shortages` に保存され、同じジョブを再開したときも飛ばします。応答が途切れた場合は結果照合で一覧を読み取り、閉じる操作は再送しません。
 
 固定版FGAの3枠それぞれの目標と処理順を参照しました。検証には合成画像と模擬MCPを使用しました。実機の日本版での証拠領域は未確認です。 [AutoSkillUpgrade.kt](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/entrypoints/AutoSkillUpgrade.kt)
+
+## 未解放のスキル枠を見送る
+
+`policy.skip_locked_skills: true` を設定し、対象サーヴァントを確認できる `skill_menu` を登録します。未解放の表示は同じ枠の `level: !choices` に `value: locked` として登録します。次の例ではLv.1と未解放を別の画像で確認します。
+
+```yaml
+level: !choices
+  - {image: skill-level-one.png, rect: [50, 70, 25, 25], value: 1}
+  - {image: skill-locked.png, rect: [50, 70, 25, 25], value: locked}
+```
+
+数字を読めなかった場合は停止します。未解放表示が一意に一致した枠を飛ばし、次の対象枠を開く操作のプレビューに表示します。その操作を承認すると、見送った枠を `usage.locked_skills` に記録します。見送りにQPや素材は使いません。未解放の手本だけを登録した枠には、その枠の強化確認・結果の手本が不要です。
+
+同じジョブで再開すると記録済みの枠を引き続き飛ばします。後から一覧を開いたときに未解放の記録と表示が異なる場合は停止します。開ける対象枠がなければ送信せず、その一覧から新しい台帳は作りません。固定版FGAは未解放と読取不能を区別します。日本版の未解放表示の登録は実機未検証です。 [AutoSkillUpgrade.kt](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/entrypoints/AutoSkillUpgrade.kt#L124-L133)
+
+最後の通常スキルをLv.10にした直後、ゲーム側でサーヴァントの選択が解除されることがあります。選択解除だけでは対象・最終レベル・消費QPを確認できないため、対象と結果を照合できる画面が見つかるまで予約を保持し、強化は再送しません。 [AutoSkillUpgrade.kt](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/entrypoints/AutoSkillUpgrade.kt#L233-L240)

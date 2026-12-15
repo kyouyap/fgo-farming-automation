@@ -3,6 +3,7 @@
 use super::materials::{contains, overlaps, rect, scalar_rects};
 use super::*;
 use crate::actions::{Policy, Screen};
+use std::collections::BTreeSet;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -76,7 +77,7 @@ impl Panel {
             if let Field::Choices(values) = &row.level {
                 for value in values {
                     ensure!(
-                        matches!(value.value.as_u64(), Some(1..=10)),
+                        matches!(value.value.as_u64(), Some(1..=10)) || value.value == "locked",
                         "スキルレベルが範囲外です"
                     );
                     marks.push(&value.mark);
@@ -133,8 +134,12 @@ impl Panel {
 }
 
 impl Reader<'_> {
-    pub(super) fn has_skill_menu(&self, servant: &str, goals: &BTreeMap<u8, u32>) -> bool {
-        self.profile.panels.iter().any(|panel| {
+    fn skill_menus<'r>(
+        &'r self,
+        servant: &'r str,
+        goals: &'r BTreeMap<u8, u32>,
+    ) -> impl Iterator<Item = &'r Panel> + 'r {
+        self.profile.panels.iter().filter(move |panel| {
             panel.screen == "skill_menu"
                 && panel
                     .fields
@@ -146,6 +151,29 @@ impl Reader<'_> {
                     .map(|row| row.slot)
                     .eq(goals.keys().copied())
         })
+    }
+
+    pub(super) fn has_skill_menu(&self, servant: &str, goals: &BTreeMap<u8, u32>) -> bool {
+        self.skill_menus(servant, goals).next().is_some()
+    }
+
+    pub(super) fn registers_locked_only(
+        &self,
+        servant: &str,
+        goals: &BTreeMap<u8, u32>,
+        slot: u8,
+    ) -> bool {
+        self.has_skill_menu(servant, goals)
+            && self.skill_menus(servant, goals).all(|panel| {
+                panel
+                    .skill_rows
+                    .iter()
+                    .find(|row| row.slot == slot)
+                    .is_some_and(|row| {
+                        matches!(&row.level, Field::Choices(values) if !values.is_empty()
+                        && values.iter().all(|choice| choice.value == "locked"))
+                    })
+            })
     }
 
     pub(super) fn can_verify_shortage_dismissal(
@@ -178,6 +206,7 @@ impl Reader<'_> {
                 servant,
                 skill_goals,
                 skip_material_shortages,
+                skip_locked_skills,
                 ..
             },
             usage,
@@ -191,10 +220,27 @@ impl Reader<'_> {
             "サーヴァントまたはスキル枠が一致しません"
         );
         let mut levels = [None; 3];
+        let mut locked_skills = BTreeSet::new();
         let mut next = None;
         for row in &panel.skill_rows {
             let goal = skill_goals.get(&row.slot).context("指定外のスキル枠です")?;
             let value = read_field(self, image, &row.level, "level")?;
+            if value == "locked" {
+                ensure!(
+                    skip_locked_skills
+                        && !usage.skill_levels.contains_key(&row.slot)
+                        && !usage.skill_shortages.contains_key(&row.slot),
+                    "スキル枠 {} の未解放表示を確認しました",
+                    row.slot
+                );
+                locked_skills.insert(row.slot);
+                continue;
+            }
+            ensure!(
+                !usage.locked_skills.contains(&row.slot),
+                "スキル枠 {} の未解放の記録が現在の表示と一致しません",
+                row.slot
+            );
             let Some(level @ 1..=10) = value.as_u64() else {
                 anyhow::bail!("スキル枠 {} のレベルが不明です", row.slot)
             };
@@ -212,19 +258,24 @@ impl Reader<'_> {
                     servant,
                     slot: row.slot,
                     levels,
+                    locked_skills,
                 };
                 return Ok((serde_json::to_value(screen)?, row.button.rect));
             }
             ensure!(skip_material_shortages, "スキルを選択できません");
         } else {
             ensure!(
-                skip_material_shortages,
+                skip_material_shortages || !locked_skills.is_empty(),
                 "指定した全スキルが目標に到達しています"
             );
         }
         // A positively read menu may settle the dismissal even when it has no
         // next selectable row. This reading cannot authorize an input.
-        let screen = Screen::SkillMenuArrived { servant, levels };
+        let screen = Screen::SkillMenuArrived {
+            servant,
+            levels,
+            locked_skills,
+        };
         Ok((serde_json::to_value(screen)?, panel.button.rect))
     }
 }

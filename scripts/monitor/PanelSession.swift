@@ -253,8 +253,9 @@ final class PanelSession: ObservableObject {
                     } else if action.skillMenu != nil && count == 1 {
                         message = "スキル枠を選択しました。強化の消費はありません。"
                     } else if next == nil {
-                        message = summary.usage.shortages.isEmpty ? "指定したスキル強化の目標に到達しました。"
-                            : "指定したスキル枠の処理が完了しました。素材不足で見送った枠は明細に表示しています。"
+                        message = summary.usage.shortages.isEmpty && summary.usage.locked.isEmpty
+                            ? "指定したスキル強化の目標に到達しました。"
+                            : "指定したスキル枠の処理が完了しました。見送った枠は明細に表示しています。"
                     } else if let next, next != slot, summary.usage.spent < plan.maxQP {
                         message = "スキル枠 \(slot) の目標に到達しました。スキル枠 \(next) を選択して再確認してください。"
                     } else {

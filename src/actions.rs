@@ -74,6 +74,8 @@ pub enum Policy {
         skill_goals: BTreeMap<u8, u32>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         skip_material_shortages: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        skip_locked_skills: bool,
         max_qp: u32,
         materials: BTreeMap<String, u32>,
     },
@@ -248,6 +250,8 @@ pub enum Screen {
         servant: String,
         slot: u8,
         levels: [Option<u32>; 3],
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+        locked_skills: BTreeSet<u8>,
     },
     SkipSkillShortage {
         servant: String,
@@ -258,6 +262,8 @@ pub enum Screen {
     SkillMenuArrived {
         servant: String,
         levels: [Option<u32>; 3],
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+        locked_skills: BTreeSet<u8>,
     },
     DailyFree {
         pool: String,
@@ -540,6 +546,8 @@ pub struct Usage {
     pub skill_levels: BTreeMap<u8, u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub skill_shortages: BTreeMap<u8, SkillShortage>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub locked_skills: BTreeSet<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stage: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -701,6 +709,7 @@ impl Policy {
             .iter()
             .find(|(slot, goal)| {
                 !usage.skill_shortages.contains_key(slot)
+                    && !usage.locked_skills.contains(slot)
                     && usage
                         .skill_levels
                         .get(slot)
@@ -1442,6 +1451,7 @@ impl Policy {
                 Self::SkillUpgrade {
                     servant,
                     skill_goals,
+                    skip_locked_skills,
                     max_qp,
                     ..
                 },
@@ -1449,11 +1459,22 @@ impl Policy {
                     servant: shown,
                     slot,
                     levels,
+                    locked_skills,
                 },
             ) => {
                 ensure!(
                     servant == shown && skill_goals.contains_key(slot) && state.spent < *max_qp,
                     "スキルの対象またはQP上限が不一致です"
+                );
+                ensure!(
+                    (*skip_locked_skills || locked_skills.is_empty())
+                        && state.locked_skills.is_subset(locked_skills)
+                        && locked_skills.iter().all(|id| {
+                            skill_goals.contains_key(id)
+                                && !state.skill_levels.contains_key(id)
+                                && !state.skill_shortages.contains_key(id)
+                        }),
+                    "未解放のスキル枠と記録が一致しません"
                 );
                 let mut observed = state.skill_levels.clone();
                 let mut next = None;
@@ -1463,6 +1484,10 @@ impl Policy {
                         ensure!(reading.is_none(), "指定外のスキルです");
                         continue;
                     };
+                    if locked_skills.contains(&id) {
+                        ensure!(reading.is_none(), "未解放の枠にレベルが表示されています");
+                        continue;
+                    }
                     let Some(level @ 1..=10) = *reading else {
                         bail!("スキルレベルを判定できません")
                     };
@@ -1479,6 +1504,7 @@ impl Policy {
                 }
                 ensure!(next == Some(*slot), "目標レベルまたは選択順が不一致です");
                 state.skill_levels = observed;
+                state.locked_skills.clone_from(locked_skills);
             }
             (
                 Self::SkillUpgrade {

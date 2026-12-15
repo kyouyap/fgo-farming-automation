@@ -15,7 +15,7 @@ private enum PanelKey: String, CodingKey {
     case stage, nextCap, redirect, destination, ascendTo
     case ceBomb, rarity, maxBases, baseRarity, duplicateRarity, duplicateLevel, duplicateId
     case base, baseSlot, selectBase, baseIds, level, projection, servant, skillGoals
-    case skipMaterialShortages, shortage
+    case skipMaterialShortages, shortage, skipLockedSkills
 }
 
 private typealias PanelValues = KeyedDecodingContainer<PanelKey>
@@ -549,12 +549,22 @@ struct PanelSkillMenu: Decodable {
     let servant: String
     let slot: Int
     let levels: [UInt32?]
+    private let lockedSkills: [Int]?
+    var locked: Set<Int> { Set(lockedSkills ?? []) }
 
     func progress(_ plan: PanelPolicy.SkillPlan, usage: PanelUsage) -> [Int:UInt32]? {
-        guard servant == plan.servant, levels.count == 3, plan.goals[slot] != nil else { return nil }
+        guard servant == plan.servant, levels.count == 3, plan.goals[slot] != nil,
+              (plan.skipLockedSkills || locked.isEmpty), !locked.contains(slot),
+              locked.count == (lockedSkills ?? []).count, usage.locked.isSubset(of: locked),
+              locked.allSatisfy({ plan.goals[$0] != nil && usage.skillProgress[$0] == nil && usage.shortages[$0] == nil })
+        else { return nil }
         var observed: [Int:UInt32] = [:]
         for index in 1...3 {
             guard let goal = plan.goals[index] else {
+                if levels[index - 1] != nil { return nil }
+                continue
+            }
+            if locked.contains(index) {
                 if levels[index - 1] != nil { return nil }
                 continue
             }
@@ -610,6 +620,8 @@ struct PanelUsage: Decodable, Equatable {
     var skillProgress: [Int: UInt32] { skillLevels ?? [:] }
     private var skillShortages: [Int: PanelSkillShortage]?
     var shortages: [Int: PanelSkillShortage] { skillShortages ?? [:] }
+    fileprivate var lockedSkills: [Int]?
+    var locked: Set<Int> { Set(lockedSkills ?? []) }
     let remainingExp: UInt32?
     let stage, cap: UInt32?
     let redirected: PanelDestination?
@@ -684,9 +696,10 @@ struct PanelUsage: Decodable, Equatable {
             && selectedGift == before.selectedGift && sameCounters(as: before)
     }
 
-    func matchesSkillSelection(_ progress: [Int:UInt32], from prior: PanelUsage) -> Bool {
+    func matchesSkillSelection(_ progress: [Int:UInt32], locked: Set<Int>, from prior: PanelUsage) -> Bool {
         var expected = prior
         expected.skillLevels = progress
+        expected.lockedSkills = locked.isEmpty ? nil : locked.sorted()
         return self == expected
     }
 
@@ -715,7 +728,7 @@ struct PanelUsage: Decodable, Equatable {
         count == before.count && spent == before.spent && resets == before.resets
             && level == before.level && remainingExp == before.remainingExp && stage == before.stage && cap == before.cap
             && redirected == before.redirected && materials == before.materials && dailyFree == before.dailyFree
-            && received == before.received && giftItemCounts == before.giftItemCounts && skillProgress == before.skillProgress && shortages == before.shortages
+            && received == before.received && giftItemCounts == before.giftItemCounts && skillProgress == before.skillProgress && shortages == before.shortages && locked == before.locked
             && usedCeSlots == before.usedCeSlots
     }
 }
@@ -758,13 +771,14 @@ struct PanelPolicy: Decodable {
         let maxQP: UInt32
         let materials: [String: UInt32]
         let skipMaterialShortages: Bool
+        let skipLockedSkills: Bool
 
         func nextSlot(_ usage: PanelUsage) -> Int? {
             goals.keys.sorted().first { !resolved($0, usage: usage) }
         }
 
         private func resolved(_ slot: Int, usage: PanelUsage) -> Bool {
-            usage.shortages[slot] != nil || usage.skillProgress[slot, default: 0] >= goals[slot, default: 0]
+            usage.locked.contains(slot) || usage.shortages[slot] != nil || usage.skillProgress[slot, default: 0] >= goals[slot, default: 0]
         }
 
         func accepts(_ usage: PanelUsage) -> Bool {
@@ -774,6 +788,9 @@ struct PanelPolicy: Decodable {
                 && usage.dailyFree != true && usage.spent <= maxQP
                 && usage.materials.allSatisfy { item, used in materials[item].map { used > 0 && used <= $0 } == true }
                 && (skipMaterialShortages || usage.shortages.isEmpty)
+                && (skipLockedSkills || usage.locked.isEmpty)
+                && usage.locked.count == (usage.lockedSkills ?? []).count
+                && usage.locked.allSatisfy { goals[$0] != nil && usage.skillProgress[$0] == nil && usage.shortages[$0] == nil }
                 && usage.shortages.allSatisfy { slot, shortage in
                     guard let goal = goals[slot], let level = usage.skillProgress[slot] else { return false }
                     return (1..<goal).contains(level) && shortage.verified
@@ -787,7 +804,7 @@ struct PanelPolicy: Decodable {
         func accepts(_ action: PanelConfirmation, usage: PanelUsage, reserved: Bool) -> Bool {
             if let menu = action.skillMenu {
                 guard let progress = menu.progress(self, usage: usage), usage.spent < maxQP else { return false }
-                return reserved ? usage.skillProgress == progress :
+                return reserved ? usage.skillProgress == progress && usage.locked == menu.locked :
                     usage.skillProgress.allSatisfy { progress[$0.key] == $0.value }
             }
             if let skip = action.skillSkip {
@@ -802,7 +819,7 @@ struct PanelPolicy: Decodable {
             guard let step = action.skillStep, step.servant == servant, let goal = goals[step.slot], step.after <= goal,
                   let costs = step.materialCosts(action.materials) else { return false }
             if reserved {
-                return usage.shortages[step.slot] == nil && usage.skillProgress[step.slot] == step.after
+                return !usage.locked.contains(step.slot) && usage.shortages[step.slot] == nil && usage.skillProgress[step.slot] == step.after
                     && goals.keys.allSatisfy { slot in
                         if slot == step.slot { return true }
                         if slot < step.slot { return resolved(slot, usage: usage) }
@@ -919,7 +936,7 @@ struct PanelPolicy: Decodable {
     }
 
     func acceptsUsage(_ usage: PanelUsage) -> Bool {
-        (skillPlan?.accepts(usage) ?? (usage.skillProgress.isEmpty && usage.shortages.isEmpty))
+        (skillPlan?.accepts(usage) ?? (usage.skillProgress.isEmpty && usage.shortages.isEmpty && usage.locked.isEmpty))
             && (usage.staged == nil || (pickMaterials && maxPickMaterials == nil))
             && (usage.ceBase.map { acceptsCEBase($0.base, usage: usage) } ?? true)
             && (ceBaseIDs != nil
@@ -1072,9 +1089,12 @@ struct PanelPolicy: Decodable {
                 throw DecodingError.dataCorruptedError(forKey: .skillGoals, in: values, debugDescription: "スキル目標または共有予算が不正")
             }
             let skipShortages = try values.decodeIfPresent(Bool.self, forKey: .skipMaterialShortages) ?? false
-            skillPlan = SkillPlan(servant: servant, goals: goals, maxQP: qp, materials: materials, skipMaterialShortages: skipShortages)
+            let skipLocked = try values.decodeIfPresent(Bool.self, forKey: .skipLockedSkills) ?? false
+            skillPlan = SkillPlan(servant: servant, goals: goals, maxQP: qp, materials: materials,
+                                  skipMaterialShortages: skipShortages, skipLockedSkills: skipLocked)
         } else {
-            guard !values.contains(.skillGoals), !values.contains(.servant), !values.contains(.skipMaterialShortages) else {
+            guard !values.contains(.skillGoals), !values.contains(.servant), !values.contains(.skipMaterialShortages),
+                  !values.contains(.skipLockedSkills) else {
                 throw DecodingError.dataCorruptedError(forKey: .skillGoals, in: values, debugDescription: "スキル目標はスキル強化に指定できます")
             }
             skillPlan = nil
@@ -1203,6 +1223,7 @@ struct PanelPolicy: Decodable {
             if let skillPlan {
                 fields = [PanelField(label: "サーヴァント", value: skillPlan.servant)]
                     + (skillPlan.skipMaterialShortages ? [PanelField(label: "素材不足の枠", value: "承認後に見送る")] : [])
+                    + (skillPlan.skipLockedSkills ? [PanelField(label: "未解放の枠", value: "表示を照合して見送る")] : [])
             } else {
                 fields = try bombFields + [values.field(.goal, "目標レベル", UInt32.self)]
             }
@@ -1261,7 +1282,7 @@ struct PanelOffer {
     var selectsGiftOnly: Bool { run == .once && confirmation.selectsGift }
 
     func matchesSkillOutcome(_ result: PanelSummary, rounds: Int) -> Bool {
-        guard result.usage.shortages == projected.shortages else { return false }
+        guard result.usage.shortages == projected.shortages, result.usage.locked == projected.locked else { return false }
         if confirmation.skillSkip != nil {
             return rounds == 1 && result.usage == projected && result.policy.skillPlan == summary.policy.skillPlan
         }
@@ -1424,7 +1445,7 @@ enum PanelResponse: Decodable {
         }
         if let menu = confirmation.skillMenu {
             guard let plan = policy.skillPlan, let progress = menu.progress(plan, usage: usage), !opensDialog,
-                  projected.matchesSkillSelection(progress, from: usage) else {
+                  projected.matchesSkillSelection(progress, locked: menu.locked, from: usage) else {
                 throw DecodingError.dataCorruptedError(forKey: .projected, in: values, debugDescription: "スキル選択時に予算またはレベルが変化しました")
             }
         } else if let skip = confirmation.skillSkip {

@@ -1117,12 +1117,14 @@ fn skill_shortage_is_opt_in_exact_and_durable_without_spend() {
     let wrong_menu = Screen::OpenSkill {
         servant: "base".into(),
         slot: 2,
+        locked_skills: BTreeSet::new(),
         levels: [Some(9), Some(7), None],
     };
     assert!(policy.review(&wrong_menu, &mut usage.clone()).is_err());
     let next_menu = Screen::OpenSkill {
         servant: "base".into(),
         slot: 2,
+        locked_skills: BTreeSet::new(),
         levels: [Some(8), Some(7), None],
     };
     let mut continued = usage;
@@ -1268,4 +1270,55 @@ fn mixed_gift_limits_are_independent_and_preserve_legacy_plans() {
             .review(&choose(row("c", "silver_xp", 2), vec![]), &mut usage)
             .is_err()
     );
+}
+
+#[test]
+fn skill_lock_evidence_cannot_override_prior_levels_or_be_reinterpreted_as_a_level() {
+    let plan = |enabled| {
+        serde_json::from_value::<Policy>(serde_json::json!({
+            "mode": "skill_upgrade",
+            "servant": "fixture",
+            "skill_goals": {"1": 10, "2": 9},
+            "skip_locked_skills": enabled,
+            "max_qp": 100,
+            "materials": {"gem": 2}
+        }))
+        .unwrap()
+    };
+    let menu = |levels, locked_skills| Screen::OpenSkill {
+        servant: "fixture".into(),
+        slot: 2,
+        levels,
+        locked_skills,
+    };
+
+    let proof = menu([None, Some(8), None], [1].into());
+    assert!(plan(false).review(&proof, &mut Usage::default()).is_err());
+    assert!(
+        plan(true)
+            .review(
+                &menu([None, Some(8), None], BTreeSet::new()),
+                &mut Usage::default()
+            )
+            .is_err()
+    );
+    let mut recorded = Usage {
+        skill_levels: [(1, 9)].into(),
+        ..Default::default()
+    };
+    assert!(plan(true).review(&proof, &mut recorded).is_err());
+    assert_eq!(recorded.skill_levels, [(1, 9)].into());
+
+    let mut usage = Usage::default();
+    plan(true).review(&proof, &mut usage).unwrap();
+    assert_eq!(usage.locked_skills, [1].into());
+    assert_eq!(usage.skill_levels, [(2, 8)].into());
+    assert_eq!(plan(true).next_skill(&usage), Some((2, 9)));
+    let stale = usage.clone();
+    assert!(
+        plan(true)
+            .review(&menu([Some(9), Some(8), None], BTreeSet::new()), &mut usage)
+            .is_err()
+    );
+    assert_eq!(usage, stale);
 }

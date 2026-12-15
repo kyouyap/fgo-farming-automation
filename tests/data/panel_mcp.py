@@ -1533,6 +1533,81 @@ def exercise_enhancement_outcomes(root, run):
     print("Exceptional enhancement outcomes settle against positive evidence and keep gross reservations")
 
 
+def exercise_locked_skills(root, run):
+    def row(slot, x, evidence):
+        choices = [dict(image=image, rect=[x + 44, 70, 20, 20], value=value) for image, value in evidence]
+        return (f"        - slot: {slot}\n"
+                f"          area: [{x}, 65, 92, 48]\n"
+                f"          button: {{image: before, rect: [{x + 5},70,30,30]}}\n"
+                f"          level: !choices {json.dumps(choices)}\n")
+
+    for case in ["skill-locked", "skill-lock-disabled", "skill-lock-unreadable", "skill-lock-ambiguous"]:
+        cwd = root / case
+        (cwd / ".local").mkdir(parents=True)
+        for name in ["upstream", "window-id"]:
+            (cwd / ".local" / name).symlink_to(root / ".local" / name)
+        for name in (*FRAMES, "upstream.lock.json"):
+            (cwd / name).symlink_to(root / name)
+        (cwd / "touches").touch()
+
+        policy = ("{mode: skill_upgrade, servant: fixture, skill_goals: {1: 10, 2: 10}, "
+                  "max_qp: 150, materials: {gem: 2}, skip_locked_skills: "
+                  + ("false}" if case == "skill-lock-disabled" else "true}"))
+        lock_marks = [("last" if case == "skill-lock-unreadable" else "before", "locked")]
+        if case == "skill-lock-ambiguous":
+            lock_marks.append(("before", 9))
+        menu = panel("skill_menu", "before", dict(servant="fixture")) + "      skill_rows:\n"
+        menu += row(1, 5, lock_marks) + row(2, 100, [("before", 9)])
+        target = dict(kind="skill", id="fixture", slot=2)
+        material = dict(item="gem", quantity=1, stock=4, protected=False, equipped=False)
+        before = dict(target=target, current=9, after=10, level_cap=10, qp=200, cost=100,
+                      selected_total=1, selected=[material])
+        result = dict(target=target, level=10, qp=100)
+        profiles = menu + panel("enhance", "other", before) + panel("enhance_result", "success", result)
+        if case in ("skill-lock-disabled", "skill-lock-ambiguous"):
+            first = dict(target, slot=1)
+            profiles += panel("enhance", "last", dict(before, target=first))
+            profiles += panel("enhance_result", "before", dict(result, target=first)).replace(
+                "image: before, rect: [0,0,40,32]", "image: last, rect: [0,0,40,32]").replace(
+                "rect: [0,0,40,32]", "rect: [55,2,35,25]")
+        (cwd / "task.yaml").write_text(f"job: {case}\npolicy: {policy}\nprofile:\n  size: [320,180]\n  panels:\n" + profiles)
+        (cwd / "screen").write_text("before")
+        if case != "skill-locked":
+            expected = {"skill-lock-disabled": "未解放表示", "skill-lock-unreadable": "レベルが不明",
+                        "skill-lock-ambiguous": "ambiguous"}[case]
+            run("preview", cwd=cwd, ok=False, error=expected)
+            assert not (cwd / ".local/actions" / f"{case}.sqlite3").is_file()
+            assert (cwd / "touches").read_text() == ""
+            continue
+        review = run("preview", cwd=cwd)
+        assert review["confirmation"] == dict(screen="open_skill", servant="fixture", slot=2,
+                                             levels=[None, 9, None], locked_skills=[1])
+        assert review["projected"]["locked_skills"] == [1] and review["projected"]["spent"] == 0
+        (cwd / "next-screen").write_text("other")
+        run("lost-pick", review["approve_once"], cwd=cwd, ok=False)
+        run("normal", review["approve_once"], cwd=cwd, ok=False, error="結果確認のみ可能")
+        (cwd / "screen").write_text("success")
+        run("normal", check=True, cwd=cwd, ok=False, error="結果未確認")
+        (cwd / "screen").write_text("other")
+        recovered = run("normal", check=True, cwd=cwd)
+        assert recovered["confirmed"] and not recovered["sent"] and recovered["usage"] == review["projected"]
+        assert recovered["usage"]["skill_levels"] == {"2": 9}
+        assert len((cwd / "touches").read_text().splitlines()) == 1
+        review = run("preview", cwd=cwd)
+        (cwd / "next-screen").write_text("last")
+        run("lost", review["approve_once"], cwd=cwd, ok=False)
+        run("normal", check=True, cwd=cwd, ok=False)
+        run("normal", review["approve_once"], cwd=cwd, ok=False, error="結果確認のみ可能")
+        (cwd / "screen").write_text("success")
+        response = run("normal", check=True, cwd=cwd)
+        assert response["confirmed"] and not response["sent"]
+        completed = response["usage"]
+        assert completed["locked_skills"] == [1] and completed["skill_levels"] == {"2": 10}
+        assert completed["spent"] == 100 and completed["materials"] == {"gem": 1}
+        assert len((cwd / "touches").read_text().splitlines()) == 2
+    print("Registered locked skills are skipped, and missing or ambiguous evidence cannot send input")
+
+
 def exercise(binary, root, *, only=None):
     assert set(root.iterdir()) == {root / file for file in FRAMES}, root
     assert all((root / file).is_file() and not (root / file).is_symlink() for file in FRAMES), root
@@ -1600,6 +1675,9 @@ def exercise(binary, root, *, only=None):
 
     if only == "enhancement-outcomes":
         exercise_enhancement_outcomes(root, run)
+        return
+    if only == "locked-skills":
+        exercise_locked_skills(root, run)
         return
     if only == "skill":
         exercise_lottery_and_enhancement(root, run, only_skill=True)

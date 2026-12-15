@@ -441,11 +441,18 @@ impl Reader<'_> {
             servant,
             skill_goals,
             skip_material_shortages,
+            skip_locked_skills,
             ..
         } = policy
         else {
             return Ok(());
         };
+        if *skip_locked_skills {
+            ensure!(
+                self.has_skill_menu(servant, skill_goals),
+                "未解放枠を見送るには対象のスキル一覧を登録してください"
+            );
+        }
         if *skip_material_shortages {
             ensure!(
                 self.has_skill_menu(servant, skill_goals)
@@ -530,7 +537,11 @@ impl Reader<'_> {
         ensure!(
             skill_goals
                 .keys()
-                .all(|slot| confirmations.contains(slot) && results.contains(slot)),
+                .all(
+                    |&slot| (confirmations.contains(&slot) && results.contains(&slot))
+                        || (*skip_locked_skills
+                            && self.registers_locked_only(servant, skill_goals, slot))
+                ),
             "目標を指定した全スキル枠の強化確認と結果の手本が必要です"
         );
         Ok(())
@@ -571,6 +582,7 @@ impl Reader<'_> {
             servant,
             slot,
             levels,
+            ..
         } = screen
         {
             let current = levels
@@ -932,6 +944,7 @@ impl Reading {
             servant,
             slot,
             levels,
+            ..
         } = screen
         {
             let identity = match self.checked() {
@@ -972,6 +985,7 @@ impl Reading {
                     | Screen::SkillMenuArrived {
                         servant: id,
                         levels,
+                        ..
                     },
                 ) => {
                     (1..=3).contains(slot)

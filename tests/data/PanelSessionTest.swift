@@ -32,6 +32,7 @@ enum PanelSessionTest {
                         "ce-base-pick", "ce-base-open", "ce-base-duplicate", "ce-base-wrong-slot", "ce-base-bad-result",
                         "ce-base-confirm", "ce-base-allowlist", "ce-base-unlisted", "ce-base-copy-missing", "ce-base-copy-slot", "ce-base-copy-level", "ce-base-copy-rarity",
                         "skill-menu", "skill-menu-bad", "skill-menu-bad-suffix", "skill-suffix-final",
+                        "skill-locked", "skill-lock-disabled", "skill-lock-false-projection",
                         "skill-once", "skill-batch", "skill-wrong-slot", "skill-wrong-current", "skill-false-projection",
                         "skill-false-result", "skill-relocation", "skill-wrong-relocation",
                         "skill-shortage", "skill-shortage-disabled", "skill-shortage-stock", "skill-shortage-cost",
@@ -194,7 +195,20 @@ enum PanelSessionTest {
         try await finish(session)
         guard case .completed(_, let selected) = session.phase else { fatalError("Missing skill selection") }
         precondition(selected.usage.spent == 40 && selected.usage.skillProgress == [1: 9, 2: 6, 3: 9])
-        for name in ["skill-menu-bad", "skill-menu-bad-suffix", "skill-wrong-slot", "skill-wrong-current", "skill-false-projection"] {
+        session.choose(root.appendingPathComponent("skill-locked.yaml"))
+        session.preview()
+        try await finish(session)
+        let skipLock = previewOf(session)
+        precondition(skipLock.offer.confirmation.skillMenu?.locked == [1])
+        precondition(skipLock.offer.projected.locked == [1] && skipLock.offer.projected.skillProgress == [2: 6, 3: 9])
+        session.requestApproval(skipLock.id)
+        session.approve(skipLock.id, reviewed: true)
+        try await finish(session)
+        guard case .completed(_, let skipped) = session.phase else { fatalError("Missing locked skill projection") }
+        precondition(skipped.usage.spent == 0 && skipped.usage.locked == [1])
+
+        for name in ["skill-menu-bad", "skill-menu-bad-suffix", "skill-wrong-slot", "skill-wrong-current",
+                     "skill-false-projection", "skill-lock-disabled", "skill-lock-false-projection"] {
             session.choose(root.appendingPathComponent(name + ".yaml"))
             session.preview()
             try await finish(session)
@@ -1014,6 +1028,19 @@ enum PanelSessionTest {
                         response.update(approve_batch=token, batch_limit=limit)
                     else:
                         response["approve_once"] = token
+                print(json.dumps(response))
+                sys.exit()
+            if name in ("skill-locked", "skill-lock-disabled", "skill-lock-false-projection"):
+                policy["skip_locked_skills"] = name != "skill-lock-disabled"
+                usage = dict(count=0, spent=0, resets=0, level=None, materials={})
+                projected = dict(usage, skill_levels={2:6,3:9},
+                                 locked_skills=[1] if name != "skill-lock-false-projection" else [])
+                confirmation = dict(screen="open_skill", servant="fixture", slot=2, levels=[None,6,9], locked_skills=[1])
+                response = dict(job="fixture", policy=policy, usage=usage, sent=False)
+                if approved:
+                    response.update(usage=projected, sent=True, confirmed=True, completed=1)
+                else:
+                    response.update(confirmation=confirmation, projected=projected, approve_once=token)
                 print(json.dumps(response))
                 sys.exit()
             if name in ("skill-menu", "skill-menu-bad", "skill-menu-bad-suffix"):
