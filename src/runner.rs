@@ -106,6 +106,7 @@ impl Runner {
                 && !self.repeat
                 && self.run.departure == 0
                 && !self.run.active
+                && !self.run.initial_support_pending
                 && !self.run.finished
                 && !self.run.must_resume_repeat()
                 && self.run.flow_reserved.is_empty()
@@ -118,6 +119,7 @@ impl Runner {
     pub(crate) fn enter_refill(&mut self) -> Result<()> {
         anyhow::ensure!(
             !self.run.active
+                && !self.run.initial_support_pending
                 && !self.run.flow_reserved.contains(&FlowScreen::QuestMenu)
                 && !self.awaiting_loot()
                 && !self.run.party_switch_reserved
@@ -140,6 +142,7 @@ impl Runner {
                 && self.q.mirrored
                 && (self.q.confirm_departure || matches!(self.q.runs, Runs::Unlimited))
                 && !r.active
+                && !r.initial_support_pending
                 && !r.party_switch_reserved
                 && !r.finished
                 && (r.wins > 0 || (!self.q.confirm_departure && r.must_resume_repeat()))
@@ -173,6 +176,7 @@ impl Runner {
             self.phase == Phase::Search
                 && self.valid_results_resume(o)
                 && !r.active
+                && !r.initial_support_pending
                 && !r.finished
                 && r.just_won()
                 && r.usage.pending.is_none()
@@ -219,6 +223,49 @@ impl Runner {
         }
         Ok(())
     }
+    pub(crate) fn settle_initial_support_on_resume(
+        &mut self,
+        j: &mut Journal,
+        o: &Observation,
+    ) -> Result<()> {
+        if self.run.initial_support_pending {
+            anyhow::ensure!(
+                self.phase == Phase::Search
+                    && self.q.mirrored
+                    && (self.q.confirm_departure || matches!(self.q.runs, Runs::Unlimited))
+                    && self.verified_initial_support_battle(o),
+                "サポート選択後の出撃を確認できません"
+            );
+            self.record(j, Event::Depart)?;
+        }
+        Ok(())
+    }
+
+    fn verified_initial_support_battle(&self, o: &Observation) -> bool {
+        o.screen == "battle"
+            && !o.screen_overlap
+            && o.geometry.window != 0
+            && (!self.q.mirrored || o.capture_origins.is_some())
+            && o.wave == Some(1)
+            && o.turn == Some(1)
+            && o.master_open == Some(false)
+    }
+
+    pub(crate) fn initial_support_battle(&self, o: &Observation) -> bool {
+        self.phase == Phase::Picked
+            && self.run.initial_support_pending
+            && self.verified_initial_support_battle(o)
+    }
+
+    pub(crate) fn initial_support_party(&self, o: &Observation) -> bool {
+        self.phase == Phase::Picked
+            && self.run.initial_support_pending
+            && o.screen == "party"
+            && !o.screen_overlap
+            && o.geometry.window != 0
+            && (!self.q.mirrored || o.capture_origins.is_some())
+    }
+
     pub fn resume_turn_one(&mut self, o: &Observation) -> Result<()> {
         use crate::config::Action;
         let r = &self.run;
@@ -379,6 +426,7 @@ impl Runner {
             Start => Some(Kind::Start),
             Repeat | RetryRepeat => Some(Kind::Repeat),
             Pick(_) | PickFirst(_) if self.repeat => Some(Kind::RepeatSupport),
+            Pick(_) | PickFirst(_) => Some(Kind::Support),
             _ => None,
         }
     }
@@ -524,7 +572,9 @@ impl Runner {
         }
         if self.run.finished
             || self.run.active
-            || (self.phase == Phase::Picked && self.repeat && o.screen != "party")
+            || (self.phase == Phase::Picked
+                && (self.repeat || self.run.initial_support_pending)
+                && o.screen != "party")
             || self.awaiting_loot()
         {
             return None;
@@ -541,13 +591,11 @@ impl Runner {
     pub(crate) fn reserve_action(&mut self, j: &mut Journal, action: &Intent) -> Result<()> {
         let event = match action {
             Start if !self.run.active => Event::Depart,
-            Pick(_) | PickFirst(_)
-                if self.q.mirrored
-                    && (self.repeat || (!self.q.confirm_departure && self.run.just_won())) =>
-            {
+            Pick(_) | PickFirst(_) if self.q.mirrored && self.repeat => {
                 Event::ReserveRepeatDeparture
             }
             Pick(_) | PickFirst(_) if self.repeat => Event::Depart,
+            Pick(_) | PickFirst(_) => Event::ReserveInitialSupport,
             Repeat | RetryRepeat if self.q.mirrored => Event::PrepareRepeat,
             SelectParty(_) => Event::ReservePartySwitch,
             _ => return Ok(()),
@@ -619,6 +667,15 @@ impl Runner {
         Ok(d)
     }
     fn decide(&mut self, o: &Observation, j: &mut Journal, elapsed: Duration) -> Result<Decision> {
+        if self.initial_support_battle(o) {
+            self.record(j, Event::Depart)?;
+            return Ok(Stop(
+                "サポート選択後に直接出撃しました。クエストと編成を確認してください",
+            ));
+        }
+        if self.initial_support_party(o) {
+            self.record(j, Event::InitialSupportParty)?;
+        }
         if self.run.active
             && self.run.repeat_support_pending
             && o.screen == "battle"

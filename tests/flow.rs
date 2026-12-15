@@ -1047,7 +1047,7 @@ fn menu_requires_two_unique_quest_marks_before_open_and_never_spends_pods() {
                 }
             }
         }
-        m.push(&ordinary("support"), 3);
+        m.push(&ordinary("support"), if explicit_departure { 4 } else { 3 });
         m.push(&ordinary("party"), if explicit_departure { 4 } else { 3 });
         m.push(&ordinary("win"), 1);
         let result = drive(&mut m, &mut r, &mut j, &cancel);
@@ -1056,7 +1056,7 @@ fn menu_requires_two_unique_quest_marks_before_open_and_never_spends_pods() {
         assert_eq!(
             m.approval_kinds,
             if explicit_departure {
-                vec![Kind::QuestMenu, Kind::QuestOpen, Kind::Start]
+                vec![Kind::QuestMenu, Kind::QuestOpen, Kind::Support, Kind::Start]
             } else if confirm {
                 vec![Kind::QuestOpen]
             } else {

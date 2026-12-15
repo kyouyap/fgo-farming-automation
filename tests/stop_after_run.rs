@@ -85,6 +85,7 @@ struct Sequence {
     sent: Vec<String>,
     fail_after_admit: bool,
     stop_at_prompt: Option<PromptKind>,
+    prompts: Vec<PromptKind>,
 }
 
 impl Sequence {
@@ -100,6 +101,7 @@ impl Sequence {
             sent: Vec::new(),
             fail_after_admit: false,
             stop_at_prompt: None,
+            prompts: vec![],
         }
     }
 }
@@ -112,9 +114,13 @@ impl Device for Sequence {
         kind: PromptKind,
         _: &Observation,
     ) -> Result<Outcome> {
-        assert_eq!(self.stop_at_prompt, Some(kind));
-        self.request = Some(Request::AfterRun);
-        Ok(Outcome::StoppedAfterRun)
+        self.prompts.push(kind);
+        if self.stop_at_prompt == Some(kind) {
+            self.request = Some(Request::AfterRun);
+            Ok(Outcome::StoppedAfterRun)
+        } else {
+            Ok(Outcome::Approved)
+        }
     }
 
     fn observe(&mut self) -> Result<Observation> {
@@ -362,6 +368,85 @@ fn deferred_stop_at_repeat_approval_keeps_results_as_the_resume_point() -> Resul
     assert_eq!((run.departure, run.wins), (1, 1));
     assert_eq!(run.reason, AFTER_RESULTS);
     assert!(!run.repeat_support_pending);
+    Ok(())
+}
+
+#[test]
+fn approved_initial_support_that_enters_battle_is_counted_once_and_sends_no_battle_input()
+-> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let confirmed = format!("{MIRRORED}confirm_departure: true\n");
+    let (mut runner, mut journal) = setup(temp.path(), &confirmed);
+    let mut mock = Sequence::new(true, &[("support", 4), ("battle", 2)], &[]);
+
+    let error = drive(
+        &mut mock,
+        &mut runner,
+        &mut journal,
+        &AtomicBool::new(false),
+    )
+    .unwrap_err();
+
+    assert!(error.to_string().contains("直接出撃"), "{error:#}");
+    assert_eq!(mock.prompts, [PromptKind::Support]);
+    assert_eq!(mock.sent, ["support"]);
+    let run = journal.get(&runner.run.id)?;
+    assert_eq!((run.departure, run.wins), (1, 0));
+    assert!(run.active && !run.initial_support_pending);
+    assert!(journal.resume(&run.id, "digest").is_err());
+    Ok(())
+}
+
+#[test]
+fn approved_initial_support_that_opens_party_only_departs_on_the_separate_start() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let confirmed =
+        format!("{MIRRORED}confirm_departure: true\n").replace("runs: unlimited", "runs: 1");
+    let (mut runner, mut journal) = setup(temp.path(), &confirmed);
+    let mut mock = Sequence::new(true, &[("support", 4), ("party", 4), ("win", 1)], &[]);
+
+    drive(
+        &mut mock,
+        &mut runner,
+        &mut journal,
+        &AtomicBool::new(false),
+    )?;
+
+    assert_eq!(mock.prompts, [PromptKind::Support, PromptKind::Start]);
+    assert_eq!(mock.sent, ["support", "party"]);
+    let run = journal.get(&runner.run.id)?;
+    assert_eq!((run.departure, run.wins), (1, 1));
+    assert!(run.finished && !run.active && !run.initial_support_pending);
+    Ok(())
+}
+
+#[test]
+fn interrupted_initial_support_pick_blocks_reselection_until_explicit_resolution() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut runner, mut journal) = setup(temp.path(), MIRRORED);
+    let mut mock = Sequence::new(true, &[("support", 3)], &[]);
+    mock.fail_after_admit = true;
+    assert!(
+        drive(
+            &mut mock,
+            &mut runner,
+            &mut journal,
+            &AtomicBool::new(false)
+        )
+        .is_err()
+    );
+    assert!(mock.sent.is_empty());
+    let id = runner.run.id;
+    drop(journal);
+
+    let mut journal = Journal::open(temp.path())?;
+    let run = journal.get(&id)?;
+    assert_eq!((run.departure, run.wins), (0, 0));
+    assert!(!run.active && run.initial_support_pending);
+    assert!(journal.resume(&id, "digest").is_err());
+    let run = journal.apply(&id, Event::CancelInitialSupport)?;
+    assert!(!run.initial_support_pending);
+    assert!(!journal.resume(&id, "digest")?.active);
     Ok(())
 }
 

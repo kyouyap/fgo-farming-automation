@@ -186,11 +186,17 @@ def exercise_monitor(root, binary, monitor, case):
     request("control", "", "0", "start", "--digest", digest)
     current = wait(lambda state: state.get("confirmation"))
     run, pid, token = current["runId"], str(current["pid"]), current["processToken"]
-    prompt = current["confirmation"]
-    assert prompt["runId"] == run and prompt["kind"] == "start", prompt
+    initial = current["confirmation"]
+    assert initial["runId"] == run and initial["kind"] == "support", initial
 
     def taps():
         return (root / "events").read_text().splitlines().count("tap")
+
+    assert taps() == 0 and current["departures"] == 0
+    request("departure", run, pid, "--process-token", token, "--challenge", initial["challenge"], "approve")
+    current = wait(lambda state: (state.get("confirmation") or {}).get("kind") == "start")
+    prompt = current["confirmation"]
+    assert prompt["runId"] == run and prompt["challenge"] != initial["challenge"], prompt
 
     def respond(*, id=run, process=pid, process_token=token, challenge=prompt["challenge"],
                 answer="approve", ok=True):
@@ -198,6 +204,7 @@ def exercise_monitor(root, binary, monitor, case):
                 "--challenge", challenge, answer, ok=ok)
 
     assert taps() == 1 and current["departures"] == 0
+    respond(challenge=initial["challenge"], ok=False)
     if case == "gui-approve":
         respond(id="old-run", ok=False)
         respond(process=str(int(pid) + 1), ok=False)

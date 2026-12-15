@@ -29,12 +29,13 @@ struct DeparturePrompt: Decodable {
     enum Kind: String, Decodable {
         case questMenu = "quest_menu"
         case questOpen = "quest_open"
-        case start, repeatQuest = "repeat", repeatSupport = "repeat_support"
+        case support, start, repeatQuest = "repeat", repeatSupport = "repeat_support"
 
         var title: String {
             switch self {
             case .questMenu: return "一覧のクエストを選択します"
             case .questOpen: return "選択したクエストを開始します"
+            case .support: return "このサポートを選択します。選択後すぐ出撃する場合があります"
             case .start: return "この編成で出撃します"
             case .repeatQuest: return "連続出撃を選択します"
             case .repeatSupport: return "このサポートを選択します。選択後すぐ出撃する場合があります"

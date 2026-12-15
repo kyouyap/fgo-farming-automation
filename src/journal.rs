@@ -59,6 +59,8 @@ pub struct Run {
     pub last_victory: Option<u64>,
     #[serde(default)]
     pub repeat_support_pending: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub initial_support_pending: bool,
     #[serde(default)]
     pub last_loot: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -110,6 +112,9 @@ pub enum Event {
     ReserveFlow(FlowScreen),
     PrepareRepeat,
     ReserveRepeatDeparture,
+    ReserveInitialSupport,
+    InitialSupportParty,
+    CancelInitialSupport,
     EnterBattle,
     Depart,
     Victory,
@@ -231,8 +236,8 @@ impl Journal {
             "終了済み、または設定・手本が変更されています"
         );
         ensure!(
-            !r.active && r.usage.pending.is_none(),
-            "出撃結果か在庫を確認してください"
+            !r.active && !r.initial_support_pending && r.usage.pending.is_none(),
+            "サポート選択・出撃結果か在庫を確認してください"
         );
         Ok(r)
     }
@@ -349,9 +354,28 @@ impl Journal {
                     "同じ中断画面を再確認してください"
                 );
             }
+            Event::ReserveInitialSupport => {
+                ensure!(
+                    !r.active
+                        && !r.initial_support_pending
+                        && !r.repeat_support_pending
+                        && u.pending.is_none()
+                        && u.selection.is_none(),
+                    "サポート選択が未確定です"
+                );
+                r.initial_support_pending = true;
+            }
+            Event::InitialSupportParty | Event::CancelInitialSupport => {
+                ensure!(
+                    !r.active && r.initial_support_pending,
+                    "未確定のサポート選択がありません"
+                );
+                r.initial_support_pending = false;
+            }
             Event::PrepareRepeat => {
                 ensure!(
                     !r.active
+                        && !r.initial_support_pending
                         && u.pending.is_none()
                         && u.selection.is_none()
                         && (r.departure == 0 || won || r.repeat_support_pending),
@@ -364,10 +388,14 @@ impl Journal {
             }
             Event::Depart | Event::ReserveRepeatDeparture => {
                 ensure!(
-                    !r.active && u.pending.is_none() && u.selection.is_none(),
+                    !r.active
+                        && (!r.initial_support_pending || matches!(event, Event::Depart))
+                        && u.pending.is_none()
+                        && u.selection.is_none(),
                     "出撃重複"
                 );
                 r.repeat_support_pending = matches!(event, Event::ReserveRepeatDeparture);
+                r.initial_support_pending = false;
                 r.departure += 1;
                 r.support_refreshes = 0;
                 r.flow_reserved.clear();
@@ -427,7 +455,11 @@ impl Journal {
             }
             Event::Select(f, ap, n) => {
                 ensure!(
-                    n > 0 && u.selection.is_none() && u.pending.is_none() && !r.active,
+                    n > 0
+                        && u.selection.is_none()
+                        && u.pending.is_none()
+                        && !r.active
+                        && !r.initial_support_pending,
                     "選択重複"
                 );
                 u.selection = Some(f);
@@ -477,7 +509,10 @@ impl Journal {
                 }
             }
             Event::Finish | Event::FinishFirstClear | Event::FinishCeGet => {
-                ensure!(!r.active && u.pending.is_none(), "未確定");
+                ensure!(
+                    !r.active && !r.initial_support_pending && u.pending.is_none(),
+                    "未確定"
+                );
                 if matches!(event, Event::FinishCeGet) {
                     ensure!(
                         won && u.selection.is_none() && r.loot_progress.is_none(),

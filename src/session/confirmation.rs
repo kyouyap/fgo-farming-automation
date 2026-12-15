@@ -13,6 +13,7 @@ use tempfile::{Builder, NamedTempFile, TempDir};
 pub enum Kind {
     QuestMenu,
     QuestOpen,
+    Support,
     Start,
     Repeat,
     RepeatSupport,

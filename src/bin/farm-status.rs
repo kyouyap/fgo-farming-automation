@@ -78,6 +78,8 @@ struct Run {
     #[serde(default)]
     repeat_support_pending: bool,
     #[serde(default)]
+    initial_support_pending: bool,
+    #[serde(default)]
     flow_reserved: Vec<String>,
     #[serde(default)]
     support_refreshes: u32,
@@ -647,6 +649,9 @@ fn read_snapshot(
     } else if run.flow_reserved.iter().any(|key| key == "quest_menu") {
         detail = "クエスト選択が未確定です。画面と消費状況を確認し、実行を閉じてください".into();
         Vec::new()
+    } else if run.initial_support_pending {
+        detail = "サポート選択後の出撃が未確定です。クエストと編成を確認してください".into();
+        vec!["battle"]
     } else if run.active {
         if !live {
             detail = format!("第{}戦の勝敗未確定。{detail}。", run.departure);

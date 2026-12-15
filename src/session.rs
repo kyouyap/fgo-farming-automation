@@ -594,12 +594,12 @@ pub fn drive(
         }
         let opening = entering && before.screen == "battle";
         let support_list = before.screen == "support" && before.scroll_position.is_some();
+        let verify_list_or_opening = (opening || support_list)
+            && r.q.mirrored
+            && d.now().duration_since(last) < Duration::from_secs(120);
         // Refreshing the list can change a row even when the scrollbar is still.
         // Verify before step() commits a pick, scroll or refresh to the runner.
-        let verified_list = if (opening || support_list)
-            && r.q.mirrored
-            && d.now().duration_since(last) < Duration::from_secs(120)
-        {
+        let verified_list = if verify_list_or_opening {
             if opening {
                 wait_for_feedback(d, timing.scaled(timing.before_turn_ms), cancel)?;
             }
@@ -664,20 +664,41 @@ pub fn drive(
         } else {
             None
         };
+        let initial_support_party = r.initial_support_party(&before);
         let started = d.now();
         let stop_reason = r.stop_after_run(&before);
         if let Some(reason) = stop_reason
             && (request == Some(Request::AfterRun) || d.stop_request()? == Some(Request::AfterRun))
         {
-            if reason == monitor_stop::AFTER_RESULTS {
+            if reason == monitor_stop::AFTER_RESULTS || initial_support_party {
                 crate::mirror::same_target(&before, &d.observe()?)?;
             }
             ensure!(
                 !cancel.load(Ordering::SeqCst) && d.stop_request()? != Some(Request::Immediate),
                 "手動停止"
             );
+            if initial_support_party {
+                r.record(j, Event::InitialSupportParty)?;
+            }
             r.record(j, Event::Stop(reason.into()))?;
             return Ok(());
+        }
+        let verified_party = if initial_support_party {
+            let check = d.observe()?;
+            crate::mirror::same_target(&before, &check)?;
+            r.record(j, Event::InitialSupportParty)?;
+            Some(check)
+        } else {
+            None
+        };
+        if r.initial_support_battle(&before) {
+            if !verify_list_or_opening {
+                crate::mirror::same_target(&before, &d.observe()?)?;
+            }
+            ensure!(
+                !cancel.load(Ordering::SeqCst) && d.stop_request()? != Some(Request::Immediate),
+                "手動停止"
+            );
         }
         let action = match r.plan(&before, d.now().duration_since(last), j)? {
             Decision::Stop(why) => bail!("{why}"),
@@ -747,7 +768,11 @@ pub fn drive(
         let card = r.q.mirrored
             && before.capture_origins.is_some()
             && matches!(action, Intent::Card(_) | Intent::Np(_));
-        let now = match verified_list.or(verified_loot).or(verified_reward) {
+        let now = match verified_list
+            .or(verified_loot)
+            .or(verified_reward)
+            .or(verified_party)
+        {
             None if card => before.clone(),
             Some(check) => check,
             None => d.observe()?,
@@ -915,7 +940,23 @@ fn reconcile(j: &mut Journal, run: &Run) -> Result<()> {
         std::io::stdin().read_line(&mut line)?;
         j.apply(&run.id, Event::Reconcile(line.trim().parse()?))?;
     }
-    if run.active {
+    let mut active = run.active;
+    if run.initial_support_pending {
+        println!("サポート選択で出撃したか確認してください（出撃 / 未出撃）。空欄で中止");
+        line.clear();
+        std::io::stdin().read_line(&mut line)?;
+        match line.trim() {
+            "出撃" => {
+                j.apply(&run.id, Event::Depart)?;
+                active = true;
+            }
+            "未出撃" => {
+                j.apply(&run.id, Event::CancelInitialSupport)?;
+            }
+            _ => bail!("サポート選択が未確定です"),
+        }
+    }
+    if active {
         println!("直前の出撃結果を入力してください（完了 / 中断）。空欄で中止");
         line.clear();
         std::io::stdin().read_line(&mut line)?;
@@ -1314,6 +1355,7 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         runner.record(&mut j, Event::PrepareRepeat)?;
     }
     if in_battle {
+        runner.settle_initial_support_on_resume(&mut j, &first)?;
         runner.resume_turn_one(&first)?;
     }
     if repeat_support {
