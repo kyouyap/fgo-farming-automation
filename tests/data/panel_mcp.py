@@ -617,6 +617,7 @@ def exercise_checkboxes(root, run):
     receipt_count = [10, 40, 20, 20]
     extra_row = [15, 84, 208, 24]
     receipt_image = noise.randbytes(320 * 180)
+    two = (total, noise.randbytes(total[2] * total[3]))
     pictures = {
         "checkbox-receipt": receipt_image,
         "checkbox-extra-receipt": with_patches(
@@ -631,7 +632,9 @@ def exercise_checkboxes(root, run):
         "checkbox-multi": with_patches(first, second, one, enabled),
         "checkbox-offscreen": with_patches(one, enabled),
         "checkbox-no-button": with_patches(second, one),
-        "checkbox-two": with_patches(first, second, (total, noise.randbytes(total[2]*total[3])), enabled),
+        "checkbox-two": with_patches(first, second, two, enabled),
+        # Only one of the two checked gifts appears in the visible rows.
+        "checkbox-hidden-checked": with_patches(second, two, enabled),
     }
     for name, pixels in pictures.items():
         png(root / name, pixels)
@@ -671,6 +674,21 @@ def exercise_checkboxes(root, run):
     for rect, reference in zip(boxes, ["checkbox-wrong", "checkbox-checked"]):
         mark = f"          button: {{image: checkbox-base, rect: [{','.join(map(str, rect))}]}}"
         checkboxes = checkboxes.replace(mark, mark + f"\n          checked_button: {{image: {reference}, rect: {rect}}}")
+
+    alias = [dict(image=image, rect=boxes[1], value=n)
+             for n, image in enumerate(["checkbox-base", "checkbox-checked"])]
+    bad = file("checkbox-aliased-total", listing=checkboxes.replace(json.dumps(options), json.dumps(alias)))
+    (bad / "screen").write_text("checkbox-hidden-checked")
+    run("preview", ok=False, cwd=bad, error="一覧全体の選択数", validate=True)
+    run("preview", ok=False, cwd=bad, error="一覧全体の選択数")
+    assert not touches(bad)
+
+    count_two = dict(image="checkbox-two", rect=total, value=2)
+    true_total = checkboxes.replace(json.dumps(options), json.dumps(options + [count_two]))
+    hidden = file("checkbox-hidden-row", listing=true_total)
+    (hidden / "screen").write_text("checkbox-hidden-checked")
+    run("preview", ok=False, cwd=hidden, error="一覧全体の選択数と表示行")
+    assert not touches(hidden)
 
     cwd = file("checkbox-single")
     for invalid in ["checkbox-checked", "checkbox-multi", "checkbox-offscreen", "checkbox-no-button"]:
@@ -1030,6 +1048,31 @@ def exercise_material_inventory(root, run, *, ce_base=False, pages_only=False):
         (cwd / "screen").write_text("page-one-empty")
         return cwd
 
+    for internal_tag in ("advance_material_page", "material_page_arrived"):
+        raw = paged_workspace(f"raw-{internal_tag}")
+        path = raw / "task.yaml"
+        prefix = path.read_text().split("  panels:\n", 1)[0] + "  panels:\n"
+        selection = dict(page=1, target=target, current=current, level_cap=10, selected={})
+        fields = dict(selection=selection, next_page=2) if internal_tag == "advance_material_page" else dict(selection=selection)
+        path.write_text(prefix + panel(internal_tag, "page-one-empty", fields) + confirm + result)
+        run("preview", ok=False, cwd=raw, error="素材選択は material_list", validate=True)
+        run("preview", ok=False, cwd=raw, error="素材選択は material_list")
+        assert not touches(raw)
+
+    aliased = paged_workspace("paged-aliased-total")
+    path = aliased / "task.yaml"
+    independent = path.read_text()
+    aliased_choices = [dict(choice, rect=[94, 40, 20, 20]) for choice in choices]
+    path.write_text(independent.replace(json.dumps(choices), json.dumps(aliased_choices)))
+    run("preview", ok=False, cwd=aliased, error="一覧全体の選択数", validate=True)
+    assert not touches(aliased)
+
+    old, new = ('"rect": [206, 40, 20, 20], "value": 2', '"rect": [178, 40, 20, 20], "value": 2')
+    assert old in confirm
+    path.write_text(independent.replace(confirm, confirm.replace(old, new)))
+    run("preview", ok=False, cwd=aliased, error="素材の選択総数", validate=True)
+    assert not touches(aliased)
+
     cwd = paged_workspace("paged-material")
     screen = cwd / "screen"
     (cwd / "last").symlink_to(root / "last")
@@ -1196,7 +1239,7 @@ def exercise(binary, root, *, only=None):
     os.chdir(root)
     Path("touches").touch()
 
-    def run(case, token=None, ok=True, limit=None, *, cwd=root, error=None, check=False, accept=None):
+    def run(case, token=None, ok=True, limit=None, *, cwd=root, error=None, check=False, accept=None, validate=False):
         (cwd / "case").write_text(case)
         args = [binary, "task.yaml"]
         if case == "ledger" or check:
@@ -1207,7 +1250,11 @@ def exercise(binary, root, *, only=None):
             args += ["--batch-limit", str(limit)]
         if token:
             args += ["--approve-batch" if limit else "--approve-once", token]
-        out = subprocess.run(args, cwd=cwd, env=dict(env,FGO_PANEL_PROGRESS="1"), capture_output=True, text=True, timeout=20)
+        if validate:
+            args += ["--validate-stdin"]
+        yaml_input = (cwd / "task.yaml").read_text() if validate else None
+        out = subprocess.run(args, cwd=cwd, env=dict(env,FGO_PANEL_PROGRESS="1"), input=yaml_input,
+                             capture_output=True, text=True, timeout=20)
         events = [json.loads(line[13:]) for line in out.stderr.splitlines() if line.startswith("FGO_PROGRESS ")]
         if not token:
             assert events == []

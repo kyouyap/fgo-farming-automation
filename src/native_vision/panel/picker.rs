@@ -1,6 +1,6 @@
 //! Choose only a positively identified, independently bound inventory cell.
 use super::{
-    materials::{contains, overlaps, rect, scalar_rects},
+    materials::{contains, field_rects, independent_count, overlaps, rect, scalar_rects},
     *,
 };
 use crate::actions::{
@@ -25,18 +25,6 @@ pub(super) struct MaterialPage {
     next_button: Option<Mark>,
 }
 
-fn regions(field: &Field) -> Result<Vec<Rect>> {
-    if let Field::Group(children) = field {
-        let mut out = vec![];
-        for child in children.values() {
-            out.extend(regions(child)?);
-        }
-        Ok(out)
-    } else {
-        scalar_rects(field)
-    }
-}
-
 impl Panel {
     pub(super) fn validate_candidates<'a>(
         &'a self,
@@ -48,7 +36,12 @@ impl Panel {
         ensure!(
             !matches!(
                 self.screen.as_str(),
-                "pick_material" | "select_material" | "review_materials" | "select_ce_base"
+                "pick_material"
+                    | "select_material"
+                    | "review_materials"
+                    | "select_ce_base"
+                    | "advance_material_page"
+                    | "material_page_arrived"
             ),
             "素材選択は material_list と candidates で登録してください"
         );
@@ -96,8 +89,16 @@ impl Panel {
             "一覧の対象・項目または候補が不正です"
         );
         let mut forbidden = vec![rect(self.title.rect), rect(self.button.rect)];
-        for key in common {
-            forbidden.extend(regions(&self.fields[*key])?);
+        for &key in common.iter().filter(|&&key| key != "selected_total") {
+            forbidden.extend(field_rects(&self.fields[key])?);
+        }
+        if let Some(total) = self.fields.get("selected_total") {
+            let evidence = independent_count(
+                total,
+                &forbidden,
+                "素材一覧全体の選択数は他の項目と別の範囲に登録してください",
+            )?;
+            forbidden.extend(evidence);
         }
         if has_projection {
             for key in projection_keys {

@@ -25,10 +25,20 @@ impl Panel {
             "複数の素材には selected の各行に対応する material_slots が必要です"
         );
 
-        let totals = scalar_rects(
+        let title = rect(self.title.rect);
+        let button = rect(self.button.rect);
+        let mut occupied = vec![title, button];
+        for (name, field) in &self.fields {
+            if !matches!(name.as_str(), "selected" | "selected_total") {
+                occupied.extend(field_rects(field)?);
+            }
+        }
+        let totals = independent_count(
             self.fields
                 .get("selected_total")
                 .context("素材の選択総数が未登録です")?,
+            &occupied,
+            "素材の選択総数は他の項目と別の範囲に登録してください",
         )?;
         let slots: Vec<_> = self.material_slots.iter().copied().map(rect).collect();
         let frame = Rect(0, 0, width, height);
@@ -50,8 +60,6 @@ impl Panel {
             );
         }
 
-        let title = rect(self.title.rect);
-        let button = rect(self.button.rect);
         for (index, row) in rows.iter().enumerate() {
             let slot = slots.get(index).copied();
             let copy = row.get("copy");
@@ -108,6 +116,34 @@ impl Panel {
         }
         Ok(())
     }
+}
+
+pub(super) fn field_rects(field: &Field) -> Result<Vec<Rect>> {
+    if let Field::Group(children) = field {
+        let mut out = Vec::new();
+        for child in children.values() {
+            out.extend(field_rects(child)?);
+        }
+        Ok(out)
+    } else {
+        scalar_rects(field)
+    }
+}
+
+pub(super) fn independent_count(
+    field: &Field,
+    occupied: &[Rect],
+    error: &str,
+) -> Result<Vec<Rect>> {
+    let areas = scalar_rects(field)?;
+    ensure!(
+        !areas.is_empty()
+            && areas
+                .iter()
+                .all(|&area| occupied.iter().all(|&other| !overlaps(area, other))),
+        "{error}"
+    );
+    Ok(areas)
 }
 
 pub(super) fn scalar_rects(field: &Field) -> Result<Vec<Rect>> {

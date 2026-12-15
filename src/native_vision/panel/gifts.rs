@@ -56,6 +56,27 @@ impl Panel {
                 && self.receive_button.is_some() == select_gifts,
             "受取一覧の空き枠または行が未登録です"
         );
+        if let Some(total) = self.fields.get("selected_total") {
+            let mut occupied = vec![
+                materials::rect(self.title.rect),
+                materials::rect(self.button.rect),
+            ];
+            occupied.extend(materials::scalar_rects(&self.fields["free_slots"])?);
+            occupied.extend(self.gift_rows.iter().map(|row| {
+                let [top, bottom] = row.band;
+                Rect(0, top, width, bottom.saturating_sub(top))
+            }));
+            occupied.extend(
+                self.receive_button
+                    .iter()
+                    .map(|button| materials::rect(button.rect)),
+            );
+            materials::independent_count(
+                total,
+                &occupied,
+                "受取一覧全体の選択数は一覧の行・空き枠・ボタンと別の範囲に登録してください",
+            )?;
+        }
         if let Some(receive) = &self.receive_button {
             let [_, top, _, height] = receive.rect;
             ensure!(
