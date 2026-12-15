@@ -378,7 +378,11 @@ fn drive_rechecks_approval_and_capture_through_np_selection() {
                     }
                     _ => {}
                 }
-                o.nps = if self.mode == "wrong_np" {
+                o.nps = if self.mode == "late_np" && self.after_attack < 5 {
+                    vec![]
+                } else if self.mode == "too_late" && self.after_attack <= 5 {
+                    vec![3]
+                } else if self.mode == "wrong_np" {
                     vec![1]
                 } else {
                     vec![2]
@@ -424,6 +428,8 @@ fn drive_rechecks_approval_and_capture_through_np_selection() {
         ("stop", 2),
         ("stop_target", 3),
         ("lost", 3),
+        ("late_np", 6),
+        ("too_late", 5),
         ("wrong_np", 5),
         ("np_new_window", 5),
         ("np_moved_window", 5),
@@ -444,9 +450,17 @@ fn drive_rechecks_approval_and_capture_through_np_selection() {
         let result = drive(&mut sim, &mut runner, &mut journal, &AtomicBool::new(false));
         assert_eq!(sim.sent, sent, "{mode} {result:?}");
         assert_eq!(sim.prompts, 1);
-        assert_eq!(result.is_ok(), mode == "ok", "{mode} {result:?}");
+        assert_eq!(
+            result.is_ok(),
+            matches!(mode, "ok" | "late_np"),
+            "{mode} {result:?}"
+        );
         let state = journal.get(&runner.run.id).unwrap();
         assert_eq!(state.spell_slot, (sent >= 3).then_some(2), "{mode}");
-        assert_eq!(state.spell_verified, mode == "ok", "{mode}");
+        assert_eq!(
+            state.spell_verified,
+            matches!(mode, "ok" | "late_np"),
+            "{mode}"
+        );
     }
 }

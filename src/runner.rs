@@ -849,7 +849,9 @@ impl Runner {
                 if matches!(o.screen.as_str(), "battle" | "loading" | "unknown") {
                     return Ok(Wait);
                 }
-                if o.screen == "cards" && o.picks == 0 && o.nps.contains(&slot) {
+                // The card controls can precede the charged portrait. Let the
+                // battle reader bound retries before verifying the exact NP.
+                if o.screen == "cards" && o.picks == 0 {
                     let decision = battle::next(&self.q, &mut self.battle, o);
                     if decision == Act(Np(slot)) {
                         self.record(j, Event::SpellVerified)?;
