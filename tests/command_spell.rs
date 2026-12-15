@@ -80,6 +80,24 @@ fn spell_is_never_implicit_in_an_import() {
         assert!(parse(&YAML.replace(a, b)).is_err(), "{a}");
     }
 }
+#[test]
+fn spell_rejects_the_detail_scan_before_it_can_interrupt_np_selection() {
+    let details = r#"
+servant_details:
+  open: [[34,368,82,12],[207,368,82,12],[378,368,82,12]]
+  identity: [300,40,82,12]
+  close: [595,220,24,24]
+  tab: [112,50,25,20]
+  info: [112,50,25,20]
+  face: [142,150]
+"#;
+    let spell = YAML.find("\ncommand_spell:").unwrap();
+    let ordinary = YAML[..spell].replace("{command_spell_np: 2}, ", "") + details;
+    assert!(parse(&ordinary).is_ok());
+    let error = parse(&format!("{YAML}{details}")).unwrap_err();
+    assert!(error.to_string().contains("servant_details"), "{error:#}");
+}
+
 fn setup(root: &Path) -> (Runner, Journal) {
     let mut j = Journal::open(root).unwrap();
     let run = j.start(Path::new("q"), "h").unwrap();
