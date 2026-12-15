@@ -510,6 +510,7 @@ pub enum FlowScreen {
     WithdrawConfirm,
     WithdrawResult,
     WithdrawEnd,
+    FirstClearReward,
 }
 
 impl FlowScreen {
@@ -532,6 +533,7 @@ impl FlowScreen {
             Self::WithdrawConfirm => "withdraw_confirm",
             Self::WithdrawResult => "withdraw_result",
             Self::WithdrawEnd => "withdraw_end",
+            Self::FirstClearReward => "first_clear_reward",
         }
     }
 }
@@ -543,6 +545,7 @@ pub(crate) const FLOW_SIZE: [usize; 2] = [697, 392];
 pub struct FlowPanel {
     pub anchor: [usize; 4],
     pub button: Option<[usize; 4]>,
+    pub proof: Option<[usize; 4]>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -693,6 +696,10 @@ pub struct Quest {
     pub flow: BTreeMap<FlowScreen, FlowPanel>,
     #[serde(default)]
     pub withdraw_on_defeat: bool,
+    #[serde(default)]
+    pub stop_on_first_clear_rewards: bool,
+    #[serde(default)]
+    pub screenshot_bond: bool,
     #[serde(default = "priority")]
     pub card_priority: Priority,
     #[serde(default)]
@@ -796,6 +803,10 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
             == q.flow.contains_key(&FlowScreen::StoryConfirm),
         "flow の story_skip と story_confirm は両方登録してください"
     );
+    ensure!(
+        q.stop_on_first_clear_rewards == q.flow.contains_key(&FlowScreen::FirstClearReward),
+        "初回クリア報酬には stop_on_first_clear_rewards と flow.first_clear_reward が必要です"
+    );
     for screen in FlowScreen::WITHDRAWAL {
         let panel = q.flow.get(&screen);
         if q.withdraw_on_defeat {
@@ -819,13 +830,17 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
                 && y <= FLOW_SIZE[1] - h
         };
         let [ax, ay, aw, ah] = panel.anchor;
+        let separate_mark = |[x, y, w, h]: [usize; 4]| {
+            valid([x, y, w, h]) && (ax + aw <= x || x + w <= ax || ay + ah <= y || y + h <= ay)
+        };
         ensure!(
             valid(panel.anchor)
-                && panel.button.is_none_or(|button| {
-                    let [x, y, w, h] = button;
-                    valid(button) && (ax + aw <= x || x + w <= ax || ay + ah <= y || y + h <= ay)
-                }),
-            "flow {} の画面・ボタンの位置が不正です",
+                && if screen == FlowScreen::FirstClearReward {
+                    panel.button.is_none() && panel.proof.is_some_and(separate_mark)
+                } else {
+                    panel.proof.is_none() && panel.button.is_none_or(separate_mark)
+                },
+            "flow {} の画面・ボタン・照合用画像の位置が不正です",
             screen.label()
         );
     }
@@ -1156,6 +1171,7 @@ impl Quest {
         q.apples.clear();
         q.loot = None;
         q.flow.clear();
+        q.stop_on_first_clear_rewards = false;
         q.withdraw_on_defeat = false;
         q.batch_refill = false;
         q.natural_ap_wait_secs = None;

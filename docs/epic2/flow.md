@@ -44,10 +44,34 @@ flow:
 
 画面が一致しない場合や、途中で停止した場合は出撃結果が未確定のまま残る。再起動しても撤退操作はやり直せない。実画面で結果を確認し、必要なら `fgo resolve RUN_ID --departure N --outcome abort` で台帳を照合する。
 
+## 初回クリア報酬で停止する
+
+`stop_on_first_clear_rewards: true` を設定し、初回クリア報酬専用の2箇所を登録する。例えば日本版では `QUEST CLEAR` の文字を `flow-first_clear_reward-anchor.png`、同じ報酬画面の `報酬入手` を `flow-first_clear_reward-proof.png` にする。それぞれが占める範囲を指定する。
+
+```yaml
+stop_on_first_clear_rewards: true
+flow:
+  first_clear_reward:
+    anchor: [60, 40, 360, 66]
+    proof: [440, 37, 200, 67]
+```
+
+座標は697×392に補正した保存画像から測る。既存の `quest_reward` には、初回クリア報酬と区別できる別の報酬画面を登録する。両方に一致する画像や、一方の手本しか一致しない画像では操作を保留する。
+
+2枚続けて初回クリア報酬を照合できた場合に、現在の出撃の勝利と設定済みの戦利品が記録済みなら、報酬を閉じずに終了する。勝利の記録はそのまま使う。勝敗または戦利品が未確定の場合は手動照合のために停止する。既存の周回数や戦利品の目標が先に成立した場合は、その画面で終了する。
+
+## 絆画面をPNGで保存する
+
+`screenshot_bond: true` を設定すると、絆の結果と絆レベルアップ画面を2枚照合し、進める前に保存する。ボタンつきで照合した `flow.bond_reward` の報酬画面も対象。画面が切り替わる途中は再取得する。
+
+保存先は `.local/bond/<実行ID>/`。ファイル名は出撃番号、画面種別、PNGのSHA-256を含む。内容が同じ画像は1枚を保持する。ファイルと保存用ディレクトリは所有者専用で作成し、シンボリックリンクや既存ファイルの上書きは拒否する。保存画像は端末の外に送られない。
+
+FGAは初回クリア報酬の画面で周回を終了し、絆レベルアップと絆礼装報酬の画像を保存する。 [周回処理の比較元](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/entrypoints/AutoBattle.kt) [画像保存の比較元](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/ScreenshotDrops.kt)
+
 ## 停止と検証
 
-ストーリーの確認画面が現れず別画面に移った場合は停止する。同じ中断画面が続く場合は操作を繰り返さず待つ。画面を照合した操作は送信前に台帳へ予約する。送信結果が不明でも予約は残る。再開後も、同じ出撃で予約済みの中断画面が現れたら停止する。次の出撃から、各中断画面を1回ずつ操作できる。中断画面は再起動後の再開位置に使えない。報酬画面で操作しても勝利を加算しない。周回目標や戦利品の停止条件に達した時点で終了する。
+ストーリーの確認画面が現れず別画面に移った場合は停止する。同じ中断画面が続く場合は操作を繰り返さず待つ。画面を照合した操作は送信前に台帳へ予約する。送信結果が不明でも予約は残る。再開後も、同じ出撃で予約済みの中断画面が現れたら停止する。次の出撃から、各中断画面を1回ずつ操作できる。確認済みの勝利と戦利品が揃った初回クリア報酬では `--results` で再開できる。報酬画面で操作しても勝利を加算しない。周回目標や戦利品の停止条件に達した時点で終了する。
 
 比較元のFGAはストーリースキップから確認までを固定位置で続けて押す。通信再試行は出撃やサポート更新などでも使う。Mashは画面と要素を分けて照合する。ここではMashと同様にスキップと確認を別の画像で確認し、勝利後に通信再試行を限定した。[FGAの周回処理](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/entrypoints/AutoBattle.kt) [FGAの通信再試行](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/ConnectionRetry.kt) [Mashの日本版認識設定](https://github.com/ZaiZheTingDun/mash-app/blob/8a8ea31626ba65e88f23d1d7493f536c7bf524e8/src-tauri/resources/servers/jp/cv.json)
 
-`cargo test --locked --test flow --test replay --test mirror` で等倍・Retinaの合成PNG、模擬端末の送信順、一時台帳での停止と再開、撤退成功・不一致・途中停止を確認する。実画面の手本収集、実機による通信再試行・特殊報酬・撤退の再現、勝利確認より先に出る特殊報酬は未検証。礼装詳細の自動撮影と復活の操作は対象外。
+`cargo test --locked --test flow --test replay --test mirror` で等倍・Retinaの合成PNG、模擬端末の送信順、一時台帳での停止と再開、撤退成功・不一致・途中停止、初回クリアの終了条件、絆画面の保存判定を確認する。固定版Mashの日本版保存画像で初回クリア・通常の戦利品・絆レベルアップの区別を検証する。実機による通信再試行・特殊報酬・撤退・絆画像の保存は未検証。礼装詳細の自動撮影と復活の操作は対象外。

@@ -21,6 +21,7 @@ struct Panel {
     screen: FlowScreen,
     anchor: Mark,
     button: Option<Mark>,
+    proof: Option<Mark>,
 }
 
 struct Mark {
@@ -62,6 +63,10 @@ impl Reader {
                         .button
                         .map(|area| Mark::read(root, screen, "button", area))
                         .transpose()?,
+                    proof: panel
+                        .proof
+                        .map(|area| Mark::read(root, screen, "proof", area))
+                        .transpose()?,
                 })
             })
             .collect::<Result<_>>()?;
@@ -87,7 +92,7 @@ impl Reader {
                 && self
                     .0
                     .iter()
-                    .filter_map(|p| p.button.as_ref())
+                    .flat_map(|p| [&p.button, &p.proof].into_iter().flatten())
                     .any(|mark| mark.hit(image).is_some())
             {
                 out.screen = "flow_uncertain".into();
@@ -112,7 +117,21 @@ impl Reader {
             return;
         }
         let clear = !ordinary_mark && (built_in_defeat || out.screen == "unknown");
-        if clear && let Some(hit) = panel.button.as_ref().and_then(|button| button.hit(image)) {
+        if panel.screen == FlowScreen::FirstClearReward {
+            out.screen = if clear
+                && panel
+                    .proof
+                    .as_ref()
+                    .is_some_and(|proof| proof.hit(image).is_some())
+            {
+                panel.screen.label()
+            } else {
+                "flow_uncertain"
+            }
+            .into();
+        } else if clear
+            && let Some(hit) = panel.button.as_ref().and_then(|button| button.hit(image))
+        {
             out.screen = panel.screen.label().into();
             out.flow_button = Some([
                 hit.point[0] as f64 / width as f64,
@@ -124,6 +143,95 @@ impl Reader {
             out.screen = panel.screen.label().into();
         } else {
             out.screen = "flow_uncertain".into();
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use crate::{
+        catalog::Catalog,
+        config::FlowPanel,
+        vision::{Frame, Vision},
+    };
+    use std::{fs, io::Cursor, sync::Arc};
+
+    #[test]
+    fn pinned_japanese_reward_and_bond_screens_keep_distinct_evidence() {
+        let root = Path::new(".local/upstream/mash/sidecar/cv-code/tests/test_data/screenshots");
+        let tmp = tempfile::tempdir().unwrap();
+        let clear_png = tmp.path().join("first-clear.png");
+        let converted = std::process::Command::new("/usr/bin/sips")
+            .args(["-s", "format", "png"])
+            .arg(root.join("quests/interlude/jp_quest_reward.jpg"))
+            .arg("--out")
+            .arg(&clear_png)
+            .output()
+            .unwrap();
+        assert!(converted.status.success(), "{converted:?}");
+        let clear = fs::read(clear_png).unwrap();
+        let game = Pixels::read(Cursor::new(&clear))
+            .unwrap()
+            .resize_area(697, 392);
+        let anchor = [60, 40, 360, 66];
+        let proof = [440, 37, 200, 67];
+        for (name, [x, y, w, h]) in [("anchor", anchor), ("proof", proof)] {
+            let crop = game.patch(Rect(x, y, w, h)).unwrap();
+            let path = tmp
+                .path()
+                .join(format!("flow-first_clear_reward-{name}.png"));
+            let mut encoder = png::Encoder::new(File::create(path).unwrap(), w as u32, h as u32);
+            encoder.set_color(png::ColorType::Grayscale);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(crop.bytes())
+                .unwrap();
+        }
+        let flow = Reader::open(
+            tmp.path(),
+            &[(
+                FlowScreen::FirstClearReward,
+                FlowPanel {
+                    anchor,
+                    proof: Some(proof),
+                    button: None,
+                },
+            )]
+            .into(),
+        )
+        .unwrap();
+        let catalog = Catalog {
+            flow: Arc::new(flow),
+            templates: tmp.path().into(),
+            ..Default::default()
+        };
+        let mut reader = Vision::open().unwrap();
+        reader.capture_bond = true;
+        let loot = fs::read(root.join("battle_result/loot.png")).unwrap();
+        let bond = fs::read(root.join("battle_result/jp_bond_level_up_2_spartacus.png")).unwrap();
+        for (idx, (screen, png)) in [
+            ("first_clear_reward", clear),
+            ("loot", loot.clone()),
+            ("bond_up", bond),
+            ("loot", loot),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let frame = Frame {
+                id: idx as u64 + 1,
+                png,
+                ..Default::default()
+            };
+            let observed = reader.observe(&frame, &catalog).unwrap();
+            assert_eq!(observed.screen, screen);
+            if screen == "bond_up" {
+                assert_eq!(reader.bond_png.as_ref(), Some(&(frame.id, frame.png)));
+            } else {
+                assert!(reader.bond_png.is_none());
+            }
         }
     }
 }

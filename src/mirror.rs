@@ -565,8 +565,11 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
         ("loot", Loot) => BATTLE_RESULT_LOOT_NEXT,
         ("friend_request", SkipFriend) => BATTLE_RESULT_FRIEND_SKIP,
         (screen, Flow(flow))
-            if flow != crate::config::FlowScreen::WithdrawEnd
-                && screen == flow.label()
+            if !matches!(
+                flow,
+                crate::config::FlowScreen::WithdrawEnd
+                    | crate::config::FlowScreen::FirstClearReward
+            ) && screen == flow.label()
                 && (!calibrated || now.geometry.calibrated_viewport(now.mirror_canvas)) =>
         {
             let [x, y] = now.flow_button.context("中断画面のボタン不明")?;

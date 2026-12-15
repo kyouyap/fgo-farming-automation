@@ -138,6 +138,18 @@ impl Observation {
                 .map(|(_, on)| on)
         }
     }
+    pub(crate) fn bond_capture_label(&self) -> Option<&'static str> {
+        if self.screen_overlap {
+            return None;
+        }
+        match self.screen.as_str() {
+            "win" => Some("bond"),
+            "bond_up" => Some("bond-up"),
+            "bond_reward" if self.flow_button.is_some() => Some("bond-reward"),
+            _ => None,
+        }
+    }
+
     pub(crate) fn diagnostic_eligible(&self) -> bool {
         let g = &self.geometry;
         let [w, h] = g.pixels.map(u64::from);
@@ -181,6 +193,8 @@ impl Observation {
 }
 pub struct Vision {
     pub(crate) loot_png: Option<(u64, Vec<u8>)>,
+    pub(crate) capture_bond: bool,
+    pub(crate) bond_png: Option<(u64, Vec<u8>)>,
     pub(crate) capture_diagnostics: bool,
     pub(crate) diagnostic_png: Option<(u64, Vec<u8>)>,
     requests: mpsc::SyncSender<(Frame, Catalog)>,
@@ -207,6 +221,8 @@ impl Vision {
             })?;
         Ok(Self {
             loot_png: None,
+            capture_bond: false,
+            bond_png: None,
             capture_diagnostics: false,
             diagnostic_png: None,
             requests,
@@ -217,6 +233,7 @@ impl Vision {
 
     pub fn observe(&mut self, frame: &Frame, catalog: &Catalog) -> Result<Observation> {
         self.loot_png = None;
+        self.bond_png = None;
         self.diagnostic_png = None;
         ensure!(!self.cancel.load(Ordering::SeqCst), "手動停止");
         self.requests
@@ -241,6 +258,9 @@ impl Vision {
         self.loot_png = (obs.screen == "loot"
             && catalog.loot.as_ref().is_some_and(|loot| loot.save_png))
         .then(|| (frame.id, frame.png.clone()));
+        if self.capture_bond && obs.bond_capture_label().is_some() {
+            self.bond_png = Some((frame.id, frame.png.clone()));
+        }
         if self.capture_diagnostics
             && frame.png.len() <= MAX_DIAGNOSTIC_FRAME_BYTES
             && obs.diagnostic_eligible()
@@ -278,6 +298,8 @@ mod tests {
             replies,
             cancel: cancel.clone(),
             loot_png: None,
+            capture_bond: false,
+            bond_png: None,
             capture_diagnostics: false,
             diagnostic_png: None,
         };

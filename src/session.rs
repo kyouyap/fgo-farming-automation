@@ -143,6 +143,9 @@ pub trait Device {
     fn save_loot(&self, _run: &Run, _frame_id: u64) -> Result<()> {
         Ok(())
     }
+    fn save_bond(&self, _run: &Run, _observation: &Observation) -> Result<()> {
+        Ok(())
+    }
     fn save_diagnostic(&mut self, _observation: &Observation) {}
     fn accept_departure(&mut self, quest: &Quest, wins: u64) -> Result<()> {
         println!(
@@ -198,6 +201,15 @@ impl Device for Live {
             Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
             Err(e) => Err(e.into()),
         }
+    }
+    fn save_bond(&self, run: &Run, observation: &Observation) -> Result<()> {
+        let (_, png) = self
+            .vision
+            .bond_png
+            .as_ref()
+            .filter(|(id, _)| *id == observation.id)
+            .context("照合した絆画面の画像がありません")?;
+        recording::save_bond(self.root.as_path(), run, observation, png)
     }
     fn save_diagnostic(&mut self, observation: &Observation) {
         let Some(recording) = &mut self.diagnostics else {
@@ -511,6 +523,25 @@ pub fn drive(
         if before.screen == config::FlowScreen::WithdrawEnd.label() && r.run.withdrawing() {
             crate::mirror::same_target(&before, &d.observe()?)?;
         }
+        let capture_bond = r.captures_bond(&before);
+        let first_clear = r.first_clear_reward(&before);
+        let verified_reward = if capture_bond || first_clear {
+            let check = d.observe()?;
+            if capture_bond && crate::mirror::bond_transition(&before, &check) {
+                continue;
+            }
+            crate::mirror::same_target(&before, &check)?;
+            ensure!(
+                !cancel.load(Ordering::SeqCst) && d.stop_request()? != Some(Request::Immediate),
+                "手動停止"
+            );
+            if capture_bond {
+                d.save_bond(&r.run, &check)?;
+            }
+            Some(check)
+        } else {
+            None
+        };
         let verified_loot = if before.screen == "loot" && r.awaiting_loot() {
             let check = d.observe()?;
             crate::mirror::same_target(&before, &check)?;
@@ -557,6 +588,9 @@ pub fn drive(
         let action = match r.plan(&before, d.now().duration_since(last), j)? {
             Decision::Stop(why) => bail!("{why}"),
             Decision::Done => {
+                if first_clear {
+                    println!("{}", r.run.reason);
+                }
                 println!("完了 {}周 / 使用 {:?}", r.run.wins, r.run.usage.counts);
                 if r.q.loot.is_some() {
                     println!("戦利品累計 {:?}", r.run.loot);
@@ -624,7 +658,7 @@ pub fn drive(
         let card = r.q.mirrored
             && before.capture_origins.is_some()
             && matches!(action, Intent::Card(_) | Intent::Np(_));
-        let now = match verified_list.or(verified_loot) {
+        let now = match verified_list.or(verified_loot).or(verified_reward) {
             None if card => before.clone(),
             Some(check) => check,
             None => d.observe()?,
@@ -1134,6 +1168,7 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
     if results {
         runner.recover_results(&mut j, &first)?;
     }
+    live.vision.capture_bond = runner.q.screenshot_bond;
     if runner.q.diagnostic_frames > 0 {
         live.diagnostics = Some(recording::Recorder::new(root, runner.q.diagnostic_frames));
         live.vision.capture_diagnostics = true;

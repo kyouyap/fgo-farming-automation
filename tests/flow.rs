@@ -11,6 +11,7 @@ use fgo::{
 };
 use serde_json::{Value, json};
 use std::{
+    cell::RefCell,
     collections::VecDeque,
     fs,
     path::Path,
@@ -248,6 +249,7 @@ struct Mock {
     frames: VecDeque<Observation>,
     next_id: u64,
     taps: Vec<Value>,
+    bond_saves: RefCell<Vec<(u64, String, u64)>>,
     time: Instant,
 }
 
@@ -257,6 +259,7 @@ impl Mock {
             frames: VecDeque::new(),
             next_id: 0,
             taps: vec![],
+            bond_saves: RefCell::default(),
             time: Instant::now(),
         }
     }
@@ -281,6 +284,16 @@ impl Device for Mock {
             self.taps.push(params);
             Ok(())
         })
+    }
+
+    fn save_bond(&self, run: &fgo::journal::Run, observation: &Observation) -> Result<()> {
+        assert_eq!(observation.id, self.next_id);
+        self.bond_saves.borrow_mut().push((
+            run.departure,
+            observation.screen.clone(),
+            observation.id,
+        ));
+        Ok(())
     }
 
     fn now(&self) -> Instant {
@@ -625,4 +638,203 @@ fn stopped_withdrawal_cannot_dispatch_again_or_recover_as_a_win() {
     let run = journal.get(&id).unwrap();
     assert_eq!((run.departure, run.wins, run.active), (1, 0, true));
     assert!(run.usage.counts.is_empty());
+}
+
+const FIRST_CLEAR: &str = "stop_on_first_clear_rewards: true
+flow:
+  first_clear_reward:
+    anchor: [500, 110, 16, 12]
+    proof: [501, 365, 16, 12]
+";
+
+fn setup_first_clear(root: &Path) -> (Quest, Catalog) {
+    let (mut q, _) = setup(root, false);
+    let first_clear = parse(&format!("{BASE}{FIRST_CLEAR}")).unwrap();
+    q.stop_on_first_clear_rewards = true;
+    q.flow.extend(first_clear.flow);
+    let screen = FlowScreen::FirstClearReward;
+    for (name, proof) in [("anchor", false), ("proof", true)] {
+        fs::write(
+            root.join(format!("templates/flow-{}-{name}.png", screen.label())),
+            png(&marker(screen, proof), [W, H]),
+        )
+        .unwrap();
+    }
+    let catalog = resolve(&q, root).unwrap();
+    (q, catalog)
+}
+
+#[test]
+fn only_complete_first_clear_proof_after_settled_loot_finishes_the_run() {
+    use FlowScreen::*;
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut q, catalog) = setup_first_clear(tmp.path());
+    assert!(parse(&format!("{BASE}stop_on_first_clear_rewards: true")).is_err());
+    assert!(
+        parse(&format!(
+            "{BASE}{}",
+            FIRST_CLEAR.replace("proof:", "button:")
+        ))
+        .is_err()
+    );
+    q.loot = parse(&format!("{BASE}loot: {{save_png: true}}\n"))
+        .unwrap()
+        .loot;
+    let (mut journal, mut runner) = runner(tmp.path(), q);
+    let mut reader = Vision::open().unwrap();
+    let first = flow_frame(&mut reader, &catalog, FirstClearReward);
+    assert_eq!(first.screen, "first_clear_reward");
+    assert!(first.flow_button.is_none());
+    for marks in [
+        vec![(FirstClearReward, false)],
+        vec![(FirstClearReward, true)],
+        vec![
+            (FirstClearReward, false),
+            (FirstClearReward, true),
+            (QuestReward, false),
+        ],
+    ] {
+        let observed = reader
+            .observe(&frame(&catalog, 1, &marks), &catalog)
+            .unwrap();
+        assert_eq!(observed.screen, "flow_uncertain");
+    }
+
+    let mut mock = Mock::new();
+    for screen in ["support", "party", "win"] {
+        mock.push(&ordinary(screen), 3);
+    }
+    mock.push(&flow_frame(&mut reader, &catalog, QuestReward), 3);
+    let loot = Observation {
+        loot: Some([("dust".into(), 1)].into()),
+        ..ordinary("loot")
+    };
+    mock.push(&loot, 3);
+    mock.push(&first, 2);
+    mock.push(&ordinary("support"), 3);
+    drive(
+        &mut mock,
+        &mut runner,
+        &mut journal,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(mock.taps.len(), 5);
+    assert_eq!(mock.frames.len(), 3);
+    let state = journal.get(&runner.run.id).unwrap();
+    assert_eq!(
+        (state.wins, state.departure, state.last_loot),
+        (1, 1, Some(1))
+    );
+    assert_eq!(state.loot["dust"], 1);
+    assert!(state.finished);
+    assert!(state.reason.contains("初回クリア"));
+}
+
+#[test]
+fn first_clear_does_not_fill_in_missing_victory_or_loot_or_finish_on_a_changed_frame() {
+    use FlowScreen::FirstClearReward;
+    for (won, loot_required, stable) in [
+        (false, false, true),
+        (true, true, true),
+        (true, false, false),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut q, catalog) = setup_first_clear(tmp.path());
+        if loot_required {
+            q.loot = parse(&format!("{BASE}loot: {{save_png: true}}\n"))
+                .unwrap()
+                .loot;
+        }
+        let (mut journal, mut runner) = runner(tmp.path(), q.clone());
+        let mut reader = Vision::open().unwrap();
+        let first = flow_frame(&mut reader, &catalog, FirstClearReward);
+        let mut mock = Mock::new();
+        for screen in ["support", "party"] {
+            mock.push(&ordinary(screen), 3);
+        }
+        if won {
+            mock.push(&ordinary("win"), 3);
+        }
+        mock.push(&first, 1);
+        let changed = ordinary("loot");
+        mock.push(if stable { &first } else { &changed }, 1);
+        assert!(
+            drive(
+                &mut mock,
+                &mut runner,
+                &mut journal,
+                &AtomicBool::new(false)
+            )
+            .is_err()
+        );
+        assert_eq!(mock.taps.len(), 2 + usize::from(won));
+        let state = journal.get(&runner.run.id).unwrap();
+        assert_eq!(
+            (state.departure, state.wins, state.active),
+            (1, u64::from(won), !won)
+        );
+        assert!(!state.finished);
+        assert!(state.last_loot.is_none());
+        let mut resumed = Runner::new(q, state, None);
+        if won && !loot_required {
+            resumed.recover_results(&mut journal, &first).unwrap();
+            let mut retry = Mock::new();
+            retry.push(&first, 2);
+            drive(
+                &mut retry,
+                &mut resumed,
+                &mut journal,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+            assert!(retry.taps.is_empty());
+            assert_eq!(journal.get(&resumed.run.id).unwrap().wins, 1);
+        } else {
+            assert!(resumed.recover_results(&mut journal, &first).is_err());
+        }
+    }
+}
+
+#[test]
+fn bond_saves_respect_opt_in_and_skip_the_frame_during_a_bond_transition() {
+    for enabled in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut q, catalog) = setup(tmp.path(), false);
+        q.screenshot_bond = enabled;
+        let (mut journal, mut runner) = runner(tmp.path(), q);
+        let mut reader = Vision::open().unwrap();
+        let reward = flow_frame(&mut reader, &catalog, FlowScreen::BondReward);
+        let mut mock = Mock::new();
+        for screen in ["support", "party"] {
+            mock.push(&ordinary(screen), 3);
+        }
+        if enabled {
+            mock.push(&ordinary("win"), 1);
+            mock.push(&ordinary("bond_up"), 1);
+        }
+        mock.push(&ordinary("bond_up"), 3);
+        mock.push(&reward, 3);
+        drive(
+            &mut mock,
+            &mut runner,
+            &mut journal,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(mock.taps.len(), 4);
+        let saves = mock.bond_saves.into_inner();
+        if enabled {
+            assert_eq!(
+                saves,
+                [
+                    (1, "bond_up".to_owned(), 10),
+                    (1, "bond_reward".to_owned(), 13)
+                ]
+            );
+        } else {
+            assert!(saves.is_empty());
+        }
+        assert_eq!(journal.get(&runner.run.id).unwrap().wins, 1);
+    }
 }

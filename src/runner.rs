@@ -143,7 +143,17 @@ impl Runner {
         self.phase = Phase::Results;
         Ok(())
     }
+    pub(crate) fn first_clear_reward(&self, o: &Observation) -> bool {
+        self.q.stop_on_first_clear_rewards && o.screen == FlowScreen::FirstClearReward.label()
+    }
+
     fn valid_results_resume(&self, o: &Observation) -> bool {
+        if self.first_clear_reward(o) {
+            return !o.screen_overlap
+                && self.run.just_won()
+                && !self.awaiting_loot()
+                && (!self.q.mirrored || o.capture_origins.is_some());
+        }
         (self.q.loot.is_some()
             || (self.run.reason == monitor_stop::AFTER_RESULTS && o.screen == "repeat")
             || (self.q.mirrored
@@ -320,6 +330,25 @@ impl Runner {
             && self.run.last_loot != Some(self.run.departure)
     }
 
+    pub(crate) fn captures_bond(&self, o: &Observation) -> bool {
+        self.q.screenshot_bond
+            && o.bond_capture_label().is_some()
+            && !self.run.finished
+            && !self.run.withdrawing()
+            && self.run.usage.pending.is_none()
+            && self.run.usage.selection.is_none()
+            && match self.phase {
+                Phase::Playing => self.run.active && o.screen != "bond_reward",
+                Phase::Results => {
+                    self.run.just_won()
+                        && (o.screen != "win" || self.last.as_deref() != Some("win"))
+                        && !(o.screen == "bond_reward"
+                            && self.run.flow_reserved.contains(&FlowScreen::BondReward))
+                }
+                _ => false,
+            }
+    }
+
     pub(crate) fn natural_wait_limit(&self) -> Option<Duration> {
         self.q
             .natural_ap_wait_secs
@@ -369,8 +398,10 @@ impl Runner {
         if self.phase == Phase::Stopped {
             return Ok(Stop("停止済み"));
         }
-        let d = if self.target_met()
-            || (!self.awaiting_loot() && matches!(self.q.runs,Runs::Count(n) if self.run.wins>=n))
+        let d = if !self.first_clear_reward(o)
+            && (self.target_met()
+                || (!self.awaiting_loot()
+                    && matches!(self.q.runs,Runs::Count(n) if self.run.wins>=n)))
         {
             Done
         } else if self.natural_wait_limit().is_none() && elapsed >= Duration::from_secs(120) {
@@ -393,7 +424,8 @@ impl Runner {
             self.decide(o, j, elapsed)?
         };
         match &d {
-            Done => self.record(j, Event::Finish)?,
+            Done if !self.run.finished => self.record(j, Event::Finish)?,
+            Done => {}
             Stop(why) => {
                 self.phase = Phase::Stopped;
                 self.record(j, Event::Stop((*why).into()))?;
@@ -426,6 +458,23 @@ impl Runner {
         }
         if o.screen == "flow_uncertain" {
             return Ok(Stop("中断画面とボタンを照合できません"));
+        }
+        if self.first_clear_reward(o) {
+            if o.screen_overlap
+                || self.phase != Phase::Results
+                || !self.run.just_won()
+                || self.run.usage.pending.is_some()
+                || self.run.usage.selection.is_some()
+            {
+                return Ok(Stop(
+                    "初回クリア報酬を検出しました。出撃結果を照合してください",
+                ));
+            }
+            if self.awaiting_loot() {
+                return Ok(Stop("初回クリア報酬を検出しました。戦利品が未確認です"));
+            }
+            self.record(j, Event::FinishFirstClear)?;
+            return Ok(Done);
         }
         if self.last.as_deref() == Some(FlowScreen::StorySkip.label()) {
             match o.screen.as_str() {
@@ -834,7 +883,7 @@ impl Runner {
                     )
             }
             QuestReward | BondReward | CeDetails => results,
-            Defeat | WithdrawConfirm | WithdrawResult | WithdrawEnd => false,
+            Defeat | WithdrawConfirm | WithdrawResult | WithdrawEnd | FirstClearReward => false,
         };
         if self.run.usage.pending.is_some()
             || self.run.usage.selection.is_some()

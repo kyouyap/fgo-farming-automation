@@ -101,6 +101,7 @@ pub enum Event {
     Reconcile(u32),
     Stop(String),
     Finish,
+    FinishFirstClear,
 }
 pub struct Journal {
     db: Connection,
@@ -391,8 +392,15 @@ impl Journal {
                     u.selection = None
                 }
             }
-            Event::Finish => {
+            Event::Finish | Event::FinishFirstClear => {
                 ensure!(!r.active && u.pending.is_none(), "未確定");
+                if matches!(event, Event::FinishFirstClear) {
+                    ensure!(
+                        won && u.selection.is_none(),
+                        "初回クリア報酬の出撃が未確定です"
+                    );
+                    r.reason = "初回クリア報酬を確認しました".into();
+                }
                 r.finished = true;
             }
         }

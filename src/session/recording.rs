@@ -1,6 +1,10 @@
 use super::replay::SavedFrame;
-use crate::vision::{MAX_DIAGNOSTIC_FRAME_BYTES, Observation};
+use crate::{
+    journal::Run,
+    vision::{MAX_DIAGNOSTIC_FRAME_BYTES, Observation},
+};
 use anyhow::{Context, Result, ensure};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, DirBuilder},
     io::{ErrorKind, Write},
@@ -66,12 +70,7 @@ impl Recorder {
         check_directory(&self.root, false)?;
         let parent = self.root.join("diagnostics");
         if self.directory.is_none() {
-            match DirBuilder::new().mode(0o700).create(&parent) {
-                Ok(()) => {}
-                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error.into()),
-            }
-            check_directory(&parent, true)?;
+            create_private_directory(&parent)?;
             let directory = tempfile::Builder::new()
                 .prefix("capture-")
                 .permissions(fs::Permissions::from_mode(0o700))
@@ -97,11 +96,51 @@ impl Recorder {
     }
 }
 
+pub(super) fn save_bond(root: &Path, run: &Run, o: &Observation, png: &[u8]) -> Result<()> {
+    let label = o.bond_capture_label().context("絆画面を照合できません")?;
+    ensure!(
+        run.departure > 0
+            && run.id.len() == 24
+            && run.id.bytes().all(|c| c.is_ascii_hexdigit())
+            && !png.is_empty(),
+        "絆画面の保存先または画像が不正です"
+    );
+    check_directory(root, false)?;
+    let parent = root.join("bond");
+    create_private_directory(&parent)?;
+    let dir = parent.join(&run.id);
+    create_private_directory(&dir)?;
+    let digest = Sha256::digest(png);
+    let path = dir.join(format!("{}-{label}-{digest:x}.png", run.departure));
+    match fs::symlink_metadata(&path) {
+        Ok(meta) => {
+            ensure!(
+                meta.is_file() && meta.permissions().mode() & 0o077 == 0 && fs::read(&path)? == png,
+                "絆画面の保存先が安全なファイルではありません {}",
+                path.display()
+            );
+            return Ok(());
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    write_new(&dir, &path, png)
+}
+
+fn create_private_directory(path: &Path) -> Result<()> {
+    match DirBuilder::new().mode(0o700).create(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error.into()),
+    }
+    check_directory(path, true)
+}
+
 fn check_directory(path: &Path, private: bool) -> Result<()> {
     let meta = fs::symlink_metadata(path).with_context(|| path.display().to_string())?;
     ensure!(
         meta.is_dir() && (!private || meta.permissions().mode() & 0o077 == 0),
-        "診断画像の保存先が安全なディレクトリではありません {}",
+        "画像の保存先が安全なディレクトリではありません {}",
         path.display()
     );
     Ok(())
@@ -111,7 +150,7 @@ fn write_new(dir: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     file.write_all(bytes)?;
     file.persist_noclobber(path)
-        .with_context(|| format!("診断画像の保存先 {}", path.display()))?;
+        .with_context(|| format!("画像の保存先 {}", path.display()))?;
     Ok(())
 }
 
@@ -276,5 +315,93 @@ mod tests {
                 .save(&obs(6, "battle"), &image)
                 .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod bond_tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn bond_images_are_private_and_do_not_clobber_same_departure_evidence() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let run = Run {
+            id: "0123456789abcdef01234567".into(),
+            departure: 2,
+            ..Default::default()
+        };
+        let observation = Observation {
+            screen: "bond_up".into(),
+            ..Default::default()
+        };
+        save_bond(root, &run, &observation, b"first").unwrap();
+        save_bond(root, &run, &observation, b"first").unwrap();
+        save_bond(root, &run, &observation, b"second").unwrap();
+        let parent = root.join("bond");
+        let dir = parent.join(&run.id);
+        for path in [parent, dir.clone()] {
+            assert_eq!(
+                fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
+        let images = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
+        assert_eq!(images.len(), 2);
+        for image in images {
+            assert_eq!(
+                fs::metadata(&image).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let path = dir.join(format!("2-bond-up-{:x}.png", Sha256::digest(b"first")));
+        fs::write(&path, b"preserved").unwrap();
+        assert!(save_bond(root, &run, &observation, b"first").is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"preserved");
+    }
+
+    #[test]
+    fn bond_capture_refuses_symlinks_at_every_managed_component() {
+        let run = Run {
+            id: "0123456789abcdef01234567".into(),
+            departure: 2,
+            ..Default::default()
+        };
+        let observation = Observation {
+            screen: "bond_up".into(),
+            ..Default::default()
+        };
+        for component in 0..=3 {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("data");
+            let external = temp.path().join("outside");
+            create_private_directory(&external).unwrap();
+            let parent = root.join("bond");
+            let dir = parent.join(&run.id);
+            let preserved = external.join("preserved");
+            fs::write(&preserved, b"untouched").unwrap();
+            let candidates = [
+                root.clone(),
+                parent,
+                dir.clone(),
+                dir.join(format!("2-bond-up-{:x}.png", Sha256::digest(b"capture"))),
+            ];
+            for path in &candidates[..component] {
+                create_private_directory(path).unwrap();
+            }
+            let target = if component == 3 {
+                &preserved
+            } else {
+                &external
+            };
+            symlink(target, &candidates[component]).unwrap();
+            assert!(save_bond(&root, &run, &observation, b"capture").is_err());
+            assert_eq!(fs::read(&preserved).unwrap(), b"untouched");
+            assert_eq!(fs::read_dir(&external).unwrap().count(), 1);
+        }
     }
 }
