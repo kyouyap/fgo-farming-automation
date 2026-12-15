@@ -60,3 +60,25 @@ class PinnedSources(unittest.TestCase):
             source.unlink()
             with self.assertRaises(ValueError):
                 verified_sources(root, pin)
+
+
+class SourceMap(unittest.TestCase):
+    def test_map_cannot_hide_an_unassigned_or_duplicated_file(self):
+        from fga_audit import validate_map
+
+        entry = dict(source="scripts/src/main/One.kt", feature="battle",
+                     role="behavior", note="ターンの開始を判定する")
+        expected = {entry["source"]}
+        validate_map([entry], {"battle"}, expected)
+        for rows in ([], [entry, entry], [dict(entry, source="other.kt")],
+                     [dict(entry, feature="unknown")], [dict(entry, role="")],
+                     [dict(entry, note=" - ")], [dict(entry, note=None)]):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                validate_map(rows, {"battle"}, expected)
+
+    def test_offline_checks_the_inventory_even_without_upstream(self):
+        from fga_audit import validate_map
+
+        with self.assertRaisesRegex(ValueError, "inventory"):
+            validate_map([dict(source="Other.kt", feature="battle",
+                               role="behavior", note="設定を読む")], {"battle"})

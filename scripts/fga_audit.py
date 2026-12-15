@@ -45,6 +45,30 @@ def verified_sources(upstream, expected=SOURCE_DIGEST):
     return set(files)
 
 
+# Digest of the sorted, newline-terminated production paths. This lets a
+# checkout without upstream Kotlin files detect missing and replaced rows.
+PATH_DIGEST = "fa631ed928b604f8e65492987ba06c9edc2ae0d9e3d61a784f22200ad8e6b3ea"
+
+
+def validate_map(entries, features, expected=None):
+    assigned = set()
+    for item in entries:
+        source = item.get("source")
+        if (set(item) != {"source", "feature", "role", "note"}
+                or not source or source in assigned or item["feature"] not in features
+                or item["role"] not in ("behavior", "platform", "plumbing")
+                or (item["note"] or "").strip() in ("", "-")):
+            raise ValueError(f"invalid source map row: {source}")
+        assigned.add(source)
+    if expected is None:
+        inventory_bytes = "".join(f"{name}\n" for name in sorted(assigned)).encode()
+        if hashlib.sha256(inventory_bytes).hexdigest() != PATH_DIGEST:
+            raise ValueError("source map differs from pinned inventory")
+    elif assigned != expected:
+        raise ValueError(f"source map inventory mismatch: {sorted(assigned ^ expected)}")
+    return assigned
+
+
 def inventory(upstream, details=False):
     with (BASE / "features.tsv").open() as f:
         rows = list(csv.DictReader(f, delimiter="\t"))
@@ -52,17 +76,20 @@ def inventory(upstream, details=False):
         raise ValueError("empty or duplicate feature")
     if {row["issue"] for row in rows} != {str(i) for i in [1, *range(4, 19)]}:
         raise ValueError("missing or unexpected feature owner")
-    sources = verified_sources(upstream) if upstream else set()
+    with (BASE / "source-map.tsv").open() as f:
+        sources = validate_map(csv.DictReader(f, delimiter="\t"), {r["feature"] for r in rows})
+    if upstream and verified_sources(upstream) != sources:
+        raise ValueError("source map does not match upstream")
+    print("mapped Kotlin files", len(sources))
     missing = []
     for row in rows:
         if row["issue"] not in {str(i) for i in range(1, 19) if i != 2}:
             missing.append(row["feature"])
         if not all(row.values()) or row["existing"] != "-" and not Path(row["existing"]).exists():
             raise ValueError(row["feature"])
-        if upstream:
-            for source in row["source"].split(","):
-                if source not in sources:
-                    raise ValueError(source)
+        for source in row["source"].split(","):
+            if source not in sources:
+                raise ValueError(source)
         label = stage_of(row)
         if details:
             print(row["issue"], row["feature"], label, sep="\t")

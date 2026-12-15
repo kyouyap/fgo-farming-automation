@@ -1,6 +1,6 @@
 # Epic #2 の再開記録
 
-2026年12月16日 07:51 JST 時点。比較元は FGA `972ff4c`。対象は [親と子17件](acceptance.md)。
+2026年12月16日 08:04 JST 時点。比較元は FGA `972ff4c`。対象は [親と子17件](acceptance.md)。
 [機能単位の対応表](features.tsv) は行の全条件が揃った段階を記録する。
 下表の検証欄は各Issueの一部で確認できた範囲。実機検証済み・完了に達した行はない。
 実際の出撃、召喚、強化、受け取り、回復の許可は今回の開発に含まれない。
@@ -8,7 +8,7 @@
 | Issue | 実装・検査した範囲 | 次に必要な確認 |
 |---|---|---|
 | #1 | [複数Wave再生](../../tests/data/offline_replay.py)、研鑽戦Ⅵの連続出撃、[分岐別の編成選択](party-selection.md)、[一覧の行と開始確認](flow.md) | 別クエストの実際の連続画像を揃える。3 Waveの一部は合成 |
-| #3 | [34機能](features.tsv)・[113設定](settings-coverage.tsv)・[速度](performance.md)・[素材利用条件](notices.md) | 原典の設定以外の操作も照合し、最終版の比較を再計測 |
+| #3 | [上流346ファイル](source-map.tsv)・[34機能](features.tsv)・[113設定](settings-coverage.tsv)・[速度](performance.md)・[素材利用条件](notices.md) | 抽出した挙動差を解消し、最終版の比較を再計測 |
 | #4 | [座標変換](point-scale.md)、[余白](canvas.md)、[倍率、移動、切断、Mission Controlの模擬MCP](../../tests/data/offline_mcp.py) | 実機で復帰後の操作回数を確認 |
 | #5 | [類似度の調整](similarity.md)、[新旧の認識比較](recognition.tsv)、[保存PNG・読み取り専用ミラーの起動画面推定](mode-detect.md) | 日本版の未収集画面、重なりと複数言語を検証 |
 | #6 | [サポート画像登録](mode-detect.md)、[AP・在庫の読取範囲と手本編集](template-editor.md)、[詳細画面の顔照合](servant-details.md) | 実際の交代・変身後の詳細画面を検証 |
@@ -19,9 +19,9 @@
 | #11 | 無料・通常の回数、枚数、ポイント上限。中国版の画面識別と模擬操作 | 日本版の召喚前後の残高・空き枠、演出 |
 | #12 | [通貨・回数・箱数・切替後の抽選条件、満杯からの移動と停止](panels.md) | 実イベントの全遷移とリセット後の画面 |
 | #13 | [金・銀混在](gift-mixed-embers.md)、[受取一覧](panels.md)の並替、上限、ページ重複、応答消失、受取結果の件数と各行の照合 | [チェック後の受取](gift-checkbox.md)を実際の一覧で検証 |
-| #14 | [複数ページの素材](material-inventory.md)、経験値、大成功・極大成功、QP返還、再臨、遷移 | 実画面でのページ移動と在庫の再確認 |
+| #14 | [複数ページの素材](material-inventory.md)、経験値、大成功・極大成功、QP返還、[再臨後の復帰](ascension-return.md) | 自動選択と低QP時の種火の最小選択、実画面でのページ移動と在庫の再確認 |
 | #15 | [複数枠の目標](skill-goals.md)と[強化の模擬試験](panel-regression.md)でスキル枠、レベル、素材、QPを照合 | 日本版の対象選択、強化前後、在庫不足 |
-| #16 | [候補リストと連続作成](ce-base.md)、同名素材、レア度、保護・装備、作成数の制限 | 同一個体の判別を日本版画面で検証し、連続作成を確認 |
+| #16 | [候補リストと連続作成](ce-base.md)、複数ページ、同名素材、レア度、保護・装備、作成数の制限 | 同一個体の判別を日本版画面で検証し、連続作成を確認 |
 | #17 | [出撃承認](gui-confirm.md)、[GUI](panel-gui.md)、[更新確認](updates.md)、[診断画像](diagnostic-frames.md)、[周回中の認識範囲](recognition-area.md)、[パネルの照合範囲](panel-regions.md)、[設定往復](../../tests/monitor_roundtrip.swift)、[サーバーの選択と手本](servers.md) | 署名済みの新版で権限・停止・再開と表示を照合。診断動画・APNGの実機確認と全画面の連続録画が残る |
 | #18 | [別のソース展開先からのビルド](../../tests/clean_checkout.sh)、[アプリ起動検査](../../tests/monitor_bundle.sh) | キャッシュを引き継がない新しいMac、[台帳移行](migration.md)の別環境検証、最終レビューと再監査 |
 
