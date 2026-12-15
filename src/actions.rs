@@ -85,6 +85,13 @@ pub struct Material {
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Experience {
+    pub(crate) remaining: u32,
+    pub(crate) gain: u32,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(tag = "screen", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Screen {
     DailyFree {
@@ -130,6 +137,8 @@ pub enum Screen {
         qp: u32,
         cost: u32,
         selected: Vec<Material>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        exp: Option<Experience>,
     },
     Unknown,
 }
@@ -142,6 +151,8 @@ pub struct Usage {
     pub spent: u32,
     pub resets: u32,
     pub level: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remaining_exp: Option<u32>,
     pub materials: BTreeMap<String, u32>,
 }
 
@@ -314,17 +325,42 @@ impl Policy {
                     qp,
                     cost,
                     selected,
+                    exp,
                 },
             ) => {
                 ensure!(
                     target == shown
                         && *current > 0
-                        && current < after
+                        && current < goal
+                        && current < level_cap
+                        && current <= after
                         && after <= goal
                         && after <= level_cap
                         && state.level.is_none_or(|last| last == *current),
                     "強化対象またはレベル"
                 );
+                let remaining = match exp {
+                    Some(progress) => {
+                        ensure!(
+                            !matches!(target, Target::Skill { .. })
+                                && progress.remaining > 0
+                                && progress.gain > 0
+                                && state
+                                    .remaining_exp
+                                    .is_none_or(|last| last == progress.remaining)
+                                && (progress.gain < progress.remaining) == (current == after),
+                            "強化の経験値が不一致"
+                        );
+                        (current == after).then(|| progress.remaining - progress.gain)
+                    }
+                    None => {
+                        ensure!(
+                            current < after && state.remaining_exp.is_none(),
+                            "強化の進捗が不明"
+                        );
+                        None
+                    }
+                };
                 let id = match target {
                     Target::Skill { id, slot } => {
                         ensure!(
@@ -358,6 +394,7 @@ impl Policy {
                     )?;
                 }
                 state.level = Some(*after);
+                state.remaining_exp = remaining;
             }
             _ => bail!("画面不明または許可されていない操作"),
         }

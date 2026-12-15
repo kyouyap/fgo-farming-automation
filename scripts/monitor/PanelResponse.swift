@@ -9,7 +9,7 @@ private enum PanelKey: String, CodingKey {
     case screen, mode, pool, draws, points, cost, freeSlots, event, boxNumber, currency, giftSlots
     case resetWhen, prizeClaimed, remaining, resetAvailable, row, item, quantity, target, current, after, levelCap, qp, selected
     case maxDraws, maxPoints, firstBox, maxBoxes, maxCurrency, maxStack, maxTotal, goal, maxQp, materials
-    case allowDailyFree, free
+    case allowDailyFree, free, exp, gain
 }
 
 private typealias PanelValues = KeyedDecodingContainer<PanelKey>
@@ -116,12 +116,18 @@ struct PanelConfirmation: Decodable {
         case .enhance:
             mode = .enhance
             title = "強化"
+            var progress: [PanelField] = []
+            if values.contains(.exp) {
+                let exp = try values.nestedContainer(keyedBy: PanelKey.self, forKey: .exp)
+                progress = try [exp.field(.remaining, "次のレベルまでの経験値", UInt32.self),
+                                exp.field(.gain, "獲得予定の経験値", UInt32.self)]
+            }
             fields = try values.decode(PanelTarget.self, forKey: .target).fields
                 + [values.field(.current, "現在のレベル", UInt32.self),
                    values.field(.after, "強化後のレベル", UInt32.self),
                    values.field(.levelCap, "レベル上限", UInt32.self),
                    values.field(.cost, "今回消費するQP", UInt32.self),
-                   values.field(.qp, "QP残高", UInt32.self)]
+                   values.field(.qp, "QP残高", UInt32.self)] + progress
         }
         materials = screen == .enhance ? try values.decode([PanelMaterial].self, forKey: .selected) : []
     }
@@ -130,6 +136,7 @@ struct PanelConfirmation: Decodable {
 struct PanelUsage: Decodable {
     let count, spent, resets: UInt32
     let level: UInt32?
+    let remainingExp: UInt32?
     let materials: [String: UInt32]
     let dailyFree: Bool?
 }

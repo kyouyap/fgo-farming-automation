@@ -151,13 +151,20 @@ fn expected_result(screen: &crate::actions::Screen) -> Option<Value> {
             ..
         } => json!({"screen":"gift_result","item":item,"quantity":quantity,"row":row}),
         Enhance {
+            current,
+            exp,
             target,
             after,
             qp,
             cost,
             ..
         } => {
-            json!({"screen":"enhance_result","target":target,"level":after,"qp":qp.checked_sub(*cost)?})
+            let mut proof = json!({"screen":"enhance_result","target":target,"level":after,"qp":qp.checked_sub(*cost)?});
+            if current == after {
+                let progress = exp.as_ref()?;
+                proof["remaining_exp"] = progress.remaining.checked_sub(progress.gain)?.into();
+            }
+            proof
         }
         _ => return None,
     })

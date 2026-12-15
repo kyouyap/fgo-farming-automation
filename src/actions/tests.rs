@@ -202,6 +202,7 @@ fn rejected_batches_leave_usage_available_and_cannot_change_the_policy() {
         "{mode: enhance, target: {kind: servant, id: a}, goal: 9, max_qp: 90, materials: {x: 2}}";
     let mut journal = Journal::open(&path, &serde_yaml_ng::from_str(policy).unwrap()).unwrap();
     let mut screen = Screen::Enhance {
+        exp: None,
         target: Target::Servant { id: "a".into() },
         current: 8,
         after: 9,
@@ -353,4 +354,41 @@ fn daily_free_is_opt_in_and_must_never_fall_back_to_paid() {
     let mut db = Journal::memory(&plan.policy).unwrap();
     assert!(db.replay(&plan).is_err());
     assert_eq!(db.usage().unwrap(), usage);
+}
+
+#[test]
+fn experience_only_progress_is_pinned_to_the_next_attempt_even_after_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("xp.sqlite3");
+    let policy:Policy=serde_yaml_ng::from_str("{mode: enhance, target: {kind: craft_essence,id: base}, goal: 35, max_qp: 180, materials: {fodder: 3}}").unwrap();
+    let screen = |remaining: u32, gain: u32, after: u32| -> Screen {
+        serde_json::from_value(serde_json::json!({"screen":"enhance","target":{"kind":"craft_essence","id":"base"},"current":32,"after":after,"level_cap":50,"qp":200,"cost":60,"selected":[{"item":"fodder","quantity":1,"stock":4,"protected":false,"equipped":false}],"exp":{"remaining":remaining,"gain":gain}})).unwrap()
+    };
+    let mut j = Journal::open(&path, &policy).unwrap();
+    for bad in [
+        screen(3000, 0, 32),
+        screen(3000, 3000, 32),
+        screen(3000, 1000, 33),
+    ] {
+        assert!(j.reserve("bad", &bad, &bad).is_err());
+    }
+    let first = screen(3000, 1000, 32);
+    assert_eq!(
+        j.reserve("one", &first, &first).unwrap(),
+        Reservation::Reserved
+    );
+    assert_eq!(j.confirm("one").unwrap().remaining_exp, Some(2000));
+    drop(j);
+    let mut j = Journal::open(&path, &policy).unwrap();
+    assert!(j.reserve("stale", &first, &first).is_err());
+    let last = screen(2000, 2000, 33);
+    assert_eq!(
+        j.reserve("two", &last, &last).unwrap(),
+        Reservation::Reserved
+    );
+    let used = j.confirm("two").unwrap();
+    assert_eq!(
+        (used.spent, used.level, used.remaining_exp),
+        (120, Some(33), None)
+    );
 }

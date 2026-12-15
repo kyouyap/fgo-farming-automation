@@ -236,6 +236,9 @@ private struct PanelBudgetView: View {
                 }
             }
             PanelFields(fields: summary.policy.fields)
+            if let remaining = summary.usage.remainingExp {
+                LabeledContent("次のレベルまでの記録値", value: remaining.formatted())
+            }
             if let level = summary.usage.level {
                 LabeledContent("台帳に記録したレベル", value: level.formatted())
             }

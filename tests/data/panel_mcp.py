@@ -199,6 +199,16 @@ def exercise_lottery_and_enhancement(root, run):
         confirm(cwd, "before", "success", dict(usage, spent=90, level=9, materials={"material": 2}),
                 wrong_result="other", wrong_target="last")
 
+        if kind == "craft_essence":
+            # Normal success can consume CE fodder without crossing a level.
+            cwd = workspace("progress")
+            same = dict(before, after=8, exp=dict(remaining=24400, gain=1000))
+            proof = dict(result, level=8, remaining_exp=23400)
+            task(cwd, policy, panel("enhance", "before", same), panel("enhance_result", "success", proof),
+                 panel("enhance_result", "other", dict(proof, remaining_exp=24400)))
+            confirm(cwd, "before", "success",
+                    dict(usage, spent=90, level=8, remaining_exp=23400, materials={"material": 2}), wrong_result="other")
+
 
 def exercise(binary, root):
     assert set(root.iterdir()) == {root / file for file in FRAMES}, root
