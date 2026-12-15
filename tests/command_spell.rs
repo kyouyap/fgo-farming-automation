@@ -192,6 +192,53 @@ fn unconfirmed_spend_blocks_restart_replay_and_victory() {
     assert!(j.resolve_battle(&r.run.id, 1, true).is_err());
     assert!(j.start(Path::new("other"), "other").is_ok());
 }
+fn with_choice() -> String {
+    YAML.replace("turns:", "skill_choice_dialogs:\n  first: {title: [200,70,32,12], options: [[110,205,32,12],[410,205,32,12]]}\nturns:")
+        .replace("[{command_spell_np: 2}", "[{skill_choice: {servant: 1, slot: 2, choices: [{dialog: first, option: 2}]}}, {command_spell_np: 2}")
+}
+#[test]
+fn skill_choice_must_finish_before_opening_command_spell() {
+    use fgo::{
+        Intent::{SkillChoiceOpen, SkillChoicePick},
+        vision::SkillChoiceObservation,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut r, mut j) = setup(tmp.path());
+    r.q = parse(&with_choice()).unwrap();
+    assert_eq!(
+        r.step(&frame(2, Open), Duration::ZERO, &mut j).unwrap(),
+        Act(SkillChoiceOpen(1, 2))
+    );
+    let mut modal = frame(3, Open);
+    modal.screen = "skill_choice".into();
+    modal.spell = None;
+    modal.skill_choice = Some(SkillChoiceObservation {
+        dialog: "first".into(),
+        options: vec![[126, 211], [426, 211]],
+    });
+    assert_eq!(
+        r.step(&modal, Duration::ZERO, &mut j).unwrap(),
+        Act(SkillChoicePick("first".into(), 2))
+    );
+    assert_eq!(
+        r.step(&frame(4, Open), Duration::ZERO, &mut j).unwrap(),
+        Wait
+    );
+    let mut done = frame(5, Open);
+    done.ready.clear();
+    done.spent = vec![2];
+    assert_eq!(
+        r.step(&done, Duration::ZERO, &mut j).unwrap(),
+        Act(CommandSpell(Open, 2))
+    );
+    modal.id = 6;
+    assert!(matches!(
+        r.step(&modal, Duration::ZERO, &mut j).unwrap(),
+        Stop(_)
+    ));
+    assert_eq!(r.run.spell_slot, None);
+}
+
 #[test]
 fn registered_confirmation_requires_separate_marks_pinned_to_the_same_slot() {
     let tmp = fixture();
@@ -233,8 +280,33 @@ fn registered_confirmation_requires_separate_marks_pinned_to_the_same_slot() {
             }
         }
     }
+    let choices = [
+        ([200, 70], noise(51)),
+        ([110, 205], noise(52)),
+        ([410, 205], noise(53)),
+    ];
+    for ((_, bytes), suffix) in choices.iter().zip(["title", "option-1", "option-2"]) {
+        std::fs::write(
+            root.join(format!("templates/skill-choice-first-{suffix}.png")),
+            png([32, 12], bytes),
+        )
+        .unwrap();
+    }
+    let q = parse(&with_choice()).unwrap();
     let (cat, _dir) = resolve(&q, root).unwrap().pin(&q, root).unwrap();
     let mut vision = Vision::open().unwrap();
+    let mix = vision
+        .observe(
+            &marked_frame(1, confirm.clone().into_iter().chain(choices.clone())),
+            &cat,
+        )
+        .unwrap();
+    assert!(mix.screen_overlap && mix.spell.is_none());
+    let choice = vision
+        .observe(&marked_frame(2, choices.into_iter()), &cat)
+        .unwrap();
+    assert_eq!(choice.screen, "skill_choice");
+    assert!(choice.spell.is_none());
     let full = vision
         .observe(&marked_frame(1, confirm.clone().into_iter()), &cat)
         .unwrap();

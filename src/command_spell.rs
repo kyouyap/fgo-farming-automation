@@ -76,7 +76,6 @@ pub(crate) fn validate(q: &Quest) -> Result<()> {
         p.limit == 1
             && (1..=3).contains(&p.slot)
             && count == 1
-            && q.skill_choice_dialogs.is_empty()
             && q.mirrored
             && q.confirm_departure
             && matches!(q.runs, Runs::Count(1))
