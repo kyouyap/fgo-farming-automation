@@ -12,7 +12,7 @@
 
 ## 設定ごとの対応状況
 
-[設定対応表](settings-coverage.tsv) は [設定一覧](settings.tsv) の112件を、固定版FGAとRust・Swiftのソースで照合した記録。照合対象は `c6f3655`。表の `evidence` は根拠となる実装や既存の検証記録で、この照合ではビルド、端末、台帳を操作していない。
+[設定対応表](settings-coverage.tsv) は [設定一覧](settings.tsv) の112件を、固定版FGAとRust・Swiftのソースで照合した記録。初回の照合対象は `c6f3655`。その後の実装差分を `c7cf502` まで反映した。表の `evidence` は根拠となる実装や既存の検証記録で、この照合ではビルド、端末、台帳を操作していない。
 
 | status | 判定 |
 |---|---|
@@ -25,6 +25,8 @@
 `python3 scripts/check_settings_coverage.py` で、元一覧との差分、重複、担当Issue、状態値、根拠ファイルの存在を確認できる。判定内容と実機動作は別途確認する。
 
 ## 設定と検証の入口
+
+- [保存PNGのモード判別](mode-detect.md)、[診断画像](diagnostic-frames.md)、[礼装・素材の集計](loot.md)
 
 - [画面の余白](canvas.md)、サポートの[クラス絞り込み](class-tabs.md)と[画像登録](template-editor.md)
 - 戦闘の[敵指定](auto-target.md)、[自動発動](auto-casts.md)、[相性](affinity.md)、[チェイン](chains.md)、[シャッフル](shuffle.md)
