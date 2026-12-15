@@ -321,7 +321,17 @@ def exercise(binary, root):
             args += ["--batch-limit", str(limit)]
         if token:
             args += ["--approve-batch" if limit else "--approve-once", token]
-        out = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, timeout=20)
+        out = subprocess.run(args, cwd=cwd, env=dict(env,FGO_PANEL_PROGRESS="1"), capture_output=True, text=True, timeout=20)
+        events = [json.loads(line[13:]) for line in out.stderr.splitlines() if line.startswith("FGO_PROGRESS ")]
+        if not token:
+            assert events == []
+        elif ok and case == "batch":
+            assert [(e["round"],e["phase"],e["usage"]["count"]) for e in events] == [
+                (1,"checking",0),(1,"dispatching",0),(1,"verifying",5),(1,"confirmed",5),(1,"advancing",5),
+                (2,"checking",5),(2,"dispatching",5),(2,"verifying",10),(2,"confirmed",10)]
+            assert all(e["limit"]==3 for e in events)
+        elif case == "lost" and events:
+            assert events[-1]["phase"] == "dispatching"
         assert (out.returncode == 0) == ok, (cwd.name, case, out.stdout, out.stderr)
         if error is not None:
             assert error in out.stderr, (cwd.name, case, out.stderr)

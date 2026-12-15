@@ -266,12 +266,22 @@ fn step(
         let (usage, _) = result(input, reader, journal, 1)?;
         return Ok(json!({"confirmed":true,"usage":usage,"sent":false}));
     }
+    let report = token.is_some()
+        && std::env::var_os("FGO_PANEL_PROGRESS").as_deref() == Some(std::ffi::OsStr::new("1"));
     let mut mapping = None;
     for round in 1..=limit {
         if round > 1 {
             std::thread::sleep(Duration::from_millis(350));
         }
+        let progress = |phase: &str, usage: &Usage| {
+            if report {
+                use std::io::Write;
+                let data = json!({"phase":phase,"round":round,"limit":limit,"usage":usage});
+                let _ = writeln!(std::io::stderr().lock(), "FGO_PROGRESS {data}");
+            }
+        };
         let mut projected = journal.usage()?;
+        progress("checking", &projected);
         reader.remaining_gifts(
             &journal.policy,
             if matches!(journal.policy, Policy::Lottery { .. }) {
@@ -346,9 +356,19 @@ fn step(
         // Invalidate the token before the final send checks. A rejected
         // preflight must not leave a debit for an input we never attempted.
         journal.consume_approval(&receipt)?;
+        let current = journal.usage()?;
+        let transfer = matches!(before, super::Screen::LotteryFull { .. });
+        progress(
+            if opens || transfer {
+                "opening"
+            } else {
+                "dispatching"
+            },
+            &current,
+        );
         let dispatch = Sample::read(input.next()?, reader)?;
         final_frame.recheck(&dispatch)?;
-        if matches!(before, super::Screen::LotteryFull { .. }) {
+        if transfer {
             // Navigation alone never receives a gift. Commit the mode switch
             // only after observing the same eligible row twice without input.
             input.send(&dispatch, reader, || Ok(()))?;
@@ -367,6 +387,7 @@ fn step(
             list.recheck(&stable)?;
             let proof = result_proof(&receipt, &stable);
             journal.record_arrival(&receipt, &before, &proof)?;
+            progress("confirmed", &journal.usage()?);
             if round == limit {
                 return Ok(
                     json!({"confirmed":true,"usage":journal.usage()?,"sent":true,"completed":round}),
@@ -400,11 +421,14 @@ fn step(
             dialog.panel.confirm_dialog(&before)?;
             let checked = Sample::read(input.next()?, reader)?;
             dialog.recheck(&checked)?;
+            progress("dispatching", &current);
             input.send(&checked, reader, &mut reserve)?;
         } else {
             input.send(&dispatch, reader, &mut reserve)?;
         }
+        progress("verifying", &projected);
         let (usage, ack) = result(input, reader, journal, 16)?;
+        progress("confirmed", &usage);
         if round == limit || reached(&journal.policy, &usage) || !ack.panel.advance {
             return Ok(json!({"confirmed":true,"usage":usage,"sent":true,"completed":round}));
         }
@@ -412,6 +436,7 @@ fn step(
             ack.mapping == dispatch.mapping,
             "結果画面の位置が変わりました"
         );
+        progress("advancing", &usage);
         let close = Sample::read(input.next()?, reader)?;
         ack.recheck(&close)?;
         input.send(&close, reader, || Ok(()))?;
