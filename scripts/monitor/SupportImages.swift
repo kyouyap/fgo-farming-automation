@@ -12,8 +12,16 @@ struct SupportImages: View {
         let png: Data?
     }
 
+    private enum RegistrationServer: String, Decodable {
+        case jp, cn, tw, en, kr
+
+        var folder: String {
+            self == .jp ? ".local/support-library" : ".local/servers/\(rawValue)/support-library"
+        }
+    }
+
     private struct Preview: Decodable {
-        let server: String
+        let server: RegistrationServer
         let rows: [[Match]]
     }
 
@@ -31,13 +39,8 @@ struct SupportImages: View {
             guard !name.isEmpty, name.first != ".", !name.contains("/"), !name.contains(":") else {
                 throw NSError(domain: "SupportImages", code: 1, userInfo: [NSLocalizedDescriptionKey: "登録名を確認してください"])
             }
-            let folder: String
-            switch server {
-            case "jp": folder = ".local/support-library"
-            case "cn", "tw": folder = ".local/servers/" + server + "/support-library"
-            default: throw CocoaError(.fileReadCorruptFile)
-            }
-            let dir = root.appendingPathComponent(folder).appendingPathComponent(name)
+            guard let region = RegistrationServer(rawValue: server) else { throw CocoaError(.fileReadCorruptFile) }
+            let dir = root.appendingPathComponent(region.folder).appendingPathComponent(name)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let path = dir.appendingPathComponent(kind + "-" + UUID().uuidString + ".png")
             guard let data = normalizedPNG ?? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
@@ -83,7 +86,7 @@ struct SupportImages: View {
                 case .ambiguous: registration = "複数の登録名が一致"
                 case .unmatched: registration = "一致なし"
                 }
-                result.append(Crop(server: preview.server, id: "\(index)-\(kind)", kind: kind,
+                result.append(Crop(server: preview.server.rawValue, id: "\(index)-\(kind)", kind: kind,
                                    label: "\(index + 1)行目  " + label,
                                    registration: registration, image: crop, normalizedPNG: match.png))
             }
@@ -99,6 +102,10 @@ struct SupportImages: View {
 
     var body: some View {
         VStack(alignment: .leading) {
+            if let region = crops.first?.server, region == "en" || region == "kr" {
+                Text("\(region.uppercased()) のサポート画像を登録します。周回には同じ言語の画面の手本も登録してください。")
+                    .font(.caption)
+            }
             TextField("登録名（再臨・霊衣の差分には同じ名前を指定）", text: $group)
             Text(notice).font(.caption).textSelection(.enabled)
             List(crops) { crop in

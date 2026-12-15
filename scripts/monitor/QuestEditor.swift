@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum QuestServer: String, CaseIterable, Identifiable {
-    case jp, cn, tw
+    case jp, cn, tw, en, kr
 
     var id: Self { self }
     var title: String {
@@ -11,6 +11,8 @@ enum QuestServer: String, CaseIterable, Identifiable {
         case .jp: return "日本版（JP）"
         case .cn: return "中国大陸版（CN）"
         case .tw: return "繁体字版（TW）"
+        case .en: return "英語版（EN・手本要登録）"
+        case .kr: return "韓国版（KR・手本要登録）"
         }
     }
 }
@@ -36,9 +38,12 @@ struct VisibleQuestServers: RawRepresentable {
 }
 
 enum QuestFile {
-    private static let serverLine = try! NSRegularExpression(
-        pattern: #"(?m)^server[ \t]*:[ \t]+(['"]?)(jp|cn|tw)\1(?:[ \t]+#[^\r\n]*)?[ \t]*\r?$"#
-    )
+    private static let serverLine: NSRegularExpression = {
+        let codes = QuestServer.allCases.map(\.rawValue).joined(separator: "|")
+        return try! NSRegularExpression(
+            pattern: #"(?m)^server[ \t]*:[ \t]+(['"]?)(\#(codes))\1(?:[ \t]+#[^\r\n]*)?[ \t]*\r?$"#
+        )
+    }()
 
     static func validate(_ text: String, root: URL) throws -> String {
         try read(text, root: root, command: ["check", "--yaml-only"])

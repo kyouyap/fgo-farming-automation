@@ -1,9 +1,12 @@
+import CoreGraphics
 import Foundation
 import ImageIO
 
 @main
 enum SupportImagesTest {
     static func main() throws {
+        try verifyCustomServers()
+        if CommandLine.arguments.dropFirst().first == "--mock-only" { return }
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let fm = FileManager.default
         try fm.createDirectory(at: dir.appendingPathComponent("target/debug"), withIntermediateDirectories: true)
@@ -51,5 +54,49 @@ enum SupportImagesTest {
         let reread = try SupportImages.read(root: dir, file: sourceCN, profile: cn)
         precondition(reread[0].registration == "sample")
         print("2 rows, 12 previews, variant and CE matched, duplicate flagged")
+    }
+
+    private static func verifyCustomServers() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let fm = FileManager.default
+        let bin = dir.appendingPathComponent("target/debug/support-crops")
+        try fm.createDirectory(at: bin.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        try "#!/bin/sh\nexec /bin/cat response.json\n".write(to: bin, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: bin.path)
+        let frame = dir.appendingPathComponent("fixture.png")
+        let context = CGContext(data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        context.setFillColor(red: 0.3, green: 0.5, blue: 0.7, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+        let output = CGImageDestinationCreateWithURL(frame as CFURL, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(output, context.makeImage()!, nil)
+        precondition(CGImageDestinationFinalize(output))
+
+        let response = dir.appendingPathComponent("response.json")
+        func setRegion(_ server: String) throws {
+            let crop: [String: Any] = ["kind": "portrait", "status": "unmatched", "rect": [0, 0, 11, 8]]
+            try JSONSerialization.data(withJSONObject: ["server": server, "rows": [[crop]]]).write(to: response)
+        }
+        for server in ["en", "kr"] {
+            try setRegion(server)
+            let crops = try SupportImages.read(root: dir, file: frame)
+            precondition(crops.count == 1 && crops[0].server == server)
+            let saved = try crops[0].save(root: dir, group: "sample")
+            precondition(saved.deletingLastPathComponent() == dir.appendingPathComponent(".local/servers/\(server)/support-library/sample"))
+            let source = CGImageSourceCreateWithURL(saved as CFURL, nil)!
+            let image = CGImageSourceCreateImageAtIndex(source, 0, nil)!
+            precondition(image.width == 11 && image.height == 8)
+        }
+        for unknown in ["de", "../kr"] {
+            try setRegion(unknown)
+            do {
+                _ = try SupportImages.read(root: dir, file: frame)
+                fatalError("Unregistered server accepted")
+            } catch {}
+        }
+        precondition(!fm.fileExists(atPath: dir.appendingPathComponent(".local/support-library").path))
+        print("EN and KR previews save to separate libraries and unknown servers are rejected")
     }
 }

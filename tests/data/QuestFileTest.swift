@@ -59,18 +59,22 @@ enum QuestFileTest {
         defer { defaults.removePersistentDomain(forName: suite) }
         let storage = AppStorage(wrappedValue: VisibleQuestServers.initial, VisibleQuestServers.key, store: defaults)
         precondition(storage.wrappedValue.servers == [.jp])
-        var visible = VisibleQuestServers(rawValue: "en,cn,cn,jp,unused")
+        var visible = VisibleQuestServers(rawValue: "de,cn,cn,jp,unused")
         precondition(visible.servers == [.jp, .cn])
         visible.set(.tw, visible: true)
         visible.set(.jp, visible: false)
+        visible.set(.en, visible: true)
+        visible.set(.kr, visible: true)
         storage.wrappedValue = visible
         let reopened = AppStorage(wrappedValue: VisibleQuestServers.initial, VisibleQuestServers.key, store: defaults)
-        precondition(reopened.wrappedValue.servers == [.cn, .tw])
+        precondition(reopened.wrappedValue.servers == [.cn, .tw, .en, .kr])
+        visible.set(.en, visible: false)
+        visible.set(.kr, visible: false)
         visible.set(.cn, visible: false)
         visible.set(.tw, visible: false)
         precondition(visible.servers == [.tw])
 
-        for (server, code) in [(QuestServer.jp, "jp"), (.cn, "cn"), (.tw, "tw")] {
+        for (server, code) in [(QuestServer.jp, "jp"), (.cn, "cn"), (.tw, "tw"), (.en, "en"), (.kr, "kr")] {
             let draft = QuestFile.newDraft(server: server)
             precondition(draft.contains("\nserver: \(code)\n"))
             try QuestFile.saveCopy(draft, to: root.appendingPathComponent("\(code).yaml"), root: root)
@@ -89,6 +93,16 @@ enum QuestFileTest {
         let quotedValue = cn.replacingOccurrences(of: "server: cn", with: "server: \"cn\"")
         let changedValue = try QuestFile.settingServer(.jp, in: quotedValue, root: root)
         precondition(changedValue.contains("server: \"jp\""))
+        let quotedEnglish = quoted.replacingOccurrences(of: "'cn'", with: "'en'")
+        let changedToKorean = try QuestFile.settingServer(.kr, in: quotedEnglish, root: root)
+        precondition(changedToKorean == quotedEnglish.replacingOccurrences(of: "'en'", with: "'kr'"))
+        let changedToEnglish = try QuestFile.settingServer(.en, in: changedToKorean, root: root)
+        precondition(changedToEnglish == quotedEnglish)
+        let unknown = cn.replacingOccurrences(of: "server: cn", with: "server: de")
+        do {
+            _ = try QuestFile.settingServer(.kr, in: unknown, root: root)
+            fatalError("Changed an unknown server")
+        } catch {}
         let unsupported = [
             cn.replacingOccurrences(of: "server: cn", with: "\"server\": cn"),
             cn.replacingOccurrences(of: "server: cn", with: "server: &region cn"),
