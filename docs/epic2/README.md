@@ -10,6 +10,20 @@
 
 [検証結果と未完了項目](results.md) に、比較対象、手順、実機で確認した範囲を記録した。
 
+## 設定ごとの対応状況
+
+[設定対応表](settings-coverage.tsv) は [設定一覧](settings.tsv) の112件を、固定版FGAとRust・Swiftのソースで照合した記録。照合対象は `c6f3655`。表の `evidence` は根拠となる実装や既存の検証記録で、この照合ではビルド、端末、台帳を操作していない。
+
+| status | 判定 |
+|---|---|
+| `matched` | 設定の主用途に対応する。既定値と運用範囲の違いは右欄に記載した |
+| `partial` | 一部の条件または操作だけに対応する |
+| `platform` | Android固有の仕組みをMacの経路に置き換えた |
+| `missing` | 設定の主用途を満たす経路がない |
+| `restricted` | 対応サーバー・消費手段を制限している |
+
+`python3 scripts/check_settings_coverage.py` で、元一覧との差分、重複、担当Issue、状態値、根拠ファイルの存在を確認できる。判定内容と実機動作は別途確認する。
+
 ## 設定と検証の入口
 
 - [画面の余白](canvas.md)、サポートの[クラス絞り込み](class-tabs.md)と[画像登録](template-editor.md)
