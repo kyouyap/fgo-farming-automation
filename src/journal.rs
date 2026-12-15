@@ -18,6 +18,8 @@ pub struct RunProfile {
     pub quest: String,
     pub apples: Vec<Apple>,
     pub target_wins: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spell_target: Option<u8>,
     pub support_routes: Vec<String>,
     pub yaml_sha256: String,
 }
@@ -27,6 +29,7 @@ impl RunProfile {
         Self {
             quest: quest.quest.clone(),
             apples: quest.apples.clone(),
+            spell_target: quest.command_spell.as_ref().map(|p| p.slot),
             target_wins: match quest.runs {
                 Runs::Count(wins) => Some(wins),
                 Runs::Unlimited => None,

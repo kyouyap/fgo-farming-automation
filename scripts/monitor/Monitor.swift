@@ -89,6 +89,7 @@ struct Budget: Decodable, Identifiable {
 }
 
 struct Preflight: Decodable {
+    let spellTarget: Int?
     let quest, digest: String
     let targetWins: UInt64?
     let budgets: [Budget]
@@ -429,8 +430,9 @@ final class Monitor: NSObject, NSApplicationDelegate {
                     alert.messageText = "\(checked.quest)を開始しますか？"
                     let budgets = checked.budgets.map { "\($0.label) \($0.limit)個" }.joined(separator: "、")
                     let goal = checked.targetWins.map { "\($0)勝" } ?? "上限なし"
+                    let spell = checked.spellTarget.map { "\n令呪  前衛\($0)に上限1画。使用前に個別確認します。" } ?? ""
                     alert.informativeText = target.profile.path + "\n勝利目標  " + goal + "\n回復予算  "
-                        + (budgets.isEmpty ? "なし" : budgets)
+                        + (budgets.isEmpty ? "なし" : budgets) + spell
                         + "\n同じクエストのサポート選択画面を開いてから開始してください。"
                     alert.addButton(withTitle: "キャンセル")
                     alert.addButton(withTitle: "開始")

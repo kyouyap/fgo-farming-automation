@@ -99,6 +99,10 @@ struct Run {
     battle_route: serde_json::Value,
     #[serde(default)]
     active: bool,
+    #[serde(default)]
+    spell_slot: Option<u8>,
+    #[serde(default)]
+    spell_verified: bool,
     finished: bool,
     usage: Usage,
     #[serde(default)]
@@ -161,6 +165,8 @@ struct Budget {
 
 #[derive(Serialize)]
 struct Preflight {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spell_target: Option<u8>,
     digest: String,
     quest: String,
     target_wins: Option<u64>,
@@ -334,6 +340,7 @@ fn last_action(log: &str, run_id: &str, quest: &str) -> &'static str {
         if line.starts_with(&prefix) && line.contains(" / Wave ") {
             let name = line.split(" / ").nth(3).unwrap_or_default();
             return match name.split('(').next().unwrap_or_default() {
+                "CommandSpell" => "令呪の画面を照合",
                 "Scroll" => "一覧を下へ",
                 "ScrollBack" => "一覧を戻す",
                 "Refresh" => "一覧を更新",
@@ -439,6 +446,29 @@ fn runner_busy(root: &Path) -> Result<bool> {
         Err(std::fs::TryLockError::WouldBlock) => Ok(true),
         Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
     }
+}
+
+fn spell_status(
+    run: &Run,
+    requested: Option<u8>,
+    live: bool,
+    modes: &mut Vec<&str>,
+) -> Option<String> {
+    let slot = run.spell_slot.or(requested)?;
+    let summary = if run.spell_slot.is_none() {
+        "上限1画・未予約"
+    } else if run.spell_verified {
+        modes.retain(|mode| *mode == "results");
+        "1画消費確認済み・残り0画"
+    } else {
+        modes.clear();
+        if live || run.finished {
+            "1画予約・消費未確定・残り0画"
+        } else {
+            "1画予約・消費未確定・残り0画。勝敗を手動照合してください"
+        }
+    };
+    Some(format!("前衛{slot}の令呪　{summary}"))
 }
 
 fn read_snapshot(
@@ -783,6 +813,18 @@ fn read_snapshot(
         }
     }
 
+    let requested = if let Some(run) = selected {
+        run.profile.as_ref().and_then(|p| p.spell_target)
+    } else {
+        config
+            .as_ref()
+            .ok()
+            .and_then(|q| q.command_spell.as_ref())
+            .map(|p| p.slot)
+    };
+    if let Some(message) = spell_status(run, requested, live, &mut modes) {
+        detail = format!("{message}。{detail}");
+    }
     let can_check_resume = !modes.is_empty();
     if !verify_resume {
         modes.clear();
@@ -883,6 +925,7 @@ fn preflight(selection: &Selection) -> Result<Preflight> {
     let config = config::parse(&yaml)?;
     let digest = check_yaml(selection, &yaml)?;
     Ok(Preflight {
+        spell_target: config.command_spell.as_ref().map(|p| p.slot),
         digest,
         budgets: budgets(&config.apples, &Usage::default()),
         quest: config.quest,
@@ -1169,6 +1212,29 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
     use fgo::session::confirmation::Kind;
+
+    #[test]
+    fn reservations_disable_replay_and_distinguish_spent_from_pending() {
+        let mut r = Run::default();
+        let mut modes = vec!["battle", "results"];
+        assert!(spell_status(&r, None, false, &mut modes).is_none());
+        assert!(
+            spell_status(&r, Some(1), false, &mut modes)
+                .unwrap()
+                .contains("未予約")
+        );
+        r.spell_slot = Some(2);
+        let pending = spell_status(&r, Some(1), false, &mut modes).unwrap();
+        assert!(pending.contains("前衛2") && pending.contains("未確定") && modes.is_empty());
+        modes = vec!["battle", "results"];
+        r.spell_verified = true;
+        assert!(
+            spell_status(&r, None, false, &mut modes)
+                .unwrap()
+                .contains("確認済み")
+        );
+        assert_eq!(modes, vec!["results"]);
+    }
 
     #[test]
     fn the_command_spell_endpoint_requires_the_displayed_slot() -> Result<()> {
