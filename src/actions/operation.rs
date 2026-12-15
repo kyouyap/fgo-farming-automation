@@ -230,13 +230,18 @@ fn result_proof(receipt: &str, sample: &Sample) -> [u8; 32] {
         .into()
 }
 
-fn reached(policy: &Policy, usage: &Usage) -> bool {
+pub(super) fn reached(policy: &Policy, usage: &Usage) -> bool {
     match policy {
         Policy::FriendPoints {
             max_draws,
             max_points,
+            max_summons,
             ..
-        } => usage.count >= *max_draws || usage.spent >= *max_points,
+        } => {
+            usage.count >= *max_draws
+                || usage.spent >= *max_points
+                || max_summons.is_some_and(|max| usage.summons >= max)
+        }
         Policy::Lottery {
             on_full: Some(plan),
             ..

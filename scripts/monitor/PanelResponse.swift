@@ -10,7 +10,7 @@ private enum PanelKey: String, CodingKey {
     case screen, mode, pool, draws, points, cost, freeSlots, event, boxNumber, currency, giftSlots
     case resetWhen, prizeClaimed, remaining, resetAvailable, row, item, quantity, target, current, after, levelCap, qp, selected, selectedTotal
     case maxDraws, maxPoints, firstBox, maxBoxes, maxCurrency, maxStack, maxTotal, goal, maxQp, materials
-    case allowDailyFree, free, exp, gain
+    case allowDailyFree, maxSummons, free, exp, gain
     case onFull, full
     case stage, nextCap, redirect, destination, ascendTo
     case ceBomb, rarity, maxBases, baseRarity, duplicateRarity, duplicateLevel, duplicateId
@@ -150,7 +150,7 @@ struct PanelConfirmation: Decodable {
             mode = .friendPoints
             title = "フレンドポイント召喚"
             fields = try [values.field(.pool, "召喚先", String.self),
-                          values.field(.draws, "召喚回数", UInt32.self),
+                          values.field(.draws, "今回の召喚枚数", UInt32.self),
                           values.field(.cost, "今回消費するフレンドポイント", UInt32.self),
                           values.field(.points, "フレンドポイント残高", UInt32.self),
                           values.field(.freeSlots, "空き枠", UInt32.self)]
@@ -161,7 +161,7 @@ struct PanelConfirmation: Decodable {
                 throw DecodingError.dataCorruptedError(forKey: .free, in: values, debugDescription: "無料召喚の条件が不一致")
             }
             fields = try [values.field(.pool, "召喚先", String.self),
-                          values.field(.draws, "召喚回数", UInt32.self),
+                          values.field(.draws, "今回の召喚枚数", UInt32.self),
                           values.field(.freeSlots, "空き枠", UInt32.self),
                           PanelField(label: "今回消費するフレンドポイント", value: "0")]
         case .lottery:
@@ -270,9 +270,14 @@ struct PanelUsage: Decodable, Equatable {
     let dailyFree: Bool?
     let received: UInt32?
     let staged: PanelMaterialSelection?
-    private let scrolls: UInt32?
+    private let scrolls, summons: UInt32?
 
     var scrollCount: UInt32 { scrolls ?? 0 }
+    var summonCount: UInt32 { summons ?? 0 }
+
+    func matchesSummons(from before: PanelUsage, rounds: Int) -> Bool {
+        UInt64(summonCount) == UInt64(before.summonCount) + UInt64(rounds)
+    }
 
     func matchesSelection(_ selection: PanelMaterialSelection, before: PanelUsage) -> Bool {
         staged == selection && scrollCount == before.scrollCount && sameCounters(as: before)
@@ -324,6 +329,7 @@ struct PanelPolicy: Decodable {
 
     let mode: Mode
     let pickMaterials: Bool
+    let maxSummons: UInt32?
 
     struct GiftPlan: Decodable {
         let item: String
@@ -347,10 +353,13 @@ struct PanelPolicy: Decodable {
 
     func acceptsUsage(_ usage: PanelUsage) -> Bool {
         (usage.staged == nil || pickMaterials) && usage.scrollCount <= (maxScrolls ?? 0)
+            && usage.summonCount <= (maxSummons ?? 0)
+            && (maxSummons == nil || (usage.summonCount <= usage.count && (usage.summonCount > 0 || usage.count == 0)))
             && (mode != .lottery || usage.received != nil || usage.scrollCount == 0)
     }
 
     func acceptsPreview(_ action: PanelConfirmation, usage: PanelUsage) -> Bool {
+        if let maxSummons, usage.summonCount >= maxSummons { return false }
         if action.isLotteryFull { return mode == .lottery && onFull != nil && usage.received == nil }
         if action.materialSelection != nil { return mode == .enhance && pickMaterials && usage.staged == nil }
         if let scroll = action.giftScroll {
@@ -389,6 +398,11 @@ struct PanelPolicy: Decodable {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: PanelKey.self)
         mode = try values.decode(Mode.self, forKey: .mode)
+        let maxSummons = try values.decodeIfPresent(UInt32.self, forKey: .maxSummons)
+        guard mode == .friendPoints || maxSummons == nil else {
+            throw DecodingError.dataCorruptedError(forKey: .maxSummons, in: values, debugDescription: "召喚操作の上限を設定できるのはフレンドポイント召喚です")
+        }
+        self.maxSummons = maxSummons
         pickMaterials = try values.decodeIfPresent(Bool.self, forKey: .pickMaterials) ?? false
         guard mode == .enhance || !pickMaterials else {
             throw DecodingError.dataCorruptedError(forKey: .pickMaterials, in: values, debugDescription: "素材選択を許可できるのは強化です")
@@ -406,11 +420,15 @@ struct PanelPolicy: Decodable {
 
         switch mode {
         case .friendPoints:
-            let paid = try [limit(.maxDraws, "ポイントを使う召喚回数", \.count),
-                            limit(.maxPoints, "フレンドポイント", \.spent)]
+            var budget = try [limit(.maxDraws, "召喚枚数（無料枠を含む）", \.count),
+                              limit(.maxPoints, "フレンドポイント", \.spent)]
+            if let maxSummons {
+                budget.append(PanelLimit(label: "召喚操作の回数（無料枠を含む）", maximum: maxSummons, used: { $0.summonCount }))
+            }
             let allowsFree = try values.decodeIfPresent(Bool.self, forKey: .allowDailyFree) ?? false
-            limits = paid + [PanelLimit(label: "無料召喚の利用回数", maximum: allowsFree ? 1 : 0,
-                                         used: { $0.dailyFree == true ? 1 : 0 })]
+            budget.append(PanelLimit(label: "無料召喚の利用回数", maximum: allowsFree ? 1 : 0,
+                                     used: { $0.dailyFree == true ? 1 : 0 }))
+            limits = budget
             fields = []
         case .lottery:
             let rule = try values.decodeIfPresent(String.self, forKey: .resetWhen) ?? "empty"
@@ -632,6 +650,9 @@ enum PanelResponse: Decodable {
         let opensDialog = try values.decodeIfPresent(Bool.self, forKey: .opensDialog) ?? false
         guard policy.acceptsUsage(projected) else {
             throw DecodingError.dataCorruptedError(forKey: .projected, in: values, debugDescription: "操作後の見込みと設定が不一致")
+        }
+        if policy.maxSummons != nil, !projected.matchesSummons(from: usage, rounds: 1) {
+            throw DecodingError.dataCorruptedError(forKey: .projected, in: values, debugDescription: "召喚操作の見込み回数が不一致")
         }
         if confirmation.isGiftScroll {
             guard !opensDialog, projected.matchesScroll(from: usage) else {

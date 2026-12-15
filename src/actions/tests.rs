@@ -261,6 +261,7 @@ fn competing_writers_leave_only_one_pending_receipt() {
         pool: "regular".into(),
         max_draws: 20,
         max_points: 4000,
+        max_summons: None,
         allow_daily_free: false,
     };
     let mut screen = Screen::FriendPoints {
@@ -363,6 +364,93 @@ fn daily_free_is_opt_in_and_must_never_fall_back_to_paid() {
     let mut db = Journal::memory(&plan.policy).unwrap();
     assert!(db.replay(&plan).is_err());
     assert_eq!(db.usage().unwrap(), usage);
+}
+
+#[test]
+fn friend_points_summon_cap_counts_confirmations_including_daily_free() {
+    let policy = "mode: friend_points, pool: regular, max_draws: 200, max_points: 90000, allow_daily_free: true";
+    let paid = "screen: friend_points, pool: regular, draws: 100, free_slots: 100, points: 90000, cost: 20000";
+    let free = "screen: daily_free, pool: regular, draws: 10, free_slots: 100, free: true";
+    let plan = |policy: &str| {
+        serde_yaml_ng::from_str::<Review>(&format!(
+            "policy: {{{policy}}}\nobservations:\n  - {{receipt: daily, before: &f {{{free}}}, recheck: *f, confirmed: true}}\n  - {{receipt: paid, before: &p {{{paid}}}, recheck: *p, confirmed: true}}"
+        ))
+        .unwrap()
+    };
+    let without = plan(policy);
+    let usage = replay(&without).unwrap();
+    assert_eq!((usage.count, usage.spent, usage.summons), (110, 20000, 0));
+    assert!(
+        serde_json::to_value(&usage)
+            .unwrap()
+            .get("summons")
+            .is_none()
+    );
+    assert!(
+        serde_json::to_value(&without.policy)
+            .unwrap()
+            .get("max_summons")
+            .is_none()
+    );
+
+    let limited = format!("{policy}, max_summons: 2");
+    let review = plan(&limited);
+    let mut journal = Journal::memory(&review.policy).unwrap();
+    let [daily, regular] = review.observations.as_slice() else {
+        panic!()
+    };
+    for (index, observation) in [daily, regular].into_iter().enumerate() {
+        let count = index as u32 + 1;
+        assert!(!operation::reached(
+            &review.policy,
+            &journal.usage().unwrap()
+        ));
+        assert_eq!(
+            journal
+                .reserve(
+                    &observation.receipt,
+                    &observation.before,
+                    &observation.recheck
+                )
+                .unwrap(),
+            Reservation::Reserved
+        );
+        assert_eq!(journal.usage().unwrap().summons, count);
+        assert_eq!(
+            journal
+                .reserve(
+                    &observation.receipt,
+                    &observation.before,
+                    &observation.recheck
+                )
+                .unwrap(),
+            Reservation::Pending
+        );
+        assert_eq!(
+            journal.confirm(&observation.receipt).unwrap().summons,
+            count
+        );
+    }
+    let usage = journal.usage().unwrap();
+    assert_eq!((usage.count, usage.spent, usage.summons), (110, 20000, 2));
+    assert!(operation::reached(&review.policy, &usage));
+    assert!(
+        journal
+            .reserve("over-cap", &regular.before, &regular.recheck)
+            .is_err()
+    );
+    assert_eq!(journal.usage().unwrap(), usage);
+
+    for denied in [
+        limited.replace("max_summons: 2", "max_summons: 1"),
+        limited.replace("max_draws: 200", "max_draws: 109"),
+        limited.replace("max_points: 90000", "max_points: 19999"),
+    ] {
+        assert!(replay(&plan(&denied)).is_err());
+    }
+    let zero = limited.replace("max_summons: 2", "max_summons: 0");
+    assert!(check(&zero, free).is_err());
+    assert!(check(&zero, paid).is_err());
 }
 
 #[test]

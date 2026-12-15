@@ -237,6 +237,12 @@ final class PanelSession: ObservableObject {
         case (.execute(let preview), .success(.sent(let summary, let completed)))
             where summary.job == preview.offer.summary.job && summary.policy.mode == preview.offer.summary.policy.mode:
             if let count = preview.offer.run.confirmedCount(completed) {
+                let prior = preview.offer.summary
+                if summary.policy.maxSummons != prior.policy.maxSummons
+                    || (prior.policy.maxSummons != nil && !summary.usage.matchesSummons(from: prior.usage, rounds: count)) {
+                    phase = .failed("召喚操作の結果が承認した回数と一致しませんでした。", requiresResult: true)
+                    return
+                }
                 if preview.offer.confirmation.isGiftScroll {
                     guard summary.policy.maxScrolls == preview.offer.summary.policy.maxScrolls,
                           summary.usage.scrollCount >= preview.offer.projected.scrollCount,
@@ -339,6 +345,15 @@ final class PanelSession: ObservableObject {
               event.limit == (preview.offer.run.batchLimit ?? 1),
               (1...event.limit).contains(event.round),
               previous.map({ $0.event.round <= event.round }) ?? true else { return }
+
+        if preview.offer.summary.policy.maxSummons != nil {
+            let rounds: Int
+            switch event.phase {
+            case .checking, .opening, .dispatching: rounds = event.round - 1
+            case .verifying, .confirmed, .advancing: rounds = event.round
+            }
+            guard event.usage.matchesSummons(from: preview.offer.summary.usage, rounds: rounds) else { return }
+        }
 
         let confirmed: PanelUsage
         if event.hasReservation {

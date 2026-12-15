@@ -22,7 +22,7 @@ enum PanelSessionTest {
                         "scroll-bad-rows", "scroll-bad-projection", "scroll-before-transfer", "scroll-bad-result",
                         "scroll-lottery-navigation", "changed-lottery", "changed-lottery-nonzero", "changed-material",
                         "changed-material-mismatch",
-                        "changed-scroll"]
+                        "changed-scroll", "summon-cap", "summon-missing-count", "summon-over-cap", "summon-wrong-result"]
         for name in fixtures {
             try "fixture: true\n".write(to: root.appendingPathComponent(name + ".yaml"), atomically: true, encoding: .utf8)
         }
@@ -152,6 +152,49 @@ enum PanelSessionTest {
         try await verifyGiftScrolling(root)
         try await verifyPendingNavigation(root)
         print("一覧スクロールの個別承認と上限、画面移動後の未確定操作と実行承認の分離を確認")
+        try await verifySummonLimit(root)
+        print("フレンドポイント召喚の操作数・枚数・消費ポイント・予約済み回数を確認")
+    }
+
+    private static func verifySummonLimit(_ root: URL) async throws {
+        let session = PanelSession(root: root) { _ in nil }
+        session.choose(root.appendingPathComponent("summon-cap.yaml"))
+        session.setRun(.batch(3))
+        session.preview()
+        try await finish(session)
+        let preview = previewOf(session)
+        let budget = preview.offer.summary.policy.limits
+        precondition(budget.map(\.maximum) == [40, 6000, 2, 1])
+        precondition(budget.map { $0.used(preview.offer.projected) } == [10, 0, 1, 1])
+        session.requestApproval(preview.id)
+        session.approve(preview.id, reviewed: true)
+        try await wait {
+            activeProgress(session)?.event.phase == .verifying && activeProgress(session)?.event.round == 2
+        }
+        guard let progress = activeProgress(session) else { fatalError("Missing live summon counts") }
+        precondition(progress.confirmed.summonCount == 1 && progress.event.usage.summonCount == 2)
+        precondition(progress.confirmed.spent == 0 && progress.event.usage.spent == 2000)
+        try Data().write(to: root.appendingPathComponent("summon-cap-reserved"))
+        try await finish(session)
+        guard case .completed(_, let summary) = session.phase else { fatalError("Missing confirmed summons") }
+        precondition(summary.usage.summonCount == 2 && summary.usage.count == 20 && summary.usage.spent == 2000)
+
+        for name in ["summon-missing-count", "summon-over-cap"] {
+            session.choose(root.appendingPathComponent(name + ".yaml"))
+            session.preview()
+            try await finish(session)
+            guard case .failed(_, requiresResult: false) = session.phase else { fatalError("An invalid summon budget was approved") }
+            precondition(session.approval == nil)
+        }
+
+        session.choose(root.appendingPathComponent("summon-wrong-result.yaml"))
+        session.preview()
+        try await finish(session)
+        let once = previewOf(session)
+        session.requestApproval(once.id)
+        session.approve(once.id, reviewed: true)
+        try await finish(session)
+        guard case .failed(_, requiresResult: true) = session.phase else { fatalError("Accepted conflicting summon result") }
     }
 
     private static func verifyGiftScrolling(_ root: URL) async throws {
@@ -604,6 +647,41 @@ enum PanelSessionTest {
         policy = dict(mode="gifts", item="種火", max_stack=4, max_total=10)
         confirmation = dict(screen="gift", row="row1", item="種火", quantity=3, free_slots=9)
         projected = dict(usage, count=5)
+        if path.stem.startswith("summon-"):
+            name = path.stem
+            policy = dict(mode="friend_points", pool="fixture", max_draws=40, max_points=6000,
+                          allow_daily_free=True, max_summons=0 if name == "summon-over-cap" else 2)
+            usage = dict(usage, count=0, daily_free=False)
+            confirmation = dict(screen="daily_free", pool="fixture", draws=10, free_slots=40, free=True)
+            projected = dict(usage, count=10, daily_free=True, summons=1)
+            if name == "summon-missing-count":
+                projected["count"] = 0
+                del projected["summons"]
+            response = dict(job="fixture", policy=policy, usage=usage, sent=False)
+            if approved:
+                if batch:
+                    result = dict(projected, count=20, spent=2000, summons=2)
+                    for (round, phase, budget) in [(1, "confirmed", projected), (2, "verifying", result)]:
+                        event = dict(round=round, limit=limit, phase=phase, usage=budget)
+                        print("FGO_PROGRESS " + json.dumps(event), file=sys.stderr, flush=True)
+                    gate = pathlib.Path("summon-cap-reserved")
+                    deadline = time.monotonic() + 5
+                    while not gate.exists():
+                        if time.monotonic() > deadline:
+                            sys.exit("fixture timed out")
+                        time.sleep(0.01)
+                else:
+                    result = dict(projected, summons=2)
+                response.update(usage=result, sent=True, confirmed=True, completed=2 if batch else 1)
+            else:
+                response.update(confirmation=confirmation, projected=projected)
+                if batch:
+                    response.update(approve_batch=token, batch_limit=limit)
+                else:
+                    response["approve_once"] = token
+            print(json.dumps(response))
+            sys.exit()
+
         if path.stem.startswith(("scroll-", "changed-")):
             name = path.stem
             plan = dict(item="種火", max_stack=9, max_total=20, max_scrolls=2)

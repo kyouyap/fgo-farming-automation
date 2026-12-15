@@ -58,6 +58,8 @@ pub enum Policy {
         pool: String,
         max_draws: u32,
         max_points: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        max_summons: Option<u32>,
         #[serde(default)]
         allow_daily_free: bool,
     },
@@ -248,6 +250,8 @@ pub struct Staged {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Usage {
     #[serde(default, skip_serializing_if = "zero")]
+    pub summons: u32,
+    #[serde(default, skip_serializing_if = "zero")]
     pub scrolls: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub staged: Option<Staged>,
@@ -276,6 +280,28 @@ fn debit(total: &mut u32, amount: u32, limit: u32) -> Result<()> {
         "数量または累積上限"
     );
     *total += amount;
+    Ok(())
+}
+
+fn debit_summon(
+    state: &mut Usage,
+    draws: u32,
+    max_draws: u32,
+    max_summons: Option<u32>,
+    payment: Option<(u32, u32)>,
+) -> Result<()> {
+    let mut count = state.count;
+    let mut spent = state.spent;
+    debit(&mut count, draws, max_draws)?;
+    if let Some((cost, max_points)) = payment {
+        debit(&mut spent, cost, max_points)?;
+    }
+    if let Some(maximum) = max_summons {
+        ensure!(state.summons < maximum, "累積召喚操作の上限");
+        state.summons += 1;
+    }
+    state.count = count;
+    state.spent = spent;
     Ok(())
 }
 
@@ -524,6 +550,7 @@ impl Policy {
                 Self::FriendPoints {
                     pool,
                     max_draws,
+                    max_summons,
                     allow_daily_free: true,
                     ..
                 },
@@ -541,7 +568,7 @@ impl Policy {
                         && draws <= free_slots,
                     "無料召喚の対象・空き枠・利用回数"
                 );
-                debit(&mut state.count, *draws, *max_draws)?;
+                debit_summon(state, *draws, *max_draws, *max_summons, None)?;
                 state.daily_free = true;
             }
             (
@@ -549,6 +576,7 @@ impl Policy {
                     pool,
                     max_draws,
                     max_points,
+                    max_summons,
                     ..
                 },
                 Screen::FriendPoints {
@@ -566,8 +594,13 @@ impl Policy {
                         && draws <= free_slots,
                     "召喚先・残高・空き枠"
                 );
-                debit(&mut state.count, *draws, *max_draws)?;
-                debit(&mut state.spent, *cost, *max_points)?;
+                debit_summon(
+                    state,
+                    *draws,
+                    *max_draws,
+                    *max_summons,
+                    Some((*cost, *max_points)),
+                )?;
             }
             (
                 Self::Lottery {
