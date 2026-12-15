@@ -383,6 +383,7 @@ def test_legacy_budgets_stay_unknown(repo, profiles):
     ('mirrored: true\nap_cost: 40', True, []),
     ('mirrored: true\nap_cost: 40\nconfirm_departure: true', True, ['battle', 'results']),
     ('mirrored: true\nap_cost: 40\nconfirm_departure: true', False, ['results']),
+    ('mirrored: true\nap_cost: 40\nruns: unlimited\nnatural_ap_wait_secs: 20', False, ['support', 'repeat', 'results', 'refill']),
     ('mirrored: true\nap_cost: 40\nruns: unlimited', True, ['battle', 'results']),
     ('mirrored: true\nap_cost: 40\nruns: unlimited', False, ['support', 'repeat', 'results', 'refill']),
 ])
@@ -392,9 +393,20 @@ def test_resume_options_require_runner_compatible_profile(repo, profiles, extra,
     text = path.read_text()
     if 'runs: unlimited' in extra:
         text = text.replace('runs: 2\n', '')
+    if 'natural_ap_wait_secs' in extra:
+        text = re.sub(r'apples: .*', 'apples: []', text)
     path.write_text(text + extra)
     add_run('current', active=active, departure=3 if active else 2)
     assert invoke('resume-options')['modes'] == modes
+
+
+def test_auto_casts_do_not_offer_first_turn_resume(repo, profiles):
+    invoke, add_run, path, *_ = profiles
+    update_run(repo, finished=True)
+    text = path.read_text().replace('runs: 2', 'mirrored: true\nap_cost: 40\nruns: unlimited')
+    path.write_text(text.replace('wave: 1,', 'wave: 1, auto_casts: {nps: [{np: 2}]},'))
+    add_run('current', active=True, departure=3)
+    assert invoke('resume-options')['modes'] == ['results']
 
 
 def test_explicit_resume_uses_selected_digest_and_budget(repo, profiles):
@@ -566,11 +578,13 @@ def test_explicit_stop_refuses_the_same_runner_in_another_workspace(repo, profil
         hold.unlink()
 
 
-def test_starting_process_can_stop_before_creating_run_id(repo, profiles, hold_runner):
+@pytest.mark.parametrize("assigned", [True, False])
+def test_starting_process_can_stop_before_creating_run_id(repo, profiles, hold_runner, assigned):
     import fcntl
 
     invoke, _, profile, _, digest_file, _, read_launch = profiles
-    (repo / '.local/runs.sqlite3').unlink()
+    ledger = repo / '.local/runs.sqlite3'
+    ledger.rename(ledger.with_suffix('.backup'))
     digest = digest_file.read_text()
     with (repo / '.local/run.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -583,9 +597,15 @@ def test_starting_process_can_stop_before_creating_run_id(repo, profiles, hold_r
     snapshot = invoke()
     assert snapshot['runId'] == '' and snapshot['state'] == '実行中'
     assert snapshot['pid'] > 1 and not snapshot['canStart']
+    if assigned:
+        ledger.with_suffix('.backup').rename(ledger)
+        update_run(repo, finished=True)
+        profiles[1]('started')
+        assert invoke()['runId'] == 'started'
+        invoke('control', '', str(snapshot['pid']), 'stop', '--process-token', 'x' * 32, ok=False)
     invoke('control', '', str(snapshot['pid']), 'stop', '--process-token', snapshot['processToken'])
     assert_stop_received(repo)
-    assert not (repo / '.local/runs.sqlite3').exists()
+    assert ledger.exists() == assigned
 
 def test_control_does_not_release_a_runner_if_stop_registration_fails(repo, control):
     exe = repo / 'target/debug/fgo'

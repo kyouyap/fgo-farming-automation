@@ -201,7 +201,7 @@ pub struct AutoNp {
 }
 
 impl AutoCasts {
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.skills.is_empty() && self.nps.is_empty()
     }
 

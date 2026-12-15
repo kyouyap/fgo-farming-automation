@@ -655,9 +655,17 @@ fn read_snapshot(
             modes.retain(|mode| match *mode {
                 "support" => !config.confirm_departure,
                 "repeat" => automatic_repeat,
-                "refill" => automatic_repeat && config.apples.iter().any(|apple| apple.limit > 0),
+                "refill" => {
+                    automatic_repeat
+                        && (config.natural_ap_wait_secs.is_some()
+                            || config.apples.iter().any(|apple| apple.limit > 0))
+                }
                 "battle" => {
                     mirrored_resume
+                        && config
+                            .turns
+                            .first()
+                            .is_some_and(|t| t.auto_casts.is_empty())
                         && (!config
                             .support
                             .routes
@@ -866,7 +874,8 @@ fn control(
         .transpose()?;
     let snapshot = read_snapshot(selection, false, !matches!(mode, "start" | "stop"))?;
     ensure!(
-        snapshot.run_id == id && snapshot.pid == expected_pid,
+        snapshot.pid == expected_pid
+            && (snapshot.run_id == id || (mode == "stop" && id.is_empty())),
         "実行プロセスまたは台帳が変わりました。再確認してください"
     );
     if mode == "stop" {
