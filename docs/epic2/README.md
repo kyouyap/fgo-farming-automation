@@ -94,3 +94,7 @@ cargo test --locked --test action_frames
 - `profile.size` は登録時の幅と高さ。`panels` の各画面に識別用の `title`、実行ボタンの `button`、除外する表示の `reject`、認識する `fields` を登録する。各画像の `rect` は左上の位置、幅、高さの順。
 - 数値は `!digits`、登録画像からの候補選択は `!choices`、対象と素材は `!group` と `!rows` で定義する。所持枠や保護状態が読めないときに既定値を補わない。
 - 各操作の `before`、`recheck`、`result` に確認前・送信直前・結果のファイル名を指定する。結果の証拠はモードごとに異なる。[保存画像と再起動のテスト](../../tests/action_frames.rs) に受け取りの例がある。
+
+### Macでのモニターのオフライン検証
+
+`cargo build --locked --bins` の後に `tests/monitor_offline.sh` を実行すると、開始条件、更新案内、画像登録、モード判定、操作承認、パネル編集、周回設定、サポートのサーバー設定を順番に検査する。YAMLの検証にはビルドしたRustの実行ファイルを使う。サポート画像の実データ照合、実際のウィンドウ表示、端末操作は含まない。`tests/clean_checkout.sh` もこの検査を実行する。

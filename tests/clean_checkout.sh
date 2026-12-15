@@ -29,5 +29,6 @@ done
 /usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network*)' \
     cargo test --offline --locked --test migrate
 tests/native_runtime.sh
+tests/monitor_offline.sh
 tests/monitor_bundle.sh
 echo "clean source smoke passed $revision"

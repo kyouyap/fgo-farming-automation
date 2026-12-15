@@ -1,0 +1,33 @@
+#!/bin/bash
+# Exercise the standalone monitor tests without opening the app or connecting a phone.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+bin="$(cd "${CARGO_TARGET_DIR:-target}/debug" && pwd -P)"
+for name in fgo panel-action; do
+    if [[ ! -x "$bin/$name" ]]; then
+        echo "Build the local helpers first with cargo build --locked --bins" >&2
+        exit 1
+    fi
+done
+scratch="$(mktemp -d /tmp/fgo-monitor-tests.XXXXXX)"
+trap 'rm -rf -- "$scratch"' EXIT
+export TMPDIR="$scratch/"
+compile_test() {
+    local name="$1"
+    shift
+    /usr/bin/swiftc -swift-version 5 -warnings-as-errors -module-cache-path "$scratch/modules" \
+        "$@" "tests/data/${name}Test.swift" -o "$scratch/$name"
+}
+for name in MonitorStart UpdateNotice TemplateEditor ModeDetector; do
+    compile_test "$name" "scripts/monitor/$name.swift"
+    "$scratch/$name"
+done
+compile_test PanelSession scripts/monitor/Panel{Response,Session}.swift
+"$scratch/PanelSession"
+compile_test PanelTaskEditor scripts/monitor/PanelTaskEditor.swift
+"$scratch/PanelTaskEditor" "$bin/panel-action"
+compile_test QuestFile scripts/monitor/QuestEditor.swift
+"$scratch/QuestFile" "$bin/fgo"
+compile_test SupportImages scripts/monitor/SupportImages.swift
+"$scratch/SupportImages" --mock-only
+echo "Monitor offline tests passed (8 harnesses)"
