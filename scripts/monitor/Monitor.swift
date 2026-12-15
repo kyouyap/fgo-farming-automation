@@ -444,7 +444,25 @@ final class Monitor: NSObject, NSApplicationDelegate {
                     NSApp.activate(ignoringOtherApps: true)
                     if alert.runModal() == .alertSecondButtonReturn,
                        checked.modes.indices.contains(choices.indexOfSelectedItem) {
-                        self.sendControl(checked.modes[choices.indexOfSelectedItem], checked, target)
+                        let mode = checked.modes[choices.indexOfSelectedItem]
+                        if mode == "battle" {
+                            let verify = NSAlert()
+                            verify.messageText = "停止した戦闘と同じことを確認してください"
+                            verify.informativeText = """
+                            対象　\(checked.quest)
+                            実行　\(checked.runId.prefix(8))
+                            \(checked.detail)
+
+                            同じアカウント・クエスト・編成の1ターン目であることを確認してください。別の戦闘でも手札やスキルが一致する場合があります。未確定の出撃は確認後に1回記録し、戦闘操作を再開します。
+                            """
+                            verify.addButton(withTitle: "キャンセル")
+                            verify.addButton(withTitle: "同じ戦闘と確認して再開")
+                            guard verify.runModal() == .alertSecondButtonReturn else {
+                                self.controlFinished("")
+                                return
+                            }
+                        }
+                        self.sendControl(mode, checked, target)
                     } else {
                         self.controlFinished("")
                     }

@@ -106,7 +106,7 @@ pub enum Command {
         id: String,
         #[arg(long)]
         close: bool,
-        /// Continue a debited first turn before skills or after all buffs
+        /// Confirm the same account, quest and party on turn one. A pending support pick will count as one departure after verification.
         #[arg(long, conflicts_with = "close")]
         turn_one: bool,
         /// Verify results twice and reconcile an outstanding victory before continuing
