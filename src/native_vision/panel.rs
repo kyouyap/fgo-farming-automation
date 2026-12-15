@@ -294,6 +294,16 @@ fn amount(text: &str) -> Option<u32> {
     }
     text.replace(',', "").parse().ok()
 }
+impl Choice {
+    fn matches(&self, reader: &mut Reader, image: &Pixels) -> Result<bool> {
+        ensure!(
+            self.value.is_boolean() || self.value.is_string() || self.value.is_u64(),
+            "invalid choice"
+        );
+        self.mark.matches(reader, image)
+    }
+}
+
 fn read_field(reader: &mut Reader, image: &Pixels, field: &Field, key: &str) -> Result<Value> {
     Ok(match field {
         Field::Digits([x, y, w, h]) => {
@@ -305,11 +315,7 @@ fn read_field(reader: &mut Reader, image: &Pixels, field: &Field, key: &str) -> 
         Field::Choices(choices) => {
             let mut result = Value::Null;
             for choice in choices {
-                ensure!(
-                    choice.value.is_boolean() || choice.value.is_string() || choice.value.is_u64(),
-                    "invalid choice"
-                );
-                if choice.mark.matches(reader, image)? {
+                if choice.matches(reader, image)? {
                     ensure!(result.is_null(), "ambiguous {key}");
                     result = choice.value.clone();
                 }

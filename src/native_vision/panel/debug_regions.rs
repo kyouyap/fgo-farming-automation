@@ -57,6 +57,21 @@ impl Overlay<'_, '_> {
         let found = mark.matches(self.reader, self.image)?;
         self.add(label, mark.rect, if found { Matched } else { Missing })
     }
+    fn toggle(&mut self, prefix: &str, button: &Mark, checked: Option<&Mark>) -> Result<()> {
+        let Some(checked) = checked else {
+            return self.mark(format!("{prefix} ボタン"), button);
+        };
+        let normal = button.matches(self.reader, self.image)?;
+        let selected = checked.matches(self.reader, self.image)?;
+        let (a, b) = match (normal, selected) {
+            (true, true) => (Conflict, Conflict),
+            (false, false) => (Missing, Missing),
+            (true, false) => (Matched, Unchecked),
+            (false, true) => (Unchecked, Matched),
+        };
+        self.add(format!("{prefix} ボタン"), button.rect, a)?;
+        self.add(format!("{prefix} 選択済み"), checked.rect, b)
+    }
     fn fields(&mut self, prefix: &str, fields: &BTreeMap<String, Field>) -> Result<()> {
         for (name, field) in fields {
             self.field(&format!("{prefix}.{name}"), field)?;
@@ -72,7 +87,7 @@ impl Overlay<'_, '_> {
             Field::Choices(choices) => {
                 let hits = choices
                     .iter()
-                    .map(|choice| choice.mark.matches(self.reader, self.image))
+                    .map(|choice| choice.matches(self.reader, self.image))
                     .collect::<Result<Vec<_>>>()?;
                 let count = hits.iter().filter(|&&v| v).count();
                 for (i, (choice, hit)) in choices.iter().zip(hits).enumerate() {
@@ -95,8 +110,13 @@ impl Overlay<'_, '_> {
         Ok(())
     }
     fn panel(&mut self, p: &Panel, title: Status) -> Result<()> {
-        self.add("見出し".into(), p.title.rect, title)?;
-        self.mark("ボタン".into(), &p.button)?;
+        if p.title.rect == p.button.rect {
+            self.add("見出し".into(), p.title.rect, Conflict)?;
+            self.add("ボタン".into(), p.button.rect, Conflict)?;
+        } else {
+            self.add("見出し".into(), p.title.rect, title)?;
+            self.mark("ボタン".into(), &p.button)?;
+        }
         for (i, mark) in p.reject.iter().enumerate() {
             let hit = mark.matches(self.reader, self.image)?;
             self.add(
@@ -124,10 +144,7 @@ impl Overlay<'_, '_> {
         }
         for (i, row) in p.gift_rows.iter().enumerate() {
             let prefix = format!("受取行{}", i + 1);
-            self.mark(format!("{prefix} ボタン"), &row.button)?;
-            if let Some(mark) = &row.checked_button {
-                self.mark(format!("{prefix} 選択済み"), mark)?;
-            }
+            self.toggle(&prefix, &row.button, row.checked_button.as_ref())?;
             self.fields(&prefix, &row.fields)?;
         }
         for (i, row) in p.skill_rows.iter().enumerate() {
@@ -136,10 +153,7 @@ impl Overlay<'_, '_> {
         }
         for (i, c) in p.candidates.iter().enumerate() {
             let prefix = format!("候補枠{}", i + 1);
-            self.mark(format!("{prefix} ボタン"), &c.button)?;
-            if let Some(mark) = &c.selected_button {
-                self.mark(format!("{prefix} 選択済み"), mark)?;
-            }
+            self.toggle(&prefix, &c.button, c.selected_button.as_ref())?;
             self.fields(&prefix, &c.fields)?;
         }
         for (i, &slot) in p.material_slots.iter().enumerate() {
@@ -154,7 +168,8 @@ pub fn debug_regions(png: &[u8], task: &Path) -> Result<Value> {
     struct Registration {
         profile: Profile,
     }
-    let Registration { profile } = serde_yaml_ng::from_slice(&std::fs::read(task)?)?;
+    let bytes = std::fs::read(task)?;
+    let Registration { profile } = serde_yaml_ng::from_slice(&bytes)?;
     ensure!(!profile.panels.is_empty(), "画面の登録がありません");
     let mut reader = profile.reader(task.parent().context("設定の保存場所が不明です")?);
     let (image, size) = reader.normalized_image(png)?;
@@ -185,6 +200,6 @@ pub fn debug_regions(png: &[u8], task: &Path) -> Result<Value> {
         panels.push(serde_json::json!({"screen":panel.screen,"regions":overlay.regions}));
     }
     Ok(
-        serde_json::json!({"size":size,"sha256":format!("{:x}",Sha256::digest(png)),"panels":panels}),
+        serde_json::json!({"size":size,"task_sha256":format!("{:x}",Sha256::digest(&bytes)),"sha256":format!("{:x}",Sha256::digest(png)),"panels":panels}),
     )
 }

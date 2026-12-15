@@ -455,3 +455,53 @@ fn region_preview_flags_overlapping_titles_and_never_connects() {
     let output = detect(root, &args);
     assert!(!output.status.success() && output.stdout.is_empty());
 }
+
+#[test]
+fn overlay_rejects_ambiguous_checkbox_and_unreadable_choice() {
+    use sha2::{Digest, Sha256};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    setup(root);
+    frame(root, &[TITLE, BUTTON, IDENTITY]);
+    let args = ["--panel", "panel.yaml", "--debug-regions"];
+    let spec = panel_fields(
+        "{}",
+        "gift_list",
+        "        pool: !choices [{image: identity.png, rect: [300,202,16,16], value: private}]\n",
+    )
+    .replace(
+        "      fields:",
+        r#"      gift_rows:
+        - band: [200,230]
+          button: &box {image: identity.png, rect: [300,202,16,16]}
+          checked_button: *box
+          fields: {}
+      candidates:
+        - slot: [300,202,16,16]
+          button: *box
+          selected_button: *box
+          fields: {}
+      fields:"#,
+    );
+    let yaml = root.join("panel.yaml");
+    fs::write(&yaml, &spec).unwrap();
+    let report = json_output(detect(root, &args));
+    for i in 3..7 {
+        assert_eq!(report["panels"][0]["regions"][i]["status"], "conflict");
+    }
+    assert_eq!(
+        report["task_sha256"],
+        format!("{:x}", Sha256::digest(spec.as_bytes()))
+    );
+    fs::write(
+        &yaml,
+        spec.replace("button.png, rect: [680,319", "title.png, rect: [180,92"),
+    )
+    .unwrap();
+    let overlap = json_output(detect(root, &args));
+    for i in 0..2 {
+        assert_eq!(overlap["panels"][0]["regions"][i]["status"], "conflict");
+    }
+    fs::write(&yaml, spec.replace("value: private", "value: [private]")).unwrap();
+    assert!(!detect(root, &args).status.success());
+}
