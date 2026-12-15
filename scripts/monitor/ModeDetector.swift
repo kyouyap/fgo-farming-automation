@@ -47,6 +47,12 @@ struct ModeSuggestion: Decodable {
     let mode: Mode
     let screen: String
     let profile: String
+    let recognitionOnly: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case mode, screen, profile
+        case recognitionOnly = "recognition_only"
+    }
 
     func nextCheck(for source: DetectionSource) -> String {
         switch mode {
@@ -54,10 +60,13 @@ struct ModeSuggestion: Decodable {
             return "周回モニターで対象のクエストと、iPhoneに表示した画面から開始または再開できる条件を確認してください。"
         case .supportImageMaker:
             if source == .live {
-                return "サポート一覧のPNGを用意し、「設定」の「サポート画像を登録…」で登録する行と画像を確認してください。"
+                return "サポート一覧のPNGを用意し、登録する行と画像を確認してください。"
             }
-            return "「設定」の「サポート画像を登録…」で、このPNGから登録する行と画像を確認してください。"
+            return "判別に使ったPNGを選び直し、登録する行と画像を確認してください。"
         default:
+            if recognitionOnly == true {
+                return "このYAMLは画面判別用です。「周回外の操作…」で使うには、有効な job を設定し、実行用タスクとして検証してください。"
+            }
             return "「周回外の操作…」で一致したYAMLを選び、iPhoneの現在の画面と対象、予算を確認してください。"
         }
     }
@@ -79,8 +88,23 @@ final class ModeDetectionSession: ObservableObject {
     @Published private(set) var phase = Phase.idle
 
     private let root: URL
+    private let registerSupport: (@MainActor (URL) -> Void)?
 
-    init(root: URL) { self.root = root }
+    init(root: URL, registerSupport: (@MainActor (URL) -> Void)? = nil) {
+        self.root = root
+        self.registerSupport = registerSupport
+    }
+
+    var supportRegistrationProfile: URL? {
+        guard registerSupport != nil, case .suggested(let suggestion, _) = phase,
+              suggestion.mode == .supportImageMaker else { return nil }
+        return profiles[.quest]?.first { $0.path == suggestion.profile }
+    }
+
+    func openSupportRegistration(for profile: URL) {
+        guard profile == supportRegistrationProfile else { return }
+        registerSupport?(profile)
+    }
 
     var busy: Bool {
         if case .running = phase { return true }
@@ -173,6 +197,7 @@ final class ModeDetectionSession: ObservableObject {
             guard let suggestion = try? JSONDecoder().decode(ModeSuggestion.self, from: data),
                   !suggestion.screen.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   (suggestion.mode != .supportImageMaker || (support && suggestion.screen == "support")),
+                  (suggestion.recognitionOnly != true || suggestion.mode.profiles == .panel),
                   candidates[suggestion.mode.profiles, default: []].contains(where: { $0.path == suggestion.profile }) else {
                 phase = .failed("判別ツールの応答が、選んだ照合条件と一致しませんでした。")
                 return
@@ -209,9 +234,10 @@ struct ModeDetector: View {
     @StateObject private var session: ModeDetectionSession
 
     @MainActor
-    static func open(root: URL) {
+    static func open(root: URL, registerSupport: @escaping @MainActor (URL) -> Void) {
         if window == nil {
-            let window = NSWindow(contentViewController: NSHostingController(rootView: ModeDetector(root: root)))
+            let detector = ModeDetector(root: root, registerSupport: registerSupport)
+            let window = NSWindow(contentViewController: NSHostingController(rootView: detector))
             window.title = "モード判別"
             window.isReleasedWhenClosed = false
             window.setContentSize(NSSize(width: 640, height: 475))
@@ -223,8 +249,8 @@ struct ModeDetector: View {
     }
 
     @MainActor
-    private init(root: URL) {
-        _session = StateObject(wrappedValue: ModeDetectionSession(root: root))
+    private init(root: URL, registerSupport: @escaping @MainActor (URL) -> Void) {
+        _session = StateObject(wrappedValue: ModeDetectionSession(root: root, registerSupport: registerSupport))
     }
 
     var body: some View {
@@ -294,6 +320,9 @@ struct ModeDetector: View {
                         LabeledContent("一致した画面", value: suggestion.screen)
                         LabeledContent("一致したYAML") {
                             Text(suggestion.profile).textSelection(.enabled)
+                        }
+                        if let profile = session.supportRegistrationProfile {
+                            Button("サポート画像を登録…") { session.openSupportRegistration(for: profile) }
                         }
                         Text(suggestion.nextCheck(for: session.source)).foregroundStyle(.secondary)
                     case .failed(let message):

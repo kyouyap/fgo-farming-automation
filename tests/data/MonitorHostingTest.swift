@@ -159,18 +159,21 @@ enum MonitorHostingTest {
     }
 
     private static func detection(root: URL) throws {
-        let session = ModeDetectionSession(root: root)
+        let session = ModeDetectionSession(root: root) { _ in
+            fatalError("Layout must not open support registration")
+        }
         let view = ModeDetector(testSession: session)
         try require(!session.canDetect, "Detection starts without any selected files")
         _ = try measure("Saved PNG detector without selection", width: 550, view)
 
         session.chooseImage(root.appendingPathComponent("fixture-support.png"))
-        let file = root.appendingPathComponent("fixture-サポートの長い設定ファイル名.yaml")
+        let file = root.appendingPathComponent("fixture-サポートの長い設定ファイル名.yaml").resolvingSymlinksInPath()
         session.chooseProfiles([file], kind: .quest)
         session.setSupportImages(true)
         try require(session.canDetect && session.supportImages, "The saved PNG and quest profile should enable detection")
-        let suggestion = ModeSuggestion(mode: .supportImageMaker, screen: "support", profile: file.path)
+        let suggestion = ModeSuggestion(mode: .supportImageMaker, screen: "support", profile: file.path, recognitionOnly: nil)
         session.displayTestSuggestion(suggestion)
+        try require(session.supportRegistrationProfile == file, "The suggestion should offer registration for the matched profile")
         for width: CGFloat in [550, 920] {
             _ = try measure("Saved PNG detector suggestion", width: width, view)
         }

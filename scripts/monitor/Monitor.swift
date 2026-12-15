@@ -625,7 +625,11 @@ final class Monitor: NSObject, NSApplicationDelegate {
                              edit:{ [root] in QuestEditor.open(root: root) },
                              createQuest:{ [root] server in QuestEditor.create(root: root, server: server) },
                              importTurns:{ [root] in TurnImporter.open(root: root) },
-                             detectMode:{ [root] in ModeDetector.open(root: root) },
+                             detectMode:{ [root] in
+                                 ModeDetector.open(root: root) { profile in
+                                     SupportImages.open(root: root, profile: profile)
+                                 }
+                             },
                              diagnosticMovie:{ [root] in
                                  if #available(macOS 26.0, *) { DiagnosticMovieWindow.open(root: root) }
                              },

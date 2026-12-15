@@ -11,7 +11,8 @@ enum ModeDetectorTest {
         try fixture.write(to: executable, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
 
-        let files = ["画像 gift.png", "support.png", "wrong-role.png", "unlisted.png", "ambiguous.png", "stop.png",
+        let files = ["画像 gift.png", "support.png", "wrong-support.png", "read-only.png",
+                     "wrong-role.png", "unlisted.png", "ambiguous.png", "stop.png",
                      "quest one.yaml", "quest two.yaml", "panel choice.yaml"]
         for name in files {
             try Data().write(to: root.appendingPathComponent(name))
@@ -21,7 +22,8 @@ enum ModeDetectorTest {
         let questTwo = url("quest two.yaml")
         let panel = url("panel choice.yaml")
         let gift = url("画像 gift.png")
-        let session = ModeDetectionSession(root: root)
+        var registrationProfiles: [URL] = []
+        let session = ModeDetectionSession(root: root) { registrationProfiles.append($0) }
 
         session.detect()
         session.chooseImage(gift)
@@ -33,6 +35,9 @@ enum ModeDetectorTest {
         guard case .suggested(let result, nil) = session.phase else { fatalError("Missing gift suggestion") }
         precondition(result.mode == .gifts && result.profile == panel.path && result.screen == "gift")
         precondition(result.nextCheck(for: .savedPNG).contains("予算"))
+        precondition(session.supportRegistrationProfile == nil)
+        session.openSupportRegistration(for: questOne)
+        precondition(registrationProfiles.isEmpty)
         let firstCalls = try calls(root)
         precondition(firstCalls == [[gift.path, "--quest", questOne.path, "--quest", questTwo.path, "--panel", panel.path]])
 
@@ -45,9 +50,37 @@ enum ModeDetectorTest {
         session.detect()
         try await finish(session)
         guard case .suggested(let support, nil) = session.phase else { fatalError("Missing requested image maker suggestion") }
-        precondition(support.mode == .supportImageMaker && support.profile == questOne.path && support.nextCheck(for: .savedPNG).contains("このPNG"))
+        precondition(support.mode == .supportImageMaker && support.profile == questTwo.path)
+        precondition(support.nextCheck(for: .savedPNG).contains("判別に使ったPNG"))
+        precondition(session.supportRegistrationProfile == questTwo && registrationProfiles.isEmpty)
+        session.openSupportRegistration(for: questOne)
+        precondition(registrationProfiles.isEmpty)
+        session.openSupportRegistration(for: questTwo)
+        precondition(registrationProfiles == [questTwo])
         let supportCalls = try calls(root)
         precondition(supportCalls.last?.last == "--support-images")
+
+        session.chooseProfiles([questOne], kind: .quest)
+        precondition(session.supportRegistrationProfile == nil)
+        session.openSupportRegistration(for: questTwo)
+        precondition(registrationProfiles == [questTwo])
+        session.chooseImage(url("wrong-support.png"))
+        session.detect()
+        try await finish(session)
+        guard case .failed = session.phase else { fatalError("Support suggestion accepted a panel profile") }
+        precondition(session.supportRegistrationProfile == nil)
+        session.openSupportRegistration(for: panel)
+        precondition(registrationProfiles == [questTwo])
+
+        session.chooseImage(url("read-only.png"))
+        session.detect()
+        try await finish(session)
+        guard case .suggested(let identification, nil) = session.phase, identification.mode == .gifts else {
+            fatalError("Missing identification-only panel suggestion")
+        }
+        let guidance = identification.nextCheck(for: .savedPNG)
+        precondition(guidance.contains("有効な job") && guidance.contains("実行用タスクとして検証"))
+        precondition(session.supportRegistrationProfile == nil)
 
         session.chooseProfiles([], kind: .quest)
         precondition(!session.supportImages && session.canDetect)
@@ -80,11 +113,12 @@ enum ModeDetectorTest {
         guard case .failed(let stopped) = session.phase else { fatalError("Stopped detection produced a suggestion") }
         precondition(stopped.contains("停止"))
         try await verifyLive(root, quest: questOne, panel: panel, gift: gift)
-        print("保存PNGとミラーリングの判別引数・候補・無効な応答の拒否・停止を確認")
+        print("判別引数・候補・画像登録の引き継ぎ・判別専用YAMLの案内・停止を確認")
     }
 
     private static func verifyLive(_ root: URL, quest: URL, panel: URL, gift: URL) async throws {
-        let session = ModeDetectionSession(root: root)
+        var registrationProfiles: [URL] = []
+        let session = ModeDetectionSession(root: root) { registrationProfiles.append($0) }
         precondition(session.source == .savedPNG && !session.canDetect)
         let previous = try calls(root)
         session.chooseSource(.live)
@@ -110,11 +144,16 @@ enum ModeDetectorTest {
         guard case .suggested(let liveSupport, .some) = session.phase else { fatalError("Missing live support result") }
         precondition(liveSupport.mode == .supportImageMaker)
         precondition(liveSupport.nextCheck(for: .live).contains("PNGを用意"))
+        precondition(session.supportRegistrationProfile == quest && registrationProfiles.isEmpty)
+        session.openSupportRegistration(for: quest)
+        precondition(registrationProfiles == [quest])
         let supportCalls = try calls(root)
         precondition(supportCalls.last == ["--live", "--quest", quest.path, "--panel", panel.path, "--support-images"])
         session.chooseSource(.savedPNG)
         guard case .idle = session.phase else { fatalError("Switching sources kept a previous live suggestion") }
-        precondition(!session.canDetect)
+        precondition(!session.canDetect && session.supportRegistrationProfile == nil)
+        session.openSupportRegistration(for: quest)
+        precondition(registrationProfiles == [quest])
         session.chooseSource(.live)
         let switched = try calls(root)
         precondition(switched == supportCalls)
@@ -208,7 +247,11 @@ enum ModeDetectorTest {
             else:
                 result = panel
         elif image.stem == "support":
-            result = dict(mode="support_image_maker", screen="support", profile=candidates["--quest"][0])
+            result = dict(mode="support_image_maker", screen="support", profile=candidates["--quest"][-1])
+        elif image.stem == "wrong-support":
+            result = dict(mode="support_image_maker", screen="support", profile=candidates["--panel"][0])
+        elif image.stem == "read-only":
+            result = dict(panel, recognition_only=True)
         elif image.stem == "wrong-role":
             result = dict(mode="battle", screen="battle", profile=candidates["--panel"][0])
         elif image.stem == "unlisted":
