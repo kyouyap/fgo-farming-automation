@@ -527,3 +527,33 @@ fn actor_bound_np_checks_the_actor_on_the_hud_and_before_picking() {
         }
     }
 }
+
+#[test]
+fn global_target_selection_precedes_named_danger_casts_without_advancing_their_cursor() {
+    let q = quest(
+        r#"  - wave: 1
+    actions: []
+auto_choose_target: true
+spam:
+  reserve:
+    skills: [{slot: 1, mode: danger}]
+    np: {mode: danger}
+"#,
+    );
+    let mut hud = battlefield();
+    hud.front_actors[1] = Some("reserve".into());
+    hud.spam_ready = vec![4];
+    hud.priority_enemies = vec![1];
+    let mut s = Battle::default();
+    check(&q, &mut s, &mut hud, Decision::Act(Intent::EnemyTarget(1)));
+    check(&q, &mut s, &mut hud, Decision::Wait);
+    hud.enemy_target = Some(1);
+    check(&q, &mut s, &mut hud, Decision::Act(Intent::Skill(2, 1)));
+    check(&q, &mut s, &mut hud, Decision::Wait);
+    hud.spam_ready.clear();
+    hud.spam_spent = vec![4];
+    check(&q, &mut s, &mut hud, Decision::Act(Intent::Attack));
+    cards(&mut hud, &[]);
+    hud.spam_nps = vec![2];
+    check(&q, &mut s, &mut hud, Decision::Act(Intent::Np(2)));
+}
