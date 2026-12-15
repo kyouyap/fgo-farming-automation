@@ -55,6 +55,265 @@ enum QuestSimilarityField: String, CaseIterable, Identifiable {
     }
 }
 
+enum QuestApple: String, CaseIterable, Identifiable {
+    case bronze, blue, silver, gold
+
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .bronze: return "赤銅"
+        case .blue: return "青銅"
+        case .silver: return "白銀"
+        case .gold: return "黄金"
+        }
+    }
+}
+
+struct QuestAppleBudget: Equatable, Identifiable {
+    let apple: QuestApple
+    var limit: UInt32
+    var batchMax: UInt32?
+
+    var id: QuestApple { apple }
+
+    var mapping: String {
+        let batch = batchMax.map { ", batch_max: \($0)" } ?? ""
+        return "{ type: \(apple.rawValue), limit: \(limit)\(batch) }"
+    }
+}
+
+private struct AppleBudgetBlock {
+    private struct Field {
+        let key, value, suffix, prefix: String
+
+        init(_ text: String) throws {
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            guard let match = AppleBudgetBlock.fieldPattern.firstMatch(in: text, range: range) else {
+                throw AppleBudgetBlock.unsupported
+            }
+            func part(_ group: Int) -> String {
+                Range(match.range(at: group), in: text).map { String(text[$0]) } ?? ""
+            }
+            prefix = part(1)
+            key = part(2)
+            value = part(3)
+            suffix = part(4)
+        }
+    }
+
+    private struct Row {
+        let budget: QuestAppleBudget
+        let fields: [Field]
+        let raw, leading, trailing: String
+        let isFlow: Bool
+
+        init(raw: String, fields: [Field], leading: String, trailing: String = "", isFlow: Bool) throws {
+            let kind = fields.filter { $0.key == "type" }
+            let limits = fields.filter { $0.key == "limit" }
+            let batches = fields.filter { $0.key == "batch_max" }
+            guard kind.count == 1, let apple = QuestApple(rawValue: kind[0].value),
+                  limits.count == 1, let limit = UInt32(limits[0].value),
+                  batches.count <= 1, fields.count == 2 + batches.count else { throw AppleBudgetBlock.unsupported }
+            let batch = batches.first.flatMap { UInt32($0.value) }
+            guard batches.isEmpty || (batch ?? 0) > 0 else { throw AppleBudgetBlock.unsupported }
+            budget = QuestAppleBudget(apple: apple, limit: limit, batchMax: batch)
+            self.fields = fields
+            self.raw = raw
+            self.leading = leading
+            self.trailing = trailing
+            self.isFlow = isFlow
+        }
+
+        func editing(_ next: QuestAppleBudget, newline: String) -> String {
+            guard budget != next else { return raw }
+            var rows = fields.compactMap { field -> String? in
+                switch field.key {
+                case "limit":
+                    return field.prefix + (budget.limit == next.limit ? field.value : String(next.limit)) + field.suffix
+                case "batch_max":
+                    if let batchMax = next.batchMax {
+                        return field.prefix + (budget.batchMax == batchMax ? field.value : String(batchMax)) + field.suffix
+                    }
+                    if let comment = field.suffix.firstIndex(of: "#") {
+                        return String(field.prefix.prefix(while: { $0 == " " })) + field.suffix[comment...]
+                    }
+                    return nil
+                default:
+                    return field.prefix + field.value + field.suffix
+                }
+            }
+            if budget.batchMax == nil, let batchMax = next.batchMax {
+                let indent = isFlow ? " " : String(repeating: " ", count: leading.count)
+                rows.append("\(indent)batch_max: \(batchMax)")
+            }
+            return isFlow
+                ? leading + "{" + rows.joined(separator: ",") + "}" + trailing
+                : leading + rows.joined(separator: newline)
+        }
+    }
+
+    private enum Layout {
+        case absent
+        case flow(Range<String.Index>, prefix: String, suffix: String)
+        case block(Range<String.Index>, indent: String, afterHeaderColon: String.Index)
+    }
+
+    private static let headerPattern = try! NSRegularExpression(
+        pattern: #"^apples[ \t]*:[ \t]*(\[[^\[\]\r\n]*\])?[ \t]*(?:#[^\r\n]*)?$"#
+    )
+    private static let mappingPattern = try! NSRegularExpression(pattern: #"\{[^{}\r\n]+\}"#)
+    private static let itemPattern = try! NSRegularExpression(pattern: #"^( *)- (.+)$"#)
+    private static let fieldPattern = try! NSRegularExpression(
+        pattern: #"^([ \t]*(type|limit|batch_max)[ \t]*:[ \t]+)([a-z0-9]+)([ \t]*(?:#[^\r\n]*)?)$"#
+    )
+    private static let unsupported = CocoaError(.fileReadCorruptFile, userInfo: [
+        NSLocalizedDescriptionKey: "この apples 欄はYAML上で直接編集し、設定を検証してください。"
+    ])
+    private let text: String
+    private let layout: Layout
+    private let rows: [Row]
+    private let separators: [String]
+    private let newline: String
+
+    init(_ text: String, root: URL) throws {
+        _ = try QuestFile.validate(text, root: root)
+        self.text = text
+        let newline = text.first(where: \.isNewline).map(String.init) ?? "\n"
+        self.newline = newline
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        let headers = lines.enumerated().compactMap { index, line in
+            Self.headerPattern.firstMatch(in: text, range: NSRange(line.startIndex..<line.endIndex, in: text))
+                .map { (index, $0) }
+        }
+        guard headers.count <= 1 else { throw Self.unsupported }
+        guard let (index, header) = headers.first else {
+            do {
+                let end = text.last?.isNewline == true ? "" : newline
+                _ = try QuestFile.validate(text + end + "apples: []" + newline, root: root)
+            } catch { throw Self.unsupported }
+            layout = .absent
+            rows = []
+            separators = []
+            return
+        }
+        let key = lines[index].startIndex
+        let marker = "__fgo_monitor_apples_probe__"
+        do {
+            _ = try QuestFile.validate(text.replacingCharacters(in: key..<text.index(key, offsetBy: 6), with: marker), root: root)
+            throw Self.unsupported
+        } catch where error.localizedDescription.contains("unknown field `\(marker)`") {}
+
+        if let flow = Range(header.range(at: 1), in: text) {
+            let inner = text.index(after: flow.lowerBound)..<text.index(before: flow.upperBound)
+            let slices = Self.mappingPattern.matches(in: text, range: NSRange(inner, in: text))
+                .compactMap { Range($0.range, in: text) }
+            var between: [String] = []
+            for (a, b) in zip(slices, slices.dropFirst()) {
+                let separator = String(text[a.upperBound..<b.lowerBound])
+                guard separator.trimmingCharacters(in: .whitespaces) == "," else { throw Self.unsupported }
+                between.append(separator)
+            }
+            let prefix = String(text[inner.lowerBound..<(slices.first?.lowerBound ?? inner.upperBound)])
+            let suffix = slices.last.map { String(text[$0.upperBound..<inner.upperBound]) } ?? ""
+            guard prefix.trimmingCharacters(in: .whitespaces).isEmpty,
+                  suffix.trimmingCharacters(in: .whitespaces).isEmpty else { throw Self.unsupported }
+            layout = .flow(inner, prefix: prefix, suffix: suffix)
+            separators = between
+            rows = try slices.map { try Self.flowRow(String(text[$0]), leading: "", trailing: "") }
+        } else {
+            var items: [Row] = []
+            var ranges: [Range<String.Index>] = []
+            var indent: String?
+            var i = index + 1
+            while i < lines.count {
+                let line = lines[i]
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.isEmpty || trimmed.hasPrefix("#") { i += 1; continue }
+                guard let match = Self.itemPattern.firstMatch(in: text, range: NSRange(line.startIndex..<line.endIndex, in: text)),
+                      let spaces = Range(match.range(at: 1), in: text),
+                      let body = Range(match.range(at: 2), in: text) else {
+                    if line.first?.isWhitespace == true { throw Self.unsupported }
+                    break
+                }
+                let spacing = String(text[spaces])
+                guard indent == nil || indent == spacing else { throw Self.unsupported }
+                indent = spacing
+                let leading = spacing + "- "
+                let start = line.startIndex
+                var end = line.endIndex
+                i += 1
+                if text[body].hasPrefix("{"),
+                   let map = Self.mappingPattern.firstMatch(in: text, range: NSRange(body, in: text)),
+                   let mapping = Range(map.range, in: text), mapping.lowerBound == body.lowerBound {
+                    let trailing = String(text[mapping.upperBound..<body.upperBound])
+                    let clean = trailing.trimmingCharacters(in: .whitespaces)
+                    guard clean.isEmpty || clean.hasPrefix("#") else { throw Self.unsupported }
+                    items.append(try Self.flowRow(String(text[mapping]), leading: leading, trailing: trailing))
+                } else {
+                    var fields = [try Field(String(text[body]))]
+                    guard fields[0].key == "type" else { throw Self.unsupported }
+                    let continuation = spacing + "  "
+                    while i < lines.count, lines[i].hasPrefix(continuation),
+                          !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("#"),
+                          !lines[i].trimmingCharacters(in: .whitespaces).isEmpty {
+                        let field = try Field(String(lines[i]))
+                        guard field.prefix.prefix(while: { $0 == " " }) == continuation else { throw Self.unsupported }
+                        fields.append(field)
+                        end = lines[i].endIndex
+                        i += 1
+                    }
+                    items.append(try Row(raw: String(text[start..<end]), fields: fields, leading: leading, isFlow: false))
+                }
+                ranges.append(start..<end)
+            }
+            guard let first = ranges.first, let last = ranges.last, let indent else { throw Self.unsupported }
+            guard let colon = lines[index].firstIndex(of: ":") else { throw Self.unsupported }
+            layout = .block(first.lowerBound..<last.upperBound, indent: indent, afterHeaderColon: text.index(after: colon))
+            rows = items
+            separators = zip(ranges, ranges.dropFirst()).map { String(text[$0.upperBound..<$1.lowerBound]) }
+        }
+        guard Set(rows.map(\.budget.apple)).count == rows.count else { throw Self.unsupported }
+    }
+
+    var budgets: [QuestAppleBudget] { rows.map(\.budget) }
+
+    private static func flowRow(_ mapping: String, leading: String, trailing: String) throws -> Row {
+        let fields = try mapping.dropFirst().dropLast().split(separator: ",", omittingEmptySubsequences: false)
+            .map { try Field(String($0)) }
+        return try Row(raw: leading + mapping + trailing, fields: fields, leading: leading, trailing: trailing, isFlow: true)
+    }
+
+    func editing(_ budgets: [QuestAppleBudget]) throws -> String {
+        guard budgets != self.budgets else { return text }
+        let kindsChanged = budgets.map(\.apple) != self.budgets.map(\.apple)
+        guard !kindsChanged || !separators.contains(where: { $0.contains("#") }) else { throw Self.unsupported }
+        let originals = Dictionary(uniqueKeysWithValues: rows.map { ($0.budget.apple, $0) })
+        func render(separator: String, leading: String = "") -> String {
+            budgets.enumerated().map { index, budget in
+                let row = originals[budget.apple]?.editing(budget, newline: newline) ?? leading + budget.mapping
+                return index == 0 ? row : (separators.indices.contains(index - 1) ? separators[index - 1] : separator) + row
+            }.joined()
+        }
+        switch layout {
+        case .absent:
+            let end = text.last?.isNewline == true ? "" : newline
+            return text + end + "apples: [" + render(separator: ", ") + "]" + newline
+        case .flow(let inner, let prefix, let suffix):
+            return text.replacingCharacters(in: inner, with: prefix + render(separator: ", ") + suffix)
+        case .block(let range, let indent, let afterColon):
+            if budgets.isEmpty {
+                guard rows.allSatisfy({ !$0.raw.contains("#") }) else { throw Self.unsupported }
+                return String(text[..<afterColon]) + " []" + text[afterColon..<range.lowerBound] + text[range.upperBound...]
+            }
+            let retained = Set(budgets.map(\.apple))
+            if rows.contains(where: { $0.raw.contains("#") && !retained.contains($0.budget.apple) }) {
+                throw Self.unsupported
+            }
+            return text.replacingCharacters(in: range, with: render(separator: newline, leading: indent + "- "))
+        }
+    }
+}
+
 private struct SimilarityBlock {
     private struct Entry {
         let line: Int
@@ -261,6 +520,22 @@ enum QuestFile {
         try adding("notes: |-\n", to: text, root: root)
     }
 
+    static func appleBudgets(_ text: String, root: URL) throws -> [QuestAppleBudget] {
+        try AppleBudgetBlock(text, root: root).budgets
+    }
+
+    static func settingAppleBudgets(_ budgets: [QuestAppleBudget], in text: String, root: URL) throws -> String {
+        guard Set(budgets.map(\.apple)).count == budgets.count,
+              budgets.allSatisfy({ $0.batchMax != 0 }) else {
+            throw NSError(domain: "QuestFile", code: 3, userInfo: [
+                NSLocalizedDescriptionKey: "りんごの種類と一括上限を確認してください。"
+            ])
+        }
+        let draft = try AppleBudgetBlock(text, root: root).editing(budgets)
+        _ = try validate(draft, root: root)
+        return draft
+    }
+
     private static func similarityBlock(_ text: String, root: URL) throws -> SimilarityBlock {
         _ = try validate(text, root: root)
         let block = try SimilarityBlock(text)
@@ -338,6 +613,18 @@ enum QuestFile {
 }
 
 struct QuestEditor: View {
+    private struct AppleInput: Identifiable {
+        let id: QuestApple
+        var limit: String
+        var batchMax: String
+
+        init(_ budget: QuestAppleBudget) {
+            id = budget.apple
+            limit = String(budget.limit)
+            batchMax = budget.batchMax.map(String.init) ?? ""
+        }
+    }
+
     let root: URL
     let original: URL?
     @State var text: String
@@ -349,12 +636,22 @@ struct QuestEditor: View {
     @State private var showSimilarity = false
     @State private var similarityInputs: [QuestSimilarityField: String] = [:]
     @State private var similarityError = ""
+    @State private var showAppleBudgets = false
+    @State private var appleInputs: [AppleInput] = []
+    @State private var appleError = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(original?.lastPathComponent ?? "新しい周回設定").font(.headline)
                 Spacer()
+                Button("回復予算…") {
+                    do {
+                        appleInputs = try QuestFile.appleBudgets(text, root: root).map(AppleInput.init)
+                        appleError = ""
+                        showAppleBudgets = true
+                    } catch { report(error) }
+                }
                 Button("認識しきい値…") {
                     do {
                         similarityInputs = try QuestFile.similarity(text, root: root).mapValues(String.init)
@@ -420,6 +717,7 @@ struct QuestEditor: View {
         }
         .padding()
         .frame(minWidth: 680, minHeight: 420)
+        .sheet(isPresented: $showAppleBudgets) { appleBudgetSheet }
         .sheet(isPresented: $showSimilarity) {
             VStack(alignment: .leading, spacing: 12) {
                 Text("認識しきい値").font(.title2.bold())
@@ -468,6 +766,89 @@ struct QuestEditor: View {
     private func report(_ error: Error) {
         message = error.localizedDescription
         failed = true
+    }
+
+    private var appleBudgetSheet: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("りんごの回復予算").font(.title2.bold())
+            Text("上から順に使用します。累計上限が0のりんごは使用しません。")
+            Text("一括上限は1回の回復あたりの個数です。空欄は周回設定の一括回復に従います。")
+                .fixedSize(horizontal: false, vertical: true)
+            if appleInputs.contains(where: { $0.id == .blue || $0.id == .gold }) {
+                Text("ミラーリングで青銅・黄金を使う場合は、対応する回復画面の手本を登録してください。")
+                    .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
+                GridRow {
+                    Text("種類").bold()
+                    Text("累計上限").bold()
+                    Text("一括上限").bold()
+                }
+                ForEach($appleInputs) { $row in
+                    let apple = row.id
+                    GridRow {
+                        Text(apple.title)
+                        TextField("0", text: $row.limit).accessibilityLabel(apple.title + "の累計上限")
+                        TextField("未指定", text: $row.batchMax).accessibilityLabel(apple.title + "の一括上限")
+                        Button { moveApple(apple, by: -1) } label: { Image(systemName: "arrow.up") }
+                            .accessibilityLabel(apple.title + "を前に移動")
+                            .disabled(appleInputs.first?.id == apple)
+                        Button { moveApple(apple, by: 1) } label: { Image(systemName: "arrow.down") }
+                            .accessibilityLabel(apple.title + "を後に移動")
+                            .disabled(appleInputs.last?.id == apple)
+                        Button("削除") { appleInputs.removeAll { $0.id == apple } }
+                            .accessibilityLabel(apple.title + "を一覧から削除")
+                    }
+                }
+            }
+            Menu("りんごを追加") {
+                ForEach(QuestApple.allCases.filter { apple in !appleInputs.contains(where: { $0.id == apple }) }) { apple in
+                    Button(apple.title) { appleInputs.append(AppleInput(QuestAppleBudget(apple: apple, limit: 0))) }
+                }
+            }
+            .disabled(appleInputs.count == QuestApple.allCases.count)
+            if !appleError.isEmpty {
+                Text(appleError).foregroundStyle(.red).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer()
+                Button("キャンセル") { showAppleBudgets = false }.keyboardShortcut(.cancelAction)
+                Button("YAMLに反映", action: applyAppleBudgets).keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 500)
+    }
+
+    private func moveApple(_ apple: QuestApple, by offset: Int) {
+        guard let index = appleInputs.firstIndex(where: { $0.id == apple }),
+              appleInputs.indices.contains(index + offset) else { return }
+        appleInputs.swapAt(index, index + offset)
+    }
+
+    private func applyAppleBudgets() {
+        var budgets: [QuestAppleBudget] = []
+        for input in appleInputs {
+            guard let limit = UInt32(input.limit.trimmingCharacters(in: .whitespaces)) else {
+                appleError = "\(input.id.title)の累計上限は0以上の整数で指定してください。"
+                return
+            }
+            let batchText = input.batchMax.trimmingCharacters(in: .whitespaces)
+            let batch = UInt32(batchText)
+            guard batchText.isEmpty || (batch ?? 0) > 0 else {
+                appleError = "\(input.id.title)の一括上限は空欄か1以上の整数で指定してください。"
+                return
+            }
+            budgets.append(QuestAppleBudget(apple: input.id, limit: limit, batchMax: batch))
+        }
+        do {
+            text = try QuestFile.settingAppleBudgets(budgets, in: text, root: root)
+            showAppleBudgets = false
+        } catch {
+            appleError = error.localizedDescription
+        }
     }
 
     private func applySimilarity() {

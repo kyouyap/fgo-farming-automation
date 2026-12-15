@@ -16,6 +16,10 @@ enum QuestFileTest {
             try similarity(root: dir, existing: text)
             return
         }
+        if CommandLine.arguments.dropFirst(2).first == "--apples-only" {
+            try apples(root: dir)
+            return
+        }
         try QuestFile.saveCopy(text, to: dest, root: dir)
         let copy = try String(contentsOf: dest, encoding: .utf8)
         precondition(copy.utf8.elementsEqual(text.utf8))
@@ -54,6 +58,86 @@ enum QuestFileTest {
         precondition(retained == text)
         try servers(root: dir, existing: retained)
         try similarity(root: dir, existing: retained)
+        try apples(root: dir)
+    }
+
+    private static func apples(root: URL) throws {
+        let base = QuestFile.newDraft(server: .jp) + "mirrored: true\nap_cost: 40\n"
+        let empty = try QuestFile.appleBudgets(base, root: root)
+        precondition(empty.isEmpty)
+        let unchanged = try QuestFile.settingAppleBudgets([], in: base, root: root)
+        precondition(unchanged == base)
+
+        let gold = QuestAppleBudget(apple: .gold, limit: 7)
+        let bronze = QuestAppleBudget(apple: .bronze, limit: 18, batchMax: 3)
+        let blue = QuestAppleBudget(apple: .blue, limit: 0)
+        let silver = QuestAppleBudget(apple: .silver, limit: 9, batchMax: 2)
+        let flow = "apples: [{type: gold, limit: 7}, {type: bronze, limit: 18, batch_max: 3}] # 予算\n" + base
+        let readFlow = try QuestFile.appleBudgets(flow, root: root)
+        precondition(readFlow == [gold, bronze])
+        let kept = try QuestFile.settingAppleBudgets(readFlow, in: flow, root: root)
+        precondition(kept.utf8.elementsEqual(flow.utf8))
+        let planned = [silver, bronze, blue, gold]
+        let updated = try QuestFile.settingAppleBudgets(planned, in: flow, root: root)
+        let readUpdated = try QuestFile.appleBudgets(updated, root: root)
+        precondition(readUpdated == planned && updated.hasSuffix(" # 予算\n" + base))
+        let output = root.appendingPathComponent("apple-budget-copy.yaml")
+        try QuestFile.saveCopy(updated, to: output, root: root)
+        let saved = try String(contentsOf: output, encoding: .utf8)
+        precondition(saved == updated)
+
+        let block = """
+        apples: # 回復の優先順
+          - type: blue # 青銅のメモ
+            limit: 0 # 初期予算
+          - { type: silver, limit: 9, batch_max: 2 } # 白銀のメモ
+          - type: bronze
+            limit: 18
+            batch_max: 3 # 一括上限のメモ
+
+        """.replacingOccurrences(of: "\n", with: "\r\n") + base.replacingOccurrences(of: "\n", with: "\r\n")
+        let readBlock = try QuestFile.appleBudgets(block, root: root)
+        precondition(readBlock == [blue, silver, bronze])
+        var editedBlue = blue
+        editedBlue.limit = 5
+        editedBlue.batchMax = 2
+        var editedBronze = bronze
+        editedBronze.batchMax = nil
+        let reordered = [silver, editedBronze, editedBlue, gold]
+        let changedBlock = try QuestFile.settingAppleBudgets(reordered, in: block, root: root)
+        let readChanged = try QuestFile.appleBudgets(changedBlock, root: root)
+        precondition(readChanged == reordered)
+        precondition(changedBlock.contains("    limit: 5 # 初期予算\r\n    batch_max: 2"))
+        precondition(changedBlock.contains("    # 一括上限のメモ\r\n"))
+        precondition(changedBlock.contains(" } # 白銀のメモ\r\n"))
+        precondition(changedBlock.hasPrefix("apples: # 回復の優先順\r\n"))
+        precondition(changedBlock.hasSuffix(base.replacingOccurrences(of: "\n", with: "\r\n")))
+
+        let cleared = try QuestFile.settingAppleBudgets([], in: "apples:\n  - type: bronze\n    limit: 4\n" + base, root: root)
+        let restored = try QuestFile.settingAppleBudgets([bronze], in: cleared, root: root)
+        precondition(cleared.hasPrefix("apples: []\n"))
+        let restoredBudgets = try QuestFile.appleBudgets(restored, root: root)
+        precondition(restoredBudgets == [bronze])
+
+        for complex in [
+            "apples: &order [{type: bronze, limit: 4}]\n" + base,
+            "\"apples\": [{type: bronze, limit: 4}]\n" + base,
+            "apples: [\n  {type: bronze, limit: 4}\n]\n" + base,
+            "apples:\n  - {type: bronze, limit: 4}\n  # 使用順のメモ\n  - {type: gold, limit: 7}\n" + base
+        ] {
+            _ = try QuestFile.validate(complex, root: root)
+            do {
+                _ = try QuestFile.settingAppleBudgets([gold, bronze], in: complex, root: root)
+                fatalError("Reordered an unsupported YAML budget")
+            } catch {}
+        }
+        for invalid in [[bronze, bronze], [QuestAppleBudget(apple: .bronze, limit: 1, batchMax: 0)]] {
+            do {
+                _ = try QuestFile.settingAppleBudgets(invalid, in: base, root: root)
+                fatalError("Accepted an invalid budget")
+            } catch {}
+        }
+        print("Apple budget edits preserve ordering and comments and require explicit additions")
     }
 
     private static func similarity(root: URL, existing: String) throws {
