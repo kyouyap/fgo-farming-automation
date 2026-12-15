@@ -342,3 +342,116 @@ fn archived_suggestions_match_the_monitor_cli() {
         "include rejected, support and battle frames"
     );
 }
+
+#[test]
+fn debug_regions_compare_visible_marks_without_exporting_values_or_selecting_a_mode() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    setup(root);
+    let args = ["--panel", "panel.yaml", "--debug-regions"];
+    let fields = "        pool: !choices [{image: identity.png, rect: [300,202,16,16], value: private_label}, {image: second.png, rect: [390,202,16,16], value: another_label}]\n";
+    let spec = panel_fields("{}", "friend_points", fields).replace(
+        "      fields:",
+        "      reject: [{image: second.png, rect: [390,202,16,16]}]\n      fields:",
+    );
+    fs::write(root.join("panel.yaml"), &spec).unwrap();
+    frame(root, &[TITLE, BUTTON, IDENTITY]);
+    let result = json_output(detect(root, &args));
+    assert_eq!(result["size"], json!([868, 440]));
+    assert!(!result.to_string().contains("private_label"));
+    assert!(result.get("mode").is_none());
+    assert_eq!(result["sha256"].as_str().unwrap().len(), 64);
+    let regions = &result["panels"][0]["regions"];
+    assert_eq!(regions[0]["status"], "matched");
+    assert_eq!(regions[0]["rect"], json!([180, 92, 16, 16]));
+    assert_eq!(regions[1]["status"], "matched");
+    assert_eq!(regions[2]["status"], "unchecked");
+    assert_eq!(regions[3]["status"], "matched");
+    assert_eq!(regions[4]["status"], "unchecked");
+    frame(root, &[TITLE, IDENTITY, SECOND]);
+    let conflict = json_output(detect(root, &args));
+    let regions = &conflict["panels"][0]["regions"];
+    assert_eq!(regions[1]["status"], "missing");
+    for i in 2..=4 {
+        assert_eq!(regions[i]["status"], "conflict");
+    }
+    assert_ne!(result["sha256"], conflict["sha256"]);
+    write_png(
+        &root.join("frame.png"),
+        WIDTH * 2,
+        HEIGHT * 2,
+        &vec![24; WIDTH * HEIGHT * 4],
+    );
+    let scaled = json_output(detect(root, &args));
+    assert_eq!(scaled["size"], json!([1736, 880]));
+    assert_eq!(
+        scaled["panels"][0]["regions"][0]["rect"],
+        json!([360, 184, 32, 32])
+    );
+    assert!(
+        !detect(
+            root,
+            &[
+                "--panel",
+                "panel.yaml",
+                "--panel",
+                "panel.yaml",
+                "--debug-regions"
+            ]
+        )
+        .status
+        .success()
+    );
+    assert!(
+        !detect(root, &["--quest", "quest.yaml", "--debug-regions"])
+            .status
+            .success()
+    );
+    assert!(!root.join(".local/actions").exists());
+}
+
+#[test]
+fn region_preview_flags_overlapping_titles_and_never_connects() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    setup(root);
+    let args = ["--panel", "panel.yaml", "--debug-regions"];
+    let spec = panel_fields(
+        "{}",
+        "gift",
+        "        target: !group {item: !choices [{image: identity.png, rect: [300,202,16,16], value: private}]}\n",
+    );
+    let spec = format!(
+        "{}    - screen: {}",
+        spec,
+        spec.split_once("    - screen: ").unwrap().1
+    );
+    fs::write(root.join("panel.yaml"), &spec).unwrap();
+    frame(root, &[TITLE, BUTTON, IDENTITY]);
+    let report = json_output(detect(root, &args));
+    for panel in report["panels"].as_array().unwrap() {
+        assert_eq!(panel["regions"][0]["status"], "conflict");
+        assert_eq!(panel["regions"][2]["status"], "matched");
+        assert!(
+            panel["regions"][2]["label"]
+                .as_str()
+                .unwrap()
+                .contains("target.item")
+        );
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_detect-mode"))
+        .args(args)
+        .arg("--live")
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    fs::write(
+        root.join("panel.yaml"),
+        spec.replace("[180,92,16,16]", "[859,92,16,16]"),
+    )
+    .unwrap();
+    let output = detect(root, &args);
+    assert!(!output.status.success() && output.stdout.is_empty());
+}

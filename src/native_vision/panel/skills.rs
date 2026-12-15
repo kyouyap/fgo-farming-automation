@@ -10,8 +10,8 @@ use std::collections::BTreeSet;
 pub(super) struct SkillRow {
     slot: u8,
     area: [usize; 4],
-    button: Mark,
-    level: Field,
+    pub(super) button: Mark,
+    pub(super) level: Field,
 }
 
 impl Panel {

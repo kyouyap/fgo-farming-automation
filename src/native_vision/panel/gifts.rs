@@ -4,7 +4,7 @@ use crate::actions::{GiftPlan, GiftRow, Policy, Usage};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ScrollSpec {
-    thumb: Mark,
+    pub(super) thumb: Mark,
     x: usize,
 }
 
@@ -21,9 +21,9 @@ use std::collections::BTreeSet;
 #[serde(deny_unknown_fields)]
 pub(super) struct RowSpec {
     band: [usize; 2],
-    button: Mark,
-    checked_button: Option<Mark>,
-    fields: BTreeMap<String, Field>,
+    pub(super) button: Mark,
+    pub(super) checked_button: Option<Mark>,
+    pub(super) fields: BTreeMap<String, Field>,
 }
 
 impl Panel {

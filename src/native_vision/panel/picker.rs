@@ -13,16 +13,16 @@ use crate::actions::{
 pub(super) struct Candidate {
     slot: [usize; 4],
     id: Option<String>,
-    button: Mark,
-    selected_button: Option<Mark>,
-    fields: BTreeMap<String, Field>,
+    pub(super) button: Mark,
+    pub(super) selected_button: Option<Mark>,
+    pub(super) fields: BTreeMap<String, Field>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct MaterialPage {
     number: u8,
-    next_button: Option<Mark>,
+    pub(super) next_button: Option<Mark>,
 }
 
 impl Panel {

@@ -1,5 +1,7 @@
 //! Read a calibrated confirmation panel. A partial reading can be inspected but
 //! never authorizes an action. Every scalar comes from a positive visual match.
+mod debug_regions;
+pub use debug_regions::debug_regions;
 mod enhancement;
 mod gifts;
 mod materials;
@@ -745,8 +747,7 @@ impl Reader<'_> {
         self.observe_panel(png, Purpose::PlanAction)
     }
 
-    fn observe_panel(&mut self, png: &[u8], purpose: Purpose) -> Result<(Reading, [u8; 32])> {
-        use sha2::{Digest, Sha256};
+    fn normalized_image(&self, png: &[u8]) -> Result<(Pixels, [usize; 2])> {
         let image = Pixels::read(Cursor::new(png))?;
         let [w, h] = self.profile.size;
         ensure!(
@@ -763,6 +764,13 @@ impl Reader<'_> {
         } else {
             image.resize_area(w, h)
         };
+        Ok((normalized, size))
+    }
+
+    fn observe_panel(&mut self, png: &[u8], purpose: Purpose) -> Result<(Reading, [u8; 32])> {
+        use sha2::{Digest, Sha256};
+        let (normalized, size) = self.normalized_image(png)?;
+        let [w, h] = self.profile.size;
         let mut found = None;
         for panel in &self.profile.panels {
             if panel.title.matches(self, &normalized)? {

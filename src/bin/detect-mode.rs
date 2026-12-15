@@ -20,6 +20,8 @@ struct Args {
         help = "照合済みのサポート一覧では画像切り出しを提案"
     )]
     support_images: bool,
+    #[arg(long, requires="panel",conflicts_with_all=["live","quest","support_images","root"],help="保存PNGと周回外YAML1件から領域ごとの照合状態を表示")]
+    debug_regions: bool,
     #[arg(
         long,
         conflicts_with = "live",
@@ -31,6 +33,13 @@ struct Args {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    if args.debug_regions {
+        anyhow::ensure!(args.panel.len() == 1, "周回外の設定を1件指定してください");
+        let image = args.image.context("保存PNGが必要です")?;
+        let result = fgo::native_vision::panel::debug_regions(&fs::read(image)?, &args.panel[0])?;
+        println!("{result}");
+        return Ok(());
+    }
     let suggestion = match args.image {
         Some(image) => {
             let png = fs::read(&image).with_context(|| format!("画像 {}", image.display()))?;
