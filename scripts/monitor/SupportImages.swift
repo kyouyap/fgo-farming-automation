@@ -36,14 +36,14 @@ struct SupportImages: View {
         }
     }
 
-    static func read(root: URL, file: URL) throws -> [Crop] {
+    static func read(root: URL, file: URL, profile: URL? = nil) throws -> [Crop] {
         let p = Process(), pipe = Pipe()
         p.currentDirectoryURL = root
         p.executableURL = root.appendingPathComponent("target/debug/support-crops")
         let library = root.appendingPathComponent(".local/support-library")
         try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
-        p.arguments = [file.path, "--library", library.path, "--include-crops"]
+        p.arguments = [file.path, "--library", library.path, "--include-crops"] + (profile.map { ["--quest", $0.path] } ?? [])
         p.standardOutput = pipe
         try p.run()
         let json = pipe.fileHandleForReading.readDataToEndOfFile()
@@ -112,14 +112,14 @@ struct SupportImages: View {
         }.padding().frame(minWidth: 520, minHeight: 400)
     }
 
-    static func open(root: URL) {
+    static func open(root: URL, profile: URL? = nil) {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.png]
         panel.directoryURL = root.appendingPathComponent(".local/calibration")
         NSApp.activate(ignoringOtherApps: true)
         guard panel.runModal() == .OK, let file = panel.url else { return }
         do {
-            let crops = try read(root: root, file: file)
+            let crops = try read(root: root, file: file, profile: profile)
             guard !crops.isEmpty else {
                 let alert = NSAlert()
                 alert.messageText = "全体が写っているサポート行が見つかりません"

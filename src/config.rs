@@ -529,9 +529,48 @@ impl Timing {
     }
 }
 
+/// Outer window and calibrated canvas in the same reference pixels.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MirrorCanvas {
+    pub window: [u32; 2],
+    pub crop: [u32; 4],
+}
+impl MirrorCanvas {
+    pub fn resolve(&self, size: [u32; 2]) -> Result<[u32; 4]> {
+        let [w, h] = self.window.map(u64::from);
+        let [x, y, cw, ch] = self.crop.map(u64::from);
+        let [a, b] = size.map(u64::from);
+        ensure!(
+            w > h
+                && h > 0
+                && x + cw <= w
+                && y + ch <= h
+                && a > b
+                && b > 0
+                && (cw * 440).abs_diff(ch * 868) <= 868
+                && (a * h).abs_diff(b * w) <= w,
+            "mirror_canvas: 登録した画面の縦横比または領域が不正です"
+        );
+        let sx = |v: u64| (v * a + w / 2) / w;
+        let sy = |v: u64| (v * b + h / 2) / h;
+        let rect = [sx(x), sy(y), sx(cw), sy(ch)];
+        let [left, top, width, height] = rect;
+        ensure!(
+            left + width <= a
+                && top + height <= b
+                && (330..=1320).contains(&height)
+                && (width * 440).abs_diff(height * 868) <= 868,
+            "mirror_canvas: 画像の範囲または倍率が未対応です"
+        );
+        Ok(rect.map(|v| v as u32))
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Quest {
+    pub mirror_canvas: Option<MirrorCanvas>,
     #[serde(default)]
     pub timing: Timing,
     pub shuffle: Option<Shuffle>,
@@ -579,6 +618,10 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
     let _: serde_yaml_ng::Value = serde_yaml_ng::from_str(text)?;
     let q: Quest = serde_yaml_ng::from_str(text).context("quest YAML")?;
     q.timing.validate()?;
+    if let Some(canvas) = q.mirror_canvas {
+        ensure!(q.mirrored, "mirror_canvas requires mirrored: true");
+        canvas.resolve(canvas.window)?;
+    }
     ensure!(
         q.version == 1 && !q.quest.trim().is_empty() && !q.party.trim().is_empty(),
         "version/quest/party"

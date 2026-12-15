@@ -453,7 +453,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
                                  guard let self else { return }
                                  self.choose(Selection(profile:self.selection.profile, run:id))
                              }, close:{ [weak self] in self?.panel.orderOut(nil) },
-                             images:{ [root] in SupportImages.open(root: root) },
+                             images:{ [root, profile = selection.profile] in SupportImages.open(root: root, profile: profile) },
                              classTab:{ [root, profile = selection.profile] in SupportImages.registerTab(root: root, profile: profile) },
                              edit:{ [root] in QuestEditor.open(root: root) },
                              panelActions:{ [weak self] in self?.panelActions.open() },

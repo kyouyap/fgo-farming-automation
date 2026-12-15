@@ -208,3 +208,103 @@ fn saved_group_is_pinned_and_reusable_without_matching_the_next_row() {
     assert_eq!(matches(&mut reader, &changed), [false, false]);
     assert_eq!(matches(&mut reader, &pinned), [true, false]);
 }
+
+#[test]
+#[ignore = "requires private JP frames and FGO_REFERENCE_FRAMES"]
+fn padded_window_preserves_decisions_and_offsets_all_origins() {
+    use std::io::Cursor;
+    let manifest = fs::read_to_string(std::env::var("FGO_REFERENCE_FRAMES").unwrap()).unwrap();
+    let quest = fgo::config::parse(&format!(
+        "mirror_canvas: {{window: [1024,512], crop: [76,32,868,440]}}\n{}",
+        include_str!("../examples/lancer-vi.yaml")
+    ))
+    .unwrap();
+    let mut cat = fgo::catalog::resolve(&quest, Path::new(".local")).unwrap();
+    let mut reader = Vision::open().unwrap();
+    let mut seen = std::collections::BTreeSet::new();
+    for line in manifest.lines() {
+        let sample: serde_json::Value = serde_json::from_str(line).unwrap();
+        let original = fs::read(sample["frame"].as_str().unwrap()).unwrap();
+        let mut png = png::Decoder::new(Cursor::new(&original))
+            .read_info()
+            .unwrap();
+        let mut data = vec![0; png.output_buffer_size().unwrap()];
+        let info = png.next_frame(&mut data).unwrap();
+        let scale = info.width / 868;
+        let mut expected: Observation = serde_json::from_value(sample["expected"].clone()).unwrap();
+        if !seen.insert((scale, expected.screen.clone())) {
+            continue;
+        }
+        let [w, h, x, y] = [1024, 512, 76, 32].map(|v| v * scale);
+        let n = info.color_type.samples();
+        let mut pixels = vec![88; w as usize * h as usize * n];
+        for (i, row) in data.chunks_exact(info.line_size).enumerate() {
+            let start = ((y as usize + i) * w as usize + x as usize) * n;
+            pixels[start..start + row.len()].copy_from_slice(row);
+        }
+        let mut padded = vec![];
+        let mut encoder = png::Encoder::new(&mut padded, w, h);
+        encoder.set_color(info.color_type);
+        encoder.set_compression(png::Compression::Fast);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&pixels)
+            .unwrap();
+        cat.templates =
+            Path::new(".local").join(format!("templates-{}", sample["variant"].as_str().unwrap()));
+        if expected.screen == "support" {
+            let tmp = tempfile::tempdir().unwrap();
+            let source = tmp.path().join("window.png");
+            fs::write(&source, &padded).unwrap();
+            let yaml = tmp.path().join("test.yaml");
+            fs::write(
+                &yaml,
+                format!(
+                    "mirror_canvas: {{window: [1024,512], crop: [76,32,868,440]}}\n{}",
+                    include_str!("../examples/lancer-vi.yaml")
+                ),
+            )
+            .unwrap();
+            let read = |path: &Path, canvas: bool| {
+                let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_support-crops"));
+                command.arg(path);
+                if canvas {
+                    command.arg("--quest").arg(&yaml);
+                }
+                let rows = command.output().unwrap();
+                assert!(rows.status.success());
+                serde_json::from_slice::<Vec<serde_json::Value>>(&rows.stdout).unwrap()
+            };
+            let rows = read(Path::new(sample["frame"].as_str().unwrap()), false);
+            let padded_rows = read(&source, true);
+            assert!(!rows.is_empty());
+            assert_eq!(rows.len(), padded_rows.len());
+            for (src, dst) in rows.iter().zip(&padded_rows) {
+                for key in ["portrait", "player", "normal_ce"] {
+                    let [a, b, c, d]: [u32; 4] = serde_json::from_value(src[key].clone()).unwrap();
+                    assert_eq!(dst[key], serde_json::json!([a + x, b + y, c, d]));
+                }
+            }
+        }
+        let frame = Frame {
+            id: expected.id,
+            png: padded,
+            ..Default::default()
+        };
+        let mut actual = reader.observe(&frame, &cat).unwrap();
+        expected.geometry.rect[0] += x;
+        expected.geometry.rect[1] += y;
+        expected.mirror_canvas = Some([x, y, info.width, info.height]);
+        let origins = expected.capture_origins.as_mut().unwrap();
+        origins.skills += x;
+        origins.master += x;
+        origins.cards += x;
+        assert!(
+            matches_reference(&mut actual, &mut expected),
+            "{} at {scale}x",
+            expected.screen
+        );
+    }
+    assert!(seen.len() >= 4);
+}

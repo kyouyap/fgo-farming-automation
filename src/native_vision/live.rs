@@ -40,6 +40,16 @@ impl LiveReader {
         let raw = Pixels::from_decoded(&info, &bytes)?;
         let (w, h) = (raw.width, raw.height);
         if catalog.mirrored {
+            let (area, raw) = if let Some(canvas) = catalog.mirror_canvas {
+                let rect = canvas.resolve(size)?;
+                let [x, y, width, height] = rect.map(|v| v as usize);
+                let area = Rect(x, y, width, height);
+                out.mirror_canvas = Some(rect);
+                (area, raw.patch(area).context("invalid mirroring canvas")?)
+            } else {
+                (Rect(0, 0, w, h), raw)
+            };
+            let Rect(left, top, w, h) = area;
             ensure!(
                 mirrored_dimensions(w, h),
                 "missing or mismatched mirroring calibration ({w}x{h}px)"
@@ -61,7 +71,7 @@ impl LiveReader {
             let Rect(x, y, width, height) = SUPPORT_VIEW;
             out.geometry.rect = [x, y, width, height].map(|v| v as u32);
             let frame = mirror_size(raw);
-            let rgb = Pixels::rgb(&info, &bytes, Rect(0, 0, w, h), [868, 440])?;
+            let rgb = Pixels::rgb(&info, &bytes, area, [868, 440])?;
             let battle = if let Some(path) = catalog
                 .battle_templates
                 .as_ref()
@@ -101,11 +111,11 @@ impl LiveReader {
             }
             let sx = |x: u32| (x as f64 * w as f64 / 868.).round_ties_even() as u32;
             let sy = |y: u32| (y as f64 * h as f64 / 440.).round_ties_even() as u32;
-            out.geometry.rect = [sx(98), sy(39), sx(697), sy(392)];
+            out.geometry.rect = [left as u32 + sx(98), top as u32 + sy(39), sx(697), sy(392)];
             if let Some(ref mut origins) = out.capture_origins {
-                origins.skills = sx(origins.skills);
-                origins.master = sx(origins.master);
-                origins.cards = sx(origins.cards);
+                origins.skills = left as u32 + sx(origins.skills);
+                origins.master = left as u32 + sx(origins.master);
+                origins.cards = left as u32 + sx(origins.cards);
             }
         } else {
             self.faces = None;

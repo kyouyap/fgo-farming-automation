@@ -9,6 +9,12 @@ use std::path::PathBuf;
 )]
 struct Args {
     image: PathBuf,
+    #[arg(
+        long,
+        conflicts_with = "tab_yaml",
+        help = "周回YAMLの mirror_canvas を使用します"
+    )]
+    quest: Option<PathBuf>,
     #[arg(long,requires="tab_state",conflicts_with_all=["anchor","library"],help="指定したYAMLのクラスアイコンだけを手本に登録します")]
     tab_yaml: Option<PathBuf>,
     #[arg(long,requires="tab_yaml",value_parser=["on","off"])]
@@ -35,14 +41,20 @@ fn main() -> Result<()> {
         println!("{}", path.display());
         return Ok(());
     }
+    let canvas = if let Some(path) = args.quest {
+        fgo::config::parse(&std::fs::read_to_string(path)?)?.mirror_canvas
+    } else {
+        None
+    };
     let json = match args.library {
         Some(path) => serde_json::to_string(&support::match_library(
             &args.image,
             &args.anchor,
             &path,
             args.include_crops,
+            canvas,
         )?)?,
-        None => serde_json::to_string(&support::candidates(&args.image, &args.anchor)?)?,
+        None => serde_json::to_string(&support::candidates_in(&args.image, &args.anchor, canvas)?)?,
     };
     println!("{json}");
     Ok(())

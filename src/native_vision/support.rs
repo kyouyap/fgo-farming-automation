@@ -1,4 +1,5 @@
 use super::{Pixels, Rect, Template, live, rows};
+use crate::config::MirrorCanvas;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
@@ -20,7 +21,14 @@ pub struct Candidate {
 
 /// Return candidate rectangles in source pixels. Only the user selects what to keep.
 pub fn candidates(source: &Path, anchor: &Path) -> Result<Vec<Candidate>> {
-    let saved = SavedRows::read(source, anchor)?;
+    candidates_in(source, anchor, None)
+}
+pub fn candidates_in(
+    source: &Path,
+    anchor: &Path,
+    canvas: Option<MirrorCanvas>,
+) -> Result<Vec<Candidate>> {
+    let saved = SavedRows::read(source, anchor, canvas)?;
     Ok(saved
         .rows
         .iter()
@@ -40,12 +48,24 @@ struct SavedRows {
     mirrored: bool,
 }
 
+fn canvas_frame(raw: Pixels, canvas: Option<MirrorCanvas>) -> Result<(Rect, Pixels)> {
+    if let Some(canvas) = canvas {
+        let [x, y, w, h] = canvas
+            .resolve([raw.width as u32, raw.height as u32])?
+            .map(|n| n as usize);
+        let area = Rect(x, y, w, h);
+        Ok((area, raw.patch(area).context("ゲーム領域不明")?))
+    } else {
+        Ok((Rect(0, 0, raw.width, raw.height), raw))
+    }
+}
+
 impl SavedRows {
-    fn read(source: &Path, anchor: &Path) -> Result<Self> {
-        let frame = Pixels::read(File::open(source)?)?;
+    fn read(source: &Path, anchor: &Path, canvas: Option<MirrorCanvas>) -> Result<Self> {
+        let (source_area, frame) = canvas_frame(Pixels::read(File::open(source)?)?, canvas)?;
         let mirrored = live::mirrored_dimensions(frame.width, frame.height);
         let (viewport, rows, source) = if mirrored {
-            let source = Rect(0, 0, frame.width, frame.height);
+            let source = source_area;
             let frame = live::mirror_size(frame);
             let rows = mirror_rows(&frame, anchor)?;
             let viewport = frame.patch(live::SUPPORT_VIEW).context("ゲーム領域不明")?;
@@ -229,8 +249,9 @@ pub fn match_library(
     anchor: &Path,
     library_root: &Path,
     include_crops: bool,
+    canvas: Option<MirrorCanvas>,
 ) -> Result<Vec<Vec<CropMatch>>> {
-    let saved = SavedRows::read(source, anchor)?;
+    let saved = SavedRows::read(source, anchor, canvas)?;
     let (library, _) = read_library(library_root)?;
     let include_crops = include_crops && saved.needs_normalized_crop();
     saved
@@ -445,6 +466,7 @@ pub fn save_tab(source: &Path, yaml: &Path, selected: bool) -> Result<std::path:
     ensure!(observed.screen == "support", "サポート画面を確認できません");
     let raw = Pixels::read(std::io::Cursor::new(frame.png))?;
     let (frame, area) = if catalog.mirrored {
+        let (_, raw) = canvas_frame(raw, catalog.mirror_canvas)?;
         (super::live::mirror_size(raw), super::live::SUPPORT_VIEW)
     } else {
         let [x, y, w, h] = observed.geometry.rect.map(|p| p as usize);

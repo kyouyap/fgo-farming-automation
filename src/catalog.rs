@@ -42,6 +42,7 @@ pub struct Catalog {
     pub class_tab: Option<crate::config::SupportClass>,
     pub keep_unmatched_supports: bool,
     pub mirrored: bool,
+    pub mirror_canvas: Option<crate::config::MirrorCanvas>,
     #[serde(skip)]
     pub track_card_owners: bool,
     #[serde(skip)]
@@ -271,6 +272,7 @@ fn resolve_in(
         ce,
         reward_ce,
         mirrored: q.mirrored,
+        mirror_canvas: q.mirror_canvas,
         natural_ap_wait: q.natural_ap_wait_secs.is_some(),
         track_card_owners: !q.card_owner_priority.is_empty()
             || q.requires_card_owner_templates()

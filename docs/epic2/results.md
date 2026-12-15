@@ -124,3 +124,11 @@ swiftc -swift-version 5 scripts/monitor/SupportImages.swift tests/data/SupportIm
 `tests/clean_checkout.sh` は HEAD と固定版 Mash の runner を Git から一時展開し、空の target で全バイナリと配布用の Swift ソースをビルドする。2e80f6f で成功。Rust のビルドは22.92秒。最初は requirements.rs だけ取り出して build.rs の座標取得で失敗したため、runner 全体を取得するよう修正した。
 
 主要な実行ファイルの直接リンクを otool で検査した。GUI の実際のアダプターと CLI の往復は一時 HOME、PATH=/nonexistent で行い、旧形式のテスト台帳と元設定が変化しないことを確認した。ホストの SDK、Cargo と ONNX のキャッシュを利用しており、未設定の別の Mac でのセットアップ、署名、実機操作の確認は残る。
+
+### 2026-12-16 周回外の独立レビューと統合検証
+
+f6803e1 相当の作業ツリーで通常のRustテスト222件、ローカルの追加7件、Python比較とモニターの115件が成功。実機入力テストは除外。Clippy、整形、SwiftとCLIの往復も成功した。
+
+- 追加した [確認画面のケース](panels.md) は合成画像と模擬MCPで検査した。独立レビューで指摘された送信段階、ウィンドウ変更、素材総数、未確定がある場合の件数を修正。受取行の絞り込みには累計を反映した。
+- [敗北からの撤退](flow.md) は opt-in で検証。途中で勝利や次の出撃に切り替わらないことを確認した。
+- その後、[余白の違うウィンドウ](canvas.md) で保存画像の回帰試験を1件追加。live_vision の保存画像テスト4件と、入力位置、mirror、native_vision、Clippy、モニターのビルドが成功。実機の入力・消費は行っていない。

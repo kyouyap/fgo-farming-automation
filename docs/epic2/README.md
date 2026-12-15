@@ -12,7 +12,7 @@
 
 ## 設定と検証の入口
 
-- サポートの[クラス絞り込み](class-tabs.md)と[画像登録](template-editor.md)
+- [画面の余白](canvas.md)、サポートの[クラス絞り込み](class-tabs.md)と[画像登録](template-editor.md)
 - 戦闘の[敵指定](auto-target.md)、[自動発動](auto-casts.md)、[相性](affinity.md)、[チェイン](chains.md)、[シャッフル](shuffle.md)
 - [結果と撤退](flow.md)、[AP回復](ap.md)、[周回後の停止](stop-after.md)、[待機設定](timing.md)
 - [周回外のGUI](panel-gui.md)、[確認画面と台帳](panels.md)、[回帰試験](panel-regression.md)

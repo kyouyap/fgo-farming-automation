@@ -76,6 +76,8 @@ pub struct Observation {
     pub flow_button: Option<[f64; 2]>,
     pub loot: Option<std::collections::BTreeMap<String, u32>>,
     pub capture_origins: Option<CaptureOrigins>,
+    #[serde(skip)]
+    pub mirror_canvas: Option<[u32; 4]>,
     pub id: u64,
     pub geometry: crate::mirror::Geometry,
     pub screen: String,

@@ -83,9 +83,14 @@ impl Geometry {
             rect: [0, 0, pixels[0], pixels[1]],
         })
     }
-    fn calibrated_viewport(&self) -> bool {
-        let [w, h] = self.pixels.map(u64::from);
+    fn calibrated_viewport(&self, canvas: Option<[u32; 4]>) -> bool {
+        let [pw, ph] = self.pixels;
+        let [left, top, w, h] = canvas.unwrap_or([0, 0, pw, ph]).map(u64::from);
         let [x, y, rw, rh] = self.rect.map(u64::from);
+        if left + w > pw.into() || top + h > ph.into() || x < left || y < top {
+            return false;
+        }
+        let (x, y) = (x - left, y - top);
         (330..=1320).contains(&h)
             && (w * 440).abs_diff(h * 868) <= 868
             && (x * 868).abs_diff(w * 98) <= 434
@@ -295,6 +300,7 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
         bond_prompt,
         flow_button,
         capture_origins,
+        mirror_canvas,
         geometry,
         screen,
         rows,
@@ -448,7 +454,7 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
         ("support", ScrollTop) if calibrated => {
             let y = now.scroll_position.context("一覧位置不明")?;
             ensure!(
-                g.calibrated_viewport()
+                g.calibrated_viewport(now.mirror_canvas)
                     && (crate::support::FIRST_SCROLL_POSITION + 1..=360).contains(&y),
                 "一覧の寸法不一致"
             );
@@ -467,7 +473,7 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
         ("support", intent @ (Scroll | ScrollBack(_))) if calibrated => {
             let y = now.scroll_position.context("一覧位置不明")?;
             ensure!(
-                g.calibrated_viewport() && (91..=360).contains(&y),
+                g.calibrated_viewport(now.mirror_canvas) && (91..=360).contains(&y),
                 "一覧の寸法不一致"
             );
             let target = if let ScrollBack(previous) = intent {
@@ -537,7 +543,9 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
             skill_target_position(Some(&format!("servant_{s}"))).context("target")?
         }
         ("cards", CardBack)
-            if calibrated && now.picks == 0 && now.geometry.calibrated_viewport() =>
+            if calibrated
+                && now.picks == 0
+                && now.geometry.calibrated_viewport(now.mirror_canvas) =>
         {
             let [x, y] = now.card_back.context("戻るボタン不明")?;
             ensure!(
@@ -556,7 +564,7 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
         (screen, Flow(flow))
             if flow != crate::config::FlowScreen::WithdrawEnd
                 && screen == flow.label()
-                && (!calibrated || now.geometry.calibrated_viewport()) =>
+                && (!calibrated || now.geometry.calibrated_viewport(now.mirror_canvas)) =>
         {
             let [x, y] = now.flow_button.context("中断画面のボタン不明")?;
             Point(x, y)
@@ -564,12 +572,14 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
         ("repeat", Repeat) => BATTLE_RESULT_CONTINUE_REPEAT,
         ("repeat", RetryRepeat)
             if calibrated
-                && now.geometry.calibrated_viewport()
+                && now.geometry.calibrated_viewport(now.mirror_canvas)
                 && now.repeat_ap.is_some_and(|ap| ap.valid()) =>
         {
             BATTLE_RESULT_CONTINUE_REPEAT
         }
-        ("refill_top" | "refill", CloseRefill) if calibrated && g.calibrated_viewport() => {
+        ("refill_top" | "refill", CloseRefill)
+            if calibrated && g.calibrated_viewport(now.mirror_canvas) =>
+        {
             let [x, y] = now.refill_close_at.context("AP回復の閉じるボタン不明")?;
             ensure!(
                 (0.43..=0.53).contains(&x) && (0.83..=0.89).contains(&y),
@@ -577,14 +587,16 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
             );
             Point(x, y)
         }
-        ("refill_top", RefillBottom) if calibrated && g.calibrated_viewport() => {
+        ("refill_top", RefillBottom) if calibrated && g.calibrated_viewport(now.mirror_canvas) => {
             Point(541. / 697., 278. / 392.)
         }
         ("refill", Apple(kind)) => {
             let [x, y] = now.items[&kind];
             Point(x, y)
         }
-        ("confirm", IncreaseFruit(target)) if calibrated && g.calibrated_viewport() => {
+        ("confirm", IncreaseFruit(target))
+            if calibrated && g.calibrated_viewport(now.mirror_canvas) =>
+        {
             let above_current = now.ap.and_then(|ap| ap.checked_add(1)).context("AP不明")?;
             let (n, _, max) =
                 crate::recovery::confirm_amounts(now, above_current).context("りんごの数量不明")?;
@@ -990,6 +1002,36 @@ mod report_tests {
     use super::*;
     use crate::config::Fruit;
     use crate::vision::Row;
+
+    #[test]
+    fn calibrated_crop_maps_back_to_window_points_and_rejects_drift() {
+        let canvas = crate::config::MirrorCanvas {
+            window: [1024, 512],
+            crop: [76, 32, 868, 440],
+        };
+        assert!(canvas.resolve([1100, 512]).is_err());
+        assert!(
+            crate::config::MirrorCanvas {
+                crop: [u32::MAX, 0, 868, 440],
+                ..canvas
+            }
+            .resolve([1024, 512])
+            .is_err()
+        );
+        let mut obs:Observation=serde_json::from_str(r#"{"id":1,"screen":"support","scroll_position":200,"capture_origins":{"skills":43,"master":117,"cards":86},"geometry":{"rect":[98,39,697,392],"window":1,"points_size":[868,440],"pixels":[868,440]}}"#).unwrap();
+        let base = prepare(&obs, Intent::ScrollTop).unwrap().args;
+        for scale in [1, 2] {
+            obs.geometry.pixels = [1024 * scale, 512 * scale];
+            obs.geometry.points_size = [1024, 512];
+            obs.geometry.rect = [174 * scale, 71 * scale, 697 * scale, 392 * scale];
+            obs.mirror_canvas = Some(canvas.resolve(obs.geometry.pixels).unwrap());
+            let tap = prepare(&obs, Intent::ScrollTop).unwrap();
+            assert_eq!(tap.args["x"], base["x"].as_u64().unwrap() + 76);
+            assert_eq!(tap.args["y"], base["y"].as_u64().unwrap() + 32);
+            obs.geometry.rect[0] += 2;
+            assert!(prepare(&obs, Intent::ScrollTop).is_err());
+        }
+    }
 
     #[test]
     fn dock_overlay_waits_only_before_input() {
