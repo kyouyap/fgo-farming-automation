@@ -19,6 +19,10 @@ pub(super) struct Pixels {
 impl Pixels {
     pub fn read(input: impl Read + Seek) -> Result<Self> {
         let (info, bytes) = decode(input)?;
+        Self::from_decoded(&info, &bytes)
+    }
+
+    pub(super) fn from_decoded(info: &png::OutputInfo, bytes: &[u8]) -> Result<Self> {
         let gray = match info.color_type {
             png::ColorType::Rgb | png::ColorType::Rgba => false,
             png::ColorType::Grayscale | png::ColorType::GrayscaleAlpha => true,
@@ -95,10 +99,19 @@ impl Pixels {
                 let right = ((x + 1) * self.width).div_ceil(width);
                 let top = y * self.height / height;
                 let bottom = ((y + 1) * self.height).div_ceil(height);
-                let sum: usize = (top..bottom)
-                    .flat_map(|y| (left..right).map(move |x| usize::from(self.pixel(x, y))))
-                    .sum();
-                data.push((sum / ((right - left) * (bottom - top))) as u8);
+                // Edge pixels cover only a fraction of a destination pixel.
+                let mut sum = 0u64;
+                for sy in top..bottom {
+                    let dy = ((sy + 1) * height).min((y + 1) * self.height)
+                        - (sy * height).max(y * self.height);
+                    for sx in left..right {
+                        let dx = ((sx + 1) * width).min((x + 1) * self.width)
+                            - (sx * width).max(x * self.width);
+                        sum += u64::from(self.pixel(sx, sy)) * (dx * dy) as u64;
+                    }
+                }
+                let area = (self.width * self.height) as u64;
+                data.push(((sum + area / 2) / area) as u8);
             }
         }
         Self {
@@ -190,7 +203,7 @@ impl Sample {
         }
     }
 
-    fn score(&self, image: &Pixels, x: usize, y: usize) -> f64 {
+    fn score(&self, image: &Pixels, x: usize, y: usize, full: bool) -> f64 {
         let mut sum = 0.0;
         let mut squares = 0.0;
         let mut cross = 0.0;
@@ -203,7 +216,9 @@ impl Sample {
         let n = self.pixels.len() as f64;
         let energy = squares - sum * sum / n;
         // A dimmed or blank HUD must not qualify through correlation alone.
-        if (sum / n - self.mean).abs() > 24.0 || energy < self.energy * 0.38 {
+        if energy <= 0.
+            || (full && ((sum / n - self.mean).abs() > 24.0 || energy < self.energy * 0.38))
+        {
             return 0.0;
         }
         cross / (self.energy * energy).sqrt()
@@ -231,10 +246,12 @@ impl Template {
         let mut matches = Vec::new();
         for y in area.1..=bottom - height {
             for x in area.0..=right - width {
-                if self.rough.energy > 0.0 && self.rough.score(image, x, y) < min_score - 0.19 {
+                if self.rough.energy > 0.0
+                    && self.rough.score(image, x, y, false) < min_score - 0.19
+                {
                     continue;
                 }
-                let score = self.full.score(image, x, y);
+                let score = self.full.score(image, x, y, true);
                 if score >= min_score {
                     matches.push(Match {
                         point: [x + width / 2, y + height / 2],
@@ -257,7 +274,7 @@ impl Template {
     }
 }
 
-fn decode(input: impl Read + Seek) -> Result<(png::OutputInfo, Vec<u8>)> {
+pub(super) fn decode(input: impl Read + Seek) -> Result<(png::OutputInfo, Vec<u8>)> {
     let mut decoder = png::Decoder::new(BufReader::new(input));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     decoder.set_limits(png::Limits {

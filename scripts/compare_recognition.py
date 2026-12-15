@@ -20,6 +20,8 @@ POSITIONS = ("items", "confirm_at")
 def project(result):
     return {
         "screen": result.get("screen", "unknown"),
+        **({key: result.get(key) for key in ("cards", "nps", "picks")}
+           if result.get("screen") == "cards" else {}),
         "numbers": {key: result[key] for key in NUMBERS if result.get(key) not in (None, {})},
         "positions": {key: result[key] for key in POSITIONS if result.get(key) not in (None, {})},
         **({"error": result["error"]} if "error" in result else {}),

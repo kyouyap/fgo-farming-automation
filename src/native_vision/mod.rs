@@ -1,3 +1,4 @@
+mod cards;
 mod ocr;
 mod pixels;
 pub(crate) use pixels::validate_template;
@@ -13,6 +14,9 @@ use std::path::Path;
 #[derive(Debug, Default, Serialize)]
 pub struct Recognition {
     pub screen: &'static str,
+    pub cards: Option<[Option<crate::config::Color>; 5]>,
+    pub nps: Option<Vec<u8>>,
+    pub picks: Option<u8>,
     pub wave: Option<u32>,
     pub turn: Option<u32>,
     pub ap: Option<u32>,
@@ -28,7 +32,13 @@ pub struct Recognition {
 }
 
 #[derive(Deserialize)]
+struct BattleOrigins {
+    cards: usize,
+}
+
+#[derive(Deserialize)]
 struct Calibration {
+    battle: Option<BattleOrigins>,
     size: [usize; 2],
     viewport: [usize; 4],
 }
@@ -94,6 +104,8 @@ struct CountRegions {
 }
 
 pub struct Recognizer {
+    root: std::path::PathBuf,
+    card_origin: Option<usize>,
     templates: BTreeMap<String, Template>,
     count_regions: Option<CountRegions>,
 }
@@ -144,6 +156,8 @@ impl Recognizer {
             Err(error) => return Err(error.into()),
         };
         Ok(Self {
+            root: root.to_owned(),
+            card_origin: calibration.battle.map(|b| b.cards),
             templates,
             count_regions,
         })
@@ -186,7 +200,8 @@ impl Recognizer {
     }
 
     pub fn recognize(&self, file: &Path) -> Result<Recognition> {
-        let frame = Pixels::read(File::open(file)?)?;
+        let (info, bytes) = pixels::decode(File::open(file)?)?;
+        let frame = Pixels::from_decoded(&info, &bytes)?;
         let unknown = || Recognition {
             screen: "unknown",
             ..Default::default()
@@ -197,8 +212,20 @@ impl Recognizer {
             _ => return Ok(unknown()),
         };
         // The search areas of attack and cards extend into the right gutter.
-        let frame = frame.patch(Rect(98, 39, 770, 392)).unwrap();
-        Ok(self.classify(&frame).unwrap_or_else(unknown))
+        let viewport = frame.patch(Rect(98, 39, 770, 392)).unwrap();
+        let mut result = self.classify(&viewport).unwrap_or_else(unknown);
+        if result.screen == "cards"
+            && let Some(left) = self.card_origin
+        {
+            let Some(crop) = frame.patch(Rect(left, 39, 697, 392)) else {
+                return Ok(unknown());
+            };
+            let (nps, picks) = cards::selection(&crop, &self.root)?;
+            result.cards = Some(cards::suits(&info, &bytes, left)?);
+            result.nps = Some(nps);
+            result.picks = Some(picks);
+        }
+        Ok(result)
     }
 
     fn classify(&self, frame: &Pixels) -> Option<Recognition> {
