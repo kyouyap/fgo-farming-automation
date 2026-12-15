@@ -46,7 +46,7 @@ loot:
   png_format: game_area
 ```
 
-`game_area` は、戦利品の照合に使ったゲーム領域を元の解像度と色で切り出す。ミラーリングに余白がある場合は、登録した `mirror_canvas` の位置と倍率を反映する。省略時の `original` は、確認したウィンドウのPNGをそのまま保存する。どちらの形式も戦利品画面を連続で照合し、出撃とページが台帳に一致した時点で保存する。
+`game_area` は、戦利品の照合に使ったゲーム領域を元の解像度と色で切り出す。ミラーリングに余白がある場合は、登録した `mirror_canvas` の位置と倍率を反映する。省略時の `original` は、確認したウィンドウのPNGをそのまま保存する。手本の登録には [`calibrated`](calibrated-loot.md) を選ぶと、ミラーリングの倍率にかかわらず認識に使った697×392のグレースケール画像を保存できる。いずれの形式も戦利品画面を連続で照合し、出撃とページが台帳に一致した時点で保存する。
 
 固定版FGAの `screenshotDropsUnmodified` はスクリーンショット全体を保存し、無効の場合はゲーム領域を切り出す。ここでは戦利品の記録と同じ認識範囲を使う。日本版の保存PNGとその周囲に余白を合成した等倍・2倍の画像で、切り出し後の位置・寸法・画素を確認した。 [ScreenshotDrops](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/ScreenshotDrops.kt)
 
