@@ -1,10 +1,10 @@
 issue	source	key	status	equivalent	evidence	remaining
 17	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/BattleConfigCore.kt	name	matched	quest	src/config.rs,scripts/monitor/Monitor.swift	YAMLの表示名。Androidの編成IDや設定ライブラリの名前空間は共有しない。
 8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/BattleConfigCore.kt	skillCommand	partial	turns[].actions、cards_before_np、if_enemies_remain	src/config.rs,src/battle.rs	敵、スキル、交代、宝具を明示する。FGA文字列の取り込み、令呪、選択肢付きスキル、全変身経路の移植は未対応。
-17	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/BattleConfigCore.kt	notes	missing	YAMLコメントをQuestEditorで編集	scripts/monitor/QuestEditor.swift,src/config.rs	コメントは編集・保存できる。メモ専用フィールドや一覧でのメモ表示を持たない。
+17	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/BattleConfigCore.kt	notes	matched	notes、fgo notes、QuestEditor	src/config.rs,scripts/monitor/QuestEditor.swift,tests/raid_timing.rs	YAMLの複数行メモを編集・表示。Android編成の直接インポートは未対応。
 8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/BattleConfigCore.kt	cardPriority	partial	card_priority、wave_cards[N].card_priority、ターン・追撃で上書き	docs/epic2/affinity.md,src/battle.rs	色3種または色×相性9種。相性はローカルのWEAK・RESIST手本を使い、無指定の既定順はFGAと異なる。実機の相性は未検証。
-8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/BattleConfigCore.kt	rearrangeCards	missing	cards_before_np は宝具前の通常カード枚数指定	src/config.rs,src/battle.rs	選択後にFGAと同じ規則で連鎖やダメージを考慮し並べ直す処理はない。
-8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/BattleConfigCore.kt	braveChains	partial	chain_priority の Brave	docs/epic2/chains.md,src/battle.rs	同じ前衛の3枚を優先できる。FGAのWithNPとAvoidの専用挙動は未対応。Avoidは色チェインの回避。
+8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/BattleConfigCore.kt	rearrangeCards	matched	rearrange_cards	docs/epic2/chains.md,src/battle/cards.rs,tests/card_order.rs	カード優先順の判定後に並べ替える。実機の選択順は未確認。
+8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/BattleConfigCore.kt	braveChains	matched	brave_chain: none / with_np / always / avoid	docs/epic2/chains.md,src/battle/cards.rs,tests/card_order.rs	顔の照合が必要。所属が不明で回避を確認できなければ停止。
 8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/BattleConfigCore.kt	shuffleCards	partial	shuffle.when: no_effective または no_np_matching	docs/epic2/shuffle.md,src/battle/shuffle.rs	省略で無効。魔術協会制服の第3スキルを画像で確認する。実機では未検証。
 8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/BattleConfigCore.kt	shuffleCardsWave	matched	shuffle.wave	src/config.rs,src/battle/shuffle.rs	指定Waveで1戦1回を上限に実行する。実機では未検証。
 8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/BattleConfigCore.kt	useServantPriority	partial	card_owner_priority の設定有無	src/config.rs,src/battle.rs	クエスト全体で前衛順を選ぶ。Waveごとの有効・無効と控えを含む編成枠による追跡は未対応。
@@ -17,8 +17,8 @@ issue	source	key	status	equivalent	evidence	remaining
 17	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/BattleConfigCore.kt	server	restricted	日本版手本とクエストYAML	src/native_vision/classic.rs,src/preflight.rs	クエストごとのサーバー指定はない。日本版用の動作範囲。
 7	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/BattleConfigCore.kt	support	matched	support 配下のクエスト別設定	src/config.rs,src/support.rs	個別の差はSupportPrefsCoreの各行を参照。
 8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/BattleConfigCore.kt	autoChooseTarget	partial	turns[].actions[].auto_target	docs/epic2/auto-target.md,src/battle.rs	実際に見えた優先表示と指定順を使う。FGAの自動選択を各ターンに明示する。実機では未検証。
-8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/BattleConfigCore.kt	addRaidTurnDelay	missing	timing.before_turn_ms は戦闘開始時の確認待ち	docs/epic2/timing.md,src/session.rs	レイド専用のターンごとの待機を有効化できない。
-8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/BattleConfigCore.kt	raidTurnDelaySeconds	missing	timing.before_turn_ms はミリ秒の戦闘開始待ち	docs/epic2/timing.md,src/session.rs	FGAのレイド専用の各ターン秒数は未対応。開始時待機は代替にならない。
+8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/BattleConfigCore.kt	addRaidTurnDelay	matched	timing.raid_turn_delay_secs が正の場合に有効	docs/epic2/timing.md,src/session.rs,tests/raid_timing.rs	既定は0。実機での待機後の状態遷移は未確認。
+8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/BattleConfigCore.kt	raidTurnDelaySeconds	matched	timing.raid_turn_delay_secs	docs/epic2/timing.md,src/session.rs,tests/raid_timing.rs	0〜60秒。各ターンの最初の操作前に一度だけ待機する。
 17	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PerServerConfigPrefsCore.kt	selectedAutoSkillConfig	platform	YAML選択と fgo run YAML	scripts/monitor/Monitor.swift,src/session.rs	モニターまたはCLIがファイルを選ぶ。サーバー別の設定ID保存や自動復元はない。
 10	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PerServerConfigPrefsCore.kt	rainbowAppleCount	restricted	apples は bronze、blue、silver、gold	src/config.rs,src/recovery.rs	虹色りんごに対応しない。聖晶石の消費も許可しない。
 10	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PerServerConfigPrefsCore.kt	goldAppleCount	matched	apples[].type: gold と limit	src/config.rs,src/recovery.rs	実行ごとの上限と確認済み在庫を使う。FGAのサーバー別グローバル予算とはスコープが異なる。
@@ -35,13 +35,13 @@ issue	source	key	status	equivalent	evidence	remaining
 9	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	storySkip	partial	flow.story_skip と flow.story_confirm	docs/epic2/flow.md,src/runner.rs	画像を2画面で確認し、戦術開始前または勝利確定後のみ送信する。日本版の実機遷移は未検証。
 9	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	withdrawEnabled	partial	withdraw_on_defeat と flow の4画面	docs/epic2/flow.md,src/runner.rs	確認後は撤退として記録して停止する。自動再出撃は行わず、日本版実機での撤退は未検証。
 9	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	stopOnCEGet	partial	loot.five_star_ce、loot.stop_at.five_star_ce	src/native_vision/loot.rs,tests/loot.rs	星5礼装を合計する。スクロールが必要な結果画面は保留。
-9	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	stopOnFirstClearRewards	missing	flow.quest_reward は識別、停止、または登録ボタン操作	docs/epic2/flow.md,src/runner.rs	初回報酬専用の自動認識とFGA相当の停止条件はない。ボタン省略で既知画面を停止扱いにできる。
+9	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	stopOnFirstClearRewards	matched	stop_on_first_clear_rewards	src/native_vision/flow.rs,tests/flow.rs,docs/epic2/flow.md	専用画像を登録する。実機での初回クリアは未確認。
 4	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	useRootForScreenshots	platform	mirroir-mcp のウィンドウ撮影	src/mirror.rs,src/preflight.rs	Androidのroot撮影は対象外。Macの対応接続と権限に依存する。
 4	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	useShizuku	platform	mirroir-mcp の入力とMacの権限	src/mirror.rs,src/preflight.rs	Androidのサービス権限を移植しない。ミラーウィンドウを取得できない場合は停止する。
 17	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	recordScreen	partial	diagnostic_frames	docs/epic2/diagnostic-frames.md	確認した画面のPNGを枚数と容量を制限して保存する。連続録画は未対応。
 9	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	screenshotDrops	matched	loot.save_png	README.md,src/session.rs	照合した戦利品画面を出撃ごとに保存する。FGAの複数ページ撮影や画像連結はない。
 9	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	screenshotDropsUnmodified	partial	loot.save_png の取得PNG	README.md,src/session.rs	取得した画像を出撃ごとに保存する。FGAの処理済み版との切替はない。ミラーのウィンドウを含む。
-9	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	screenshotBond	missing	flow.bond_reward は画面の認識と進行	docs/epic2/flow.md,src/session.rs	絆・絆礼装画面専用の自動撮影を持たない。
+9	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	screenshotBond	matched	screenshot_bond	src/native_vision/flow.rs,tests/flow.rs,docs/epic2/flow.md	ローカル保存。実機の絆報酬表示は未確認。
 17	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	hidePlayButton	platform	Monitor.swift の独立ウィンドウ	scripts/monitor/Monitor.swift	ゲーム画面にAndroidの開始ボタンを重ねない。表示切替の同名設定は不要。
 17	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	debugMode	partial	diagnostic_frames、fgo inspect、fgo replay --observe-only	docs/epic2/diagnostic-frames.md,src/session.rs	上限つきの画面保存とオフライン照合。FGAのデバッグ表示一式と同じ機能はない。
 17	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	autoStartService	platform	モニターで開始、または fgo run	scripts/monitor/Monitor.swift,src/session.rs	ユーザーの開始操作が必要。Androidのアクセシビリティサービスの自動起動は対象外。
@@ -92,9 +92,9 @@ issue	source	key	status	equivalent	evidence	remaining
 9	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/RefillPrefsCore.kt	limitMats	matched	loot.stop_at_materials	src/native_vision/loot.rs,tests/loot.rs	選択した素材の合計で停止。数量や一覧の末尾が不明な場合は保留。
 9	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/RefillPrefsCore.kt	shouldLimitCEs	partial	loot.five_star_ce、loot.stop_at.five_star_ce	src/native_vision/loot.rs,tests/loot.rs	星5礼装を合計する。スクロールが必要な結果画面は保留。
 9	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/RefillPrefsCore.kt	limitCEs	partial	loot.five_star_ce、loot.stop_at.five_star_ce	src/native_vision/loot.rs,tests/loot.rs	星5礼装を合計する。スクロールが必要な結果画面は保留。
-14	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/ServantEnhancementPrefsCore.kt	shouldRedirectAscension	missing	強化で level_cap を読み取り上限で停止	src/actions.rs,docs/epic2/panels.md	上限から再臨画面へ自動遷移する操作はない。
-14	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/ServantEnhancementPrefsCore.kt	shouldPerformAscension	missing	強化用 panel-action の確認に限定	src/actions.rs,docs/epic2/panels.md	再臨の費用・素材の計画と決定に対応しない。
-14	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/ServantEnhancementPrefsCore.kt	shouldRedirectGrail	missing	強化で level_cap を読み取り上限で停止	src/actions.rs,docs/epic2/panels.md	聖杯転臨画面への自動遷移と消費はない。
+14	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/ServantEnhancementPrefsCore.kt	shouldRedirectAscension	partial	redirect: ascension	src/actions.rs,tests/data/panel_mcp.py,docs/epic2/panels.md	対象と段階を再確認して移動したら終了。日本版の遷移未確認。
+14	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/ServantEnhancementPrefsCore.kt	shouldPerformAscension	partial	ascend_to	src/actions.rs,tests/data/panel_mcp.py,docs/epic2/panels.md	確認画面に対象・段階・素材・QPの同時表示が必要。実画面未確認。
+14	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/ServantEnhancementPrefsCore.kt	shouldRedirectGrail	partial	redirect: grail	src/actions.rs,tests/data/panel_mcp.py,docs/epic2/panels.md	画面移動まで。聖杯の消費を許可しない。
 7	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/SupportPrefsCore.kt	friendNames	partial	support.routes[].player_alias と catalog.json の player_aliases	src/config.rs,src/support.rs	フレンド別名を登録して候補に使う。FGAの画像名リストの取り込みと独立した名寄せはない。
 7	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/SupportPrefsCore.kt	preferredServants	partial	support.servant、support.routes[].servant、support.images	src/config.rs,src/support.rs	複数の候補を優先順付き分岐で記述できる。FGA画像グループ一式の互換取り込みはない。
 7	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/SupportPrefsCore.kt	mlb	matched	support.mlb、reward_mlb、support.routes[].mlb_ce	src/config.rs,src/support.rs	通常と報酬礼装の凸を個別指定できる。複数の異なる分岐礼装は監査時点で別作業中。
