@@ -4,7 +4,8 @@ use super::{
     *,
 };
 use crate::actions::{
-    CeBaseSelection, InventorySelection, Material, Policy, Screen, Target, Usage,
+    CeBaseSelection, InventorySelection, Material, MaterialProjection, Policy, Screen, Target,
+    Usage,
 };
 
 #[derive(Deserialize)]
@@ -65,17 +66,39 @@ impl Panel {
         } else {
             &["target", "current", "level_cap", "selected_total"]
         };
+        let projection_keys = ["projected_level", "projected_qp"];
+        let has_projection = projection_keys
+            .iter()
+            .any(|key| self.fields.contains_key(*key));
         ensure!(
             !self.candidates.is_empty()
                 && self.selection_done.is_some() == (multi_pick && !base_list)
-                && self.fields.len() == common.len()
+                && self.fields.len() == common.len() + 2 * usize::from(has_projection)
                 && common.iter().all(|key| self.fields.contains_key(*key))
-                && (!base_list || select_ce_base && self.candidates.len() >= 2),
+                && (!base_list || select_ce_base && self.candidates.len() >= 2)
+                && (!has_projection
+                    || (multi_pick
+                        && !base_list
+                        && projection_keys
+                            .iter()
+                            .all(|key| self.fields.contains_key(*key)))),
             "一覧の対象・項目または候補が不正です"
         );
         let mut forbidden = vec![rect(self.title.rect), rect(self.button.rect)];
-        for f in self.fields.values() {
-            forbidden.extend(regions(f)?);
+        for key in common {
+            forbidden.extend(regions(&self.fields[*key])?);
+        }
+        if has_projection {
+            for key in projection_keys {
+                let areas = scalar_rects(&self.fields[key])?;
+                ensure!(
+                    !areas
+                        .iter()
+                        .any(|&area| forbidden.iter().any(|&r| overlaps(r, area))),
+                    "強化見込みと他の項目は別々に登録してください"
+                );
+                forbidden.extend(areas);
+            }
         }
         if let Some(done) = &self.selection_done {
             let area = rect(done.rect);
@@ -287,6 +310,17 @@ impl Reader<'_> {
         policy: &Policy,
         usage: &Usage,
     ) -> Result<(Value, [usize; 4])> {
+        let projection = data
+            .get("projected_level")
+            .map(|level| -> Result<_> {
+                Ok(MaterialProjection {
+                    level: serde_json::from_value(level.clone())
+                        .context("強化見込みレベルを照合できません")?,
+                    qp: serde_json::from_value(data["projected_qp"].clone())
+                        .context("消費見込みQPを照合できません")?,
+                })
+            })
+            .transpose()?;
         let mut selection = InventorySelection {
             base_slot: serde_json::from_value(data["base_slot"].clone())?,
             target: serde_json::from_value(data["target"].clone())?,
@@ -369,12 +403,16 @@ impl Reader<'_> {
                 selection: selection.clone(),
                 slot: slot.clone(),
                 material,
+                projection,
             };
             if policy.review(&screen, &mut usage.clone()).is_ok() {
                 return Ok((serde_json::to_value(screen)?, button));
             }
         }
-        let screen = Screen::ReviewMaterials { selection };
+        let screen = Screen::ReviewMaterials {
+            selection,
+            projection,
+        };
         policy.review(&screen, &mut usage.clone())?;
         let done = panel
             .selection_done

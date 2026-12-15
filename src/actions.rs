@@ -290,9 +290,13 @@ pub enum Screen {
         selection: InventorySelection,
         slot: String,
         material: Material,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        projection: Option<MaterialProjection>,
     },
     ReviewMaterials {
         selection: InventorySelection,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        projection: Option<MaterialProjection>,
     },
     Enhance {
         target: Target,
@@ -329,6 +333,18 @@ pub struct CeBaseSelection {
 }
 
 impl CeBaseSelection {
+    fn matches_enhancement(&self, proof: &BombProof, selected: &[Material]) -> bool {
+        proof.base_slot.as_ref() == Some(&self.slot)
+            && selected.iter().any(|material| {
+                proof.matches_duplicate(material)
+                    && material.copy.as_ref().is_some_and(|copy| {
+                        copy.slot_id == self.duplicate_slot
+                            && copy.level == self.level
+                            && copy.rarity == self.rarity
+                    })
+            })
+    }
+
     pub(crate) fn matches(&self, screen: &Screen) -> bool {
         matches!(screen, Screen::OpenCeMaterials {
             base_slot, target: Target::CraftEssence { id }, level, rarity, selected_total: 0
@@ -341,6 +357,13 @@ impl CeBaseSelection {
 pub struct CeBaseStage {
     pub(crate) base: CeBaseSelection,
     pub(crate) materials_open: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MaterialProjection {
+    pub(crate) level: u32,
+    pub(crate) qp: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -367,9 +390,8 @@ impl InventorySelection {
 
     pub(crate) fn matches(&self, screen: &Screen) -> bool {
         match screen {
-            Screen::SelectMaterial { selection, .. } | Screen::ReviewMaterials { selection } => {
-                self == selection
-            }
+            Screen::SelectMaterial { selection, .. }
+            | Screen::ReviewMaterials { selection, .. } => self == selection,
             Screen::Enhance {
                 target,
                 current,
@@ -646,13 +668,17 @@ impl Policy {
         else {
             bail!("複数素材の選択が無効です");
         };
-        let (selection, candidate) = match screen {
+        let (selection, projection, candidate) = match screen {
             Screen::SelectMaterial {
                 selection,
                 slot,
                 material,
-            } => (selection, Some((slot, material))),
-            Screen::ReviewMaterials { selection } => (selection, None),
+                projection,
+            } => (selection, projection, Some((slot, material))),
+            Screen::ReviewMaterials {
+                selection,
+                projection,
+            } => (selection, projection, None),
             _ => bail!("素材一覧の操作が不明です"),
         };
         let id = match target {
@@ -676,6 +702,23 @@ impl Policy {
                     .map_or(selection.selected.is_empty(), |saved| saved == selection),
             "素材一覧の選択内容・対象・上限が一致しません"
         );
+        if let Some(projection) = projection {
+            ensure!(
+                projection.level >= selection.current,
+                "強化予定のレベルが不一致です"
+            );
+            if candidate.is_some() {
+                ensure!(
+                    projection.level < *goal
+                        && projection.level < selection.level_cap
+                        && state
+                            .spent
+                            .checked_add(projection.qp)
+                            .is_some_and(|qp| qp < *max_qp),
+                    "選択中の素材で目標レベルまたはQPの上限に達しています"
+                );
+            }
+        }
         let next = if let Some((slot, material)) = candidate {
             selection.adding(slot, material)?
         } else {
@@ -742,6 +785,46 @@ impl Policy {
         )?;
         state.material_inventory = Some(next);
         Ok(())
+    }
+
+    pub(crate) fn blocked_material_review(
+        &self,
+        reserved: &Usage,
+        before: &Screen,
+        arrival: &Screen,
+    ) -> bool {
+        let (
+            Self::Enhance { goal, max_qp, .. },
+            Screen::ReviewMaterials { selection, .. },
+            Screen::Enhance {
+                after,
+                level_cap,
+                qp,
+                cost,
+                ce_bomb,
+                selected,
+                ..
+            },
+        ) = (self, before, arrival)
+        else {
+            return false;
+        };
+        if reserved.material_inventory.as_ref() != Some(selection) || !selection.matches(arrival) {
+            return false;
+        }
+        if self.selects_ce_base()
+            && !matches!((&reserved.ce_base, ce_bomb),
+            (Some(stage), Some(proof)) if stage.materials_open && stage.base.matches_enhancement(proof, selected))
+        {
+            return false;
+        }
+        after > goal
+            || after > level_cap
+            || cost > qp
+            || reserved
+                .spent
+                .checked_add(*cost)
+                .is_none_or(|total| total > *max_qp)
     }
 
     pub(crate) fn selects_gifts(&self) -> bool {
@@ -1345,21 +1428,11 @@ impl Policy {
                         .ce_base
                         .as_ref()
                         .context("ベース礼装が選択されていません")?;
-                    let base = &stage.base;
                     let proof = observed_bomb
                         .as_ref()
                         .context("同名素材の証拠がありません")?;
                     ensure!(
-                        stage.materials_open
-                            && proof.base_slot.as_ref() == Some(&base.slot)
-                            && selected.iter().any(|material| {
-                                proof.matches_duplicate(material)
-                                    && material.copy.as_ref().is_some_and(|copy| {
-                                        copy.slot_id == base.duplicate_slot
-                                            && copy.level == base.level
-                                            && copy.rarity == base.rarity
-                                    })
-                            }),
+                        stage.materials_open && stage.base.matches_enhancement(proof, selected),
                         "強化前に選んだベース礼装と同名素材の実物が一致しません"
                     );
                 }

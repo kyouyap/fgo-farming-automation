@@ -744,6 +744,7 @@ impl Reading {
             selection,
             slot,
             material,
+            ..
         } = screen
         {
             return selection.adding(slot, material).is_ok_and(|expected| {
@@ -751,7 +752,7 @@ impl Reading {
                     .is_ok_and(|reading| expected.matches(&reading))
             });
         }
-        if let Screen::ReviewMaterials { selection } = screen {
+        if let Screen::ReviewMaterials { selection, .. } = screen {
             return self.checked().is_ok_and(|reading| {
                 matches!(reading, Screen::Enhance { .. }) && selection.matches(&reading)
             });

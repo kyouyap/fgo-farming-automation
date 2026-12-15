@@ -26,6 +26,7 @@ enum PanelSessionTest {
                         "checkbox-two", "checkbox-duplicate", "checkbox-pick", "checkbox-receive", "checkbox-wrong-row", "checkbox-wrong-total",
                         "checkbox-disabled", "checkbox-wrong-projection",
                         "inventory-add", "inventory-review", "inventory-enhance", "inventory-wrong", "inventory-duplicate",
+                        "inventory-blocked",
                         "ce-base-pick", "ce-base-open", "ce-base-duplicate", "ce-base-wrong-slot", "ce-base-bad-result",
                         "ce-base-confirm", "ce-base-copy-missing", "ce-base-copy-slot", "ce-base-copy-level", "ce-base-copy-rarity"]
         for name in fixtures {
@@ -233,6 +234,12 @@ enum PanelSessionTest {
             guard case .completed(_, let summary) = session.phase else { fatalError("Inventory result not confirmed") }
             precondition(summary.usage == review.offer.projected)
         }
+        session.choose(root.appendingPathComponent("inventory-blocked.yaml"))
+        session.checkResult()
+        try await finish(session)
+        guard case .completed(let message, let blocked) = session.phase else { fatalError("Blocked review was not reported") }
+        precondition(message.contains("消費は承認できません"))
+        precondition(blocked.usage.spent == 0 && blocked.usage.materialInventory?.selected.count == 2)
         for name in ["inventory-wrong", "inventory-duplicate"] {
             session.choose(root.appendingPathComponent(name + ".yaml"))
             session.preview()
@@ -821,9 +828,14 @@ enum PanelSessionTest {
                 key = "first" if name == "inventory-duplicate" else "second"
                 confirmation = dict(screen="select_material", selection=prior, slot=key, material=second)
                 projected = dict(usage, material_inventory=selection)
-            elif name == "inventory-review":
+            elif name in ("inventory-review", "inventory-blocked"):
                 usage["material_inventory"] = selection
-                confirmation = dict(screen="review_materials", selection=selection)
+                if name == "inventory-blocked":
+                    assert check and not approved
+                    print(json.dumps(dict(job="fixture", policy=policy, usage=usage, sent=False,
+                                          confirmed=True, review_blocked=True)))
+                    sys.exit()
+                confirmation = dict(screen="review_materials", selection=selection, projection=dict(level=9, qp=90))
                 projected = usage
             else:
                 projected = dict(usage, count=2, spent=90, materials={"種火": 1, "フォウ": 1})

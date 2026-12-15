@@ -316,6 +316,16 @@ final class PanelSession: ObservableObject {
                 return
             }
             phase = .failed("操作ツールの実行回数が承認範囲と一致しませんでした。", requiresResult: true)
+        case (.result, .success(.reviewBlocked(let summary))):
+            phase = .completed("素材選択を照合しました。強化の予算またはレベル上限を超えるため、消費は承認できません。", summary)
+        case (.acceptRelocation(let review), .success(.reviewBlocked(let summary)))
+            where review.summary.job == summary.job && review.summary.policy.mode == summary.policy.mode:
+            guard summary.usage == review.summary.usage,
+                  summary.policy.acceptsRelocation(review.offer.action, usage: summary.usage) else {
+                phase = .failed("照合結果が確認した操作の記録と一致しませんでした。", requiresResult: true)
+                return
+            }
+            phase = .completed("ウィンドウ変更後に素材選択を照合しました。強化の予算またはレベル上限を超えるため、消費は承認できません。", summary)
         case (.preview, .success(.reconciled(let summary))), (.result, .success(.reconciled(let summary))):
             phase = .completed("未確定だった操作の結果を確認しました。", summary)
         case (.acceptRelocation(let review), .success(.reconciled(let summary)))

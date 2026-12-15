@@ -559,6 +559,8 @@ def exercise_material_inventory(root, run, *, ce_base=False):
     first, second = map(patch, buttons)
     one, two = patch(total), patch(total)
     enabled = patch(done)
+    level_rect, qp_rect = [210, 42, 20, 16], [242, 42, 20, 16]
+    forecasts = [[patch(level_rect), patch(qp_rect)] for _ in range(3)]
 
     def frame(name, *draws):
         image = bytearray(base)
@@ -573,9 +575,9 @@ def exercise_material_inventory(root, run, *, ce_base=False):
                                  + chunk(b"IHDR", struct.pack(">IIBBBBB", 320, 180, 8, 0, 0, 0, 0))
                                  + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
-    frame("inventory-empty")
-    frame("inventory-one", first, one, enabled)
-    frame("inventory-two", first, second, two, enabled)
+    frame("inventory-empty", *forecasts[0])
+    frame("inventory-one", first, one, enabled, *forecasts[1])
+    frame("inventory-two", first, second, two, enabled, *forecasts[2])
     frame("inventory-wrong", second, one, enabled)
     frame("inventory-count", first, two, enabled)
     wrong_copies = {"slot_id": "different-copy", "level": 3, "rarity": 1}
@@ -779,7 +781,53 @@ def exercise_material_inventory(root, run, *, ce_base=False):
     response = run("inventory-normal", offer["approve_once"], cwd=cwd)
     assert response["usage"]["material_inventory"]["selected"] == selections and response["usage"]["spent"] == 0
     assert touches(cwd) == [first_click, second_click]
-    print("Multiple material choices reserve zero cost, reject a changed inventory and consume only after confirming the full selection")
+    for name, levels, costs in [
+        ("inventory-at-level-goal", [8, 9, 9], [0, 90, 90]),
+        ("inventory-at-qp-limit", [8, 8, 9], [0, 100, 110]),
+    ]:
+        cwd = workspace(name)
+        task = cwd / "task.yaml"
+        old = "selected_total: !choices " + json.dumps(choices) + "}"
+        new = old[:-1]
+        for key, rect, values in [("projected_level", level_rect, levels),
+                                  ("projected_qp", qp_rect, costs)]:
+            marks = [dict(image=image, rect=rect, value=value)
+                     for image, value in zip(["inventory-empty", "inventory-one", "inventory-two"], values)]
+            new += f", {key}: !choices " + json.dumps(marks)
+        task.write_text(task.read_text().replace(old, new + "}"))
+        start = run("preview", cwd=cwd)
+        assert start["confirmation"]["projection"] == dict(level=8, qp=0)
+        run("inventory-normal", start["approve_once"], cwd=cwd)
+        review = run("preview", cwd=cwd)
+        assert review["confirmation"]["screen"] == "review_materials"
+        assert review["confirmation"]["projection"] == dict(level=levels[1], qp=costs[1])
+        assert touches(cwd) == [first_click] and review["projected"]["spent"] == 0
+
+    for name, old, new in [
+        ("inventory-level-blocked", '"rect": [94, 40, 20, 20], "value": 9',
+                                    '"rect": [94, 40, 20, 20], "value": 10'),
+        ("inventory-qp-blocked", '"max_qp": 100', '"max_qp": 80'),
+    ]:
+        cwd = workspace(name)
+        task = cwd / "task.yaml"
+        original = task.read_text()
+        assert old in original
+        task.write_text(original.replace(old, new))
+        start = run("preview", limit=3, cwd=cwd)
+        run("inventory-normal", start["approve_batch"], limit=3, ok=False, cwd=cwd)
+        assert touches(cwd) == [first_click, second_click, finish_click]
+        (cwd / "screen").write_text("inventory-one")
+        run("normal", check=True, ok=False, cwd=cwd)
+        (cwd / "screen").write_text("other")
+        run("preview", ok=False, cwd=cwd)
+        acknowledged = run("normal", check=True, cwd=cwd)
+        assert acknowledged["confirmed"] and acknowledged["review_blocked"] and not acknowledged["sent"]
+        assert acknowledged["usage"]["spent"] == 0 and acknowledged["usage"]["materials"] == {}
+        assert acknowledged["usage"]["material_inventory"]["selected"] == selections
+        run("preview", ok=False, cwd=cwd)
+        assert run("ledger", check=True, cwd=cwd)["settled_count"] == 3
+        assert touches(cwd) == [first_click, second_click, finish_click]
+    print("Multiple material previews honor level and QP; exact blocked reviews reconcile without spending")
 
 
 def exercise(binary, root, *, only=None):

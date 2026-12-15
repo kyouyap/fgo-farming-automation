@@ -635,6 +635,7 @@ materials: {base: 1, other: 1, extra: 1}",
         policy
             .review(
                 &Screen::SelectMaterial {
+                    projection: None,
                     selection: empty.clone(),
                     slot: "bad".into(),
                     material: Material {
@@ -649,6 +650,7 @@ materials: {base: 1, other: 1, extra: 1}",
     policy
         .review(
             &Screen::SelectMaterial {
+                projection: None,
                 selection: empty,
                 slot: "first".into(),
                 material: fodder.clone(),
@@ -661,6 +663,7 @@ materials: {base: 1, other: 1, extra: 1}",
         policy
             .review(
                 &Screen::ReviewMaterials {
+                    projection: None,
                     selection: selected.clone()
                 },
                 &mut usage
@@ -671,6 +674,7 @@ materials: {base: 1, other: 1, extra: 1}",
         policy
             .review(
                 &Screen::SelectMaterial {
+                    projection: None,
                     selection: selected.clone(),
                     slot: "second".into(),
                     material: Material {
@@ -685,6 +689,7 @@ materials: {base: 1, other: 1, extra: 1}",
     policy
         .review(
             &Screen::SelectMaterial {
+                projection: None,
                 selection: selected,
                 slot: "second".into(),
                 material: duplicate.clone(),
@@ -805,6 +810,7 @@ materials: {base: 1, filler: 1}",
             policy
                 .review(
                     &Screen::SelectMaterial {
+                        projection: None,
                         selection: inventory.clone(),
                         slot: slot.clone(),
                         material: duplicate.clone(),
@@ -817,6 +823,7 @@ materials: {base: 1, filler: 1}",
     policy
         .review(
             &Screen::SelectMaterial {
+                projection: None,
                 selection: inventory,
                 slot: base.duplicate_slot.clone(),
                 material: duplicate.clone(),

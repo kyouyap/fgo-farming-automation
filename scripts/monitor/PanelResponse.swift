@@ -14,7 +14,7 @@ private enum PanelKey: String, CodingKey {
     case onFull, full
     case stage, nextCap, redirect, destination, ascendTo
     case ceBomb, rarity, maxBases, baseRarity, duplicateRarity, duplicateLevel, duplicateId
-    case base, baseSlot, selectBase, level
+    case base, baseSlot, selectBase, level, projection
 }
 
 private typealias PanelValues = KeyedDecodingContainer<PanelKey>
@@ -408,10 +408,16 @@ struct PanelConfirmation: Decodable {
             guard let inventory = materialInventory else {
                 throw DecodingError.dataCorruptedError(forKey: .selection, in: values, debugDescription: "選択済みの素材が不明")
             }
+            var projectedFields: [PanelField] = []
+            if values.contains(.projection) {
+                let projection = try values.nestedContainer(keyedBy: PanelKey.self, forKey: .projection)
+                projectedFields = try [projection.field(.level, "選択済み素材での強化予定レベル", UInt32.self),
+                                       projection.field(.qp, "選択済み素材での消費見込みQP", UInt32.self)]
+            }
             fields = inventory.target.fields + [
                 PanelField(label: "現在のレベル / 上限", value: "\(inventory.current) / \(inventory.levelCap)"),
                 PanelField(label: "選択済みの素材数", value: inventory.selected.count.formatted()),
-            ]
+            ] + projectedFields
         case .redirect, .ascend:
             mode = .enhance
             let current = try values.decode(PanelTarget.self, forKey: .target).fields
@@ -906,12 +912,13 @@ enum PanelResponse: Decodable {
     case offer(PanelOffer)
     case settled(PanelSummary, UInt64)
     case reconciled(PanelSummary)
+    case reviewBlocked(PanelSummary)
     case relocation(PanelSummary, PanelRelocation)
     case sent(PanelSummary, completed: Int?)
 
     private enum CodingKeys: String, CodingKey {
         case opensDialog, settledCount, job, policy, usage, confirmation, projected, approveOnce, approveBatch, batchLimit, sent, confirmed, completed
-        case relocation
+        case relocation, reviewBlocked
     }
 
     private static func validToken(_ token: String) -> Bool {
@@ -929,6 +936,17 @@ enum PanelResponse: Decodable {
         }
         let summary = PanelSummary(job: job, policy: policy, usage: usage)
         let sent = try values.decode(Bool.self, forKey: .sent)
+        if values.contains(.reviewBlocked) {
+            let incompatible: [CodingKeys] = [.settledCount, .relocation, .completed, .approveOnce,
+                                              .approveBatch, .batchLimit, .confirmation, .projected, .opensDialog]
+            guard !sent, try values.decode(Bool.self, forKey: .confirmed),
+                  try values.decode(Bool.self, forKey: .reviewBlocked), !incompatible.contains(where: values.contains),
+                  policy.mode == .enhance, usage.materialInventory != nil else {
+                throw DecodingError.dataCorruptedError(forKey: .reviewBlocked, in: values, debugDescription: "素材確認の結果と実行情報が混在")
+            }
+            self = .reviewBlocked(summary)
+            return
+        }
         if values.contains(.relocation) {
             let incompatible: [CodingKeys] = [.settledCount, .confirmed, .completed, .approveOnce, .approveBatch,
                                               .batchLimit, .confirmation, .projected, .opensDialog]

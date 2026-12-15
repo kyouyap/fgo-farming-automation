@@ -1,6 +1,6 @@
 //! One positively identified operation at a time, including its optional dialog.
 //! A pending debit only permits reading a result, including after restart.
-use super::{Journal, Policy, Reservation, Usage};
+use super::{Journal, Policy, Reservation, Screen, Usage};
 use crate::{
     mirror::{Geometry, Mirror},
     native_vision::panel::{Profile, Reader, Reading},
@@ -192,8 +192,17 @@ fn reconcile(
     ensure!(first.panel.proves(&screen), "結果未確認。再送を保留");
     let second = Sample::read(input.next()?, reader)?;
     first.recheck(&second)?;
-    reader.validate_arrival(&journal.policy, &journal.usage()?, &screen, &second.panel)?;
-    let mut data = json!({"job":job,"policy":journal.policy,"usage":journal.usage()?,"sent":false});
+    let usage = journal.usage()?;
+    let blocked_review = matches!(screen, Screen::ReviewMaterials { .. })
+        && second.panel.checked().is_ok_and(|arrival| {
+            journal
+                .policy
+                .blocked_material_review(&usage, &screen, &arrival)
+        });
+    if !blocked_review {
+        reader.validate_arrival(&journal.policy, &usage, &screen, &second.panel)?;
+    }
+    let mut data = json!({"job":job,"policy":journal.policy,"usage":usage,"sent":false});
     let relocated = saved != second.mapping;
     if relocated {
         let token = format!(
@@ -222,6 +231,9 @@ fn reconcile(
     let proof = result_proof(&receipt, &second);
     journal.confirm_result(&receipt, Some(&proof), relocated.then_some(&second.mapping))?;
     data["confirmed"] = true.into();
+    if blocked_review {
+        data["review_blocked"] = true.into();
+    }
     Ok(data)
 }
 
