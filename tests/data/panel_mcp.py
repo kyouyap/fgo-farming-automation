@@ -1,5 +1,6 @@
 """Mock the mirroring process in an isolated cwd. Never connects to a device."""
 import base64
+import hashlib
 from itertools import count
 import json
 import os
@@ -1416,6 +1417,7 @@ def exercise_enhancement_outcomes(root, run):
     for job, target in [
         ("great-and-refund", servant),
         ("refund-only", servant),
+        ("legacy-refund-advance", servant),
         ("great-same-level", servant),
         ("super-ce-bomb", essence),
         ("wrong-ce-base", essence),
@@ -1448,7 +1450,7 @@ def exercise_enhancement_outcomes(root, run):
             result = dict(target=target, level=10, qp=10, success="super", base_slot="alpha", base_rarity=2)
         if job == "wrong-ce-base":
             result["base_slot"] = "beta"
-        if job == "refund-only":
+        if job in ("refund-only", "legacy-refund-advance"):
             result.update(level=9)
             result.pop("success")
         if job in ("great-same-level", "wrong-exp"):
@@ -1490,11 +1492,29 @@ def exercise_enhancement_outcomes(root, run):
             run("preview", cwd=cwd, ok=False, error="結果に必要な値")
             assert (cwd / "touches").read_text() == ""
         task.write_text(config)
+        if job == "refund-only":
+            batch = run("preview", limit=2, cwd=cwd)
+            task.write_text(config.replace(result_panel, panel("enhance_result", "success", result, advance=True)))
+            run("preview", validate=True, cwd=cwd, ok=False, error="advance: true")
+            run("preview", limit=2, cwd=cwd, ok=False, error="advance: true")
+            run("normal", batch["approve_batch"], limit=2, cwd=cwd, ok=False, error="advance: true")
+            assert (cwd / "touches").read_text() == ""
+            assert not (cwd / ".local/actions" / f"{job}.sqlite3").exists()
+            task.write_text(config)
         approval = run("preview", cwd=cwd)
         assert approval["projected"]["spent"] == 90 and approval["projected"]["level"] == before["after"]
         uninterrupted = job == "refund-only"
         if not uninterrupted:
             run("lost", approval["approve_once"], cwd=cwd, ok=False)
+            run("normal", approval["approve_once"], cwd=cwd, ok=False, error="結果確認のみ可能")
+        if job == "legacy-refund-advance":
+            legacy = config.replace(result_panel, panel("enhance_result", "success", result, advance=True))
+            task.write_text(legacy)
+            # Emulate a pending reservation written by a CLI that accepted this exact profile.
+            inputs = [task, *(cwd / name for name in ("before", "success", "other"))]
+            pin = hashlib.sha256(b"".join(hashlib.sha256(path.read_bytes()).digest() for path in inputs)).hexdigest()
+            with sqlite3.connect(cwd / ".local/actions" / f"{job}.sqlite3") as db:
+                db.execute("UPDATE live_profile SET digest=?", (pin,))
             run("normal", approval["approve_once"], cwd=cwd, ok=False, error="結果確認のみ可能")
         bad = job in ("wrong-ce-base", "missing-bonus", "unexpected-qp", "excessive-refund", "wrong-exp")
         if bad:

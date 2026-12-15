@@ -1,7 +1,20 @@
-use super::{Field, Panel, Reading, materials};
+use super::{Field, Panel, Reader, Reading, materials};
 use crate::actions::{Screen, Target, enhancement::EnhancementResult};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
+
+impl Reader<'_> {
+    pub(crate) fn validate_result_advances(&self) -> Result<()> {
+        ensure!(
+            self.profile
+                .panels
+                .iter()
+                .all(|panel| !panel.advance || !panel.has_refund_evidence()),
+            "QP返還を照合する強化結果に advance: true は指定できません"
+        );
+        Ok(())
+    }
+}
 
 impl Panel {
     pub(super) fn validate_enhancement_result(&self) -> Result<()> {
@@ -50,6 +63,10 @@ impl Panel {
             occupy(field, &mut occupied)?;
         }
         Ok(())
+    }
+
+    pub(super) fn has_refund_evidence(&self) -> bool {
+        self.screen == "enhance_result" && self.fields.contains_key("refund")
     }
 
     pub(super) fn has_enhancement_evidence(&self) -> bool {

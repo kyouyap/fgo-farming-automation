@@ -45,7 +45,10 @@ impl Task {
 }
 
 pub fn validate(yaml: &Path, data: &[u8]) -> Result<()> {
-    Task::parse(data)?.reader(yaml)?.pin(data)?;
+    let task = Task::parse(data)?;
+    let mut reader = task.reader(yaml)?;
+    reader.validate_result_advances()?;
+    reader.pin(data)?;
     Ok(())
 }
 
@@ -618,7 +621,11 @@ pub fn run(
     } else {
         Journal::live(&path, &task.policy, &pin)?
     };
-    if check_result && journal.pending()?.is_none() {
+    let prior_pending = journal.pending()?.is_some();
+    if !check_result && !prior_pending {
+        reader.validate_result_advances()?;
+    }
+    if check_result && !prior_pending {
         ensure!(relocation.is_none(), "未確定の記録なし");
         return Ok(
             serde_json::json!({"settled_count":journal.sequence()?,"job":task.job,"policy":task.policy,"usage":journal.usage()?,"sent":false}),
@@ -627,7 +634,7 @@ pub fn run(
     let usage = journal.usage()?;
     reader.remaining_gifts(&journal.policy, &usage);
     reader.material_budget(&journal.policy, &usage);
-    let mut mirror = Mirror::open(token.is_some() && journal.pending()?.is_none())?;
+    let mut mirror = Mirror::open(token.is_some() && !prior_pending)?;
     let stop = mirror.cancel.clone();
     ctrlc::set_handler(move || stop.store(true, Ordering::SeqCst))?;
     if check_result {
@@ -640,7 +647,6 @@ pub fn run(
         );
     }
     let start = journal.sequence()?;
-    let prior_pending = journal.pending()?.is_some();
     let mut response = step(
         &mut mirror,
         &mut reader,

@@ -790,7 +790,7 @@ impl Reader<'_> {
             Reading {
                 swipe_to_y: gift_page.to_y.map(|y| y * size[1] / h),
                 gift_page,
-                advance: panel.advance,
+                advance: panel.advance && !panel.has_refund_evidence(),
                 fields: data,
                 button: [(x + bw / 2) * size[0] / w, (y + bh / 2) * size[1] / h],
                 size,
