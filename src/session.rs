@@ -276,22 +276,21 @@ pub fn drive(
     while !d.exhausted() {
         ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
         let before = d.observe()?;
-        if let Some(card) = final_card.take() {
-            if d.now().duration_since(last) < Duration::from_secs(90)
-                && card.geometry == before.geometry
-                && card.capture_origins == before.capture_origins
-                && r.run.active
-            {
-                match before.screen.as_str() {
-                    "unknown" | "loading" | "cards" => final_card = Some(card),
-                    "enemy_clear" => {
-                        let skip = guard_animation_skip(&card, &before)?;
-                        ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
-                        d.send(skip)?;
-                        continue;
-                    }
-                    _ => {}
+        if let Some(card) = final_card.take()
+            && d.now().duration_since(last) < Duration::from_secs(90)
+            && card.geometry == before.geometry
+            && card.capture_origins == before.capture_origins
+            && r.run.active
+        {
+            match before.screen.as_str() {
+                "unknown" | "loading" | "cards" => final_card = Some(card),
+                "enemy_clear" => {
+                    let skip = guard_animation_skip(&card, &before)?;
+                    ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
+                    d.send(skip)?;
+                    continue;
                 }
+                _ => {}
             }
         }
         if let Some(skill) = pending_skill.take() {
