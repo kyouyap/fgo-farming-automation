@@ -1203,6 +1203,23 @@ def exercise_material_inventory(root, run, *, ce_base=False, pages_only=False, c
                     run("preview", cwd=cwd, validate=True, ok=False, error="許可一覧")
                 assert touches(cwd) == []
             configure(repeat_policy)
+            if case == "ce-repeat" and os.environ.get("FGO_TEST_MODE_CLI"):
+                def suggest(name):
+                    return subprocess.run([os.environ["FGO_TEST_MODE_CLI"], name, "--panel", "task.yaml"],
+                                          cwd=cwd, capture_output=True, text=True, timeout=15)
+                for name in ["second-list", "second-ready", "second-confirm", "second-result"]:
+                    match = suggest(name)
+                    assert match.returncode == 0, (name, match.stderr)
+                    assert json.loads(match.stdout)["mode"] == "craft_essence_enhance"
+                # A material list alone does not prove which copy was selected.
+                assert suggest("second-empty").returncode != 0
+                configure(dict(repeat_policy, ce_bomb=dict(repeat_policy["ce_bomb"], base_ids=["base"])))
+                for name in ["second-list", "second-ready", "second-confirm", "second-result"]:
+                    mismatch = suggest(name)
+                    assert mismatch.returncode != 0 and not mismatch.stdout, (name, mismatch.stdout)
+                configure(repeat_policy)
+                assert touches(cwd) == []
+                assert not (cwd / ".local/actions").exists()
             offer = run("preview", cwd=cwd, limit=12)
             assert offer["confirmation"]["base"]["item"] == "base"
             if case == "ce-repeat-lost":

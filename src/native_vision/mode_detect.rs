@@ -51,6 +51,23 @@ fn unreadable(value: &Value) -> bool {
     }
 }
 
+// Mode detection recognizes eligible profiles only. The action path must
+// verify the exact selected copy against the journal before spending.
+fn recognizes_target(policy: &Policy, shown: &Target) -> bool {
+    match (policy, shown) {
+        (
+            Policy::Enhance {
+                target: Target::CraftEssence { id },
+                ce_bomb: Some(plan),
+                ..
+            },
+            Target::CraftEssence { id: visible },
+        ) if plan.select_base => plan.ids(id).contains(visible),
+        (Policy::Enhance { target, .. }, _) => target == shown,
+        _ => false,
+    }
+}
+
 fn panel_mode(reading: &Reading, policy: &Policy) -> Result<Mode> {
     let data = &reading.fields;
     // Unrequested skill slots deliberately have no level. Validate the
@@ -131,22 +148,19 @@ fn panel_mode(reading: &Reading, policy: &Policy) -> Result<Mode> {
                 ..
             },
         ) if data["target"] == serde_json::to_value(target)? => Mode::ServantEnhance,
-        (
-            Some("select_ce_base"),
-            Policy::Enhance {
-                target: Target::CraftEssence { id },
-                ..
-            },
-        ) if policy.selects_ce_base() && data["base"]["item"].as_str() == Some(id) => {
+        (Some("select_ce_base"), _)
+            if policy.selects_ce_base()
+                && data["base"]["item"].as_str().is_some_and(|id| {
+                    recognizes_target(policy, &Target::CraftEssence { id: id.to_owned() })
+                }) =>
+        {
             Mode::CraftEssenceEnhance
         }
-        (
-            Some("open_ce_materials"),
-            Policy::Enhance {
-                target: target @ Target::CraftEssence { .. },
-                ..
-            },
-        ) if policy.selects_ce_base() && data["target"] == serde_json::to_value(target)? => {
+        (Some("open_ce_materials"), _)
+            if policy.selects_ce_base()
+                && serde_json::from_value::<Target>(data["target"].clone())
+                    .is_ok_and(|shown| recognizes_target(policy, &shown)) =>
+        {
             Mode::CraftEssenceEnhance
         }
         (
@@ -161,11 +175,17 @@ fn panel_mode(reading: &Reading, policy: &Policy) -> Result<Mode> {
                 | "enhance_result",
             ),
             Policy::Enhance { target, .. },
-        ) if data["target"]
-            .as_object()
-            .or_else(|| data["selection"]["target"].as_object())
-            == serde_json::to_value(target)?.as_object() =>
-        {
+        ) => {
+            let shown = data.get("target").unwrap_or(&data["selection"]["target"]);
+            let observed: Target =
+                serde_json::from_value(shown.clone()).context("画面の対象が不明です")?;
+            ensure!(
+                recognizes_target(policy, &observed)
+                    && data["selection"]
+                        .get("target")
+                        .is_none_or(|nested| nested == shown),
+                "画面の対象が登録済みのモードと一致しません"
+            );
             match target {
                 Target::Servant { .. } => Mode::ServantEnhance,
                 Target::Skill { .. } => Mode::SkillEnhance,
