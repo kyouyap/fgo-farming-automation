@@ -59,14 +59,19 @@ def exercise(binary, case):
             (root / p).symlink_to(base / p, target_is_directory=True)
         if case == "interrupt":
             (root / "vision").mkdir()
-            (root / "vision/validate.py").symlink_to(base / "vision/validate.py")
             (root / "vision/worker.py").write_text(
                 "import os,sys,time,signal\nsys.stdin.readline()\n"
                 "os.kill(os.getppid(),signal.SIGINT)\ntime.sleep(4)\n")
         else:
             (root / "vision").symlink_to(base / "vision", target_is_directory=True)
-        (root / "scripts").mkdir()
-        (root / "scripts/prepare.py").write_text('import sys\nassert sys.argv[1:]==["--offline"]\n')
+        mirror = prefix / "upstream/mirror"
+        git = ["git", "-C", str(mirror), "-c", "core.hooksPath=/dev/null"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                        "commit", "--no-gpg-sign", "-qm", "fixture", "--allow-empty"], check=True)
+        pins = json.loads((base / "upstream.lock.json").read_text())
+        pins["mirror"]["sha"] = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+        (root / "upstream.lock.json").write_text(json.dumps(pins))
         window_probe = "#!/bin/sh\necho 1\n"
         if case == "recovered":
             window_probe = """#!/bin/sh
@@ -94,6 +99,19 @@ echo 1
             (prefix / "p.png").symlink_to(fixture)
         stub.write_text('#!/bin/sh\nexec .venv/bin/python "' + str(Path(__file__).resolve()) + '" server ' + case + '\n')
         stub.chmod(0o755)
+        if case == "check":
+            (root / ".venv").unlink()
+            def check():
+                return subprocess.run([binary, "check", "q.yaml"], cwd=root,
+                                      capture_output=True, text=True, timeout=30)
+            result = check()
+            assert result.returncode == 0, result.stderr
+            assert not (root / "events").exists() and not (prefix / "runs.sqlite3").exists()
+            pins["mirror"]["sha"] = "0" * 40
+            (root / "upstream.lock.json").write_text(json.dumps(pins))
+            result = check()
+            assert result.returncode != 0 and "mirror" in result.stderr
+            return
         run = subprocess.run([binary, "inspect" if case == "readonly" else "run", "q.yaml"],
                              cwd=root, timeout=90, env={**os.environ, "HOME": directory},
                              capture_output=True, text=True)

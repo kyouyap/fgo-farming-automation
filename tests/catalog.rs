@@ -136,3 +136,32 @@ fn party_specific_templates_are_pinned_separately() {
         );
     }
 }
+
+#[test]
+fn damaged_and_flat_templates_are_rejected_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let q = parse(
+        "version: 1\nquest: q\nparty: p\nsupport: {}\nruns: 1\nturns: [{wave: 1, actions: []}]",
+    )
+    .unwrap();
+    let catalog = fgo::catalog::Catalog {
+        templates: root.into(),
+        ..Default::default()
+    };
+    std::fs::write(root.join("selected-1.png"), b"invalid png").unwrap();
+    let mut bytes = vec![];
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, 8, 8);
+        encoder.set_color(png::ColorType::Rgba);
+        let flat: Vec<u8> = (0..64).flat_map(|i| [0, 10, 20, i * 3]).collect();
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&flat)
+            .unwrap();
+    }
+    std::fs::write(root.join("selected-2.png"), bytes).unwrap();
+    let error = catalog.preflight(&q).unwrap_err().to_string();
+    assert!(error.contains("selected-1.png") && error.contains("selected-2.png"));
+}

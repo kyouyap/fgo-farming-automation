@@ -3,6 +3,7 @@ pub mod catalog;
 pub mod config;
 mod mash;
 pub mod native_vision;
+mod preflight;
 pub mod support;
 pub mod vision;
 

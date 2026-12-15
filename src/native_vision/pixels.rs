@@ -18,17 +18,7 @@ pub(super) struct Pixels {
 
 impl Pixels {
     pub fn read(input: impl Read + Seek) -> Result<Self> {
-        let mut decoder = png::Decoder::new(BufReader::new(input));
-        decoder.set_transformations(png::Transformations::normalize_to_color8());
-        decoder.set_limits(png::Limits {
-            bytes: 32 * 1024 * 1024,
-        });
-        let mut reader = decoder.read_info()?;
-        ensure!(!reader.info().is_animated(), "animated PNG");
-        let size = reader.output_buffer_size().context("PNG too large")?;
-        ensure!(size <= 32 * 1024 * 1024, "decoded PNG exceeds 32 MiB");
-        let mut bytes = vec![0; size];
-        let info = reader.next_frame(&mut bytes)?;
+        let (info, bytes) = decode(input)?;
         let gray = match info.color_type {
             png::ColorType::Rgb | png::ColorType::Rgba => false,
             png::ColorType::Grayscale | png::ColorType::GrayscaleAlpha => true,
@@ -265,4 +255,41 @@ impl Template {
             score: best.score,
         })
     }
+}
+
+fn decode(input: impl Read + Seek) -> Result<(png::OutputInfo, Vec<u8>)> {
+    let mut decoder = png::Decoder::new(BufReader::new(input));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    decoder.set_limits(png::Limits {
+        bytes: 32 * 1024 * 1024,
+    });
+    let mut reader = decoder.read_info()?;
+    ensure!(!reader.info().is_animated(), "animated PNG");
+    let size = reader.output_buffer_size().context("PNG too large")?;
+    ensure!(size <= 32 * 1024 * 1024, "decoded PNG exceeds 32 MiB");
+    let mut bytes = vec![0; size];
+    let info = reader.next_frame(&mut bytes)?;
+    reader.finish()?;
+    Ok((info, bytes))
+}
+
+pub(crate) fn validate_template(path: &std::path::Path) -> Result<()> {
+    let (info, bytes) = decode(std::fs::File::open(path)?)?;
+    let stride = info.color_type.samples();
+    let channels = if stride <= 2 { 1 } else { 3 };
+    let mut sums = [0u64; 3];
+    let mut squares = [0u64; 3];
+    for pixel in bytes[..info.buffer_size()].chunks_exact(stride) {
+        for i in 0..channels {
+            let value = u64::from(pixel[i]);
+            sums[i] += value;
+            squares[i] += value * value;
+        }
+    }
+    let n = u128::from(info.width) * u128::from(info.height);
+    ensure!(
+        (0..channels).any(|i| u128::from(squares[i]) * n >= u128::from(sums[i]).pow(2) + 9 * n * n),
+        "画像の濃淡が不足しています"
+    );
+    Ok(())
 }

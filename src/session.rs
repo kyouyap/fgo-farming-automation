@@ -688,13 +688,7 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         cat.preflight(&q)?;
     }
     if !offline {
-        ensure!(
-            std::process::Command::new(".venv/bin/python")
-                .args(["scripts/prepare.py", "--offline"])
-                .status()?
-                .success(),
-            "依存関係を確認してください"
-        );
+        crate::preflight::dependencies(root)?;
     }
     let ce = cat.ce;
     if matches!(cmd, Command::Check { .. }) {

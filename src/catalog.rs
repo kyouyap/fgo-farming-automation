@@ -383,14 +383,29 @@ impl Catalog {
             add("confirm-ok");
             keys.push(key);
         }
-        let payload = serde_json::json!({"images": files, "keys":keys,"counts":self.templates.join("counts.json")});
-        let result = std::process::Command::new(".venv/bin/python")
-            .args(["-m", "vision.validate", &payload.to_string()])
-            .output()?;
+        let mut invalid = Vec::new();
+        for file in files {
+            if let Err(error) = crate::native_vision::validate_template(&file) {
+                invalid.push(format!("{} ({error})", file.display()));
+            }
+        }
+        if !keys.is_empty() {
+            let path = self.templates.join("counts.json");
+            let boxes: serde_json::Value = fs::read(&path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_default();
+            keys.push("ap".into());
+            for key in keys {
+                if !crate::preflight::valid_box(&boxes[&key]) {
+                    invalid.push(format!("{} ({key})", path.display()));
+                }
+            }
+        }
         ensure!(
-            result.status.success(),
-            "手本の不足または不正\n{}",
-            String::from_utf8_lossy(&result.stderr)
+            invalid.is_empty(),
+            "手本の不足または不正。README の画像登録手順を確認してください\n{}",
+            invalid.join("\n")
         );
         Ok(())
     }

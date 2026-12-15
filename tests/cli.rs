@@ -415,3 +415,8 @@ fn reconcile_ap_records_verified_manual_use_once_without_a_device() {
         .unwrap();
     assert_eq!(events, 2);
 }
+
+#[test]
+fn full_check_verifies_pins_and_png_without_python_or_device() {
+    offline_bridge("check");
+}

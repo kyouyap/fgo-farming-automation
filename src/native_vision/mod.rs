@@ -1,5 +1,6 @@
 mod ocr;
 mod pixels;
+pub(crate) use pixels::validate_template;
 pub mod support;
 
 use anyhow::{Result, ensure};
