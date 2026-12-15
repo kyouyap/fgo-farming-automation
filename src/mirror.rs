@@ -13,7 +13,7 @@ use std::{
     sync::mpsc::{self, Receiver},
     time::Duration,
 };
-#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct Geometry {
     pub window: u32,
@@ -890,6 +890,7 @@ impl Mirror {
         &mut self,
         tap: crate::actions::operation::PanelTap,
         verify: impl FnOnce(Frame) -> Result<()>,
+        arm: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         let (geometry, [x, y]) = tap.parts();
         let ((status, id), waited) = self.status()?;
@@ -905,6 +906,7 @@ impl Mirror {
             !self.cancel.load(std::sync::atomic::Ordering::SeqCst),
             "手動停止"
         );
+        arm()?;
         self.tool("tap", json!({"x":x,"y":y}))?;
         Ok(())
     }

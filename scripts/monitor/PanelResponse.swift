@@ -7,7 +7,7 @@ struct PanelField {
 
 private enum PanelKey: String, CodingKey {
     case screen, mode, pool, draws, points, cost, freeSlots, event, boxNumber, currency, giftSlots
-    case resetWhen, prizeClaimed, remaining, resetAvailable, row, item, quantity, target, current, after, levelCap, qp, selected
+    case resetWhen, prizeClaimed, remaining, resetAvailable, row, item, quantity, target, current, after, levelCap, qp, selected, selectedTotal
     case maxDraws, maxPoints, firstBox, maxBoxes, maxCurrency, maxStack, maxTotal, goal, maxQp, materials
     case allowDailyFree, free, exp, gain
 }
@@ -126,6 +126,7 @@ struct PanelConfirmation: Decodable {
                 + [values.field(.current, "現在のレベル", UInt32.self),
                    values.field(.after, "強化後のレベル", UInt32.self),
                    values.field(.levelCap, "レベル上限", UInt32.self),
+                   values.field(.selectedTotal, "選択素材の総数", UInt32.self),
                    values.field(.cost, "今回消費するQP", UInt32.self),
                    values.field(.qp, "QP残高", UInt32.self)] + progress
         }

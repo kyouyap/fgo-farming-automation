@@ -28,7 +28,9 @@ def server():
                 Path("screen").write_text("other")
             if case == "ledger":
                 raise AssertionError("settled query must not access the device")
-            x = 26 if case == "move" and statuses >= 4 else 20
+            moved = case == "move" and statuses >= 4
+            moved |= case == "after-move" and Path("screen").read_text() == "success"
+            x = 26 if moved else 20
             status = f"Connected — mirroring active (window: 320x180 pt, pos=({x},40), landscape)"
             data = {"content": [{"text": status}]}
         elif name == "screenshot":
@@ -200,8 +202,11 @@ def exercise_lottery_and_enhancement(root, run):
             wrong_target = dict(target, slot=3)
         policy = dict(mode="enhance", target=target, goal=9, max_qp=90, materials={"material": 2})
         material = dict(item="material", quantity=2, stock=3, protected=False, equipped=False)
-        before = dict(target=target, current=8, after=9, level_cap=10, qp=100, cost=90, selected=[material])
+        before = dict(target=target, current=8, after=9, level_cap=10, qp=100, cost=90, selected_total=2, selected=[material])
         result = dict(target=target, level=9, qp=10)
+        task(cwd, policy, panel("enhance", "before", dict(before, selected_total=3)),
+             panel("enhance_result", "success", result))
+        reject(cwd, "before", "素材の選択総数")
         good_result = panel("enhance_result", "success", result)
         wrong_result = panel("enhance_result", "other", dict(result, target=wrong_target))
         wrong_confirmation = panel("enhance", "last", dict(before, target=wrong_target))
@@ -318,7 +323,8 @@ def exercise(binary, root):
             Path("screen").write_text("before")
             run("stale", token, False)
         else:
-            run("reconcile", ok=False)
+            Path("screen").write_text("success")
+            run("reconcile", ok=False, error="決定操作の送信記録なし")
         assert [json.loads(x) for x in Path("touches").read_text().splitlines()] == [
             {"x": 230, "y": 132}
         ] * min(n, 2)
@@ -326,6 +332,11 @@ def exercise(binary, root):
             assert db.execute("SELECT confirmed FROM action_receipts").fetchall() == [(int(case != "move"),)]
     # Isolate the next simulated workspace from the unconfirmed move.
     (local / "actions").rename(local / "move-fixture")
+    Path("task.yaml").write_text("job: after-move\n" + profile)
+    Path("screen").write_text("before")
+    run("after-move", run("preview")["approve_once"], ok=False, error="結果画面の位置")
+    run("after-move", ok=False, error="結果画面の位置")
+    assert run("reconcile")["confirmed"]
     Path("task.yaml").write_text("job: same\n" + profile)
     for expected in [5, 10]:
         Path("screen").write_text("before")
@@ -338,11 +349,17 @@ def exercise(binary, root):
     token = run("preview")["approve_once"]
     run("late", token, ok=False)
     run("normal", token, ok=False)
-    assert len(Path("touches").read_text().splitlines()) == 4
+    assert len(Path("touches").read_text().splitlines()) == 5
     (local / "actions").rename(local / "late-fixture")
     run("late-status", run("preview")["approve_once"], ok=False)
-    assert len(Path("touches").read_text().splitlines()) == 4
+    assert len(Path("touches").read_text().splitlines()) == 5
     (local / "actions").rename(local / "late-status-fixture")
+    Path("task.yaml").write_text("job: interrupted-batch\n" + profile)
+    Path("screen").write_text("before")
+    token = run("preview", limit=3)["approve_batch"]
+    run("lost", token, ok=False, limit=3)
+    run("normal", token, ok=False, limit=3, error="今回の確定 0回、未確定 1回")
+    assert run("reconcile")["confirmed"]
     for case, count in [("batch", 3), ("batch-change", 2), ("batch-no-advance", 1)]:
         text = profile if case == "batch-no-advance" else profile.replace(
             "screen: gift_result", "screen: gift_result\n      advance: true")

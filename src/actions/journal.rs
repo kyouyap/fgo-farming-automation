@@ -101,6 +101,10 @@ impl Journal {
                 screen TEXT NOT NULL,
                 confirmed INTEGER NOT NULL DEFAULT 0 CHECK (confirmed IN (0, 1))
             );
+            CREATE TABLE IF NOT EXISTS action_dispatch (
+                receipt TEXT PRIMARY KEY NOT NULL REFERENCES action_receipts(receipt),
+                geometry TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS action_proofs (
                 digest BLOB PRIMARY KEY NOT NULL,
                 receipt TEXT UNIQUE NOT NULL REFERENCES action_receipts(receipt)
@@ -196,6 +200,31 @@ impl Journal {
         )?;
         tx.commit()?;
         Ok(Reservation::Reserved)
+    }
+
+    // Written only once, after final validation and immediately before the consuming tap.
+    pub(super) fn arm(&self, receipt: &str, mapping: &crate::mirror::Geometry) -> Result<()> {
+        let rows = self.db.execute(
+            "INSERT INTO action_dispatch(receipt,geometry)
+             SELECT receipt,? FROM action_receipts WHERE receipt=? AND confirmed=0",
+            params![serde_json::to_string(mapping)?, receipt],
+        )?;
+        ensure!(rows == 1, "未確定の予約がありません");
+        Ok(())
+    }
+
+    pub(super) fn dispatched_to(&self, receipt: &str) -> Result<crate::mirror::Geometry> {
+        let saved: Option<String> = self
+            .db
+            .query_row(
+                "SELECT geometry FROM action_dispatch WHERE receipt=?",
+                [receipt],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let raw =
+            saved.ok_or_else(|| anyhow::anyhow!("決定操作の送信記録なし。自動確定できません"))?;
+        Ok(serde_json::from_str(&raw)?)
     }
 
     /// Record independent evidence that the action succeeded.

@@ -70,17 +70,29 @@ impl Sample {
 
 trait Input {
     fn next(&mut self) -> Result<Frame>;
-    fn send(&mut self, sample: &Sample, reader: &mut Reader<'_>) -> Result<()>;
+    fn send(
+        &mut self,
+        sample: &Sample,
+        reader: &mut Reader<'_>,
+        arm: impl FnOnce() -> Result<()>,
+    ) -> Result<()>;
 }
 impl Input for Mirror {
     fn next(&mut self) -> Result<Frame> {
         ensure!(!self.cancel.load(Ordering::SeqCst), "手動停止");
         self.capture()
     }
-    fn send(&mut self, sample: &Sample, reader: &mut Reader<'_>) -> Result<()> {
-        self.send_panel(sample.intent()?, |frame| {
-            sample.recheck(&Sample::read(frame, reader)?)
-        })
+    fn send(
+        &mut self,
+        sample: &Sample,
+        reader: &mut Reader<'_>,
+        arm: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        self.send_panel(
+            sample.intent()?,
+            |frame| sample.recheck(&Sample::read(frame, reader)?),
+            arm,
+        )
     }
 }
 
@@ -91,11 +103,13 @@ fn result(
     attempts: usize,
 ) -> Result<(Usage, Sample)> {
     let (receipt, screen) = journal.pending()?.context("未確定の記録なし")?;
+    let mapping = journal.dispatched_to(&receipt)?;
     for i in 0..attempts {
         if i > 0 {
             std::thread::sleep(Duration::from_millis(350));
         }
         let frame = input.next()?;
+        ensure!(frame.geometry == mapping, "結果画面の位置が変わりました");
         let Ok(first) = Sample::read(frame, reader) else {
             continue;
         };
@@ -230,7 +244,13 @@ fn step(
         // Any failure after this line is ambiguous. Never dispatch again.
         let dispatch = Sample::read(input.next()?, reader)?;
         final_frame.recheck(&dispatch)?;
-        input.send(&dispatch, reader)?;
+        input.send(&dispatch, reader, || {
+            if opens {
+                Ok(())
+            } else {
+                journal.arm(&receipt, &dispatch.mapping)
+            }
+        })?;
 
         if opens {
             // A single reservation covers opening and confirming. Interruption
@@ -244,7 +264,7 @@ fn step(
             dialog.panel.confirm_dialog(&before)?;
             let checked = Sample::read(input.next()?, reader)?;
             dialog.recheck(&checked)?;
-            input.send(&checked, reader)?;
+            input.send(&checked, reader, || journal.arm(&receipt, &checked.mapping))?;
         }
         let (usage, ack) = result(input, reader, journal, 16)?;
         if round == limit || reached(&journal.policy, &usage) || !ack.panel.advance {
@@ -256,7 +276,7 @@ fn step(
         );
         let close = Sample::read(input.next()?, reader)?;
         ack.recheck(&close)?;
-        input.send(&close, reader)?;
+        input.send(&close, reader, || Ok(()))?;
     }
     bail!("実行回数の指定が不正です")
 }
@@ -310,6 +330,7 @@ pub fn run(
     let stop = mirror.cancel.clone();
     ctrlc::set_handler(move || stop.store(true, Ordering::SeqCst))?;
     let start = journal.sequence()?;
+    let prior_pending = journal.pending()?.is_some();
     let mut response = step(
         &mut mirror,
         &mut reader,
@@ -324,7 +345,7 @@ pub fn run(
             && limit > 1
             && let (Ok(total), Ok(pending)) = (journal.sequence(), journal.pending())
         {
-            let n = total - start - i64::from(pending.is_some());
+            let n = total - start - i64::from(pending.is_some() && !prior_pending);
             err.context(format!(
                 "今回の確定 {n}回、未確定 {}回",
                 u8::from(pending.is_some())

@@ -136,6 +136,7 @@ pub enum Screen {
         level_cap: u32,
         qp: u32,
         cost: u32,
+        selected_total: u32,
         selected: Vec<Material>,
         #[serde(skip_serializing_if = "Option::is_none")]
         exp: Option<Experience>,
@@ -324,6 +325,7 @@ impl Policy {
                     level_cap,
                     qp,
                     cost,
+                    selected_total,
                     selected,
                     exp,
                 },
@@ -377,6 +379,13 @@ impl Policy {
                 );
                 debit(&mut state.spent, *cost, *max_qp)?;
                 let mut seen = std::collections::BTreeSet::new();
+                ensure!(
+                    selected
+                        .iter()
+                        .try_fold(0u32, |sum, m| sum.checked_add(m.quantity))
+                        == Some(*selected_total),
+                    "素材の選択総数が不一致です"
+                );
                 for m in selected {
                     ensure!(
                         !m.item.trim().is_empty()

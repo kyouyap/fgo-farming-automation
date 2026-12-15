@@ -70,7 +70,7 @@ fn enhancements_check_identity_and_resources() {
             "mode: enhance, target: {{{target}}}, goal: 10, max_qp: 100, materials: {{x: 2}}"
         );
         let s = format!(
-            "screen: enhance, target: {{{target}}}, current: 8, after: 9, level_cap: 10, qp: 100, cost: 90, selected: [{{item: x, quantity: 2, stock: 2, protected: false, equipped: false}}]"
+            "screen: enhance, target: {{{target}}}, current: 8, after: 9, level_cap: 10, qp: 100, cost: 90, selected_total: 2, selected: [{{item: x, quantity: 2, stock: 2, protected: false, equipped: false}}]"
         );
         assert_eq!(check(&p, &s).unwrap().level, Some(9));
         for bad in [
@@ -182,7 +182,7 @@ fn persisted_reservations_cover_draws_reset_gifts_and_all_enhancements() {
                 "{{mode: enhance, target: {{{target}}}, goal: 9, max_qp: 90, materials: {{x: 2}}}}"
             ),
             &format!(
-                "{{screen: enhance, target: {{{target}}}, current: 8, after: 9, level_cap: 10, qp: 100, cost: 90, selected: [{{item: x, quantity: 2, stock: 2, protected: false, equipped: false}}]}}"
+                "{{screen: enhance, target: {{{target}}}, current: 8, after: 9, level_cap: 10, qp: 100, cost: 90, selected_total: 2, selected: [{{item: x, quantity: 2, stock: 2, protected: false, equipped: false}}]}}"
             ),
             Usage {
                 spent: 90,
@@ -209,6 +209,7 @@ fn rejected_batches_leave_usage_available_and_cannot_change_the_policy() {
         level_cap: 10,
         qp: 100,
         cost: 90,
+        selected_total: 3,
         selected: vec![
             Material {
                 item: "x".into(),
@@ -229,10 +230,16 @@ fn rejected_batches_leave_usage_available_and_cannot_change_the_policy() {
     assert!(journal.reserve("one", &screen, &screen).is_err());
     assert!(journal.pending().unwrap().is_none());
     assert_eq!(journal.usage().unwrap(), Usage::default());
-    let Screen::Enhance { selected, .. } = &mut screen else {
+    let Screen::Enhance {
+        selected,
+        selected_total,
+        ..
+    } = &mut screen
+    else {
         unreachable!()
     };
     selected.pop();
+    *selected_total = 2;
     assert_eq!(
         journal.reserve("one", &screen, &screen).unwrap(),
         Reservation::Reserved
@@ -362,7 +369,7 @@ fn experience_only_progress_is_pinned_to_the_next_attempt_even_after_restart() {
     let path = tmp.path().join("xp.sqlite3");
     let policy:Policy=serde_yaml_ng::from_str("{mode: enhance, target: {kind: craft_essence,id: base}, goal: 35, max_qp: 180, materials: {fodder: 3}}").unwrap();
     let screen = |remaining: u32, gain: u32, after: u32| -> Screen {
-        serde_json::from_value(serde_json::json!({"screen":"enhance","target":{"kind":"craft_essence","id":"base"},"current":32,"after":after,"level_cap":50,"qp":200,"cost":60,"selected":[{"item":"fodder","quantity":1,"stock":4,"protected":false,"equipped":false}],"exp":{"remaining":remaining,"gain":gain}})).unwrap()
+        serde_json::from_value(serde_json::json!({"screen":"enhance","target":{"kind":"craft_essence","id":"base"},"current":32,"after":after,"level_cap":50,"qp":200,"cost":60,"selected_total":1,"selected":[{"item":"fodder","quantity":1,"stock":4,"protected":false,"equipped":false}],"exp":{"remaining":remaining,"gain":gain}})).unwrap()
     };
     let mut j = Journal::open(&path, &policy).unwrap();
     for bad in [
