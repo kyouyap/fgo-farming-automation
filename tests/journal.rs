@@ -284,3 +284,42 @@ fn historical_schema_recovers_the_latest_victory_after_an_abort() -> anyhow::Res
     assert_eq!(run.usage.counts[&Gold], 1);
     Ok(())
 }
+
+#[test]
+fn first_mirrored_debit_marks_repeat_without_changing_classic_resume() -> anyhow::Result<()> {
+    use fgo::{
+        config::Fruit,
+        journal::{Event, Journal},
+        recovery::RefillAp,
+    };
+    for kind in [Fruit::Blue, Fruit::Gold] {
+        for mirrored in [false, true] {
+            let temp = tempfile::tempdir()?;
+            let mut j = Journal::open(temp.path())?;
+            let id = j.start(std::path::Path::new("profile"), "digest")?.id;
+            j.apply(&id, Event::Select(kind, Some(1), 3))?;
+            j.apply(
+                &id,
+                if mirrored {
+                    Event::ReserveBatch(
+                        kind,
+                        1,
+                        RefillAp {
+                            current: 1,
+                            cap: 142,
+                        },
+                        40,
+                    )
+                } else {
+                    Event::Reserve(kind)
+                },
+            )?;
+            j.apply(&id, Event::Confirmed)?;
+            drop(j);
+            let restored = Journal::open(temp.path())?.get(&id)?;
+            assert_eq!(restored.must_resume_repeat(), mirrored);
+            assert_eq!(restored.usage.counts[&kind], 1);
+        }
+    }
+    Ok(())
+}

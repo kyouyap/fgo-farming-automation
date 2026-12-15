@@ -128,7 +128,13 @@ pub struct Usage {
 }
 impl Usage {
     pub fn refilled_before_first_departure(&self, departure: u64) -> bool {
-        departure == 0 && self.before_ap.is_some() && self.counts.values().any(|&n| n > 0)
+        // Only these two fruits were supported by mirrored journals before
+        // PrepareRepeat. A legacy single-item Gold or Blue was a normal start.
+        departure == 0
+            && self.before_ap.is_some()
+            && [Fruit::Bronze, Fruit::Silver]
+                .iter()
+                .any(|kind| self.counts.get(kind).is_some_and(|&n| n > 0))
     }
 }
 

@@ -491,7 +491,7 @@ fn mirrored_blue_and_gold_require_accurate_projection_stock_and_budget() {
         used.counts.insert(kind, 1);
         assert!(matches!(next(&q, &used, &o), Decision::Stop(_)));
         used.before_ap = Some(5);
-        assert!(used.refilled_before_first_departure(0));
+        assert!(!used.refilled_before_first_departure(0));
         assert!(!used.refilled_before_first_departure(1));
     }
 }

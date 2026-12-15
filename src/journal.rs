@@ -531,6 +531,11 @@ impl Journal {
                             .is_some_and(|(minimum, maximum)| (minimum..=maximum).contains(&n)),
                         "消費数不明"
                     );
+                    // Carry the resume context atomically with the debit; do
+                    // not infer it from the fruit in a legacy single-item run.
+                    if r.departure == 0 {
+                        r.repeat_support_pending = true;
+                    }
                     u.before_ap = Some(ap.current);
                     n
                 } else {
