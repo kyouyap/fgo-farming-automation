@@ -1,7 +1,13 @@
 #!/bin/bash
-# Offline build smoke on macOS. Uses the host Cargo and ONNX caches, no workspace target.
+# Native macOS smoke. Only --fresh-deps downloads the locked dependencies.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+fresh=false
+case "$#:${1:-}" in
+    0:) ;;
+    1:--fresh-deps) fresh=true ;;
+    *) echo "usage: tests/clean_checkout.sh [--fresh-deps]" >&2; exit 2 ;;
+esac
 export GIT_ALLOW_PROTOCOL=
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/fgo-clean.XXXXXX")"
 trap 'rm -rf -- "$tmp"' EXIT
@@ -25,6 +31,18 @@ git -C .local/upstream/mash archive "$pin" src-tauri/src/runner |
     tar -x -C "$tmp/.local/upstream/mash"
 cd "$tmp"
 export CARGO_TARGET_DIR="$tmp/target" CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+if "$fresh"; then
+    export CARGO_HOME="$tmp/cargo-home" ORT_CACHE_DIR="$tmp/ort-cache"
+    mkdir -m 700 "$CARGO_HOME" "$ORT_CACHE_DIR"
+    unset ORT_LIB_PATH ORT_IOS_XCFWK_PATH ORT_STRATEGY
+    echo 'Bootstrapping empty Cargo and ONNX Runtime caches'
+    cargo build --locked --bins
+    test -d "$CARGO_HOME/registry/src"
+    test -d "$ORT_CACHE_DIR/dfbin"
+    # Discard only this disposable build before verifying the offline path.
+    cargo clean --target-dir "$tmp/target"
+    echo 'Fresh dependencies ready; rebuilding without network'
+fi
 # Cargo --offline does not restrict network calls made by dependency build scripts.
 /usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network*)' cargo build --offline --locked --bins
 swiftc -swift-version 5 -warnings-as-errors -module-cache-path "$tmp/swift-modules" scripts/monitor/*.swift -o "$tmp/Monitor"

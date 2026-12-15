@@ -30,6 +30,7 @@ git diff --check
 - 比較元の4モジュールを展開したパスを `FGA_SOURCE` で渡すと固定コミットのKotlinファイルも照合します。省略時に行うのは対応表の整合性検査です。
 - `--archives` で非公開の保存画像12テストも実行できます。顔と手札の登録元を `FGO_FACE_FRAMES`、旧版の比較用JSONLを `FGO_REFERENCE_FRAMES`、研鑽戦Ⅵの連続画像を `FGO_VI_FRAMES` で指定します。自然回復と果実一覧には `FGO_NATURAL_AP_REFERENCE_DIR`、`FGO_NATURAL_AP_TEMPLATES`、`FGO_FRUIT_FRAMES`、`FGO_FRUIT_TEMPLATES` が必要です。ログはローカルで管理してください。
 - 実機操作は含めません。別展開先からのビルドは `tests/clean_checkout.sh` で別に検証します。
+- `tests/clean_checkout.sh --fresh-deps` では、空の一時ディレクトリにCargoの依存とONNX Runtimeをダウンロードして初回ビルドします。そのビルド出力を破棄してネットワークを遮断し、再ビルドと台帳移行・起動確認を行います。インストール済みのRust・Swiftと、取得済みの固定版Mashを使います。別のMacへのインストールやOS権限の確認は含みません。
 
 ## 保存画像の連続再生と入力保留
 
