@@ -5,7 +5,7 @@ use crate::{
     mirror::Geometry,
     session::monitor_stop,
     support::{Choice, Search},
-    vision::{CaptureOrigins, Observation},
+    vision::{CaptureView, Observation},
     *,
 };
 use Decision::*;
@@ -23,18 +23,8 @@ enum Phase {
     Stopped,
 }
 struct PartySwitch {
-    geometry: Geometry,
-    origins: Option<CaptureOrigins>,
-    canvas: Option<[u32; 4]>,
+    view: CaptureView,
     previous_slot: u8,
-}
-
-impl PartySwitch {
-    fn same_view(&self, o: &Observation) -> bool {
-        self.geometry == o.geometry
-            && self.origins == o.capture_origins
-            && self.canvas == o.mirror_canvas
-    }
 }
 
 pub use crate::journal::MANUAL_SUPPORT;
@@ -64,6 +54,7 @@ pub struct Runner {
     scroll_retries: u8,
     prior_portrait: Option<Vec<u8>>,
     entering_quest: bool,
+    entry_view: Option<CaptureView>,
     checking_all: bool,
     swipes: u32,
     adjusting_from: Option<u32>,
@@ -112,6 +103,7 @@ impl Runner {
             scroll_retries: 0,
             prior_portrait: None,
             entering_quest: false,
+            entry_view: None,
             checking_all: false,
             swipes: 0,
             adjusting_from: None,
@@ -519,7 +511,7 @@ impl Runner {
                     && self
                         .party_switch
                         .as_ref()
-                        .is_none_or(|sent| sent.same_view(o))
+                        .is_none_or(|sent| sent.view.continues(o))
             })
     }
 
@@ -555,10 +547,11 @@ impl Runner {
         if self.run.party_switch_reserved {
             return Stop("編成切り替えを手動で確認してください");
         }
+        let Some(view) = CaptureView::capture(o) else {
+            return Stop("編成の表示領域が不明です");
+        };
         self.party_switch = Some(PartySwitch {
-            geometry: o.geometry.clone(),
-            origins: o.capture_origins.clone(),
-            canvas: o.mirror_canvas,
+            view,
             previous_slot: evidence.current,
         });
         Act(SelectParty(target))
@@ -777,6 +770,10 @@ impl Runner {
                 };
                 self.record(j, event)?;
             }
+            Act(Flow(FlowScreen::QuestMenu)) if self.q.initial_refill => {
+                self.entry_view = CaptureView::capture(o);
+                self.last = Some(o.screen.clone());
+            }
             Act(Confirm(_)) => {
                 self.debit_window = Some(o.geometry.window);
                 self.last = Some(o.screen.clone());
@@ -788,6 +785,13 @@ impl Runner {
         Ok(d)
     }
     fn decide(&mut self, o: &Observation, j: &mut Journal, elapsed: Duration) -> Result<Decision> {
+        if self
+            .entry_view
+            .as_ref()
+            .is_some_and(|view| !view.continues(o))
+        {
+            return Ok(Stop("初回のAP回復前後に表示領域が変化しました"));
+        }
         if self.initial_support_battle(o) {
             self.record(j, Event::Depart)?;
             return Ok(Stop(
@@ -813,7 +817,7 @@ impl Runner {
             self.record(j, Event::EnterBattle)?;
         }
         if let Some(sent) = &self.party_switch {
-            if o.screen_overlap || !sent.same_view(o) {
+            if o.screen_overlap || !sent.view.continues(o) {
                 return Ok(Stop("編成切り替え中に画面が変わりました"));
             }
             match o.screen.as_str() {
@@ -950,12 +954,25 @@ impl Runner {
                 "story_confirm"
                     if matches!(last, Some("story_skip" | "story_confirm"))
                         && self.q.flow.contains_key(&StoryConfirm) => {}
+                "refill_top" | "refill"
+                    if opened
+                        && self.q.initial_refill
+                        && self.entry_view.is_some()
+                        && self.run.flow_reserved.contains(&QuestMenu)
+                        && (!self.q.flow.contains_key(&QuestOpen)
+                            || self.run.flow_reserved.contains(&QuestOpen)) =>
+                {
+                    // Share recovery only. Picking the first support still leads to the party check.
+                    self.entering_quest = false;
+                    self.phase = Phase::Repeating;
+                }
                 "refill_top" | "refill" => {
                     return Ok(Stop(
                         "初回のクエスト選択でAPが不足しています。回復操作は行いません",
                     ));
                 }
                 "support" if (opened || last == Some("story_confirm")) && !o.screen_overlap => {
+                    self.entry_view = None;
                     self.entering_quest = false;
                 }
                 _ => return Ok(Stop("クエスト選択の遷移を確認できません")),
@@ -1004,7 +1021,15 @@ impl Runner {
             }
             return Ok(Stop("勝敗未確定。AP回復・次の出撃を保留しました"));
         }
+        if self.entry_view.is_some() && self.phase == Phase::Repeating {
+            match o.screen.as_str() {
+                "refill_top" | "refill" | "confirm" | "unknown" | "loading" => {}
+                "support" if self.run.usage.pending.is_some() => {}
+                _ => return Ok(Stop("初回のAP回復結果が未確認です")),
+            }
+        }
         if self.phase == Phase::Repeating
+            && self.repeat
             && !self.run.active
             && !self.awaiting_loot()
             && let Some(decision) = self
@@ -1109,6 +1134,7 @@ impl Runner {
                 );
             }
             self.record(j, Event::Confirmed)?;
+            self.entry_view = None;
             self.debit_window = None;
             if debited && self.q.mirrored {
                 return Ok(Stop(

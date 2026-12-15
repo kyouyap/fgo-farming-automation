@@ -1076,3 +1076,125 @@ fn menu_requires_two_unique_quest_marks_before_open_and_never_spends_pods() {
         assert_eq!(j.get(&r.run.id).unwrap().wins, u64::from(confirm));
     }
 }
+
+#[test]
+fn initial_refill_only_follows_an_approved_quest_and_never_reserves_repeat() {
+    use Fruit::Bronze;
+    use fgo::{Decision::*, recovery::RefillAp, vision::CaptureOrigins};
+    let text = format!(
+        "{BASE}{MENU}mirrored: true\nap_cost: 40\napples: [{{type: bronze, limit: 1}}]\ninitial_refill: true\n"
+    );
+    let q = parse(&text).unwrap();
+    assert!(parse(&text.replace("limit: 1", "limit: 0")).is_err());
+    assert!(parse(&text.replace(MENU, "")).is_err());
+    let frame = |id, screen| Observation {
+        id,
+        capture_origins: Some(CaptureOrigins {
+            skills: 43,
+            master: 117,
+            cards: 86,
+        }),
+        geometry: Geometry {
+            window: 1,
+            pixels: [868, 440],
+            points_size: [868, 440],
+            rect: [98, 39, 697, 392],
+            ..Default::default()
+        },
+        flow_button: Some([0.72, 0.75]),
+        ..ordinary(screen)
+    };
+    for condition in ["ok", "moved", "overlap", "unapproved", "empty", "unknown"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut j, mut r) = runner(tmp.path(), q.clone());
+        r.enter_quest_menu().unwrap();
+        let step = |r: &mut Runner, j: &mut Journal, o: &Observation| {
+            r.step(o, Duration::ZERO, j).unwrap()
+        };
+        for (id, kind) in [(1, FlowScreen::QuestMenu), (2, FlowScreen::QuestOpen)] {
+            let o = frame(id, kind.label());
+            assert_eq!(step(&mut r, &mut j, &o), Act(Intent::Flow(kind)));
+            if condition != "unapproved" || id == 1 {
+                r.record(&mut j, Event::ReserveFlow(kind)).unwrap();
+            }
+        }
+        let mut refill = frame(3, "refill");
+        refill.bronze_required = Some(1);
+        refill.stock.insert(Bronze, 20);
+        refill.items.insert(Bronze, [0.4, 0.4]);
+        match condition {
+            "moved" => refill.geometry.window += 1,
+            "overlap" => refill.screen_overlap = true,
+            "empty" => {
+                refill.stock.insert(Bronze, 0);
+            }
+            "unknown" => refill.bronze_required = None,
+            _ => {}
+        }
+        let result = step(&mut r, &mut j, &refill);
+        if condition != "ok" {
+            assert!(matches!(result, Stop(_)), "{condition} {result:?}");
+            assert!(r.run.usage.counts.is_empty());
+            continue;
+        }
+        assert_eq!(result, Act(Intent::Apple(Bronze)));
+        r.record(&mut j, Event::Select(Bronze, None, 20)).unwrap();
+        let mut confirm = frame(4, "confirm");
+        confirm.stock.insert(Bronze, 20);
+        confirm.selected = Some(Bronze);
+        confirm.confirm_at = Some([0.64, 0.81]);
+        confirm.ap = Some(30);
+        confirm.after_ap = Some(40);
+        confirm.ap_cap = Some(142);
+        confirm.quantity = Some(1);
+        confirm.quantity_max = Some(12);
+        assert_eq!(step(&mut r, &mut j, &confirm), Act(Intent::Confirm(Bronze)));
+        r.record(
+            &mut j,
+            Event::ReserveBatch(
+                Bronze,
+                1,
+                RefillAp {
+                    current: 30,
+                    cap: 142,
+                },
+                40,
+            ),
+        )
+        .unwrap();
+        confirm.id = 5;
+        assert_eq!(step(&mut r, &mut j, &confirm), Wait);
+        let mut support = frame(6, "support");
+        support.scroll_position = Some(96);
+        let result = step(&mut r, &mut j, &support);
+        assert!(matches!(result, Act(Intent::Pick(_)) | Wait), "{result:?}");
+        let run = j.get(&r.run.id).unwrap();
+        assert!(!run.must_resume_repeat() && !run.active);
+        assert_eq!(run.usage.pending, None);
+        assert_eq!(run.usage.counts[&Bronze], 1);
+        assert_eq!(run.departure, 0);
+        assert!(fgo::session::safe_resume(&mut j, &run.id, "q", &support).is_err());
+
+        let tmp2 = tempfile::tempdir().unwrap();
+        let (mut ledger, mut live) = runner(tmp2.path(), q.clone());
+        live.enter_quest_menu().unwrap();
+        let mut m = Mock::new();
+        m.push(&frame(1, "quest_menu"), 3);
+        m.push(&frame(2, "quest_open"), 4);
+        m.push(&refill, 3);
+        m.push(&confirm, 5);
+        m.push(&support, 3);
+        m.push(&frame(7, "party"), 3);
+        live.q.runs = fgo::config::Runs::Count(1);
+        m.push(&frame(8, "win"), 1);
+        let outcome = drive(&mut m, &mut live, &mut ledger, &AtomicBool::new(false));
+        let saved = ledger.get(&live.run.id).unwrap();
+        assert_eq!(m.taps.len(), 6, "{outcome:?}");
+        assert_eq!(saved.usage.counts[&Bronze], 1);
+        assert_eq!(saved.usage.pending, None);
+        assert_eq!(saved.departure, 1);
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert!(saved.finished && !saved.repeat_support_pending);
+        assert_eq!(saved.wins, 1);
+    }
+}

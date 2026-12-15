@@ -220,15 +220,13 @@ pub struct Observation {
     pub confirm_at: Option<[f64; 2]>,
 }
 #[derive(Clone)]
-pub(crate) struct TurnView {
+pub(crate) struct CaptureView {
     geometry: crate::mirror::Geometry,
     origins: CaptureOrigins,
     canvas: Option<[u32; 4]>,
-    wave: u8,
-    turn: u32,
 }
 
-impl TurnView {
+impl CaptureView {
     pub(crate) fn capture(o: &Observation) -> Option<Self> {
         if o.geometry.window == 0 || o.screen_overlap {
             return None;
@@ -237,8 +235,6 @@ impl TurnView {
             geometry: o.geometry.clone(),
             origins: o.capture_origins.clone()?,
             canvas: o.mirror_canvas,
-            wave: o.wave?,
-            turn: o.turn?,
         })
     }
     pub(crate) fn continues(&self, o: &Observation) -> bool {
@@ -246,6 +242,25 @@ impl TurnView {
             && self.geometry == o.geometry
             && o.capture_origins.as_ref() == Some(&self.origins)
             && o.mirror_canvas == self.canvas
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct TurnView {
+    view: CaptureView,
+    wave: u8,
+    turn: u32,
+}
+impl TurnView {
+    pub(crate) fn capture(o: &Observation) -> Option<Self> {
+        Some(Self {
+            view: CaptureView::capture(o)?,
+            wave: o.wave?,
+            turn: o.turn?,
+        })
+    }
+    pub(crate) fn continues(&self, o: &Observation) -> bool {
+        self.view.continues(o)
             && o.wave.is_none_or(|wave| wave == self.wave)
             && o.turn.is_none_or(|turn| turn == self.turn)
     }

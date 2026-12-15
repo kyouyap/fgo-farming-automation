@@ -124,7 +124,9 @@ impl Run {
     }
 
     pub fn must_resume_repeat(&self) -> bool {
-        self.repeat_support_pending || self.usage.refilled_before_first_departure(self.departure)
+        self.repeat_support_pending
+            || (!self.flow_reserved.contains(&FlowScreen::QuestMenu)
+                && self.usage.refilled_before_first_departure(self.departure))
     }
 }
 
@@ -579,7 +581,7 @@ impl Journal {
                     );
                     // Carry the resume context atomically with the debit; do
                     // not infer it from the fruit in a legacy single-item run.
-                    if r.departure == 0 {
+                    if r.departure == 0 && !r.flow_reserved.contains(&FlowScreen::QuestMenu) {
                         r.repeat_support_pending = true;
                     }
                     u.before_ap = Some(ap.current);
