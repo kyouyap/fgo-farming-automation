@@ -582,7 +582,10 @@ fn padded_panel_keeps_click_and_overlay_in_outer_window_pixels() {
             .read(&fs::read(&file).unwrap())
             .unwrap();
         assert_eq!(read.size, [width, height]);
-        assert_eq!(read.button, [721 * scale, 348 * scale]);
+        assert_eq!(
+            read.button_pixels(),
+            [(721 * scale) as f64, (348 * scale) as f64]
+        );
     }
     for bad in ["955,21,868,440", "33,21,866,440", "33,21,0,440"] {
         fs::write(&path, spec.replace("33,21,868,440", bad)).unwrap();

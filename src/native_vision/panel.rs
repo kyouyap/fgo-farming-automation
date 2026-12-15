@@ -77,13 +77,37 @@ enum Field {
     Rows(Vec<BTreeMap<String, Field>>),
 }
 
+// Positions are stored in half-units of the registered panel until dispatch.
+// Keeping integers here also makes approval and recheck comparisons exact.
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct PanelTarget {
+    reference: [usize; 2],
+    viewport: [usize; 4],
+    center2: [usize; 2],
+    swipe_end2: Option<usize>,
+}
+impl PanelTarget {
+    pub(crate) fn pixels(&self) -> ([f64; 2], Option<f64>) {
+        let [left, top, width, height] = self.viewport;
+        let [w, h] = self.reference;
+        let [x, y] = self.center2;
+        let vertical = |n: usize| top as f64 + (n * height) as f64 / (2 * h) as f64;
+        (
+            [
+                left as f64 + (x * width) as f64 / (2 * w) as f64,
+                vertical(y),
+            ],
+            self.swipe_end2.map(vertical),
+        )
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Reading {
     gift_page: gifts::Page,
-    pub(crate) swipe_to_y: Option<usize>,
+    pub(crate) target: PanelTarget,
     pub fields: Value,
     pub(crate) advance: bool,
-    pub button: [usize; 2],
     pub size: [usize; 2],
 }
 
@@ -846,14 +870,15 @@ impl Reader<'_> {
             .into();
         Ok((
             Reading {
-                swipe_to_y: gift_page.to_y.map(|y| top + y * height / h),
+                target: PanelTarget {
+                    reference: [w, h],
+                    viewport: [left, top, width, height],
+                    center2: [2 * x + bw, 2 * y + bh],
+                    swipe_end2: gift_page.to_y2,
+                },
                 gift_page,
                 advance: panel.advance && !panel.has_refund_evidence(),
                 fields: data,
-                button: [
-                    left + (x + bw / 2) * width / w,
-                    top + (y + bh / 2) * height / h,
-                ],
                 size,
             },
             proof,
@@ -905,6 +930,10 @@ fn dialog_values(before: &crate::actions::Screen) -> Option<Map<String, Value>> 
 }
 
 impl Reading {
+    pub fn button_pixels(&self) -> [f64; 2] {
+        self.target.pixels().0
+    }
+
     pub(crate) fn opens_dialog(&self) -> bool {
         matches!(
             self.fields["screen"].as_str(),
@@ -1374,6 +1403,25 @@ mod tests {
                 .gesture_delay(false)
                 .is_zero()
         );
+    }
+
+    #[test]
+    fn targets_preserve_half_pixels_and_both_scroll_endpoints() {
+        let target = PanelTarget {
+            reference: [640, 360],
+            viewport: [17, 21, 320, 180],
+            center2: [462, 261],
+            swipe_end2: Some(131),
+        };
+        assert_eq!(target.pixels(), ([132.5, 86.25], Some(53.75)));
+    }
+
+    #[test]
+    fn half_scale_canvas_rounds_the_two_edges_inside_the_window() {
+        let profile:Profile=serde_yaml_ng::from_str("size: [867,441]\nmirror_canvas: {window: [912,460], crop: [45,19,867,441]}\npanels: []").unwrap();
+        let Rect(x, y, w, h) = profile.viewport([456, 230]).unwrap();
+        assert_eq!([x, y, w, h], [23, 10, 433, 220]);
+        assert!(profile.viewport([456, 228]).is_err());
     }
 
     #[test]

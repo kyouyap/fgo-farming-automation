@@ -59,11 +59,11 @@ pub fn validate(yaml: &Path, data: &[u8]) -> Result<()> {
 
 pub(crate) struct PanelTap {
     mapping: Geometry,
-    point: [u32; 2],
-    to_y: Option<u32>,
+    point: [f64; 2],
+    to_y: Option<f64>,
 }
 impl PanelTap {
-    pub(crate) fn parts(self) -> (Geometry, [u32; 2], Option<u32>) {
+    pub(crate) fn parts(self) -> (Geometry, [f64; 2], Option<f64>) {
         (self.mapping, self.point, self.to_y)
     }
 }
@@ -96,29 +96,30 @@ impl Sample {
         Ok(())
     }
     fn intent(&self) -> Result<PanelTap> {
-        let [x, y] = self.panel.button;
-        let [w, h] = self.panel.size;
-        let to_y = self
-            .panel
-            .swipe_to_y
-            .map(|to| {
-                self.mapping
-                    .points([x as f64 / w as f64, to as f64 / h as f64])
-                    .map(|p| p[1])
-            })
-            .transpose()?;
+        let (pixels, end) = self.panel.target.pixels();
         ensure!(
-            to_y.is_some() == (self.panel.fields["screen"] == "scroll_gifts"),
+            end.is_some() == (self.panel.fields["screen"] == "scroll_gifts"),
             "受取一覧の移動先が不明です"
         );
-        Ok(PanelTap {
-            to_y,
-            mapping: self.mapping.clone(),
-            point: self
-                .mapping
-                .points([x as f64 / w as f64, y as f64 / h as f64])?,
-        })
+        panel_tap(&self.mapping, pixels, end)
     }
+}
+
+// Same width-derived backing scale as mirroir's ScreenshotGeometry.windowPoint.
+// Reject the extra rows some captures include below the actual window.
+fn panel_tap(mapping: &Geometry, pixels: [f64; 2], end: Option<f64>) -> Result<PanelTap> {
+    let [w, h] = mapping.pixels;
+    ensure!(
+        w > 0 && h > 0 && mapping.rect == [0, 0, w, h],
+        "パネルのウィンドウ範囲が不明です"
+    );
+    Ok(PanelTap {
+        mapping: mapping.clone(),
+        point: mapping.window_point(pixels)?,
+        to_y: end
+            .map(|y| mapping.window_point([pixels[0], y]).map(|p| p[1]))
+            .transpose()?,
+    })
 }
 
 trait Input {
@@ -457,6 +458,7 @@ fn step(
         journal.policy.review(&before, &mut projected)?;
         let second = Sample::read(input.next()?, reader)?;
         first.recheck(&second)?;
+        let intended = first.intent()?;
         let receipt = format!(
             "{:x}",
             Sha256::new()
@@ -465,7 +467,9 @@ fn step(
                 .chain_update(journal.attempt_count()?.to_be_bytes())
                 .chain_update(serde_json::to_vec(&first.mapping)?)
                 .chain_update([u8::from(opens)])
-                .chain_update(serde_json::to_vec(&first.panel.button)?)
+                .chain_update(b"panel-target-v2")
+                .chain_update(serde_json::to_vec(&first.panel.target)?)
+                .chain_update(serde_json::to_vec(&(intended.point, intended.to_y))?)
                 .chain_update(serde_json::to_vec(&before)?)
                 .chain_update(serde_json::to_vec(&gift_plan)?)
                 .finalize()
@@ -708,4 +712,19 @@ pub fn run(
     response["policy"] = serde_json::to_value(task.policy)?;
     response["usage"] = serde_json::to_value(journal.usage()?)?;
     Ok(response)
+}
+
+#[test]
+fn panel_gestures_use_one_scale_and_never_enter_extra_capture_rows() {
+    let mapping = Geometry {
+        pixels: [1736, 900],
+        points_size: [868, 440],
+        rect: [0, 0, 1736, 900],
+        ..Default::default()
+    };
+    let tap = panel_tap(&mapping, [231., 800.], Some(531.)).unwrap();
+    assert_eq!(tap.point, [115.5, 400.]);
+    assert_eq!(tap.to_y, Some(265.5));
+    assert!(panel_tap(&mapping, [231., 880.], None).is_err());
+    assert!(panel_tap(&mapping, [231., 800.], Some(880.)).is_err());
 }

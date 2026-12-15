@@ -98,12 +98,24 @@ impl Geometry {
             && (rw * 868).abs_diff(w * 697) <= 434
             && (rh * 440).abs_diff(h * 392) <= 220
     }
-    pub fn points(&self, xy: [f64; 2]) -> Result<[u32; 2]> {
+    // Mirroir uses one backing scale even when the screenshot includes
+    // extra rows below the actual window.
+    pub(crate) fn window_point(&self, pixels: [f64; 2]) -> Result<[f64; 2]> {
         ensure!(self.pixels[0] > 0, "invalid game area");
-        // Mirroir uses the screenshot width for both axes, even when the
-        // capture includes extra vertical pixels.
-        let points_per_pixel = f64::from(self.points_size[0]) / f64::from(self.pixels[0]);
-        let mut out = [0; 2];
+        let scale = f64::from(self.points_size[0]) / f64::from(self.pixels[0]);
+        let result = pixels.map(|pixel| pixel * scale);
+        for i in 0..2 {
+            ensure!(
+                (0.0..f64::from(self.pixels[i])).contains(&pixels[i])
+                    && (0.0..f64::from(self.points_size[i])).contains(&result[i]),
+                "outside window"
+            );
+        }
+        Ok(result)
+    }
+
+    pub fn points(&self, xy: [f64; 2]) -> Result<[u32; 2]> {
+        let mut pixels = [0.; 2];
         for i in 0..2 {
             let offset = self.rect[i];
             let length = self.rect[i + 2];
@@ -115,11 +127,13 @@ impl Geometry {
                         .is_some_and(|n| n <= self.pixels[i]),
                 "invalid game area"
             );
-            let point =
-                ((f64::from(offset) + xy[i] * f64::from(length)) * points_per_pixel).round();
-            ensure!(point < f64::from(self.points_size[i]), "outside window");
-            out[i] = point as u32;
+            pixels[i] = f64::from(offset) + xy[i] * f64::from(length);
         }
+        let out = self.window_point(pixels)?.map(|v| v.round() as u32);
+        ensure!(
+            out[0] < self.points_size[0] && out[1] < self.points_size[1],
+            "outside window"
+        );
         Ok(out)
     }
 }

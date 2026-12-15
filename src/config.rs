@@ -1223,7 +1223,9 @@ impl MirrorCanvas {
         );
         let sx = |v: u64| (v * a + w / 2) / w;
         let sy = |v: u64| (v * b + h / 2) / h;
-        let rect = [sx(x), sy(y), sx(cw), sy(ch)];
+        // Map both edges. Rounding an origin and a length separately can
+        // push a crop touching the right or bottom edge outside the window.
+        let rect = [sx(x), sy(y), sx(x + cw) - sx(x), sy(y + ch) - sy(y)];
         let [left, top, width, height] = rect;
         ensure!(
             left + width <= a && top + height <= b && width > 0 && height > 0,

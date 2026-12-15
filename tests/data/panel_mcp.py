@@ -217,7 +217,7 @@ def exercise_lottery_and_enhancement(root, run, *, only_skill=False):
     def confirm(cwd, before, result, expected, *, prior=0, wrong_result=None, wrong_target=None):
         (cwd / "screen").write_text(before)
         (cwd / "next-screen").write_text(result)
-        points = [{"x": 230, "y": 132}]
+        points = [{"x": 230, "y": 132.5}]
         preview = run("preview", cwd=cwd)
         assert not preview["sent"] and preview["projected"] == expected, (cwd.name, preview)
         assert touches(cwd) == points * prior, cwd.name
@@ -525,7 +525,7 @@ def exercise_skill_upgrades(workspace, task, run, reject, touches):
     (cwd / "screen").write_text("slot2-lv8")
     recovered = run("normal", check=True, cwd=cwd)
     assert recovered["usage"] == offer["projected"] and not recovered["sent"]
-    assert touches(cwd) == [dict(x=117, y=86)]
+    assert touches(cwd) == [dict(x=117.5, y=86)]
 
     cwd = workspace("menu-batch")
     configure(cwd)
@@ -542,7 +542,7 @@ def exercise_skill_upgrades(workspace, task, run, reject, touches):
     assert result["usage"]["skill_levels"] == {"1":9,"2":9,"3":9} and result["usage"]["spent"] == 20
     (cwd / "screen").write_text("slot3-lv8")
     run("preview", ok=False, error="目標に到達済み", cwd=cwd)
-    assert result["completed"] == 2 and touches(cwd) == [dict(x=117,y=86),dict(x=230,y=132)]
+    assert result["completed"] == 2 and touches(cwd) == [dict(x=117.5,y=86),dict(x=230,y=132.5)]
 
     cwd = workspace("skill-goals")
     configure(cwd, missing="slot3-result9")
@@ -565,7 +565,7 @@ def exercise_skill_upgrades(workspace, task, run, reject, touches):
     first = run("skill-batch", offer["approve_batch"], limit=3, cwd=cwd)
     assert first["completed"] == 2 and first["usage"]["skill_levels"] == {"1": 9}
     assert first["usage"]["level"] is None and first["usage"]["spent"] == 40
-    point = {"x": 230, "y": 132}
+    point = {"x": 230, "y": 132.5}
     assert touches(cwd) == [point] * 3   # Two upgrades and only the first result close.
     screen.write_text("slot3-lv8")
     run("preview", cwd=cwd, ok=False, error="次のスキル枠が不一致")
@@ -642,7 +642,7 @@ def exercise_skill_upgrades(workspace, task, run, reject, touches):
         assert opened["usage"]["spent"] == 0
         (cwd / "screen").write_text(name)
         run("preview", ok=False, error=error, cwd=cwd)
-        assert touches(cwd) == [dict(x=117, y=86)]
+        assert touches(cwd) == [dict(x=117.5, y=86)]
 
     cwd = workspace("shortage-restart")
     configure(cwd, plan)
@@ -657,7 +657,7 @@ def exercise_skill_upgrades(workspace, task, run, reject, touches):
     opening = run("preview", limit=4, cwd=cwd)
     arrived = run("normal", opening["approve_batch"], limit=4, cwd=cwd)
     assert arrived["completed"] == 1 and "skill_shortages" not in arrived["usage"]
-    assert touches(cwd) == [dict(x=117, y=86)]  # Never dismiss from the batch that opened the slot.
+    assert touches(cwd) == [dict(x=117.5, y=86)]  # Never dismiss from the batch that opened the slot.
     run("normal", opening["approve_batch"], limit=4, ok=False, error="承認時", cwd=cwd)
     skip = run("preview", limit=4, cwd=cwd)
     assert skip["confirmation"] == dict(screen="skip_skill_shortage", **shortage_fields)
@@ -672,7 +672,7 @@ def exercise_skill_upgrades(workspace, task, run, reject, touches):
     assert moved["relocation"]["action"] == skip["confirmation"] and not moved["sent"]
     recovered = run("relocated", check=True, accept=moved["relocation"]["token"], cwd=cwd)
     assert recovered["usage"] == skip["projected"] and not recovered["sent"]
-    assert touches(cwd) == [dict(x=117, y=86), point]
+    assert touches(cwd) == [dict(x=117.5, y=86), point]
     (cwd / "next-screen").write_text("slot3-lv8")
     next_offer = run("preview", cwd=cwd)
     assert next_offer["confirmation"]["slot"] == 3
@@ -682,7 +682,7 @@ def exercise_skill_upgrades(workspace, task, run, reject, touches):
     assert final["usage"]["skill_shortages"] == {"2": shortage}
     assert final["usage"]["skill_levels"] == {"1": 9, "2": 8, "3": 9}
     assert final["usage"]["spent"] == 20 and final["usage"]["materials"] == {"stone": 1}
-    assert touches(cwd) == [dict(x=117, y=86), point, dict(x=207, y=86), point]
+    assert touches(cwd) == [dict(x=117.5, y=86), point, dict(x=207.5, y=86), point]
 
     cwd = workspace("shortage-final-slot")
     configure(cwd, plan)
@@ -695,7 +695,7 @@ def exercise_skill_upgrades(workspace, task, run, reject, touches):
     result = run("normal", skip["approve_batch"], limit=4, cwd=cwd)
     assert result["completed"] == 1 and result["usage"] == skip["projected"]
     run("preview", ok=False, error="選択できる対象がありません", cwd=cwd)
-    assert touches(cwd) == [dict(x=117, y=86), point]
+    assert touches(cwd) == [dict(x=117.5, y=86), point]
     print("Skill goals verify ordered slots, share budgets, and recover exactly one matching result")
 
 
@@ -825,7 +825,7 @@ def exercise_checkboxes(root, run, *, boundary_only=False):
         offer = run("preview", limit=4, cwd=cwd)
         assert offer["confirmation"]["gift"] == approved
         result = run("checkbox-bound", offer["approve_batch"], limit=4, cwd=cwd)
-        assert touches(cwd) == [{"x": 230, "y": 62}, {"x": 289, "y": 17}], (name, touches(cwd))
+        assert touches(cwd) == [{"x": 230, "y": 62.5}, {"x": 289, "y": 17.5}], (name, touches(cwd))
         assert (cwd / "screen").read_text() == "checkbox-receipt"
         assert result["completed"] == 2 and result["usage"]["count"] == 2
         assert offer["confirmation"]["gift_plan"] == [approved]
@@ -861,8 +861,8 @@ def exercise_checkboxes(root, run, *, boundary_only=False):
     offer = run("preview", cwd=cwd)
     assert offer["confirmation"]["screen"] == "select_gift" and offer["confirmation"]["gift"] == expected
     assert offer["projected"]["selected_gift"] == expected and offer["projected"]["count"] == 0
-    click = {"x": 230, "y": 132}
-    receive_click = {"x": 289, "y": 17}
+    click = {"x": 230, "y": 132.5}
+    receive_click = {"x": 289, "y": 17.5}
     run("checkbox-lost", offer["approve_once"], ok=False, cwd=cwd)
     assert touches(cwd) == [click]
     for invalid in ["checkbox-base", "checkbox-wrong", "checkbox-multi", "checkbox-offscreen", "checkbox-no-button"]:
@@ -922,7 +922,7 @@ def exercise_checkboxes(root, run, *, boundary_only=False):
     result = run("normal", check=True, cwd=cwd)
     assert result["confirmed"] and not result["sent"]
     assert result["usage"] == offer["projected"] and "previous_gifts" not in result["usage"]
-    assert touches(cwd) == [{"x":230, "y":62}, click, receive_click]
+    assert touches(cwd) == [{"x":230, "y":62.5}, click, receive_click]
 
     cwd = file("checkbox-combined", both, listing=many, result_panel=proof)
     (cwd / "screen").write_text("checkbox-base")
@@ -930,7 +930,7 @@ def exercise_checkboxes(root, run, *, boundary_only=False):
     assert offer["confirmation"]["gift_plan"] == [previous, expected]
     result = run("checkbox-two", offer["approve_batch"], limit=3, cwd=cwd)
     assert result["completed"] == 3 and result["usage"]["count"] == 7
-    assert touches(cwd) == [{"x":230, "y":62}, click, receive_click]
+    assert touches(cwd) == [{"x":230, "y":62.5}, click, receive_click]
 
     mixed = dict(mode="gifts", max_total=10, max_gift_rows=2, select_gifts=True,
                  items=[dict(item="gold_xp", min_stack=3, max_stack=5, max_total=5),
@@ -968,7 +968,7 @@ def exercise_checkboxes(root, run, *, boundary_only=False):
     (cwd / "screen").write_text("checkbox-base")
     offer = run("preview", limit=3, cwd=cwd)
     assert offer["confirmation"]["gift_plan"] == [silver]
-    assert touches(cwd) == [{"x":230, "y":62}, click, receive_click]
+    assert touches(cwd) == [{"x":230, "y":62.5}, click, receive_click]
 
     lottery = dict(mode="lottery", event="winter", first_box=1, max_boxes=1, max_draws=10, max_currency=20,
                    on_full={key: value for key, value in policy.items() if key != "mode"})
@@ -1158,8 +1158,8 @@ def exercise_material_inventory(root, run, *, ce_base=False, pages_only=False, c
 
     first_click = {"x": 270, "y": 83}
     second_click = {"x": 270, "y": 163}
-    finish_click = {"x": 289, "y": 17}
-    enhance_click = {"x": 230, "y": 132}
+    finish_click = {"x": 289, "y": 17.5}
+    enhance_click = {"x": 230, "y": 132.5}
     if ce_repeat:
         replacement = {
             "before": "second-list", "inventory-base-ready": "second-ready", "inventory-empty": "second-empty",
@@ -2007,7 +2007,7 @@ def exercise(binary, root, *, only=None):
             assert run("ledger")["settled_count"] == 0
             assert run("preview")["approve_once"] != token
         assert [json.loads(x) for x in Path("touches").read_text().splitlines()] == [
-            {"x": 230, "y": 132}
+            {"x": 230, "y": 132.5}
         ] * min(n, 2)
         with sqlite3.connect(local / f"actions/job-{n}.sqlite3") as db:
             assert db.execute("SELECT confirmed FROM action_receipts").fetchall() == ([(1,)] if case != "move" else [])
@@ -2149,7 +2149,7 @@ def exercise(binary, root, *, only=None):
     run("change", lower, ok=False)
     assert not Path("touches").read_text()
     assert run("normal", lower)["usage"]["count"] == 5
-    assert json.loads(Path("touches").read_text()) == {"x": 230, "y": 132}
+    assert json.loads(Path("touches").read_text()) == {"x": 230, "y": 132.5}
 
     # Five already received. A stack of six is legal by itself but not within the remaining five.
     Path("task.yaml").write_text(listing.replace("job: sorted", "job: limited")
@@ -2180,7 +2180,7 @@ def exercise(binary, root, *, only=None):
     res=run("scroll",offer["approve_batch"],limit=2)
     assert res["usage"]["count"]==5 and res["usage"]["scrolls"]==1 and res["completed"]==2
     gesture=dict(from_x=76,from_y=130,to_x=76,to_y=65,duration_ms=470,expect_change=True)
-    assert list(map(json.loads,Path("touches").read_text().splitlines()))==[gesture,dict(x=230,y=132)]
+    assert list(map(json.loads,Path("touches").read_text().splitlines()))==[gesture,dict(x=230,y=132.5)]
     Path("screen").write_text("other")
     run("preview",ok=False,error="累積上限")
     bad_page=listing[listing.index("    - screen: gift_list"):listing.index("    - screen: gift_result")].replace("image: before","image: last").replace("value: r2","value: r4")

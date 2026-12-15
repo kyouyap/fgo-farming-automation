@@ -12,7 +12,7 @@ pub(super) struct ScrollSpec {
 pub(super) struct Page {
     pub rows: Vec<GiftRow>,
     pub plan: Vec<GiftRow>,
-    pub to_y: Option<usize>,
+    pub to_y2: Option<usize>,
 }
 
 use std::collections::BTreeSet;
@@ -420,13 +420,12 @@ impl Reader<'_> {
             .as_ref()
             .filter(|_| scroll)
             .context("対象の受取行が見つかりません")?;
-        let center = |row: &RowSpec| row.band[0] + (row.band[1] - row.band[0]) / 2;
         let top = panel.gift_rows.first().context("先頭行がありません")?;
         let last = panel.gift_rows.last().context("末尾行がありません")?;
-        page.to_y = Some(center(top));
+        page.to_y2 = Some(top.band[0] + top.band[1]);
         Ok((
             serde_json::json!({"screen":"scroll_gifts","rows":page.rows,"free_slots":capacity}),
-            [spec.x, center(last), 0, 0],
+            [spec.x, last.band[0], 0, last.band[1] - last.band[0]],
         ))
     }
 }
