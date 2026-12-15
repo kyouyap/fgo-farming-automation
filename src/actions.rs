@@ -25,6 +25,28 @@ pub enum ResetWhen {
     Never,
 }
 
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LotteryDraw {
+    pub draws: u32,
+    pub currency: u32,
+    pub cost: u32,
+    pub gift_slots: u32,
+}
+
+impl LotteryDraw {
+    fn project(self, usage: &Usage, max_draws: u32, max_currency: u32) -> Result<(u32, u32)> {
+        ensure!(
+            self.cost <= self.currency && self.draws <= self.gift_slots,
+            "通貨またはプレゼント枠"
+        );
+        let (mut count, mut spent) = (usage.count, usage.spent);
+        debit(&mut count, self.draws, max_draws)?;
+        debit(&mut spent, self.cost, max_currency)?;
+        Ok((count, spent))
+    }
+}
+
 fn zero(n: &u32) -> bool {
     *n == 0
 }
@@ -293,6 +315,8 @@ pub enum Screen {
         reset_available: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         prize_claimed: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        next_draw: Option<LotteryDraw>,
     },
     LotteryFull {
         event: String,
@@ -1057,6 +1081,20 @@ impl Policy {
     }
 
     pub(crate) fn review(&self, screen: &Screen, state: &mut Usage) -> Result<()> {
+        ensure!(
+            !matches!(
+                screen,
+                Screen::Reset {
+                    next_draw: None,
+                    ..
+                }
+            ),
+            "箱切替後の抽選に必要な通貨とプレゼント枠が未確認です"
+        );
+        self.review_recorded(screen, state)
+    }
+
+    fn review_recorded(&self, screen: &Screen, state: &mut Usage) -> Result<()> {
         self.validate_plan()?;
         ensure!(
             state.received.is_none()
@@ -1327,12 +1365,13 @@ impl Policy {
                         && first_box.checked_add(state.resets) == Some(*box_number),
                     "イベントまたは箱番号"
                 );
-                ensure!(
-                    cost <= currency && draws <= gift_slots,
-                    "通貨またはプレゼント枠"
-                );
-                debit(&mut state.count, *draws, *max_draws)?;
-                debit(&mut state.spent, *cost, *max_currency)?;
+                (state.count, state.spent) = LotteryDraw {
+                    draws: *draws,
+                    currency: *currency,
+                    cost: *cost,
+                    gift_slots: *gift_slots,
+                }
+                .project(state, *max_draws, *max_currency)?;
             }
             (
                 Self::Lottery {
@@ -1349,6 +1388,7 @@ impl Policy {
                     box_number,
                     remaining,
                     prize_claimed,
+                    next_draw,
                     reset_available: true,
                 },
             ) => {
@@ -1370,6 +1410,10 @@ impl Policy {
                         && state.spent < *max_currency,
                     "箱切替条件"
                 );
+                if let Some(draw) = next_draw {
+                    draw.project(state, *max_draws, *max_currency)
+                        .context("箱切替後の抽選に必要な通貨・プレゼント枠または累積上限")?;
+                }
                 debit(&mut state.resets, 1, max_boxes.saturating_sub(1))?;
             }
             (

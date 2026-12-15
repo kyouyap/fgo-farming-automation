@@ -400,6 +400,41 @@ impl Profile {
         }
     }
 }
+impl Panel {
+    fn validate_reset_draw(&self) -> Result<()> {
+        let Some(draw) = self.fields.get("next_draw") else {
+            return Ok(());
+        };
+        let required = ["draws", "currency", "cost", "gift_slots"];
+        let Field::Group(draw) = draw else {
+            anyhow::bail!("箱切替後の抽選条件は next_draw: !group で登録してください");
+        };
+        ensure!(
+            matches!(self.screen.as_str(), "reset" | "reset_ready")
+                && draw.len() == required.len()
+                && required.iter().all(|key| draw.contains_key(*key)),
+            "箱切替の next_draw には draws・currency・cost・gift_slots が必要です"
+        );
+        let mut occupied = vec![
+            materials::rect(self.title.rect),
+            materials::rect(self.button.rect),
+        ];
+        for (name, field) in &self.fields {
+            if name != "next_draw" {
+                occupied.extend(materials::field_rects(field)?);
+            }
+        }
+        for field in draw.values() {
+            occupied.extend(materials::independent_count(
+                field,
+                &occupied,
+                "箱切替後の抽選回数・消費・残高・空き枠には別々の画像範囲が必要です",
+            )?);
+        }
+        Ok(())
+    }
+}
+
 impl Reader<'_> {
     pub(crate) fn gesture_delay(&self, swipe: bool) -> std::time::Duration {
         std::time::Duration::from_millis(self.profile.gestures.milliseconds(swipe).into())
@@ -485,6 +520,7 @@ impl Reader<'_> {
             panel.validate_material_slots(size)?;
             panel.validate_gift_result(size)?;
             panel.validate_enhancement_result()?;
+            panel.validate_reset_draw()?;
             collect(&panel.fields, &mut marks, size)?;
         }
         let mut hash = Sha256::new().chain_update(Sha256::digest(yaml));
@@ -1350,7 +1386,11 @@ impl Playback {
                 _ => anyhow::bail!("確認画面の画像指定が不正です"),
             }
             let mut reserved = prior.clone();
-            self.policy.review(&before, &mut reserved)?;
+            if let Some(db) = journal {
+                db.review_playback(&step.receipt, &before, &mut reserved)?;
+            } else {
+                self.policy.review(&before, &mut reserved)?;
+            }
             reader.material_budget(&self.policy, &reserved);
             let outcome = step.result.and_then(|path| {
                 let png = std::fs::read(root.join(path)).ok()?;

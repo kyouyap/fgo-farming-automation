@@ -4,6 +4,7 @@ import Foundation
 @MainActor
 enum PanelSessionTest {
     static func main() async throws {
+        try lotteryResetResponses()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let executable = root.appendingPathComponent("target/debug/panel-action")
         try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -989,6 +990,54 @@ enum PanelSessionTest {
     private static func calls(_ root: URL) throws -> [[String]] {
         let lines = try String(contentsOf: root.appendingPathComponent("calls.jsonl"), encoding: .utf8)
         return try lines.split(separator: "\n").map { try JSONDecoder().decode([String].self, from: Data($0.utf8)) }
+    }
+
+    private static func lotteryResetResponses() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let policy: [String: Any] = [
+            "mode": "lottery", "event": "winter", "first_box": 1, "max_boxes": 2,
+            "max_currency": 40, "max_draws": 20,
+        ]
+        let usage: [String: Any] = ["count": 10, "spent": 20, "resets": 0, "materials": [:]]
+        let projection = usage.merging(["resets": 1]) { _, next in next }
+        let reset: [String: Any] = [
+            "screen": "reset", "event": "winter", "box_number": 1, "remaining": 0, "reset_available": true,
+        ]
+        let affordable = ["draws": 10, "cost": 20, "currency": 20, "gift_slots": 10]
+        func decode(_ draw: Any?, projected: [String: Any] = projection) throws -> PanelResponse {
+            var action = reset
+            action["next_draw"] = draw
+            let output: [String: Any] = [
+                "job": "lottery-reset", "policy": policy, "usage": usage, "confirmation": action,
+                "projected": projected, "sent": false, "approve_once": token, "opens_dialog": true,
+            ]
+            return try decoder.decode(PanelResponse.self, from: JSONSerialization.data(withJSONObject: output))
+        }
+        guard case .offer(let approved) = try decode(affordable) else { fatalError("Missing verified lottery reset") }
+        precondition(approved.confirmation.fields.contains { $0.label == "イベント通貨残高" && $0.value == "20" })
+        precondition(approved.confirmation.fields.contains { $0.label == "プレゼントの空き枠" && $0.value == "10" })
+        precondition(approved.projected.spent == 20 && approved.projected.count == 10 && approved.projected.resets == 1)
+
+        for draw: [String: Int]? in [
+            nil,
+            affordable.merging(["gift_slots": 0]) { _, new in new },
+            affordable.merging(["currency": 19]) { _, new in new },
+            affordable.merging(["draws": 11, "gift_slots": 11]) { _, new in new },
+            affordable.merging(["cost": 21, "currency": 21]) { _, new in new },
+        ] {
+            do {
+                _ = try decode(draw)
+                fatalError("An unverified or unaffordable reset produced an approval")
+            } catch is DecodingError {}
+        }
+        do {
+            _ = try decode(affordable, projected: projection.merging(["spent": 21]) { _, new in new })
+            fatalError("A reset with a debit produced an approval")
+        } catch is DecodingError {}
+        let legacy = try decoder.decode(PanelConfirmation.self, from: JSONSerialization.data(withJSONObject: reset))
+        precondition(legacy.resetsLottery)
+        print("Lottery reset requires a funded next draw while retaining legacy receipt decoding")
     }
 
     private static let token = String(repeating: "a", count: 64)

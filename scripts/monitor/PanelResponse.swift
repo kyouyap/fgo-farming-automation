@@ -8,7 +8,7 @@ struct PanelField: Equatable {
 private enum PanelKey: String, CodingKey {
     case material, pickMaterials, rows, maxScrolls, gift, giftPlan, previousGifts, maxGiftRows, selectGifts, maxPickMaterials, selection, slot
     case nextPage, levels, screen, mode, pool, draws, points, cost, freeSlots, event, boxNumber, currency, giftSlots
-    case resetWhen, prizeClaimed, remaining, resetAvailable, row, item, quantity, target, current, after, levelCap, qp, selected, selectedTotal
+    case resetWhen, prizeClaimed, remaining, resetAvailable, nextDraw, row, item, quantity, target, current, after, levelCap, qp, selected, selectedTotal
     case maxDraws, maxPoints, firstBox, maxBoxes, maxCurrency, maxStack, maxTotal, goal, maxQp, materials
     case allowDailyFree, maxSummons, free, exp, gain
     case onFull, full, items
@@ -195,6 +195,14 @@ struct PanelGiftScroll {
     }
 }
 
+private struct PanelLotteryDraw: Decodable {
+    let draws, currency, cost, giftSlots: UInt32
+
+    var fitsStockAndBalance: Bool {
+        draws > 0 && draws <= giftSlots && cost > 0 && cost <= currency
+    }
+}
+
 struct PanelConfirmation: Decodable {
     private enum Screen: String, Decodable {
         case friendPoints = "friend_points", dailyFree = "daily_free", lottery, lotteryFull = "lottery_full", reset, gift, enhance, redirect, ascend
@@ -264,6 +272,8 @@ struct PanelConfirmation: Decodable {
     var isEnhancement: Bool { screen == .enhance }
     var skillStep: PanelSkillStep? { enhancementIdentity?.skillStep }
     var isLotteryFull: Bool { screen == .lotteryFull }
+    var resetsLottery: Bool { screen == .reset }
+    fileprivate let nextLotteryDraw: PanelLotteryDraw?
     var isGiftScroll: Bool { giftScroll != nil }
     var hasPendingState: Bool {
         skillMenu != nil || skillSkip != nil || isLotteryFull || isGiftScroll || checkboxGift != nil || materialSelection != nil || materialInventory != nil
@@ -283,6 +293,7 @@ struct PanelConfirmation: Decodable {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: PanelKey.self)
         screen = try values.decode(Screen.self, forKey: .screen)
+        nextLotteryDraw = screen == .reset ? try values.decodeIfPresent(PanelLotteryDraw.self, forKey: .nextDraw) : nil
         skillMenu = screen == .openSkill ? try PanelSkillMenu(from: decoder) : nil
         skillSkip = screen == .skipSkillShortage ? try PanelSkillSkip(from: decoder) : nil
         enhancementIdentity = screen == .enhance ? try EnhancementIdentity(values: values) : nil
@@ -402,10 +413,22 @@ struct PanelConfirmation: Decodable {
         case .reset:
             mode = .lottery
             title = "ボックス切替"
-            fields = try [values.field(.event, "イベント", String.self),
-                          values.field(.boxNumber, "切替前の箱番号", UInt32.self),
-                          values.field(.remaining, "箱の残りの景品数", UInt32.self),
-                          values.field(.resetAvailable, "切替可能", Bool.self)] + (values.contains(.prizeClaimed) ? [values.field(.prizeClaimed, "当たり景品を取得済み", Bool.self)] : [])
+            var details = try [values.field(.event, "イベント", String.self),
+                               values.field(.boxNumber, "切替前の箱番号", UInt32.self),
+                               values.field(.remaining, "箱の残りの景品数", UInt32.self),
+                               values.field(.resetAvailable, "切替可能", Bool.self)]
+            if values.contains(.prizeClaimed) {
+                details.append(try values.field(.prizeClaimed, "当たり景品を取得済み", Bool.self))
+            }
+            if let draw = nextLotteryDraw {
+                details += [
+                    PanelField(label: "切替後の抽選回数", value: draw.draws.formatted()),
+                    PanelField(label: "切替後の抽選費用", value: draw.cost.formatted()),
+                    PanelField(label: "イベント通貨残高", value: draw.currency.formatted()),
+                    PanelField(label: "プレゼントの空き枠", value: draw.giftSlots.formatted()),
+                ]
+            }
+            fields = details
         case .gift:
             mode = .gifts
             title = "プレゼント受取"
@@ -614,7 +637,7 @@ struct PanelSkillStep {
 struct PanelUsage: Decodable, Equatable {
     private(set) var count: UInt32
     private(set) var spent: UInt32
-    let resets: UInt32
+    private(set) var resets: UInt32
     let level: UInt32?
     private var skillLevels: [Int: UInt32]?
     var skillProgress: [Int: UInt32] { skillLevels ?? [:] }
@@ -641,6 +664,24 @@ struct PanelUsage: Decodable, Equatable {
 
     var scrollCount: UInt32 { scrolls ?? 0 }
     var summonCount: UInt32 { summons ?? 0 }
+
+    func matchesLotteryReset(from before: PanelUsage) -> Bool {
+        let (next, overflow) = before.resets.addingReportingOverflow(1)
+        guard !overflow else { return false }
+        var expected = before
+        expected.resets = next
+        return self == expected
+    }
+
+    fileprivate func afterDraw(_ draw: PanelLotteryDraw) -> Self? {
+        let (count, countOverflow) = self.count.addingReportingOverflow(draw.draws)
+        let (spent, spentOverflow) = self.spent.addingReportingOverflow(draw.cost)
+        guard !countOverflow, !spentOverflow else { return nil }
+        var usage = self
+        usage.count = count
+        usage.spent = spent
+        return usage
+    }
 
     func matchesSummons(from before: PanelUsage, rounds: Int) -> Bool {
         UInt64(summonCount) == UInt64(before.summonCount) + UInt64(rounds)
@@ -1442,6 +1483,15 @@ enum PanelResponse: Decodable {
         let opensDialog = try values.decodeIfPresent(Bool.self, forKey: .opensDialog) ?? false
         guard policy.acceptsUsage(projected) else {
             throw DecodingError.dataCorruptedError(forKey: .projected, in: values, debugDescription: "操作後の見込みと設定が不一致")
+        }
+        if confirmation.resetsLottery {
+            guard let draw = confirmation.nextLotteryDraw, draw.fitsStockAndBalance,
+                  projected.matchesLotteryReset(from: usage),
+                  let afterDraw = projected.afterDraw(draw),
+                  policy.limits.allSatisfy({ $0.used(afterDraw) <= $0.maximum }) else {
+                throw DecodingError.dataCorruptedError(forKey: .projected, in: values,
+                                                       debugDescription: "箱切替後の通貨・空き枠または予算が不一致")
+            }
         }
         if let menu = confirmation.skillMenu {
             guard let plan = policy.skillPlan, let progress = menu.progress(plan, usage: usage), !opensDialog,

@@ -340,13 +340,45 @@ impl Journal {
             }
             let screen: String = row.get(1)?;
             let screen = serde_json::from_str(&screen)?;
-            policy.review(&screen, &mut usage)?;
+            policy.review_recorded(&screen, &mut usage)?;
             if let Some(outcome) = row.get::<_, Option<String>>(2)? {
                 serde_json::from_str::<EnhancementResult>(&outcome)?.apply(&screen, &mut usage)?;
             }
         }
         ensure!(usage == self.usage()?, "照合用台帳の消費合計が一致しません");
         Ok((usage, prior))
+    }
+
+    pub(crate) fn review_playback(
+        &self,
+        receipt: &str,
+        screen: &Screen,
+        usage: &mut Usage,
+    ) -> Result<()> {
+        if matches!(
+            screen,
+            Screen::Reset {
+                next_draw: None,
+                ..
+            }
+        ) {
+            let reserved: Option<String> = self
+                .db
+                .query_row(
+                    "SELECT screen FROM action_receipts WHERE receipt = ?",
+                    [receipt],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(reserved) = reserved {
+                ensure!(
+                    serde_json::from_str::<Screen>(&reserved)? == *screen,
+                    "記録IDの競合"
+                );
+                return self.policy.review_recorded(screen, usage);
+            }
+        }
+        self.policy.review(screen, usage)
     }
 
     pub fn replay(&mut self, review: &Review) -> Result<Usage> {

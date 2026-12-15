@@ -35,14 +35,81 @@ fn replay_rejects_conflicting_receipts_and_unconfirmed_spend() {
 fn lottery_requires_empty_box_and_budget_for_the_next_box() {
     let policy =
         "mode: lottery, event: winter, first_box: 1, max_boxes: 2, max_draws: 20, max_currency: 40";
-    let reset = "screen: reset, event: winter, box_number: 1, remaining: 0, reset_available: true";
+    let legacy = "screen: reset, event: winter, box_number: 1, remaining: 0, reset_available: true";
+    assert!(check(policy, legacy).is_err());
+    let reset = "screen: reset, event: winter, box_number: 1, remaining: 0, reset_available: true, next_draw: {draws: 10, currency: 20, cost: 20, gift_slots: 10}";
     assert_eq!(check(policy, reset).unwrap().resets, 1);
     assert!(check(policy, &reset.replace("remaining: 0", "remaining: 1")).is_err());
     assert!(check(&policy.replace("max_boxes: 2", "max_boxes: 1"), reset).is_err());
+    for denied in [
+        reset.replace("currency: 20", "currency: 19"),
+        reset.replace("gift_slots: 10", "gift_slots: 9"),
+        reset.replace("draws: 10", "draws: 0"),
+        reset.replace("cost: 20", "cost: 0"),
+    ] {
+        assert!(check(policy, &denied).is_err(), "{denied}");
+    }
+    assert!(check(&policy.replace("max_draws: 20", "max_draws: 9"), reset).is_err());
+    assert!(
+        check(
+            &policy.replace("max_currency: 40", "max_currency: 19"),
+            reset
+        )
+        .is_err()
+    );
     let draw = "screen: lottery, event: winter, box_number: 1, draws: 10, currency: 20, cost: 20, gift_slots: 10";
     assert_eq!(check(policy, draw).unwrap().count, 10);
     assert!(check(policy, &draw.replace("currency: 20", "currency: 19")).is_err());
     assert!(check(policy, &draw.replace("gift_slots: 10", "gift_slots: 0")).is_err());
+}
+
+#[test]
+fn recorded_legacy_lottery_reset_replays_without_authorizing_a_new_reset() {
+    let policy: Policy = serde_yaml_ng::from_str(
+        "{mode: lottery, event: winter, first_box: 1, max_boxes: 2, max_draws: 10, max_currency: 20}",
+    ).unwrap();
+    let screen: Screen = serde_yaml_ng::from_str(
+        "{screen: reset, event: winter, box_number: 1, remaining: 0, reset_available: true, next_draw: {draws: 10, currency: 20, cost: 20, gift_slots: 10}}",
+    ).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("actions.sqlite3");
+    {
+        let mut journal = Journal::open(&path, &policy).unwrap();
+        assert_eq!(
+            journal.reserve("old", &screen, &screen).unwrap(),
+            Reservation::Reserved
+        );
+    }
+    rusqlite::Connection::open(&path).unwrap().execute(
+        "UPDATE action_receipts SET screen=json_remove(screen, '$.next_draw') WHERE receipt='old'",
+        [],
+    ).unwrap();
+
+    let mut journal = Journal::open(&path, &policy).unwrap();
+    let (_, legacy) = journal.pending().unwrap().unwrap();
+    assert!(matches!(
+        legacy,
+        Screen::Reset {
+            next_draw: None,
+            ..
+        }
+    ));
+    let (state, before) = journal
+        .playback_usage(&policy, &BTreeSet::from(["old"]))
+        .unwrap();
+    assert_eq!(state.resets, 1);
+    let mut replayed = before["old"].clone();
+    journal
+        .review_playback("old", &legacy, &mut replayed)
+        .unwrap();
+    assert_eq!(state, replayed);
+    assert!(
+        journal
+            .review_playback("new", &legacy, &mut Usage::default())
+            .is_err()
+    );
+    assert_eq!(journal.confirm("old").unwrap(), state);
+    assert!(journal.reserve("new", &legacy, &legacy).is_err());
 }
 
 #[test]
@@ -208,7 +275,7 @@ fn persisted_reservations_cover_draws_reset_gifts_and_all_enhancements() {
     );
     check_restart(
         "{mode: lottery, event: winter, first_box: 1, max_boxes: 2, max_draws: 10, max_currency: 20}",
-        "{screen: reset, event: winter, box_number: 1, remaining: 0, reset_available: true}",
+        "{screen: reset, event: winter, box_number: 1, remaining: 0, reset_available: true, next_draw: {draws: 10, currency: 20, cost: 20, gift_slots: 10}}",
         Usage {
             resets: 1,
             ..Usage::default()

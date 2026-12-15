@@ -183,7 +183,7 @@ def panel(screen, image, fields, *, advance=False):
     )
 
 
-def exercise_lottery_and_enhancement(root, run, *, only_skill=False):
+def exercise_lottery_and_enhancement(root, run, *, only_skill=False, only_lottery=False):
     def workspace(name):
         cwd = root / name
         local = cwd / ".local"
@@ -244,9 +244,9 @@ def exercise_lottery_and_enhancement(root, run, *, only_skill=False):
         run("normal", token, ok=False, cwd=cwd)
         assert touches(cwd) == points * (prior + 1), cwd.name
 
-    def double_check(tag, policy, original, changed, proof):
+    def double_check(tag, policy, original, changed, proof, *, name=None):
         for valid in [True, False]:
-            cwd = workspace(tag + ("-ok" if valid else "-reject"))
+            cwd = workspace((name or tag) + ("-ok" if valid else "-reject"))
             task(cwd, policy, panel(tag+"_ready", "before", original),
                  panel(tag, "success", original), panel(tag, "last", changed),
                  panel(tag+"_result", "other", proof))
@@ -265,7 +265,8 @@ def exercise_lottery_and_enhancement(root, run, *, only_skill=False):
                 assert len(touches(cwd)) == 1
                 assert run("preview", cwd=cwd)["approve_once"] != offer["approve_once"]
 
-    exercise_skill_upgrades(workspace, task, run, reject, touches)
+    if not only_lottery:
+        exercise_skill_upgrades(workspace, task, run, reject, touches)
     if only_skill:
         return
 
@@ -274,9 +275,17 @@ def exercise_lottery_and_enhancement(root, run, *, only_skill=False):
     policy = dict(mode="lottery", event="winter", first_box=1, max_boxes=2, max_draws=20, max_currency=40)
     box = dict(event="winter", box_number=1)
     draw = dict(box, draws=10, currency=30, cost=20, gift_slots=10)
-    reset = dict(box, remaining=0, reset_available=True)
+    legacy_reset = dict(box, remaining=0, reset_available=True)
+    next_draw = dict(draws=10, currency=20, cost=20, gift_slots=10)
+    reset = dict(legacy_reset, next_draw=next_draw)
     double_check("lottery", policy, draw, dict(draw, cost=30), dict(box, currency=10))
     double_check("reset", policy, reset, dict(reset, remaining=1), dict(box, box_number=2))
+    affordable = dict(next_draw, currency=30, gift_slots=20)
+    for key, value in [("currency", 25), ("gift_slots", 12), ("cost", 21), ("draws", 11)]:
+        # Affordable conditions still have to match the preview at confirmation.
+        adjusted = dict(reset, next_draw=affordable)
+        changed = dict(reset, next_draw=dict(affordable, **{key: value}))
+        double_check("reset", policy, adjusted, changed, dict(box, box_number=2), name="reset-" + key)
     draw_result = panel("lottery_result", "success", dict(box, currency=10))
     reset_result = panel("reset_result", "last", dict(box, box_number=2))
     for fields, reason in [
@@ -287,6 +296,23 @@ def exercise_lottery_and_enhancement(root, run, *, only_skill=False):
         reject(cwd, "before", reason)
     task(cwd, policy, panel("reset", "other", dict(reset, remaining=1)), reset_result)
     reject(cwd, "other", "箱切替条件")
+    for denied in [
+        legacy_reset,
+        dict(reset, next_draw=dict(next_draw, currency=0)),
+        dict(reset, next_draw=dict(next_draw, currency=19)),
+        dict(reset, next_draw=dict(next_draw, gift_slots=0)),
+        dict(reset, next_draw=dict(next_draw, gift_slots=9)),
+        dict(reset, next_draw=dict(next_draw, draws=0)),
+        dict(reset, next_draw=dict(next_draw, cost=0)),
+    ]:
+        task(cwd, policy, panel("reset", "other", denied), reset_result)
+        reject(cwd, "other", "箱切替後の抽選")
+    for budget in [dict(policy, max_draws=9), dict(policy, max_currency=19)]:
+        task(cwd, budget, panel("reset", "other", reset), reset_result)
+        reject(cwd, "other", "箱切替後の抽選")
+    overlap = panel("reset", "other", reset).replace("[206, 40, 20, 20]", "[150, 40, 20, 20]")
+    task(cwd, policy, overlap, reset_result)
+    reject(cwd, "other", "別々の画像範囲")
     for rule, facts in [("never", reset), ("empty", dict(reset, prize_claimed=False)),
                         ("prize_claimed", reset), ("prize_claimed", dict(reset, prize_claimed=False))]:
         task(cwd, dict(policy, reset_when=rule), panel("reset", "other", facts), reset_result)
@@ -300,6 +326,23 @@ def exercise_lottery_and_enhancement(root, run, *, only_skill=False):
     confirm(cwd, "before", "success", dict(usage, count=10, spent=20))
     confirm(cwd, "other", "last", dict(usage, count=10, spent=20, resets=1),
             prior=1, wrong_result="success")
+
+    legacy = workspace("legacy-reset")
+    task(legacy, policy, panel("reset", "other", reset), reset_result)
+    (legacy / "screen").write_text("other")
+    approval = run("preview", cwd=legacy)["approve_once"]
+    run("lost", approval, ok=False, cwd=legacy)
+    db = legacy / ".local/actions/legacy-reset.sqlite3"
+    with sqlite3.connect(db) as con:
+        con.execute("UPDATE action_receipts SET screen = json_remove(screen, '$.next_draw')")
+    run("normal", approval, ok=False, cwd=legacy, error="結果確認のみ可能")
+    (legacy / "screen").write_text("last")
+    resolved = run("reconcile", cwd=legacy, check=True)
+    assert not resolved["sent"] and resolved["confirmed"] and resolved["usage"] == dict(usage, resets=1)
+    assert touches(legacy) == [{"x": 230, "y": 132.5}]
+
+    if only_lottery:
+        return
 
     for kind in ["servant", "skill", "craft_essence"]:
         cwd = workspace(kind)
@@ -1980,6 +2023,9 @@ def exercise(binary, root, *, only=None):
         return
     if only == "skill":
         exercise_lottery_and_enhancement(root, run, only_skill=True)
+        return
+    if only == "lottery":
+        exercise_lottery_and_enhancement(root, run, only_lottery=True)
         return
     if only in ("checkbox", "checkbox-bound"):
         exercise_checkboxes(root, run, boundary_only=only == "checkbox-bound")
