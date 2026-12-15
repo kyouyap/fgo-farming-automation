@@ -3,15 +3,19 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct SupportImages: View {
-    struct Row: Decodable {
-        let portrait, player, normal_ce: [Int]
-        let grand_ce: [[Int]]
+    private struct Match: Decodable {
+        enum Status: String, Decodable { case matched, unmatched, ambiguous }
+        let kind: String
+        let status: Status
+        let group: String?
+        let rect: [Int]
     }
 
     struct Crop: Identifiable {
         let id: String
         let kind: String
         let label: String
+        let registration: String
         let image: CGImage
 
         func save(root: URL, group: String) throws -> URL {
@@ -34,7 +38,10 @@ struct SupportImages: View {
         let p = Process(), pipe = Pipe()
         p.currentDirectoryURL = root
         p.executableURL = root.appendingPathComponent("target/debug/support-crops")
-        p.arguments = [file.path]
+        let library = root.appendingPathComponent(".local/support-library")
+        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        p.arguments = [file.path, "--library", library.path]
         p.standardOutput = pipe
         try p.run()
         let json = pipe.fileHandleForReading.readDataToEndOfFile()
@@ -43,19 +50,30 @@ struct SupportImages: View {
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        let rows = try JSONDecoder().decode([Row].self, from: json)
+        let rows = try JSONDecoder().decode([[Match]].self, from: json)
+        let names = ["portrait": ("portrait", "顔"), "player": ("player", "名前"),
+                     "normal_ce": ("ce", "通常礼装"), "grand_ce1": ("grand-1", "冠位礼装 1"),
+                     "grand_ce2": ("grand-2", "冠位礼装 2"), "grand_ce3": ("grand-3", "冠位礼装 3")]
         var result = [Crop]()
         for (index, row) in rows.enumerated() {
-            var parts = [("portrait", "顔", row.portrait), ("player", "名前", row.player),
-                         ("ce", "通常礼装", row.normal_ce)]
-            for (slot, box) in row.grand_ce.enumerated() {
-                parts.append(("grand-\(slot + 1)", "冠位礼装 \(slot + 1)", box))
-            }
-            for (kind, label, box) in parts where box.count == 4 {
-                let rect = CGRect(x: box[0], y: box[1], width: box[2], height: box[3])
-                if let crop = image.cropping(to: rect) {
-                    result.append(Crop(id: "\(index)-\(kind)", kind: kind, label: "\(index + 1)行目  " + label, image: crop))
+            for match in row {
+                let box = match.rect
+                guard let (kind, label) = names[match.kind], box.count == 4 else {
+                    throw CocoaError(.fileReadCorruptFile)
                 }
+                let rect = CGRect(x: box[0], y: box[1], width: box[2], height: box[3])
+                guard let crop = image.cropping(to: rect) else { throw CocoaError(.fileReadCorruptFile) }
+                let registration: String
+                switch match.status {
+                case .matched:
+                    guard let name = match.group else { throw CocoaError(.fileReadCorruptFile) }
+                    registration = name
+                case .ambiguous: registration = "複数の登録名が一致"
+                case .unmatched: registration = "一致なし"
+                }
+                result.append(Crop(id: "\(index)-\(kind)", kind: kind,
+                                   label: "\(index + 1)行目  " + label,
+                                   registration: registration, image: crop))
             }
         }
         return result
@@ -73,7 +91,11 @@ struct SupportImages: View {
             Text(notice).font(.caption).textSelection(.enabled)
             List(crops) { crop in
                 HStack {
-                    Text(crop.label).frame(width: 145, alignment: .leading)
+                    VStack(alignment: .leading) {
+                        Text(crop.label)
+                        Text(crop.registration).font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(1).help(crop.registration)
+                    }.frame(width: 145, alignment: .leading)
                     Image(decorative: crop.image, scale: 1).resizable().scaledToFit().frame(width: 200, height: 60)
                     Spacer()
                     Button(saved.contains(crop.id) ? "保存済み" : "保存") {
