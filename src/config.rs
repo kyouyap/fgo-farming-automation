@@ -1386,6 +1386,13 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
     validate_servant_priority(q.servant_priority.as_deref(), q.mirrored)?;
     ensure!(
         !q.skip_servant_face_card_check
+            || q.servant_details
+                .as_ref()
+                .is_none_or(|d| d.np_color.is_none()),
+        "servant_details.np_color と顔確認の省略は併用できません"
+    );
+    ensure!(
+        !q.skip_servant_face_card_check
             || (q.treat_support_like_own_servant && !q.uses_card_owner_policy()),
         "skip_servant_face_card_check: 所属指定、Brave、所属シャッフル、サポート印の照合とは併用できません"
     );
@@ -2186,16 +2193,18 @@ pub struct ServantDetails {
     pub info: [usize; 4],
     pub close: [usize; 4],
     pub face: [usize; 2],
+    pub np_color: Option<[usize; 4]>,
 }
 
 impl ServantDetails {
     pub(crate) fn validate(&self) -> Result<()> {
         let [x, y] = self.face;
         let face = [x, y, 23, 25];
-        for [x, y, w, h] in
-            self.open
-                .into_iter()
-                .chain([self.identity, self.tab, self.info, self.close, face])
+        for [x, y, w, h] in self
+            .open
+            .into_iter()
+            .chain([self.identity, self.tab, self.info, self.close, face])
+            .chain(self.np_color)
         {
             ensure!(
                 w >= 8 && h >= 8 && x.saturating_add(w) <= 697 && y.saturating_add(h) <= 392,
@@ -2210,7 +2219,10 @@ impl ServantDetails {
             x + w <= a || a + c <= x || y + h <= b || b + d <= y
         };
         for tab in [self.tab, self.info] {
-            let marks = [self.identity, self.close, tab, face];
+            let marks = [self.identity, self.close, tab, face]
+                .into_iter()
+                .chain(self.np_color)
+                .collect::<Vec<_>>();
             for (i, mark) in marks.iter().enumerate() {
                 ensure!(
                     marks[..i].iter().all(|other| disjoint(*other, *mark)),

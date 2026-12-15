@@ -1,6 +1,9 @@
 //! INFO captures live for one roster/turn and are never written to disk.
 use super::{Pixels, Rect, Template};
-use crate::{config::ServantDetails, vision::Observation};
+use crate::{
+    config::{Color, ServantDetails, Similarity},
+    vision::{Observation, TurnView},
+};
 use anyhow::{Context, Result, ensure};
 use std::{
     fs::File,
@@ -36,7 +39,72 @@ impl Mark {
         [x + w / 2, y + h / 2]
     }
 }
+const SUITS: [(Color, &str); 3] = [
+    (Color::Arts, "arts"),
+    (Color::Buster, "buster"),
+    (Color::Quick, "quick"),
+];
+struct Splash {
+    marks: Vec<(Color, Mark)>,
+    observed: [Option<Color>; 3],
+    hand: Option<TurnView>,
+    direct: [bool; 3],
+}
+impl Splash {
+    fn open(root: &Path, rect: [usize; 4]) -> Result<Self> {
+        let marks = SUITS
+            .into_iter()
+            .map(|(color, key)| Ok((color, Mark::load(root, &format!("np-{key}"), rect)?)))
+            .collect::<Result<_>>()?;
+        let direct = std::array::from_fn(|i| {
+            SUITS
+                .iter()
+                .any(|(_, name)| root.join(format!("np-{}-{name}.png", i + 1)).is_file())
+        });
+        Ok(Self {
+            marks,
+            observed: [None; 3],
+            hand: None,
+            direct,
+        })
+    }
+    fn identify(&self, frame: &Pixels, similarity: Similarity) -> Result<Color> {
+        let mut hits = self.marks.iter().filter_map(|(color, mark)| {
+            mark.1
+                .locate(frame, mark.0, 0.97)
+                .map(|m| (*color, m.score))
+        });
+        let (color, score) = hits.next().context("詳細の宝具色を確認できません")?;
+        ensure!(
+            hits.next().is_none() && score >= similarity.np_card_type(0.97),
+            "詳細の宝具色が不明です"
+        );
+        Ok(color)
+    }
+    fn apply(&self, out: &mut Observation) -> Result<()> {
+        let view = self.hand.as_ref().context("詳細の宝具色が未確認です")?;
+        ensure!(view.continues(out), "宝具色の取得後に表示が変わりました");
+        for i in 0..3 {
+            let slot = (i + 1) as u8;
+            if !out.nps.contains(&slot) && !out.spam_nps.contains(&slot) {
+                continue;
+            }
+            let color = self.observed[i].context("詳細の宝具色が不足しています")?;
+            if self.direct[i] || out.np_colors[i].is_some() {
+                ensure!(
+                    out.np_colors[i] == Some(color),
+                    "詳細と手札の宝具色が一致しません"
+                );
+            } else {
+                out.np_colors[i] = Some(color);
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct Reader {
+    splash: Option<Splash>,
     root: PathBuf,
     open: Vec<Mark>,
     identity: Vec<Mark>,
@@ -60,6 +128,10 @@ impl Reader {
         };
         let open = load("open", spec.open)?;
         Ok(Self {
+            splash: spec
+                .np_color
+                .map(|rect| Splash::open(root, rect))
+                .transpose()?,
             root: root.into(),
             open,
             identity: load("identity", [spec.identity; 3])?,
@@ -75,6 +147,7 @@ impl Reader {
     pub(super) fn read(
         cache: &mut Option<Self>,
         spec: &ServantDetails,
+        similarity: Similarity,
         root: &Path,
         frame: &Pixels,
         out: &mut Observation,
@@ -90,9 +163,14 @@ impl Reader {
         let p = frame
             .patch(Rect(x, 39, 697, 392))
             .context("詳細画面の範囲が不正です")?;
-        cache.as_mut().unwrap().observe(&p, out)
+        cache.as_mut().unwrap().observe(&p, out, similarity)
     }
-    fn observe(&mut self, p: &Pixels, out: &mut Observation) -> Result<Option<[Template; 3]>> {
+    fn observe(
+        &mut self,
+        p: &Pixels,
+        out: &mut Observation,
+        similarity: Similarity,
+    ) -> Result<Option<[Template; 3]>> {
         if self.close.present(p) {
             ensure!(
                 out.screen == "unknown" && !out.screen_overlap,
@@ -126,6 +204,15 @@ impl Reader {
                     out.detail_pixels = face.bytes().to_vec();
                     out.detail_button = Some(self.close.center());
                     out.screen = "detail_info".into();
+                    if let Some(splash) = &mut self.splash {
+                        let color = splash.identify(p, similarity)?;
+                        ensure!(
+                            splash.observed[*i].is_none_or(|old| old == color),
+                            "詳細確認中に宝具色が変化しました"
+                        );
+                        splash.observed[*i] = Some(color);
+                        out.np_colors[*i] = Some(color);
+                    }
                     self.captured[*i] = Some(face);
                 }
                 _ => anyhow::bail!("INFOタブの状態が不明です"),
@@ -139,10 +226,18 @@ impl Reader {
                 return Ok(None);
             };
             if self.turn.as_ref() != Some(&key) {
+                if let Some(splash) = &mut self.splash {
+                    splash.observed = [None; 3];
+                    splash.hand = None;
+                }
                 self.turn = Some(key);
                 self.captured = Default::default();
             }
             if !self.open.iter().all(|m| m.present(p)) {
+                if let Some(splash) = &mut self.splash {
+                    splash.observed = [None; 3];
+                    splash.hand = None;
+                }
                 self.captured = Default::default();
                 return Ok(None);
             }
@@ -156,6 +251,11 @@ impl Reader {
                     .flatten()
                     .map(|face| Template::new(face).context("顔を照合できません"))
                     .collect::<Result<Vec<_>>>()?;
+                if let Some(splash) = &mut self.splash {
+                    splash.hand =
+                        Some(TurnView::capture(out).context("宝具色を取得した戦闘が不明です")?);
+                    out.np_colors = splash.observed;
+                }
                 out.details_ready = true;
                 return Ok(portraits.try_into().ok());
             }
@@ -163,6 +263,13 @@ impl Reader {
             out.screen.as_str(),
             "unknown" | "detail_info" | "detail_tab"
         ) {
+            if let Some(splash) = &mut self.splash {
+                if out.screen == "cards" {
+                    splash.apply(out)?;
+                } else if out.screen != "loading" {
+                    splash.hand = None;
+                }
+            }
             self.turn = None;
             self.captured = Default::default();
         }
@@ -311,5 +418,81 @@ mod tests {
             )
             .unwrap();
         assert_eq!(ambiguous.forms[2], None);
+    }
+}
+
+#[cfg(test)]
+mod splash_tests {
+    use super::*;
+    use crate::vision::CaptureOrigins;
+
+    #[test]
+    fn splash_requires_one_matching_reference() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = |name: &str| tmp.path().join(format!("details-np-{name}.png"));
+        for (i, (_, name)) in SUITS.iter().enumerate() {
+            let mut encoder = png::Encoder::new(File::create(path(name)).unwrap(), 18, 18);
+            encoder.set_color(png::ColorType::Grayscale);
+            let data: Vec<_> = (0..324)
+                .map(|j| (j * (37 + i * 49) + j / 19 * 17) as u8)
+                .collect();
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&data)
+                .unwrap();
+        }
+        let read = || Splash::open(tmp.path(), [0, 0, 18, 18]).unwrap();
+        let splash = read();
+        let mark = |name: &str| Pixels::read(File::open(path(name)).unwrap()).unwrap();
+        for (color, name) in SUITS {
+            assert_eq!(
+                splash.identify(&mark(name), Similarity::default()).unwrap(),
+                color
+            );
+        }
+        std::fs::copy(path("arts"), path("quick")).unwrap();
+        assert!(
+            read()
+                .identify(&mark("arts"), Similarity::default())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn splash_binds_ready_slots_to_verified_turn_and_checks_direct_colors() {
+        let mut o = Observation {
+            wave: Some(1),
+            turn: Some(2),
+            nps: vec![1],
+            spam_nps: vec![3],
+            capture_origins: Some(CaptureOrigins {
+                skills: 2,
+                master: 1,
+                cards: 3,
+            }),
+            ..Default::default()
+        };
+        o.geometry.window = 1;
+        let mut splash = Splash {
+            marks: vec![],
+            hand: TurnView::capture(&o),
+            observed: [Some(Color::Arts), Some(Color::Buster), Some(Color::Quick)],
+            direct: [true, false, false],
+        };
+        assert!(splash.apply(&mut o).is_err());
+        o.np_colors[0] = Some(Color::Quick);
+        assert!(splash.apply(&mut o).is_err());
+        o.np_colors[0] = Some(Color::Arts);
+        splash.apply(&mut o).unwrap();
+        assert_eq!(o.np_colors, [Some(Color::Arts), None, Some(Color::Quick)]);
+        o.geometry.window = 2;
+        assert!(splash.apply(&mut o).is_err());
+        o.geometry.window = 1;
+        o.turn = Some(3);
+        assert!(splash.apply(&mut o).is_err());
+        o.turn = None;
+        splash.hand = None;
+        assert!(splash.apply(&mut o).is_err());
     }
 }

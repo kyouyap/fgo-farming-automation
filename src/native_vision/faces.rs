@@ -673,6 +673,7 @@ turns: [{wave: 1, actions: [{np: 1}]}]",
             tab: [112, 50, 25, 20],
             info: [112, 50, 25, 20],
             face: [142, 150],
+            np_color: Some([250, 180, 23, 25]),
         };
         let dir = tempfile::tempdir().unwrap();
         for item in fs::read_dir(&catalog.templates).unwrap().flatten() {
@@ -738,6 +739,13 @@ turns: [{wave: 1, actions: [{np: 1}]}]",
                     Rect(x, 265, 23, 25),
                     "fixture",
                 );
+                patch(
+                    &mut info,
+                    spec.np_color.unwrap(),
+                    &cards,
+                    Rect(x, 265, 23, 25),
+                    &format!("np-{}", ["arts", "buster", "quick"][i]),
+                );
                 (menu, info)
             })
             .collect();
@@ -766,12 +774,19 @@ turns: [{wave: 1, actions: [{np: 1}]}]",
         }
         let seen = vision.observe(&frame(id, &hud), &dynamic).unwrap();
         assert!(seen.details_ready);
+        use crate::config::Color::{Arts, Buster, Quick};
+        assert_eq!(seen.np_colors, [Some(Arts), Some(Buster), Some(Quick)]);
         assert_eq!(
             battle::next(&quest, &mut state, &seen),
             Decision::Act(Intent::Attack)
         );
         let dealt = vision.observe(&frame(id + 1, &cards), &dynamic).unwrap();
         assert_eq!(dealt.card_owners, original.card_owners);
+        assert!(!dealt.nps.is_empty());
+        for n in &dealt.nps {
+            let i = usize::from(*n) - 1;
+            assert_eq!(dealt.np_colors[i], seen.np_colors[i]);
+        }
         let mut blank = dialogs[0].1.clone();
         for y in 189..214 {
             blank[(y * 868 + 228) * 3..(y * 868 + 251) * 3].fill(0);

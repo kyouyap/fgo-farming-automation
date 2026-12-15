@@ -60,6 +60,7 @@ fn rechecks_details_on_the_new_hand_without_repeating_master_skill() {
         info: [60, 10, 10, 10],
         close: [90, 20, 10, 10],
         face: [120, 60],
+        np_color: None,
     });
     assert_eq!(step(&q, &mut s, &mut o), Act(CardBack));
     o.screen = "battle".into();

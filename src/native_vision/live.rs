@@ -134,7 +134,14 @@ impl LiveReader {
                 reader.observe(&game, &mut out);
             }
             let portraits = if let Some(spec) = &catalog.servant_details {
-                details::Reader::read(&mut self.details, spec, &battle.root, &frame, &mut out)?
+                details::Reader::read(
+                    &mut self.details,
+                    spec,
+                    catalog.similarity,
+                    &battle.root,
+                    &frame,
+                    &mut out,
+                )?
             } else {
                 None
             };

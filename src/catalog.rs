@@ -434,7 +434,8 @@ fn resolve_in(
                 ))
             })
             .collect::<Result<_>>()?,
-        track_np_colors: q.similarity.checks_np_type()
+        track_np_colors: q.detail_scan().is_some_and(|d| d.np_color.is_some())
+            || q.similarity.checks_np_type()
             || !q.transformation_forms.is_empty()
             || q.card_chains().any(|chain| *chain != Chain::Brave),
         loot: q.loot.clone(),
