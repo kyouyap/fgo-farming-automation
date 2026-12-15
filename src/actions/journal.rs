@@ -160,7 +160,10 @@ impl Journal {
         proof: &[u8; 32],
     ) -> Result<()> {
         ensure!(
-            matches!(before, Screen::LotteryFull { .. }),
+            matches!(
+                before,
+                Screen::LotteryFull { .. } | Screen::PickMaterial { .. }
+            ),
             "移動の対象ではありません"
         );
         let tx = self.db.transaction_with_behavior(Immediate)?;

@@ -2,6 +2,7 @@
 //! never authorizes an action. Every scalar comes from a positive visual match.
 mod gifts;
 mod materials;
+mod picker;
 use super::{Pixels, Rect, Template, ocr};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -31,6 +32,8 @@ struct Panel {
     reject: Vec<Mark>,
     #[serde(default)]
     gift_rows: Vec<gifts::RowSpec>,
+    #[serde(default)]
+    candidates: Vec<picker::Candidate>,
     #[serde(default)]
     material_slots: Vec<[usize; 4]>,
     fields: BTreeMap<String, Field>,
@@ -79,6 +82,7 @@ pub struct Reader<'a> {
     profile: &'a Profile,
     root: &'a Path,
     gifts: Option<(String, u32)>,
+    material_plan: Option<(crate::actions::Policy, crate::actions::Usage)>,
     samples: BTreeMap<PathBuf, Pixels>,
 }
 
@@ -276,6 +280,7 @@ impl Profile {
             root,
             samples: BTreeMap::new(),
             gifts: None,
+            material_plan: None,
         }
     }
 }
@@ -331,6 +336,7 @@ impl Reader<'_> {
                 "invalid panel"
             );
             panel.validate_rows(&mut marks, size)?;
+            panel.validate_candidates(&mut marks, size)?;
             panel.validate_material_slots(size)?;
             collect(&panel.fields, &mut marks, size)?;
         }
@@ -380,6 +386,21 @@ impl Reader<'_> {
     }
 
     pub(crate) fn require_result(&self, screen: &crate::actions::Screen) -> Result<()> {
+        if matches!(screen, crate::actions::Screen::PickMaterial { .. }) {
+            ensure!(
+                self.profile
+                    .panels
+                    .iter()
+                    .any(|p| matches!(p.screen.as_str(), "enhance" | "enhance_ready"))
+                    && self
+                        .profile
+                        .panels
+                        .iter()
+                        .any(|p| p.screen == "enhance_result"),
+                "強化確認と結果の登録が必要です"
+            );
+            return Ok(());
+        }
         if matches!(screen, crate::actions::Screen::LotteryFull { .. }) {
             ensure!(
                 self.profile.panels.iter().any(|p| p.screen == "gift_list")
@@ -447,6 +468,8 @@ impl Reader<'_> {
         data["screen"] = Value::String(panel.screen.clone());
         let (data, [x, y, bw, bh]) = if panel.screen == "gift_list" {
             self.choose_gift(&normalized, panel, data)?
+        } else if panel.screen == "material_list" {
+            self.choose_material(&normalized, panel, data)?
         } else {
             (data, panel.button.rect)
         };
@@ -598,6 +621,16 @@ impl Reading {
     }
 
     pub(crate) fn proves(&self, screen: &crate::actions::Screen) -> bool {
+        if let crate::actions::Screen::PickMaterial {
+            target,
+            current,
+            level_cap,
+            material,
+            ..
+        } = screen
+        {
+            return matches!(self.checked(),Ok(crate::actions::Screen::Enhance{target:t,current:c,level_cap:l,selected_total:1,selected,..}) if target==&t && *current==c && *level_cap==l && selected.as_slice()==std::slice::from_ref(material));
+        }
         if matches!(screen, crate::actions::Screen::LotteryFull { .. }) {
             return matches!(self.checked(), Ok(crate::actions::Screen::Gift { .. }));
         }

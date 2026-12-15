@@ -212,6 +212,49 @@ def exercise_lottery_and_enhancement(root, run):
         material = dict(item="material", quantity=2, stock=3, protected=False, equipped=False)
         before = dict(target=target, current=8, after=9, level_cap=10, qp=100, cost=90, selected_total=2, selected=[material])
         result = dict(target=target, level=9, qp=10)
+        if kind != "skill":
+            def candidate(y, **attrs):
+                fields = []
+                for index, (key, val) in enumerate(dict(material,quantity=1,**attrs).items()):
+                    proof = dict(image="before",rect=[12+index*40,y+3,20,20],value=val)
+                    fields.append(key+": !choices "+json.dumps([proof]))
+                return (f"        - slot: [5,{y},300,26]\n"
+                        f"          button: {{image: before, rect: [260,{y+3},20,20]}}\n"
+                        "          fields: {"+", ".join(fields)+"}\n")
+            plan=dict(policy,pick_materials=True)
+            header=panel("material_list","before",dict(target=target,current=8,level_cap=10,selected_total=0))+"      candidates:\n"
+            allowed=dict(material,quantity=1)
+            single=dict(before,selected_total=1,selected=[allowed])
+            confirm_one=panel("enhance","success",single)
+            outcome=panel("enhance_result","other",result)
+            inventory=header+candidate(70,protected=True)+candidate(150)
+            test=workspace(kind+"-inventory")
+            (test/"screen").write_text("before")
+            for bad in [header+candidate(70,protected=True)+candidate(150,equipped=True),
+                        header+candidate(70,item="wrong"),header+candidate(70,stock=0)]:
+                task(test,plan,bad,confirm_one,outcome)
+                reject(test,"before","素材候補")
+            task(test,plan,panel("pick_material","before",dict(target=target,current=8,level_cap=10,selected_total=0,material=allowed)),confirm_one,outcome)
+            reject(test,"before","material_list")
+            task(test,policy,inventory,confirm_one,outcome)
+            reject(test,"before","素材選択が許可")
+            task(test,plan,inventory,confirm_one,outcome,panel("enhance","last",dict(single,selected=[dict(allowed,stock=4)])))
+            reject(test,"success","選択記録")
+            (test/"screen").write_text("before")
+            limit=2 if kind=="servant" else None
+            preview=run("preview",cwd=test,limit=limit)
+            assert preview["projected"]["staged"]["material"]==allowed
+            res=run("dialog-ok",preview["approve_batch" if limit else "approve_once"],cwd=test,limit=limit)
+            assert touches(test)[0]=={"x":270,"y":163}
+            if not limit:
+                assert res["completed"]==1 and res["usage"]==preview["projected"] and res["usage"]["spent"]==0
+                (test/"screen").write_text("last")
+                run("preview",ok=False,cwd=test,error="選択した素材")
+                assert len(touches(test))==1
+                (test/"screen").write_text("success")
+                res=run("dialog-ok",run("preview",cwd=test)["approve_once"],cwd=test)
+            assert res["usage"]==dict(usage,level=9,spent=90,materials={"material":1})
+            assert len(touches(test))==2 and run("ledger",cwd=test)["settled_count"]==2
         task(cwd, policy, panel("enhance", "before", dict(before, selected_total=3)),
              panel("enhance_result", "success", result))
         reject(cwd, "before", "素材の選択総数")

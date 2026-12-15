@@ -74,6 +74,7 @@ impl Panel {
 impl Reader<'_> {
     pub(crate) fn select_policy(&mut self, policy: &Policy) {
         self.remaining_gifts(policy, 0);
+        self.material_budget(policy, &Default::default());
     }
 
     pub(crate) fn remaining_gifts(&mut self, policy: &Policy, received: u32) {

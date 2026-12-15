@@ -67,6 +67,8 @@ pub enum Policy {
         target: Target,
         goal: u32,
         max_qp: u32,
+        #[serde(default)]
+        pick_materials: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         ce_bomb: Option<BombPlan>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -192,6 +194,13 @@ pub enum Screen {
         selected_total: u32,
         selected: Vec<Material>,
     },
+    PickMaterial {
+        target: Target,
+        current: u32,
+        level_cap: u32,
+        selected_total: u32,
+        material: Material,
+    },
     Enhance {
         target: Target,
         current: u32,
@@ -209,8 +218,17 @@ pub enum Screen {
     Unknown,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Staged {
+    current: u32,
+    level_cap: u32,
+    material: Material,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Usage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub staged: Option<Staged>,
     #[serde(default)]
     pub daily_free: bool,
     pub count: u32,
@@ -295,12 +313,86 @@ fn at_cap(
 }
 
 impl Policy {
-    fn review(&self, screen: &Screen, state: &mut Usage) -> Result<()> {
+    pub(crate) fn review(&self, screen: &Screen, state: &mut Usage) -> Result<()> {
         ensure!(
             state.received.is_none() || matches!(screen, Screen::Gift { .. }),
             "受取に移行した後は抽選・箱切替に戻れません"
         );
+        if matches!(
+            self,
+            Self::Enhance {
+                pick_materials: true,
+                ..
+            }
+        ) && matches!(screen, Screen::Enhance { .. })
+        {
+            ensure!(state.staged.is_some(), "素材の選択記録がありません");
+        }
+        if let Some(stage) = &state.staged {
+            ensure!(
+                matches!(screen,Screen::Enhance{current,level_cap,selected,..}
+                if *current==stage.current && *level_cap==stage.level_cap && selected.as_slice()==std::slice::from_ref(&stage.material)),
+                "選択した素材と強化画面の素材・レベルが不一致です"
+            );
+        }
         match (self, screen) {
+            (
+                Self::Enhance {
+                    pick_materials: true,
+                    target,
+                    goal,
+                    max_qp,
+                    materials,
+                    ce_bomb,
+                    ..
+                },
+                Screen::PickMaterial {
+                    target: shown,
+                    current,
+                    level_cap,
+                    selected_total: 0,
+                    material,
+                },
+            ) => {
+                let id = match target {
+                    Target::Servant { id } | Target::CraftEssence { id } => id,
+                    _ => bail!("スキルに素材の自動選択は使えません"),
+                };
+                ensure!(
+                    !id.trim().is_empty()
+                        && target == shown
+                        && state.redirected.is_none()
+                        && *current > 0
+                        && current < goal
+                        && current < level_cap
+                        && state.spent < *max_qp
+                        && state.cap.is_none_or(|v| v == *level_cap)
+                        && material.quantity == 1
+                        && match ce_bomb {
+                            None => state.level.is_none_or(|v| v == *current),
+                            Some(plan) =>
+                                matches!(target, Target::CraftEssence { .. })
+                                    && state.count < plan.max_bases
+                                    && *current == 1
+                                    && material.item == *id
+                                    && material.stock >= 2,
+                        },
+                    "素材選択の対象・上限・個数が不一致です"
+                );
+                verify_materials(
+                    &mut state.clone(),
+                    id,
+                    ce_bomb.is_some(),
+                    materials,
+                    1,
+                    std::slice::from_ref(material),
+                )?;
+                state.staged = Some(Staged {
+                    current: *current,
+                    level_cap: *level_cap,
+                    material: material.clone(),
+                });
+            }
             (
                 Self::Lottery {
                     event,
@@ -612,6 +704,7 @@ impl Policy {
                         && (ce_bomb.is_some() || state.level.is_none_or(|last| last == *current)),
                     "強化対象またはレベル"
                 );
+                state.staged = None;
                 let remaining = match exp {
                     Some(progress) => {
                         ensure!(

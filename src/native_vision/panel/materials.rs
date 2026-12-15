@@ -81,7 +81,7 @@ impl Panel {
     }
 }
 
-fn scalar_rects(field: &Field) -> Result<Vec<Rect>> {
+pub(super) fn scalar_rects(field: &Field) -> Result<Vec<Rect>> {
     match field {
         Field::Digits(area) => Ok(vec![rect(*area)]),
         Field::Choices(marks) => Ok(marks.iter().map(|mark| rect(mark.mark.rect)).collect()),
@@ -89,11 +89,11 @@ fn scalar_rects(field: &Field) -> Result<Vec<Rect>> {
     }
 }
 
-fn rect([x, y, width, height]: [usize; 4]) -> Rect {
+pub(super) fn rect([x, y, width, height]: [usize; 4]) -> Rect {
     Rect(x, y, width, height)
 }
 
-fn contains(outer: Rect, inner: Rect) -> bool {
+pub(super) fn contains(outer: Rect, inner: Rect) -> bool {
     let (outer_right, outer_bottom) = outer.end();
     let (inner_right, inner_bottom) = inner.end();
     outer.0 <= inner.0
@@ -102,7 +102,7 @@ fn contains(outer: Rect, inner: Rect) -> bool {
         && inner_bottom <= outer_bottom
 }
 
-fn overlaps(a: Rect, b: Rect) -> bool {
+pub(super) fn overlaps(a: Rect, b: Rect) -> bool {
     let (a_right, a_bottom) = a.end();
     let (b_right, b_bottom) = b.end();
     a.0 < b_right && b.0 < a_right && a.1 < b_bottom && b.1 < a_bottom

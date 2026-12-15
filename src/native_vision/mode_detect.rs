@@ -91,15 +91,14 @@ fn panel_mode(reading: &Reading, policy: &Policy) -> Result<Mode> {
                 ..
             },
         ) if data["target"] == serde_json::to_value(target)? => Mode::ServantEnhance,
-        (Some("enhance_ready" | "enhance" | "enhance_result"), Policy::Enhance { target, .. })
-            if data["target"] == serde_json::to_value(target)? =>
-        {
-            match target {
-                Target::Servant { .. } => Mode::ServantEnhance,
-                Target::Skill { .. } => Mode::SkillEnhance,
-                Target::CraftEssence { .. } => Mode::CraftEssenceEnhance,
-            }
-        }
+        (
+            Some("pick_material" | "enhance_ready" | "enhance" | "enhance_result"),
+            Policy::Enhance { target, .. },
+        ) if data["target"] == serde_json::to_value(target)? => match target {
+            Target::Servant { .. } => Mode::ServantEnhance,
+            Target::Skill { .. } => Mode::SkillEnhance,
+            Target::CraftEssence { .. } => Mode::CraftEssenceEnhance,
+        },
         _ => bail!("画面の対象が登録済みのモードと一致しません"),
     })
 }

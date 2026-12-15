@@ -290,6 +290,7 @@ fn step(
                 projected.count
             },
         );
+        reader.material_budget(&journal.policy, &projected);
         let first = Sample::read(input.next()?, reader)?;
         let before = first.panel.checked()?;
         let opens = first.panel.opens_dialog();
@@ -357,7 +358,10 @@ fn step(
         // preflight must not leave a debit for an input we never attempted.
         journal.consume_approval(&receipt)?;
         let current = journal.usage()?;
-        let transfer = matches!(before, super::Screen::LotteryFull { .. });
+        let transfer = matches!(
+            before,
+            super::Screen::LotteryFull { .. } | super::Screen::PickMaterial { .. }
+        );
         progress(
             if opens || transfer {
                 "opening"
@@ -369,8 +373,8 @@ fn step(
         let dispatch = Sample::read(input.next()?, reader)?;
         final_frame.recheck(&dispatch)?;
         if transfer {
-            // Navigation alone never receives a gift. Commit the mode switch
-            // only after observing the same eligible row twice without input.
+            // Navigation and material selection must be non-consuming. Commit
+            // only after observing the same eligible destination twice.
             input.send(&dispatch, reader, || Ok(()))?;
             std::thread::sleep(Duration::from_millis(350));
             let list = Sample::read(input.next()?, reader)?;
@@ -378,11 +382,14 @@ fn step(
                 dispatch.mapping == list.mapping
                     && dispatch.id < list.id
                     && list.panel.proves(&before),
-                "受取一覧の到着を確認できません"
+                "受取一覧または素材の選択結果を確認できません"
             );
-            let gift = list.panel.checked()?;
-            reader.require_result(&gift)?;
-            journal.policy.review(&gift, &mut projected)?;
+            let next = list.panel.checked()?;
+            if list.panel.opens_dialog() {
+                reader.require_dialog(&next)?;
+            }
+            reader.require_result(&next)?;
+            journal.policy.review(&next, &mut projected)?;
             let stable = Sample::read(input.next()?, reader)?;
             list.recheck(&stable)?;
             let proof = result_proof(&receipt, &stable);
