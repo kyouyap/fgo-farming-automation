@@ -10,6 +10,7 @@ private enum PanelKey: String, CodingKey {
     case resetWhen, prizeClaimed, remaining, resetAvailable, row, item, quantity, target, current, after, levelCap, qp, selected, selectedTotal
     case maxDraws, maxPoints, firstBox, maxBoxes, maxCurrency, maxStack, maxTotal, goal, maxQp, materials
     case allowDailyFree, free, exp, gain
+    case onFull, full
     case stage, nextCap, redirect, destination, ascendTo
     case ceBomb, rarity, maxBases, baseRarity, duplicateRarity, duplicateLevel, duplicateId
 }
@@ -67,7 +68,7 @@ enum PanelDestination: String, Decodable {
 
 struct PanelConfirmation: Decodable {
     private enum Screen: String, Decodable {
-        case friendPoints = "friend_points", dailyFree = "daily_free", lottery, reset, gift, enhance, redirect, ascend
+        case friendPoints = "friend_points", dailyFree = "daily_free", lottery, lotteryFull = "lottery_full", reset, gift, enhance, redirect, ascend
     }
 
     let mode: PanelPolicy.Mode
@@ -106,6 +107,13 @@ struct PanelConfirmation: Decodable {
                           values.field(.cost, "今回消費する通貨", UInt32.self),
                           values.field(.currency, "通貨残高", UInt32.self),
                           values.field(.giftSlots, "プレゼントの空き枠", UInt32.self)]
+        case .lotteryFull:
+            mode = .lottery
+            title = "満杯のプレゼントボックスへ移動"
+            fields = try [values.field(.event, "イベント", String.self),
+                          values.field(.boxNumber, "箱番号", UInt32.self),
+                          values.field(.giftSlots, "プレゼントの空き枠", UInt32.self),
+                          values.field(.full, "満杯表示", Bool.self)]
         case .reset:
             mode = .lottery
             title = "ボックス切替"
@@ -173,6 +181,7 @@ struct PanelUsage: Decodable {
     let redirected: PanelDestination?
     let materials: [String: UInt32]
     let dailyFree: Bool?
+    let received: UInt32?
 }
 
 struct PanelLimit {
@@ -185,12 +194,23 @@ struct PanelPolicy: Decodable {
     enum Mode: String, Decodable { case friendPoints = "friend_points", lottery, gifts, enhance }
 
     let mode: Mode
+    struct GiftPlan: Decodable {
+        let item: String
+        let maxStack, maxTotal: UInt32
+    }
+    let onFull: GiftPlan?
+    func accepts(_ action: PanelConfirmation, usage: PanelUsage) -> Bool {
+        if mode == .lottery && usage.received != nil { return onFull != nil && action.mode == .gifts }
+        return action.mode == mode
+    }
+
     let limits: [PanelLimit]
     let fields: [PanelField]
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: PanelKey.self)
         mode = try values.decode(Mode.self, forKey: .mode)
+        onFull = try values.decodeIfPresent(GiftPlan.self, forKey: .onFull)
 
         func limit(_ key: PanelKey, _ label: String, _ usage: KeyPath<PanelUsage, UInt32>) throws -> PanelLimit {
             PanelLimit(label: label, maximum: try values.decode(UInt32.self, forKey: key), used: { $0[keyPath: usage] })
@@ -214,12 +234,19 @@ struct PanelPolicy: Decodable {
             default: throw DecodingError.dataCorruptedError(forKey: .resetWhen, in: values, debugDescription: "箱切替条件が不正")
             }
             let boxes = try values.decode(UInt32.self, forKey: .maxBoxes)
+            let giftLimits = onFull.map { plan in
+                [PanelLimit(label: "満杯後の受取個数", maximum: plan.maxTotal, used: { $0.received ?? 0 })]
+            } ?? []
+            let giftFields = onFull.map { plan in
+                [PanelField(label: "満杯時の受取対象", value: plan.item),
+                 PanelField(label: "1行の受取上限", value: plan.maxStack.formatted())]
+            } ?? []
             limits = try [limit(.maxDraws, "抽選回数", \.count),
                           limit(.maxCurrency, "イベント通貨", \.spent),
-                          PanelLimit(label: "箱切替の回数", maximum: rule != "never" && boxes > 0 ? boxes - 1 : 0, used: { $0.resets })]
+                          PanelLimit(label: "箱切替の回数", maximum: rule != "never" && boxes > 0 ? boxes - 1 : 0, used: { $0.resets })] + giftLimits
             fields = try [values.field(.firstBox, "開始時の箱番号", UInt32.self),
                           values.field(.maxBoxes, "対象にする箱の上限", UInt32.self),
-                          PanelField(label: "箱切替条件", value: condition)]
+                          PanelField(label: "箱切替条件", value: condition)] + giftFields
         case .gifts:
             limits = try [limit(.maxTotal, "受取個数", \.count)]
             fields = try [values.field(.maxStack, "1回の受取上限", UInt32.self)]
@@ -354,7 +381,7 @@ enum PanelResponse: Decodable {
                 throw DecodingError.dataCorruptedError(forKey: .relocation, in: values, debugDescription: "変更後の照合に結果や実行情報が混在")
             }
             let review = try values.decode(PanelRelocation.self, forKey: .relocation)
-            guard Self.validToken(review.token), review.previous != review.current, review.action.mode == policy.mode else {
+            guard Self.validToken(review.token), review.previous != review.current, policy.accepts(review.action, usage: usage) else {
                 throw DecodingError.dataCorruptedError(forKey: .relocation, in: values, debugDescription: "変更後の照合条件が不正")
             }
             self = .relocation(summary, review)
@@ -401,7 +428,7 @@ enum PanelResponse: Decodable {
         }
         let confirmation = try values.decode(PanelConfirmation.self, forKey: .confirmation)
         let token = try values.decode(String.self, forKey: tokenKey)
-        guard !sent, !values.contains(.completed), confirmation.mode == policy.mode, Self.validToken(token) else {
+        guard !sent, !values.contains(.completed), policy.accepts(confirmation, usage: usage), Self.validToken(token) else {
             throw DecodingError.dataCorruptedError(forKey: tokenKey, in: values, debugDescription: "承認用データが不正")
         }
         self = .offer(try PanelOffer(summary: summary, confirmation: confirmation,

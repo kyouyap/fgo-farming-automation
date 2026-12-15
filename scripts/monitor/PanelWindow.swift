@@ -260,7 +260,12 @@ private struct PanelOfferDetails: View {
                 case .friendPoints:
                     Text("設定の範囲内で、無料召喚からフレンドポイントを使う召喚に進むことがあります。召喚画面からは確認画面を開く操作も含みます。")
                 case .lottery:
-                    Text("設定の範囲内で、抽選と箱の切替を行うことがあります。")
+                    if offer.summary.policy.onFull != nil {
+                        Text("満杯時はプレゼントへ移動し、登録した品目を上限まで受け取ります。受取後は抽選に戻りません。")
+                    }
+                    if offer.summary.usage.received == nil {
+                        Text("設定の範囲内で、抽選と箱の切替を行うことがあります。")
+                    }
                 case .enhance:
                     Text("再臨段階の上限がある場合、連続処理には霊基再臨による素材とQPの消費も含みます。聖杯は使用しません。")
                 case .gifts:
