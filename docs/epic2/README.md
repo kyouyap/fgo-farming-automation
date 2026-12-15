@@ -12,7 +12,7 @@
 
 ## 設定ごとの対応状況
 
-[設定対応表](settings-coverage.tsv) は [設定一覧](settings.tsv) の112件を、固定版FGAとRust・Swiftのソースで照合した記録。初回の照合対象は `c6f3655`。その後の実装差分を `e6e25a3` まで反映した。表の `evidence` は根拠となる実装や既存の検証記録で、この照合ではビルド、端末、台帳を操作していない。
+[設定対応表](settings-coverage.tsv) は [設定一覧](settings.tsv) の112件を、固定版FGAとRust・Swiftのソースで照合した記録。初回の照合対象は `c6f3655`。その後の実装差分を `cde2552` まで反映した。表の `evidence` は根拠となる実装や既存の検証記録で、この照合ではビルド、端末、台帳を操作していない。
 
 | status | 判定 |
 |---|---|
@@ -28,7 +28,7 @@
 
 - [保存PNGのモード判別](mode-detect.md)、[診断画像](diagnostic-frames.md)、[礼装・素材の集計](loot.md)
 
-- [画面の余白](canvas.md)、サポートの[クラス絞り込み](class-tabs.md)と[画像登録](template-editor.md)
+- [画面の余白](canvas.md)、サポートの[礼装候補](ce-options.md)、[絆効果](bond-ce-effect.md)、[前衛の顔](servant-details.md)、[クラス絞り込み](class-tabs.md)と[画像登録](template-editor.md)
 - 戦闘の[敵指定](auto-target.md)、[自動発動](auto-casts.md)、[相性](affinity.md)、[チェイン](chains.md)、[シャッフル](shuffle.md)
 - [結果と撤退](flow.md)、[AP回復](ap.md)、[周回後の停止](stop-after.md)、[待機設定](timing.md)
 - [周回外のGUI](panel-gui.md)、[確認画面と台帳](panels.md)、[素材欄の範囲](material-rows.md)、[回帰試験](panel-regression.md)、[更新通知](updates.md)

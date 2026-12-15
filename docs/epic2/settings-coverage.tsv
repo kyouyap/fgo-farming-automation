@@ -63,7 +63,7 @@ issue	source	key	status	equivalent	evidence	remaining
 8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	waitBeforeTurn	partial	timing.before_turn_ms	docs/epic2/timing.md,src/session.rs	戦闘への突入時の追加確認。FGAの各ターン待機と範囲が異なる。
 8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	waitBeforeCards	matched	timing.before_cards_ms	docs/epic2/timing.md,src/session.rs	ミラーで攻撃を押した後の待機。既定値はFGAと異なる。
 8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	waitAfterOrderChange	matched	timing.after_swap_ms	docs/epic2/timing.md,src/session.rs	交代決定後の待機。別途結果を照合し、既定値はFGAと異なる。
-8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	servantDetailsWait	missing	顔と宝具色を表示中カードと手本で照合	src/native_vision/faces.rs,src/native_vision/cards.rs	FGAの詳細画面を開く手順を追加していないため、その待機は存在しない。
+8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	servantDetailsWait	matched	timing.servant_details_wait_ms、servant_details	src/native_vision/details.rs,tests/details.rs,docs/epic2/servant-details.md	0〜5000ms。戦闘・手札は日本版保存画像、詳細は合成。変身後の宝具色の再判定は未対応。
 4	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	clickWaitTime	partial	timing.card_ms、timing.skill_ms、timing.wait_percent	docs/epic2/timing.md,src/session.rs	操作種別ごとの待機を設定する。単一のAndroidクリック待ち設定を移植しない。
 4	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	clickDuration	platform	mirroir-mcp に tap を送る	src/mirror.rs	入力押下時間をYAMLで調整しない。
 4	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	clickDelay	platform	再認識と操作種別ごとの待機	src/mirror.rs,src/session.rs	Androidのクリック内部の間隔は設定しない。
@@ -74,7 +74,7 @@ issue	source	key	status	equivalent	evidence	remaining
 13	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	maxGoldEmberTotalCount	matched	policy.mode: gifts の max_total	src/actions.rs,src/native_vision/panel/gifts.rs	ジョブの累計使用量を読み、残り予算に合う行だけを選ぶ。
 16	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	ceBombTargetRarity	partial	policy.ce_bomb.rarity	src/actions.rs,docs/epic2/panels.md	星1と星2の同名素材とベースを確認。選択一覧の操作は未対応。
 17	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	stopAfterThisRun	partial	モニターの「この周回で停止」、farm-status control RUN_ID PID stop-after-run	docs/epic2/stop-after.md,scripts/monitor/Monitor.swift	周回用。次の出撃を止める。Androidの全モード共通設定ではなく、実機での停止は未検証。
-8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	skipServantFaceCardCheck	partial	card_owner_priority、Brave、shuffle.when が必要なときだけ所属を読む	src/catalog.rs,src/native_vision/faces.rs	通常は顔照合を起動しない。必要な戦術では証拠を省略する上書きがない。
+8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	skipServantFaceCardCheck	partial	servant_details 省略時は詳細画面を開かない	src/native_vision/details.rs,tests/details.rs,docs/epic2/servant-details.md	所属を必要とする戦術では宝具画像または登録画像の照合が必要。
 8	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	treatSupportLikeOwnServant	partial	確認済みの前衛枠として card_owner_priority 等で指定	src/battle.rs,src/native_vision/faces.rs	借りた前衛も同じ枠照合を使う。FGAのサポート専用顔処理を切り替える設定はない。
 17	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	playBtnLocation	platform	モニターの独立ウィンドウ	scripts/monitor/Monitor.swift	Androidのゲーム上のボタン座標を保存しない。
 4	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	gameAreaMode	platform	mirrored と mirror_canvas.window、mirror_canvas.crop	docs/epic2/canvas.md,src/config.rs	登録画像とウィンドウ比率でキャンバスを検証する。Androidの領域モードを直接読み込まない。
@@ -84,7 +84,7 @@ issue	source	key	status	equivalent	evidence	remaining
 4	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	gameOffsetBottom	platform	mirror_canvas.crop のYと高さを window の高さに対して指定	docs/epic2/canvas.md,src/config.rs	下余白に相当する領域を座標と高さで表す。下端オフセットの専用項目はない。
 17	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	dirRoot	platform	実行ディレクトリの .local とローカル登録	src/main.rs,src/catalog.rs	Androidの共有ストレージ選択を使わない。CLIごとに登録先の扱いは異なる。
 6	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	supportImagesExtractedVersion	platform	固定版依存と support-crops、SupportImages の登録処理	scripts/prepare.sh,scripts/monitor/SupportImages.swift	画像切り出しアセットの版は固定した依存で管理する。FGAの抽出済みフラグはない。
-14	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	servantEnhancement	partial	policy.mode: enhance と target.kind: servant	src/actions.rs,docs/epic2/panels.md	強化確認、QP、素材、進捗を照合する。再臨と聖杯への自動遷移は未対応。
+14	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt	servantEnhancement	partial	enhance と ascend_to、redirect	src/actions.rs,docs/epic2/panels.md	再臨と聖杯への画面移動、再臨の素材とQPの確認。日本版の実画面未検証。
 10	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/RefillPrefsCore.kt	resources	partial	apples の種類、順序、limit と batch_max	src/config.rs,src/recovery.rs	4色のりんごに限る。虹りんごと聖晶石は対象外。
 10	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/RefillPrefsCore.kt	shouldLimitRuns	matched	runs に正の整数または unlimited	src/config.rs,src/runner.rs	数値で上限を有効化する。無制限の起動時には別途確認経路がある。
 10	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/RefillPrefsCore.kt	limitRuns	matched	runs の正の回数	src/config.rs,src/runner.rs	台帳で勝利数を数える。FGA設定のサーバー別共有はない。
@@ -98,7 +98,7 @@ issue	source	key	status	equivalent	evidence	remaining
 7	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/SupportPrefsCore.kt	friendNames	partial	support.routes[].player_alias と catalog.json の player_aliases	src/config.rs,src/support.rs	フレンド別名を登録して候補に使う。FGAの画像名リストの取り込みと独立した名寄せはない。
 7	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/SupportPrefsCore.kt	preferredServants	partial	support.servant、support.routes[].servant、support.images	src/config.rs,src/support.rs	複数の候補を優先順付き分岐で記述できる。FGA画像グループ一式の互換取り込みはない。
 7	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/SupportPrefsCore.kt	mlb	matched	support.mlb、reward_mlb、support.routes[].mlb_ce	src/config.rs,src/support.rs	通常と報酬礼装の凸を個別指定できる。複数の異なる分岐礼装は監査時点で別作業中。
-9	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/SupportPrefsCore.kt	preferredCEs	partial	support.ce、reward_ce、routes[].mlb_ce	src/catalog.rs,tests/vision.rs	複数の凸礼装を分岐別に照合。凸を問わない通常装備の候補リストは未対応。
+9	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/SupportPrefsCore.kt	preferredCEs	matched	preferred_ces と候補ごとの mlb	tests/ce_options.rs,docs/epic2/ce-options.md	各手本を登録する。名称だけで最大解放を推測しない。
 7	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/SupportPrefsCore.kt	friendsOnly	matched	support.friends_only	src/config.rs,src/support.rs	フレンド表示が確認できた候補を許可する。不明は受け付けない。
 7	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/SupportPrefsCore.kt	selectionMode	partial	support.mode: preferred、first、manual	src/config.rs,src/support.rs	手動、先頭、条件を選べる。FGAの候補選択規則すべてを同じにしていない。
 7	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/SupportPrefsCore.kt	fallbackTo	partial	support.fallback: first または manual	src/config.rs,src/support.rs	探索上限後に適用。先頭選択はミラーに限定され、分岐戦術とは併用できない。
@@ -109,5 +109,5 @@ issue	source	key	status	equivalent	evidence	remaining
 7	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/SupportPrefsCore.kt	skill2Max	matched	support.min_skills の2枠目を10にする	src/config.rs,src/support.rs	スキル2が10と確認できた候補を許可する。
 7	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/SupportPrefsCore.kt	skill3Max	matched	support.min_skills の3枠目を10にする	src/config.rs,src/support.rs	スキル3が10と確認できた候補を許可する。
 7	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/SupportPrefsCore.kt	grandServant	matched	support.grand と min_grand_score	src/config.rs,src/support.rs	冠位表示を要求し、必要ならスコア下限も照合する。
-7	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/SupportPrefsCore.kt	bondCEEffect	partial	support.require_bond_np50 と support.routes[].require_bond_np50	src/config.rs,src/native_vision/rows.rs	NP50の要求と省略を表せる。FGAの通常絆効果だけを必須にする選択肢はない。
-7	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/SupportPrefsCore.kt	requireBothNormalAndRewardMatch	partial	support.ce と support.reward_ce を同時指定。凸は mlb と reward_mlb	src/config.rs,src/support.rs	通常と報酬の両枠を確認する。FGAの単一一覧に対する両枠マッチと設定構造が異なる。
+7	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/SupportPrefsCore.kt	bondCEEffect	matched	bond_ce_effect: normal と require_bond_np50	docs/epic2/bond-ce-effect.md,tests/bond_ce.rs	通常効果には手本が必要。実機未確認。
+7	prefs/src/main/java/io/github/fate_grand_automata/prefs/core/SupportPrefsCore.kt	requireBothNormalAndRewardMatch	matched	require_both_normal_and_reward_match	tests/ce_options.rs,docs/epic2/ce-options.md	通常枠と報酬枠に同じ候補一覧を適用する。実機は未確認。
