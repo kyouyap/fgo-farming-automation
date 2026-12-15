@@ -184,6 +184,29 @@ struct PanelUsage: Decodable {
     let received: UInt32?
 }
 
+struct PanelProgress: Decodable {
+    enum Stage: String, Decodable {
+        case checking, opening, dispatching, verifying, confirmed, advancing
+
+        var title: String {
+            switch self {
+            case .checking: return "確認画面と予算を照合中"
+            case .opening: return "操作の画面を開いています"
+            case .dispatching: return "決定操作の送信を確認中"
+            case .verifying: return "予算を予約済み・結果を照合中"
+            case .confirmed: return "結果を確認済み"
+            case .advancing: return "次の画面に移動中"
+            }
+        }
+    }
+
+    let round, limit: Int
+    let phase: Stage
+    let usage: PanelUsage
+
+    var hasReservation: Bool { phase == .verifying }
+}
+
 struct PanelLimit {
     let label: String
     let maximum: UInt32

@@ -1,4 +1,5 @@
 import Combine
+import Darwin
 import Foundation
 
 @MainActor
@@ -48,9 +49,14 @@ final class PanelSession: ObservableObject {
         }
     }
 
+    struct Progress {
+        let event: PanelProgress
+        let confirmed: PanelUsage
+    }
+
     enum Phase {
         case idle
-        case running(Request, stopping: Bool)
+        case running(Request, stopping: Bool, progress: Progress?)
         case preview(Preview)
         case authorizing(Preview)
         case relocation(RelocationReview)
@@ -165,8 +171,8 @@ final class PanelSession: ObservableObject {
     }
 
     func stop() {
-        guard case .running(let request, stopping: false) = phase, let active else { return }
-        phase = .running(request, stopping: true)
+        guard case .running(let request, stopping: false, let progress) = phase, let active else { return }
+        phase = .running(request, stopping: true, progress: progress)
         if active.isRunning { active.interrupt() }
     }
 
@@ -184,10 +190,13 @@ final class PanelSession: ObservableObject {
         process.executableURL = root.appendingPathComponent("target/debug/panel-action")
         process.currentDirectoryURL = root
         process.arguments = [file.path] + request.arguments
+        var environment = ProcessInfo.processInfo.environment
+        environment["FGO_PANEL_PROGRESS"] = request.sendsInput ? "1" : nil
+        process.environment = environment
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = stdout
         process.standardError = stderr
-        phase = .running(request, stopping: false)
+        phase = .running(request, stopping: false, progress: nil)
 
         do { try process.run() }
         catch {
@@ -198,7 +207,7 @@ final class PanelSession: ObservableObject {
         active = process
         Task {
             async let output = Self.read(stdout)
-            async let diagnostic = Self.read(stderr)
+            async let diagnostic = readDiagnostics(stderr, process: process, streamsProgress: request.sendsInput)
             async let status = Self.exitStatus(process)
             do {
                 let (data, errors, exit) = try await (output, diagnostic, status)
@@ -222,7 +231,7 @@ final class PanelSession: ObservableObject {
     private struct PanelFailure: Error { let message: String }
 
     private func finish(_ result: Result<PanelResponse, PanelFailure>, request: Request, file: URL, requiresResult: Bool) {
-        guard case .running(_, let stopping) = phase else { return }
+        guard case .running(_, let stopping, _) = phase else { return }
         active = nil
         switch (request, result) {
         case (.execute(let preview), .success(.sent(let summary, let completed)))
@@ -262,6 +271,69 @@ final class PanelSession: ObservableObject {
             else { message = "操作ツールの応答が要求した処理と一致しませんでした。" }
             let needsResult = requiresResult || request.sendsInput
             phase = .failed(stopping ? "停止しました。\n\(message)" : message, requiresResult: needsResult)
+        }
+    }
+
+    private func readDiagnostics(_ pipe: Pipe, process: Process, streamsProgress: Bool) async throws -> Data {
+        guard streamsProgress else { return try await Self.read(pipe) }
+        let prefix = Data("FGO_PROGRESS ".utf8)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        var partialLine = Data()
+        var diagnostic = Data()
+        for try await chunk in Self.chunks(pipe) {
+            partialLine.append(chunk)
+            while let newline = partialLine.firstIndex(of: 10) {
+                let next = partialLine.index(after: newline)
+                let line = partialLine[..<next]
+                if line.starts(with: prefix),
+                   let event = try? decoder.decode(PanelProgress.self, from: Data(line.dropFirst(prefix.count))) {
+                    receive(event, from: process)
+                } else {
+                    diagnostic.append(line)
+                }
+                partialLine.removeSubrange(..<next)
+            }
+        }
+        diagnostic.append(partialLine)
+        return diagnostic
+    }
+
+    private func receive(_ event: PanelProgress, from process: Process) {
+        guard active === process,
+              case .running(let request, let stopping, let previous) = phase,
+              case .execute(let preview) = request,
+              event.limit == (preview.offer.run.batchLimit ?? 1),
+              (1...event.limit).contains(event.round),
+              previous.map({ $0.event.round <= event.round }) ?? true else { return }
+
+        let confirmed: PanelUsage
+        if event.hasReservation {
+            confirmed = previous?.confirmed ?? preview.offer.summary.usage
+        } else {
+            confirmed = event.usage
+        }
+        phase = .running(request, stopping: stopping, progress: Progress(event: event, confirmed: confirmed))
+    }
+
+    nonisolated private static func chunks(_ pipe: Pipe) -> AsyncThrowingStream<Data, Error> {
+        AsyncThrowingStream { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                let file = pipe.fileHandleForReading
+                var buffer = [UInt8](repeating: 0, count: 8192)
+                while true {
+                    let read = Darwin.read(file.fileDescriptor, &buffer, buffer.count)
+                    if read > 0 {
+                        continuation.yield(Data(buffer.prefix(read)))
+                    } else if read == 0 {
+                        continuation.finish()
+                        return
+                    } else if errno != EINTR {
+                        continuation.finish(throwing: POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO))
+                        return
+                    }
+                }
+            }
         }
     }
 

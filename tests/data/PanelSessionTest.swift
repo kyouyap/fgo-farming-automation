@@ -13,7 +13,8 @@ enum PanelSessionTest {
         let fixtures = ["日本語 gift", "daily", "stop", "stale", "bad", "unexpected", "batch", "batch-stop",
                         "batch-wrong-limit", "batch-both-tokens", "batch-no-count", "batch-over-count", "batch-mixed-result",
                         "relocation", "relocation-mixed", "relocation-bad-token", "relocation-bad-geometry",
-                        "relocation-same-geometry", "relocation-stale", "relocation-wrong-job", "relocation-reissued"]
+                        "relocation-same-geometry", "relocation-stale", "relocation-wrong-job", "relocation-reissued",
+                        "progress-once", "progress-batch", "progress-fail"]
         for name in fixtures {
             try "fixture: true\n".write(to: root.appendingPathComponent(name + ".yaml"), atomically: true, encoding: .utf8)
         }
@@ -136,6 +137,64 @@ enum PanelSessionTest {
         print("連続実行の明示承認・上限と承認の照合・結果件数・停止後の結果照合を確認")
         try await verifyRelocation(root)
         print("ウィンドウ変更時の画面情報と操作の表示・明示確認・読み取り専用の結果照合を確認")
+        try await verifyProgress(root)
+        print("終了前の進捗・確定済みと予約込みの予算・操作エラーの表示を確認")
+    }
+
+    private static func verifyProgress(_ root: URL) async throws {
+        let session = PanelSession(root: root) { _ in nil }
+        for name in ["progress-once", "progress-batch", "progress-fail"] {
+            let file = root.appendingPathComponent(name + ".yaml").resolvingSymlinksInPath()
+            session.choose(file)
+            let batch = name == "progress-batch"
+            let limit = batch ? 2 : 1
+            if batch { session.setRun(.batch(limit)) }
+            session.preview()
+            try await finish(session)
+            let preview = previewOf(session)
+            session.requestApproval(preview.id)
+            session.approve(preview.id, reviewed: true)
+
+            try await wait {
+                activeProgress(session)?.event.phase == .verifying && activeProgress(session)?.event.round == 1
+            }
+            guard let reserved = activeProgress(session) else { fatalError("No live progress before release") }
+            precondition(session.busy && reserved.event.limit == limit && reserved.event.usage.count == 5)
+            precondition(reserved.confirmed.count == 2 && reserved.event.usage.materials["種火"] == 1)
+            let firstGate = root.appendingPathComponent(name + "-1")
+            try Data().write(to: firstGate)
+
+            if name == "progress-fail" {
+                try await finish(session)
+                guard case .failed(let message, requiresResult: true) = session.phase else { fatalError("Missing result error") }
+                precondition(message.contains("応答を確認できません") && message.contains("診断メッセージ"))
+                precondition(!message.contains("FGO_PROGRESS"))
+                continue
+            }
+
+            let finalProgress: PanelProgress.Stage = batch ? .verifying : .confirmed
+            try await wait {
+                activeProgress(session)?.event.phase == finalProgress && activeProgress(session)?.event.round == limit
+            }
+            guard let latest = activeProgress(session) else { fatalError("Missing next live progress") }
+            precondition(session.busy && latest.confirmed.count == 5)
+            let expected = batch ? 8 : 5
+            precondition(latest.event.usage.count == expected)
+            let secondGate = root.appendingPathComponent(name + "-2")
+            try Data().write(to: secondGate)
+            try await finish(session)
+            guard case .completed(_, let summary) = session.phase else { fatalError("Missing final result") }
+            precondition(summary.usage.count == expected)
+            let history = try calls(root)
+            precondition(history.last == (batch
+                ? [file.path, "--batch-limit", "2", "--approve-batch", batchToken]
+                : [file.path, "--approve-once", token]))
+        }
+    }
+
+    private static func activeProgress(_ session: PanelSession) -> PanelSession.Progress? {
+        if case .running(_, _, let progress) = session.phase { return progress }
+        return nil
     }
 
     private static func verifyRelocation(_ root: URL) async throws {
@@ -337,9 +396,11 @@ enum PanelSessionTest {
     private static let fixture = #"""
         #!/usr/bin/python3
         import json
+        import os
         import pathlib
         import signal
         import sys
+        import time
 
         args = sys.argv[1:]
         path = pathlib.Path(args[0])
@@ -356,6 +417,7 @@ enum PanelSessionTest {
         if accept:
             assert token_args == ["--check-result", "--accept-relocation", "c" * 64]
         approved = bool(token_args) and not check
+        assert os.environ.get("FGO_PANEL_PROGRESS") == ("1" if approved else None)
         if approved:
             assert token_args == ["--approve-batch" if batch else "--approve-once", token]
             print("fixture diagnostic", file=sys.stderr)
@@ -370,6 +432,53 @@ enum PanelSessionTest {
             policy = dict(mode="friend_points", pool="fixture", max_draws=10, max_points=2000, allow_daily_free=True)
             confirmation = dict(screen="daily_free", pool="fixture", draws=10, free_slots=15, free=True)
             usage, projected = dict(usage, daily_free=False), dict(usage, daily_free=True)
+
+        if approved and path.stem.startswith("progress-"):
+            def progress(phase, budget, round=1, event_limit=limit):
+                event = dict(round=round, limit=event_limit, phase=phase, usage=budget)
+                line = ("FGO_PROGRESS " + json.dumps(event, ensure_ascii=False) + "\n").encode()
+                if phase == "verifying":
+                    split = line.index("種火".encode()) + 1
+                    sys.stderr.buffer.write(line[:split])
+                    sys.stderr.buffer.flush()
+                    time.sleep(0.025)
+                    sys.stderr.buffer.write(line[split:])
+                else:
+                    sys.stderr.buffer.write(line)
+                sys.stderr.buffer.flush()
+
+            def wait_for_gui(step):
+                gate = pathlib.Path(f"{path.stem}-{step}")
+                deadline = time.monotonic() + 5
+                while not gate.exists():
+                    if time.monotonic() > deadline:
+                        sys.exit("fixture timed out")
+                    time.sleep(0.01)
+
+            sys.stdout.write(" " * 131072)
+            sys.stdout.flush()
+            print("診断メッセージ", file=sys.stderr, flush=True)
+            first_use = dict(projected, materials={"種火": 1})
+            progress("checking", usage)
+            progress("dispatching", usage)
+            progress("verifying", first_use)
+            progress("confirmed", dict(usage, count=999), event_limit=limit + 1)
+            wait_for_gui(1)
+            if path.stem == "progress-fail":
+                sys.exit("応答を確認できません")
+
+            progress("confirmed", first_use)
+            final_use = first_use
+            if batch:
+                progress("advancing", first_use)
+                progress("checking", first_use, round=2)
+                final_use = dict(first_use, count=8)
+                progress("verifying", final_use, round=2)
+                progress("checking", usage)
+            wait_for_gui(2)
+            print(json.dumps(dict(job="fixture", policy=policy, usage=final_use, sent=True, confirmed=True,
+                                  completed=limit)))
+            sys.exit()
 
         if path.stem in ("stop", "batch-stop"):
             ready = pathlib.Path("batch-ready" if path.stem == "batch-stop" else "ready")

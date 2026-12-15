@@ -115,12 +115,23 @@ private struct PanelDashboard: View {
                             Text("iPhoneに操作の確認画面、または未確定の操作の結果画面を表示してください。")
                                 .foregroundStyle(.secondary)
                         }
-                    case .running(let request, let stopping):
+                    case .running(let request, let stopping, let progress):
                         HStack {
                             ProgressView().controlSize(.small)
-                            Text(stopping ? "停止を待っています" : request.title)
+                            Text(stopping ? "停止を待っています" : progress?.event.phase.title ?? request.title)
                             Spacer()
                             Button("処理を停止", action: session.stop).disabled(stopping)
+                        }
+                        if let progress, case .execute(let preview) = request {
+                            let event = progress.event
+                            let reserved = event.hasReservation
+                            LabeledContent("今回の処理", value: "\(event.round) / \(event.limit) 回")
+                            PanelBudgetView(summary: PanelSummary(job: preview.offer.summary.job,
+                                                                 policy: preview.offer.summary.policy,
+                                                                 usage: event.usage),
+                                            projected: nil,
+                                            usageLabel: reserved ? "予約込み" : "確定済み",
+                                            confirmedUsage: reserved ? progress.confirmed : nil)
                         }
                         if request.sendsInput {
                             Text("送信後に停止した場合は、同じYAMLで未確定の結果を確認してください。")
@@ -306,6 +317,8 @@ private struct PanelBudgetView: View {
     let summary: PanelSummary
     let projected: PanelUsage?
     var projectionLabel = "実行後の見込み"
+    var usageLabel = "現在"
+    var confirmedUsage: PanelUsage? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -315,7 +328,12 @@ private struct PanelBudgetView: View {
                 let used = limit.used(summary.usage)
                 LabeledContent(limit.label) {
                     VStack(alignment: .trailing, spacing: 3) {
-                        Text("現在 \(used) / 上限 \(limit.maximum)　残り \(remaining(limit.maximum, used))")
+                        if let confirmedUsage {
+                            let confirmed = limit.used(confirmedUsage)
+                            Text("確定済み \(confirmed)　残り \(remaining(limit.maximum, confirmed))")
+                                .foregroundStyle(.secondary)
+                        }
+                        Text("\(usageLabel) \(used) / 上限 \(limit.maximum)　残り \(remaining(limit.maximum, used))")
                         if let projected {
                             let next = limit.used(projected)
                             Text("\(projectionLabel) \(next)　残り \(remaining(limit.maximum, next))")
