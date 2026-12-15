@@ -48,6 +48,7 @@ pub struct CaptureOrigins {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Observation {
+    pub bond_prompt: bool,
     pub capture_origins: Option<CaptureOrigins>,
     pub id: u64,
     pub geometry: crate::mirror::Geometry,

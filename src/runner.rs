@@ -28,6 +28,7 @@ pub struct Runner {
     battle: Battle,
     last: Option<String>,
     last_id: Option<u64>,
+    bond_retry: Option<u64>,
     pub(crate) repeat: bool,
     scroll_from: Option<u32>,
     correcting: Option<u32>,
@@ -61,6 +62,7 @@ impl Runner {
             battle: Battle::default(),
             last: None,
             last_id: None,
+            bond_retry: None,
             repeat: false,
             scroll_from: None,
             correcting: None,
@@ -346,6 +348,19 @@ impl Runner {
                 return Ok(Stop("りんごの数量が逆行しました"));
             }
             self.adjusting_from = None;
+        }
+        // A tap during the points tally can reveal the explicit touch prompt
+        // without advancing the page. Permit one newly verified action per win.
+        if self.phase == Phase::Results
+            && self.q.mirrored
+            && o.screen == "win"
+            && self.last.as_deref() == Some("win")
+            && o.bond_prompt
+            && self.bond_retry != Some(self.run.departure)
+            && elapsed >= Duration::from_secs(4)
+        {
+            self.bond_retry = Some(self.run.departure);
+            return Ok(Act(Bond));
         }
         if self.last.as_deref() == Some(&o.screen)
             && !matches!(

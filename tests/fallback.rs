@@ -276,3 +276,26 @@ fn karna_resume_only_after_a_verified_prefix() {
         Decision::Act(Intent::Skill(1, 3))
     );
 }
+
+#[test]
+fn bond_prompt_permits_only_one_extra_touch_after_the_tally() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut runner, mut journal) = active(dir.path());
+    let mut obs = frame("win");
+    runner.recover_results(&mut journal, &obs).unwrap();
+    for (id, prompt, seconds, tap) in [
+        (2, false, 0, true),
+        (3, false, 7, false),
+        (4, true, 3, false),
+        (5, true, 4, true),
+        (6, true, 8, false),
+    ] {
+        obs.id = id;
+        obs.bond_prompt = prompt;
+        let next = runner
+            .step(&obs, Duration::from_secs(seconds), &mut journal)
+            .unwrap();
+        assert_eq!(matches!(next, Decision::Act(Intent::Bond)), tap);
+    }
+    assert_eq!(runner.run.wins, 1);
+}

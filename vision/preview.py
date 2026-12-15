@@ -274,6 +274,9 @@ def preview(reader, image, catalog):
             detected = scene(reader, view("cards"), {})["screen"]
             if detected in RESULTS.values():
                 result.update(screen=detected)
+                if detected == "win":
+                    result["bond_prompt"] = match(image[y+int(.84*h):y+int(.96*h), x+int(.25*w):x+int(.70*w)],
+                                                  Path(catalog["templates"])/"preview-bond-prompt.png", threshold=.90)
         return result
     if support == party:
         return result

@@ -125,7 +125,7 @@ pub(crate) fn bond_transition(old: &Observation, new: &Observation) -> bool {
             new.screen.as_str(),
             "unknown" | "loading" | "win" | "bond_up" | "exp"
         )
-        && old.screen != new.screen
+        && (old.screen != new.screen || old.bond_prompt != new.bond_prompt)
         && old.geometry.window != 0
         && old.geometry == new.geometry
         && old.capture_origins == new.capture_origins
@@ -251,6 +251,7 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
         })*};
     }
     changed_if!(
+        bond_prompt,
         capture_origins,
         geometry,
         screen,
