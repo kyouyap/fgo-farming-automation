@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 
 @main
@@ -90,6 +91,123 @@ enum TemplateEditorTest {
         precondition(decoded == filename)
 
         print("PNG座標・切り出し・解像度変換・不正画像・上書き防止・YAMLのエスケープを確認")
+        // macOS exposes its system temporary directory through the /var symlink.
+        guard let physicalPath = realpath(root.path, nil) else { throw CocoaError(.fileReadInvalidFileName) }
+        defer { free(physicalPath) }
+        try countRegistration(in: URL(fileURLWithPath: String(cString: physicalPath), isDirectory: true))
+    }
+
+    private static func countRegistration(in root: URL) throws {
+        let fm = FileManager.default
+        let mirrored = try image(width: 868, height: 440) { x, y in
+            x == 98 && y == 39 ? [255, 0, 0, 255] : [0, 0, 0, 255]
+        }
+        let viewport = mirrored.calibratedCountViewport!
+        precondition(viewport == TemplateRect(x: 98, y: 39, width: 697, height: 392))
+        let game = try mirrored.normalized(to: .counts, viewport: viewport)
+        precondition(game.bounds == TemplateRect(x: 0, y: 0, width: 697, height: 392))
+        precondition(pixel(game.image, x: 0, y: 0) == [255, 0, 0, 255])
+        let doubled = try image(width: 1736, height: 880) { _, _ in [0, 0, 0, 255] }
+        precondition(doubled.calibratedCountViewport == TemplateRect(x: 196, y: 78, width: 1394, height: 784))
+
+        let calibration = Data(#"{"size":[868,440],"viewport":[98,39,697,392],"battle":{"skills":98}}"#.utf8)
+        func templates(_ name: String) throws -> URL {
+            let folder = root.appendingPathComponent(name)
+            try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+            try calibration.write(to: folder.appendingPathComponent("preview.json"))
+            return folder
+        }
+        let folder = try templates("count references")
+        let file = folder.appendingPathComponent("counts.json")
+        let starter = try CountRegistration(folder: folder)
+        let staleCreate = try CountRegistration(folder: folder)
+        let ap = TemplateRect(x: 400, y: 20, width: 60, height: 18)
+        let bronze = TemplateRect(x: 414, y: 245, width: 44, height: 16)
+        let silver = TemplateRect(x: 414, y: 85, width: 44, height: 16)
+        let blue = TemplateRect(x: 420, y: 166, width: 49, height: 16)
+        let gold = TemplateRect(x: 420, y: 148, width: 55, height: 16)
+        let required: [CountRegion: TemplateRect] = [.ap: ap, .bronze: bronze, .silver: silver]
+        do {
+            _ = try starter.save([.ap: ap])
+            fatalError("Incomplete calibration was created")
+        } catch CountRegistration.Failure.required(.bronze) {}
+        do {
+            _ = try starter.save(required.merging([.gold: bronze]) { _, new in new })
+            fatalError("A different stock band was accepted for gold")
+        } catch CountRegistration.Failure.invalidRegion(.gold) {}
+        precondition(!fm.fileExists(atPath: file.path))
+        let created = try starter.save(required)
+        precondition(created == nil)
+        let first = try Data(contentsOf: file)
+        do {
+            _ = try staleCreate.save(required)
+            fatalError("An unreviewed file was overwritten")
+        } catch CountRegistration.Failure.changed {}
+
+        let firstObject = try JSONSerialization.jsonObject(with: first) as! [String: Any]
+        for (field, rect) in required {
+            precondition(field.rectangle(from: firstObject[field.rawValue]) == rect)
+        }
+        let stale = try CountRegistration(folder: folder)
+        var otherKeys = firstObject
+        otherKeys["reference"] = ["label": "keep me", "values": [1, 2, 3]]
+        let withMetadata = try JSONSerialization.data(withJSONObject: otherKeys, options: [.sortedKeys])
+        try withMetadata.write(to: file)
+        do {
+            _ = try stale.save([.blue: blue])
+            fatalError("Concurrent edits were overwritten")
+        } catch CountRegistration.Failure.changed {}
+        let review = try CountRegistration(folder: folder)
+        precondition(review.hasExistingFile && review.existing(.ap) == ap.yaml)
+        let newAP = TemplateRect(x: 401, y: 20, width: 60, height: 18)
+        let backup = try review.save([.ap: newAP, .blue: blue, .gold: gold])
+        let backupData = try Data(contentsOf: backup!)
+        precondition(backupData == withMetadata)
+        let updated = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as! [String: Any]
+        precondition((updated["reference"] as? NSDictionary) == (otherKeys["reference"] as? NSDictionary))
+        precondition(CountRegion.ap.rectangle(from: updated["ap"]) == newAP)
+        precondition(CountRegion.blue.rectangle(from: updated["blue"]) == blue)
+        precondition(CountRegion.gold.rectangle(from: updated["gold"]) == gold)
+        precondition(CountRegion.bronze.rectangle(from: updated["bronze"]) == bronze)
+        precondition(CountRegion.silver.rectangle(from: updated["silver"]) == silver)
+        let previewFile = folder.appendingPathComponent("preview.json")
+        let originalPreview = try Data(contentsOf: previewFile)
+        precondition(originalPreview == calibration)
+        let previewReview = try CountRegistration(folder: folder)
+        try (calibration + Data([0x0A])).write(to: previewFile)
+        do {
+            _ = try previewReview.save([.ap: ap])
+            fatalError("A changed preview calibration was ignored")
+        } catch CountRegistration.Failure.changed {}
+        let mismatched = try templates("different calibration")
+        try Data(#"{"size":[868,440],"viewport":[99,39,697,392]}"#.utf8)
+            .write(to: mismatched.appendingPathComponent("preview.json"))
+        do {
+            _ = try CountRegistration(folder: mismatched)
+            fatalError("An incompatible viewport was accepted")
+        } catch CountRegistration.Failure.calibration {}
+
+        let aliases = try templates("linked files")
+        try fm.createSymbolicLink(at: aliases.appendingPathComponent("counts.json"), withDestinationURL: file)
+        do {
+            _ = try CountRegistration(folder: aliases)
+            fatalError("Symlink counts.json was accepted")
+        } catch CountRegistration.Failure.unsafePath {}
+        let alias = root.appendingPathComponent("linked parent")
+        try fm.createSymbolicLink(at: alias, withDestinationURL: folder)
+        do {
+            _ = try CountRegistration(folder: alias)
+            fatalError("Symlink directory was accepted")
+        } catch CountRegistration.Failure.unsafePath {}
+
+        let duplicateFolder = try templates("duplicate keys")
+        let duplicate = Data(#"{"other":1,"\u006fther":2}"#.utf8)
+        try duplicate.write(to: duplicateFolder.appendingPathComponent("counts.json"))
+        do {
+            _ = try CountRegistration(folder: duplicateFolder)
+            fatalError("Duplicate keys were accepted")
+        } catch CountRegistration.Failure.invalidJSON {}
+        print("AP and stock registration verifies the viewport, preserves metadata and refuses stale or linked files")
     }
 
     private static func image(width: Int, height: Int, color: (Int, Int) -> [UInt8]) throws -> TemplatePNG {

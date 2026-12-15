@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
@@ -52,6 +53,7 @@ enum TemplateCoordinates: String, CaseIterable, Identifiable {
     case source = "元画像"
     case mirror = "ミラー 868×440"
     case battle = "戦闘 1920×1080"
+    case counts = "AP・在庫 697×392"
 
     var id: Self { self }
 
@@ -60,7 +62,276 @@ enum TemplateCoordinates: String, CaseIterable, Identifiable {
         case .source: return nil
         case .mirror: return (868, 440)
         case .battle: return (1920, 1080)
+        case .counts: return (CountRegion.width, CountRegion.height)
         }
+    }
+}
+
+enum CountRegion: String, CaseIterable, Identifiable {
+    case ap, bronze, blue, silver, gold
+
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .ap: return "現在AP"
+        case .bronze: return "赤銅の在庫"
+        case .blue: return "青銅の在庫"
+        case .silver: return "白銀の在庫"
+        case .gold: return "黄金の在庫"
+        }
+    }
+
+    static let width = 697
+    static let height = 392
+    static let required: [CountRegion] = [.ap, .bronze, .silver]
+
+    func accepts(_ rect: TemplateRect) -> Bool {
+        guard rect.fits(width: Self.width, height: Self.height) else { return false }
+        switch self {
+        case .ap: return rect.x >= 20 && rect.x + rect.width <= Self.width - 15
+        case .blue, .gold:
+            let row = self == .blue ? 191 : 178
+            return rect.x >= 408 && rect.x + rect.width <= 518
+                && rect.y >= row - 36 && rect.y + rect.height <= row - 5
+        case .bronze, .silver: return true
+        }
+    }
+
+    func fractions(_ rect: TemplateRect) -> [Double] {
+        let x = Double(rect.x) / Double(Self.width)
+        let y = Double(rect.y) / Double(Self.height)
+        return [x, y, min(Double(rect.width) / Double(Self.width), 1 - x),
+                min(Double(rect.height) / Double(Self.height), 1 - y)]
+    }
+
+    func rectangle(from value: Any?) -> TemplateRect? {
+        guard let value, let data = try? JSONSerialization.data(withJSONObject: value, options: .fragmentsAllowed),
+              let box = try? JSONDecoder().decode([Double].self, from: data),
+              box.count == 4, box.allSatisfy({ (0...1).contains($0) }),
+              box[2] > 0, box[3] > 0, box[0] + box[2] <= 1, box[1] + box[3] <= 1 else { return nil }
+        let left = Int((box[0] * Double(Self.width)).rounded())
+        let top = Int((box[1] * Double(Self.height)).rounded())
+        let right = Int(((box[0] + box[2]) * Double(Self.width)).rounded())
+        let bottom = Int(((box[1] + box[3]) * Double(Self.height)).rounded())
+        let rect = TemplateRect(x: left, y: top, width: right - left, height: bottom - top)
+        return accepts(rect) ? rect : nil
+    }
+}
+
+struct CountRegistration {
+    enum Failure: LocalizedError {
+        case unsafePath, calibration, invalidJSON, invalidRegion(CountRegion), required(CountRegion)
+        case changed, recoveredBackup(String), writeFailed
+
+        var errorDescription: String? {
+            switch self {
+            case .unsafePath: return "手本ディレクトリと校正ファイルに通常のローカルパスを指定してください。リンクは使用できません。"
+            case .calibration: return "preview.json のミラー校正が 868×440 / [98, 39, 697, 392] と一致しません。"
+            case .invalidJSON: return "既存の counts.json を読み取れません。内容を確認してください。"
+            case .invalidRegion(let region): return "\(region.title)を指定できる範囲で数字を囲んでください。"
+            case .required(let region): return "\(region.title)の読み取り範囲を登録してください。"
+            case .changed: return "確認後に手本ディレクトリまたは校正が変更されました。保存先を選び直してください。"
+            case .recoveredBackup(let path): return "保存中に校正が変更されました。保存時に退避したファイルを確認してください。\n\(path)"
+            case .writeFailed: return "手本ディレクトリに counts.json を保存できませんでした。"
+            }
+        }
+    }
+
+    private struct Identity: Equatable {
+        let device: dev_t
+        let inode: ino_t
+
+        init(_ attributes: stat) {
+            device = attributes.st_dev
+            inode = attributes.st_ino
+        }
+    }
+
+    private struct Snapshot: Equatable {
+        let identity: Identity
+        let data: Data
+    }
+
+    private struct Calibration: Decodable {
+        let size, viewport: [Int]
+    }
+
+    let folder: URL
+    private let directory: Identity
+    private let calibration: Snapshot
+    private let previous: Snapshot?
+    private let values: [String: Any]
+
+    init(folder: URL) throws {
+        self.folder = folder
+        let fd = try Self.openDirectory(folder)
+        defer { close(fd) }
+        directory = Identity(try Self.attributes(fd))
+        guard let calibration = try Self.read("preview.json", at: fd),
+              Self.uniqueJSONKeys(calibration.data),
+              let preview = try? JSONDecoder().decode(Calibration.self, from: calibration.data),
+              preview.size == [868, 440], preview.viewport == [98, 39, 697, 392] else { throw Failure.calibration }
+        self.calibration = calibration
+        previous = try Self.read("counts.json", at: fd)
+        if let previous {
+            guard let object = try? JSONSerialization.jsonObject(with: previous.data),
+                  let counts = object as? [String: Any],
+                  Self.uniqueJSONKeys(previous.data) else { throw Failure.invalidJSON }
+            values = counts
+        } else {
+            values = [:]
+        }
+    }
+
+    var hasExistingFile: Bool { previous != nil }
+
+    func existing(_ field: CountRegion) -> String {
+        guard let value = values[field.rawValue] else { return "未登録" }
+        return field.rectangle(from: value)?.yaml ?? "不正な登録値"
+    }
+
+    func makeData(_ edits: [CountRegion: TemplateRect]) throws -> Data {
+        var result = values
+        for field in CountRegion.allCases {
+            if let rect = edits[field] {
+                guard field.accepts(rect) else { throw Failure.invalidRegion(field) }
+                result[field.rawValue] = field.fractions(rect)
+            } else if CountRegion.required.contains(field), field.rectangle(from: values[field.rawValue]) == nil {
+                throw Failure.required(field)
+            } else if let value = values[field.rawValue], !(value is NSNull), field.rectangle(from: value) == nil {
+                throw Failure.invalidRegion(field)
+            }
+        }
+        return try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]) + Data([0x0A])
+    }
+
+    func save(_ edits: [CountRegion: TemplateRect]) throws -> URL? {
+        guard !edits.isEmpty else { throw Failure.writeFailed }
+        let data = try makeData(edits)
+        let fd = try Self.openDirectory(folder)
+        defer { close(fd) }
+        guard try Identity(Self.attributes(fd)) == directory,
+              try Self.read("preview.json", at: fd) == calibration,
+              try Self.read("counts.json", at: fd) == previous else { throw Failure.changed }
+
+        let name = "counts-before-\(UUID().uuidString).json"
+        let file = openat(fd, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard file >= 0 else { throw Failure.writeFailed }
+        let writer = FileHandle(fileDescriptor: file, closeOnDealloc: true)
+        var removeTemporary = true
+        defer {
+            try? writer.close()
+            if removeTemporary { unlinkat(fd, name, 0) }
+        }
+        try writer.write(contentsOf: data)
+        try writer.synchronize()
+        let created = Snapshot(identity: Identity(try Self.attributes(file)), data: data)
+
+        guard try Self.read("preview.json", at: fd) == calibration,
+              try Self.read("counts.json", at: fd) == previous,
+              try Self.read(name, at: fd) == created else { throw Failure.changed }
+        if let previous {
+            // Keep the displaced file as a backup and compare it with the reviewed file.
+            guard renameatx_np(fd, name, fd, "counts.json", UInt32(RENAME_SWAP)) == 0 else { throw Failure.writeFailed }
+            removeTemporary = false
+            let backup = folder.appendingPathComponent(name)
+            let installed = try? Self.read("counts.json", at: fd)
+            guard installed == created, (try? Self.read(name, at: fd)) == previous else {
+                if installed?.identity == created.identity,
+                   renameatx_np(fd, name, fd, "counts.json", UInt32(RENAME_SWAP)) == 0 {
+                    removeTemporary = true
+                    throw Failure.changed
+                }
+                throw Failure.recoveredBackup(backup.path)
+            }
+            return backup
+        }
+        guard renameatx_np(fd, name, fd, "counts.json", UInt32(RENAME_EXCL)) == 0 else {
+            throw errno == EEXIST ? Failure.changed : Failure.writeFailed
+        }
+        removeTemporary = false
+        guard try Self.read("counts.json", at: fd) == created else { throw Failure.changed }
+        return nil
+    }
+
+    private static func openDirectory(_ url: URL) throws -> Int32 {
+        let parts = url.pathComponents
+        let localHost = url.host.map { $0.isEmpty || $0 == "localhost" } ?? true
+        guard url.isFileURL, localHost, parts.first == "/", parts.count > 1 else { throw Failure.unsafePath }
+        let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+        var fd = open("/", flags)
+        guard fd >= 0 else { throw Failure.unsafePath }
+        for part in parts.dropFirst() {
+            guard !part.isEmpty, part != ".", part != "..", !part.contains("/"), !part.utf8.contains(0) else {
+                close(fd)
+                throw Failure.unsafePath
+            }
+            let next = openat(fd, part, flags)
+            close(fd)
+            guard next >= 0 else { throw Failure.unsafePath }
+            fd = next
+        }
+        return fd
+    }
+
+    private static func attributes(_ fd: Int32) throws -> stat {
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { throw Failure.unsafePath }
+        return info
+    }
+
+    private static func read(_ name: String, at directory: Int32) throws -> Snapshot? {
+        let fd = openat(directory, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+        if fd < 0 {
+            if errno == ENOENT { return nil }
+            throw Failure.unsafePath
+        }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        let limit = 1024 * 1024
+        let info = try attributes(fd)
+        guard info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
+              info.st_size >= 0, info.st_size <= limit else { throw Failure.unsafePath }
+        var data = Data()
+        while let chunk = try handle.read(upToCount: min(65536, limit + 1 - data.count)), !chunk.isEmpty {
+            data.append(chunk)
+            guard data.count <= limit else { throw Failure.unsafePath }
+        }
+        return Snapshot(identity: Identity(info), data: data)
+    }
+
+    private static func uniqueJSONKeys(_ data: Data) -> Bool {
+        // The JSON parser has checked syntax. Check decoded member names before it drops duplicates.
+        guard String(data: data, encoding: .utf8) != nil, !data.contains(0) else { return false }
+        let bytes = Array(data)
+        var scopes: [Set<String>?] = []
+        var index = 0
+        while index < bytes.count {
+            switch bytes[index] {
+            case 0x7B: scopes.append(Set())  // {
+            case 0x5B: scopes.append(nil)    // [
+            case 0x7D, 0x5D:
+                guard !scopes.isEmpty else { return false }
+                scopes.removeLast()
+            case 0x22:
+                let start = index
+                index += 1
+                while index < bytes.count && bytes[index] != 0x22 {
+                    index += bytes[index] == 0x5C ? 2 : 1
+                }
+                guard index < bytes.count else { return false }
+                var next = index + 1
+                while next < bytes.count && [0x20, 0x09, 0x0A, 0x0D].contains(bytes[next]) { next += 1 }
+                if next < bytes.count && bytes[next] == 0x3A {
+                    guard let key = try? JSONDecoder().decode(String.self, from: Data(bytes[start...index])),
+                          let scope = scopes.indices.last, scopes[scope]?.insert(key).inserted == true else {
+                        return false
+                    }
+                }
+            default: break
+            }
+            index += 1
+        }
+        return scopes.isEmpty
     }
 }
 
@@ -83,6 +354,13 @@ struct TemplatePNG {
 
     var size: CGSize { CGSize(width: image.width, height: image.height) }
     var bounds: TemplateRect { TemplateRect(x: 0, y: 0, width: image.width, height: image.height) }
+
+    var calibratedCountViewport: TemplateRect? {
+        if image.width == CountRegion.width && image.height == CountRegion.height { return bounds }
+        guard [868, 1736].contains(image.width), image.height * 868 == image.width * 440 else { return nil }
+        let scale = image.width / 868
+        return TemplateRect(x: 98 * scale, y: 39 * scale, width: CountRegion.width * scale, height: CountRegion.height * scale)
+    }
 
     static func read(_ url: URL) throws -> TemplatePNG {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -135,6 +413,10 @@ struct TemplateEditor: View {
     @GestureState private var dragSelection: TemplateRect?
     @State private var saved: (url: URL, yaml: String?)?
     @State private var error: String?
+    @State private var countField = CountRegion.ap
+    @State private var countDraft: [CountRegion: TemplateRect] = [:]
+    @State private var countDirectory: URL?
+    @State private var countBackup: URL?
 
     @MainActor
     static func open() {
@@ -167,7 +449,7 @@ struct TemplateEditor: View {
             if let input {
                 let canvas = viewport?.png ?? input.png
                 let chooseViewport = coordinates != .source && viewport == nil
-                Text(chooseViewport ? "ゲームだけが写る表示領域をドラッグで指定してください。" : "テンプレートにする範囲をドラッグで指定してください。")
+                Text(instruction(choosingViewport: chooseViewport))
                 canvasView(canvas)
                 HStack {
                     Text("\(canvas.image.width)×\(canvas.image.height) px").foregroundStyle(.secondary)
@@ -181,16 +463,21 @@ struct TemplateEditor: View {
                             if let selection { normalize(selection) }
                         }.disabled(selection == nil)
                     } else {
-                        if viewport != nil {
+                        if viewport != nil && (coordinates != .counts || input.png.calibratedCountViewport == nil) {
                             Button("表示領域を選び直す") { changeCoordinates(coordinates) }
                         }
-                        Button("切り出したPNGを保存…", action: saveCrop)
-                            .disabled(selection == nil)
+                        if coordinates != .counts {
+                            Button("切り出したPNGを保存…", action: saveCrop)
+                                .disabled(selection == nil)
+                        }
                     }
                 }
                 .monospacedDigit()
                 if let viewport {
                     Text("元画像の表示領域  \(viewport.rect.yaml)").font(.caption).foregroundStyle(.secondary)
+                }
+                if coordinates == .counts && !chooseViewport {
+                    countControls
                 }
                 if let saved {
                     Text("保存先  \(saved.url.path)").font(.caption).textSelection(.enabled)
@@ -213,6 +500,53 @@ struct TemplateEditor: View {
         }
         .padding(18)
         .frame(minWidth: 700, minHeight: 470)
+    }
+
+    private func instruction(choosingViewport: Bool) -> String {
+        if choosingViewport { return "ゲームだけが写る表示領域をドラッグで指定してください。" }
+        guard coordinates == .counts else { return "テンプレートにする範囲をドラッグで指定してください。" }
+        switch countField {
+        case .ap: return "現在APの数字を囲んでください。"
+        case .blue, .gold: return "\(countField.title)は2行目の所持数だけを囲んでください。"
+        case .bronze, .silver: return "\(countField.title)の所持数だけを囲んでください。"
+        }
+    }
+
+    private var countControls: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Picker("登録する数字", selection: $countField) {
+                    ForEach(CountRegion.allCases) { field in Text(field.title).tag(field) }
+                }.fixedSize()
+                Button("選択範囲を下書きに追加") {
+                    guard let selection else { return }
+                    countDraft[countField] = selection
+                    saved = nil
+                    countBackup = nil
+                    error = nil
+                }
+                .disabled(selection.map { !countField.accepts($0) } ?? true)
+                Spacer()
+                Button("登録内容を確認…", action: saveCounts).disabled(countDraft.isEmpty)
+            }
+            if let selection, !countField.accepts(selection) {
+                Text("この数値の登録範囲から外れています。").font(.caption).foregroundStyle(.secondary)
+            }
+            if !countDraft.isEmpty {
+                Menu("下書き \(countDraft.count) 件") {
+                    ForEach(CountRegion.allCases.filter { countDraft[$0] != nil }) { field in
+                        Button("\(field.title)を下書きから削除") { countDraft.removeValue(forKey: field) }
+                    }
+                }.fixedSize()
+                Text(CountRegion.allCases.compactMap { field in
+                    countDraft[field].map { "\(field.title) \($0.yaml)" }
+                }.joined(separator: "　"))
+                .font(.caption).textSelection(.enabled)
+            }
+            if let countBackup {
+                Text("更新前の控え  \(countBackup.path)").font(.caption).textSelection(.enabled)
+            }
+        }
     }
 
     private func canvasView(_ canvas: TemplatePNG) -> some View {
@@ -257,7 +591,7 @@ struct TemplateEditor: View {
         guard picker.runModal() == .OK, let url = picker.url else { return }
         do {
             input = (url, try TemplatePNG.read(url))
-            changeCoordinates(.source)
+            changeCoordinates(coordinates == .counts ? .counts : .source)
         } catch {
             self.error = error.localizedDescription
         }
@@ -269,6 +603,9 @@ struct TemplateEditor: View {
         selection = nil
         saved = nil
         error = nil
+        if option == .counts, let rect = input?.png.calibratedCountViewport {
+            normalize(rect)
+        }
     }
 
     private func normalize(_ rect: TemplateRect) {
@@ -276,6 +613,42 @@ struct TemplateEditor: View {
         do {
             viewport = (rect, try input.png.normalized(to: coordinates, viewport: rect))
             selection = nil
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func saveCounts() {
+        let picker = NSOpenPanel()
+        picker.canChooseFiles = false
+        picker.canChooseDirectories = true
+        picker.canCreateDirectories = false
+        picker.resolvesAliases = false
+        picker.directoryURL = countDirectory ?? input?.url.deletingLastPathComponent()
+        picker.message = "preview.json がある、この周回設定の手本ディレクトリを選んでください。"
+        guard picker.runModal() == .OK, let folder = picker.url else { return }
+        do {
+            let registration = try CountRegistration(folder: folder)
+            let edits = countDraft
+            _ = try registration.makeData(edits)
+            let confirm = NSAlert()
+            confirm.messageText = registration.hasExistingFile ? "counts.json を更新しますか？" : "counts.json を作成しますか？"
+            let changes = CountRegion.allCases.compactMap { field -> String? in
+                guard let rect = edits[field] else { return nil }
+                return "\(field.title)  \(registration.existing(field)) → \(rect.yaml)"
+            }
+            var detail = [folder.appendingPathComponent("counts.json").path, "数字はゲーム領域のピクセル座標です。"] + changes
+            if registration.hasExistingFile { detail.append("更新前のファイルは同じフォルダに控えとして保存します。") }
+            confirm.informativeText = detail.joined(separator: "\n")
+            confirm.addButton(withTitle: "キャンセル")
+            confirm.addButton(withTitle: registration.hasExistingFile ? "控えを残して更新" : "作成")
+            guard confirm.runModal() == .alertSecondButtonReturn else { return }
+            countBackup = try registration.save(edits)
+            countDirectory = folder
+            countDraft = [:]
+            saved = (url: folder.appendingPathComponent("counts.json"), yaml: nil)
             error = nil
         } catch {
             self.error = error.localizedDescription
