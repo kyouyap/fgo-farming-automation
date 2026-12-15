@@ -45,6 +45,8 @@ def action(log, run_id, start):
         lines = f.read().decode(errors='replace').splitlines()
     animation = None
     for line in reversed(lines):
+        if line == '敵消滅タップ送信済み':
+            return '敵消滅タップ送信済み'
         if line.startswith('絆画面の切り替わりを再確認'):
             return '絆画面の切り替わりを確認中'
         if line == '絆レベルアップ確認済み':

@@ -210,9 +210,29 @@ pub fn drive(
     let mut entering = false;
     let accelerate = r.q.mirrored && std::env::var_os("FGO_NO_SKILL_SKIP").is_none();
     let mut pending_skill: Option<Observation> = None;
+    let mut final_card: Option<Observation> = None;
+    let clear_skip = r.q.mirrored && std::env::var_os("FGO_NO_CLEAR_SKIP").is_none();
     loop {
         ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
         let before = d.observe()?;
+        if let Some(card) = final_card.take() {
+            if last.elapsed() < Duration::from_secs(90)
+                && card.geometry == before.geometry
+                && card.capture_origins == before.capture_origins
+                && r.run.active
+            {
+                match before.screen.as_str() {
+                    "unknown" | "loading" | "cards" => final_card = Some(card),
+                    "enemy_clear" => {
+                        let skip = guard_animation_skip(&card, &before)?;
+                        ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
+                        d.send(skip)?;
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+        }
         if let Some(skill) = pending_skill.take() {
             let elapsed = last.elapsed();
             eprintln!("演出確認 +{}ms {}", elapsed.as_millis(), before.screen);
@@ -398,6 +418,9 @@ pub fn drive(
             last.elapsed().as_millis()
         );
         last = Instant::now();
+        if clear_skip && card && now.picks == 2 && r.run.active {
+            final_card = Some(now.clone());
+        }
         if accelerate
             && matches!(action, Intent::Skill(..) | Intent::MasterSkill(_))
             && now.capture_origins.is_some()

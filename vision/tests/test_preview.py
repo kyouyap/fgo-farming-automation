@@ -317,3 +317,15 @@ def test_skill_animation_recovers_dim_glyphs_but_not_missing_numerals(tmp_path):
         assert animation_digits(image, tmp_path, key, top, cutoff)
         crop[:] = 0
         assert not animation_digits(image, tmp_path, key, top, cutoff)
+
+
+def test_zero_enemy_requires_calibrated_undimmed_number(tmp_path):
+    from vision.preview import enemy_clear
+    frame = np.random.default_rng(62).integers(0, 255, (440, 868, 3), dtype=np.uint8)
+    viewport = [98, 39, 697, 392]
+    assert not enemy_clear(frame, tmp_path, viewport)
+    cv2.imwrite(str(tmp_path/'preview-enemy-zero.png'), frame[62:80, 568:672])
+    assert enemy_clear(frame, tmp_path, viewport)
+    assert not enemy_clear(frame // 2, tmp_path, viewport)
+    frame[62:80, 644:659] = 255 - frame[62:80, 644:659]
+    assert not enemy_clear(frame, tmp_path, viewport)

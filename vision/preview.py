@@ -103,6 +103,26 @@ def later_turn(reader, image):
     return turn if turn > 1 else None
 
 
+def enemy_clear(image, root, viewport):
+    """Opt in with a calibrated JP ENEMY / remaining-zero strip."""
+    path = root / "preview-enemy-zero.png"
+    if not path.is_file():
+        return False
+    x, y, w, h = viewport
+    game = image[y:y+h, x:x+w]
+    if (w, h) != (697, 392):
+        game = cv2.resize(game, (697, 392), interpolation=cv2.INTER_AREA)
+    strip = game[23:41, 470:574]
+    ref = cv2.imread(str(path))
+    if ref is None or ref.shape != strip.shape or ref.std() < 1:
+        return False
+    # Correlation alone also matches the dimmed HUD behind results.
+    delta = cv2.absdiff(strip, ref)
+    return (delta.mean() < 10 and delta[:, 76:91].mean() < 7
+            and cv2.matchTemplate(strip[:, 76:91], ref[:, 76:91],
+                                  cv2.TM_CCOEFF_NORMED).max() >= .96)
+
+
 def preview(reader, image, catalog):
     root = Path(catalog.get("templates") or ".")
     settings = root / "preview.json"
@@ -159,6 +179,13 @@ def preview(reader, image, catalog):
             if badge("result-exp", .44, .19, .73, .37):
                 result.update(screen="exp")
                 return result
+
+    if (mirrored and not badge("result-title", .30, 0, .65, .14)
+            and enemy_clear(image, root, data["viewport"])
+            and not badge("attack", .78, .73, 1.01, .95, .65)
+            and not badge("cards", .87, .85, 1.03, .97)):
+        result.update(screen="enemy_clear")
+        return result
 
     support = badge("support", .70, 0, 1, .12)
     party = badge("party", .70, 0, 1, .12)

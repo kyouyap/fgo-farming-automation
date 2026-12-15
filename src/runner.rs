@@ -275,7 +275,11 @@ impl Runner {
             return Ok(Stop("勝敗未確定。AP回復・次の出撃を保留しました"));
         }
         if o.screen == "loading"
-            || (self.q.mirrored && matches!(o.screen.as_str(), "unknown" | "skill_animation"))
+            || (self.q.mirrored
+                && matches!(
+                    o.screen.as_str(),
+                    "unknown" | "skill_animation" | "enemy_clear"
+                ))
         {
             return Ok(Wait);
         }

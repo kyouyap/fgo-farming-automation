@@ -485,16 +485,26 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
 /// battle HUD between the two frames, while every gameplay action requires an
 /// identical latest frame.
 pub fn guard_animation_skip(before: &Observation, now: &Observation) -> Result<CheckedIntent> {
-    ensure!(before.screen == "battle", "スキル前の戦闘画面が必要です");
+    let expected = match before.screen.as_str() {
+        "battle"
+            if before.wave.is_some()
+                && before.turn.is_some()
+                && before.wave == now.wave
+                && before.turn == now.turn =>
+        {
+            "skill_animation"
+        }
+        "cards" if before.picks == 2 => "enemy_clear",
+        _ => bail!("演出前の操作を確認できません"),
+    };
     ensure!(now.id > before.id, "stale frame");
     ensure!(
-        now.screen == "skill_animation"
+        now.screen == expected
             && now.geometry == before.geometry
             && now.capture_origins == before.capture_origins
             && now.capture_origins.is_some()
-            && now.wave == Some(1)
-            && now.turn == Some(1),
-        "スキル演出を確認できません"
+            && now.geometry.window != 0,
+        "戦闘演出を確認できません"
     );
     let [x, y] = now.geometry.points([0.20, 0.56])?;
     Ok(CheckedIntent {
@@ -739,7 +749,8 @@ impl Mirror {
     ) -> Result<()> {
         // Re-read after any journal commit. Status alone cannot describe
         // a changed viewport, pixel scale, or app inside the same window.
-        let animation = approved.snapshot.screen == "skill_animation";
+        let clear = approved.snapshot.screen == "enemy_clear";
+        let animation = clear || approved.snapshot.screen == "skill_animation";
         let mut rechecked = false;
         loop {
             let mut live = self.observe_live(vision, catalog)?;
@@ -769,6 +780,10 @@ impl Mirror {
             }
             let ((status, id), waited) = self.status()?;
             if waited {
+                if animation {
+                    eprintln!("演出タップ見送り Mission Control待機後");
+                    return Ok(());
+                }
                 // The previous verification frame predates Mission Control.
                 ensure!(!rechecked, "Mission Controlが再度開きました");
                 rechecked = true;
@@ -788,7 +803,9 @@ impl Mirror {
         approved
             .report_mode(self.fast)
             .deliver(|method, args| self.tool(method, args).map(|_| ()))?;
-        if animation {
+        if clear {
+            eprintln!("敵消滅タップ送信済み");
+        } else if animation {
             eprintln!("演出タップ送信済み");
         }
         Ok(())

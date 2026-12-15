@@ -259,3 +259,41 @@ fn phone_use_reports_a_disconnect_before_image_parsing() {
     let err = Geometry::parse(status, "", 42).unwrap_err().to_string();
     assert!(err.contains("iPhone本体の使用"), "{err}");
 }
+
+#[test]
+fn enemy_clear_requires_third_card_and_fresh_identical_confirmation() {
+    let mut cards = Observation {
+        id: 20,
+        screen: "cards".into(),
+        geometry: geometry(),
+        capture_origins: Some(CaptureOrigins {
+            skills: 43,
+            master: 117,
+            cards: 86,
+        }),
+        picks: 1,
+        ..Default::default()
+    };
+    let mut clear = cards.clone();
+    clear.id += 1;
+    clear.screen = "enemy_clear".into();
+    clear.picks = 0;
+    assert!(guard_animation_skip(&cards, &clear).is_err());
+    cards.picks = 2;
+    let skip = guard_animation_skip(&cards, &clear).unwrap();
+    assert!(skip.verify_latest(&clear).is_err());
+    clear.id += 1;
+    assert!(skip.verify_latest(&clear).is_ok());
+    for screen in [
+        "skill_animation",
+        "battle",
+        "win",
+        "bond_up",
+        "repeat",
+        "unknown",
+    ] {
+        clear.screen = screen.into();
+        assert!(skip.verify_latest(&clear).is_err());
+        assert!(guard_animation_skip(&cards, &clear).is_err());
+    }
+}
