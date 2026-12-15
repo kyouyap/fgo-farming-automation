@@ -102,7 +102,14 @@ fn result(
         }
         let second = Sample::read(input.next()?, reader)?;
         first.recheck(&second)?;
-        return journal.confirm_result(&receipt, Some(&second.proof));
+        // Distinct live transitions may have pixel-identical acknowledgements.
+        // Only this device-generated reservation can be settled by this read.
+        let proof = Sha256::new()
+            .chain_update(receipt.as_bytes())
+            .chain_update(second.proof)
+            .finalize()
+            .into();
+        return journal.confirm_result(&receipt, Some(&proof));
     }
     bail!("結果未確認。再送を保留")
 }
@@ -124,7 +131,7 @@ fn step(
     }
     let first = Sample::read(input.next()?, reader)?;
     let before = first.panel.checked()?;
-    reader.require_result(&first.panel)?;
+    reader.require_result(&before)?;
     let mut projected = journal.usage()?;
     journal.policy.review(&before, &mut projected)?;
     let second = Sample::read(input.next()?, reader)?;
@@ -145,13 +152,14 @@ fn step(
     ensure!(token == receipt, "承認時の画面・設定・記録と一致しません");
     let final_frame = Sample::read(input.next()?, reader)?;
     second.recheck(&final_frame)?;
-    let tap = final_frame.intent()?;
     ensure!(
         journal.reserve(&receipt, &before, &final_frame.panel.checked()?)? == Reservation::Reserved,
         "既に処理済みです"
     );
     // Any failure after this line is ambiguous. Never dispatch again.
-    input.send(tap)?;
+    let dispatch = Sample::read(input.next()?, reader)?;
+    final_frame.recheck(&dispatch)?;
+    input.send(dispatch.intent()?)?;
     let usage = result(input, reader, journal, 16)?;
     Ok(serde_json::json!({"confirmed":true,"usage":usage,"sent":true}))
 }
@@ -179,7 +187,11 @@ pub fn run(yaml: &Path, approve_once: Option<&str>) -> Result<serde_json::Value>
     std::fs::create_dir_all(&folder)?;
     let path = folder.join(format!("{}.sqlite3", task.job));
     Journal::require_settled_siblings(&path)?;
-    let mut journal = Journal::live(&path, &task.policy, &pin)?;
+    let mut journal = if approve_once.is_none() && !path.try_exists()? {
+        Journal::memory(&task.policy)?
+    } else {
+        Journal::live(&path, &task.policy, &pin)?
+    };
     let mut mirror = Mirror::open(approve_once.is_some() && journal.pending()?.is_none())?;
     let stop = mirror.cancel.clone();
     ctrlc::set_handler(move || stop.store(true, Ordering::SeqCst))?;

@@ -27,7 +27,7 @@ def server():
         elif name == "screenshot":
             captures += 1
             file = Path("screen").read_text()
-            if case == "change" and captures == 3:
+            if (case, captures) in {("change", 3), ("late", 4)}:
                 file = "other"
             data = {"content": [
                 {"text": "Screenshot: 320x180 px showing the whole 320x180 pt window (1 px per point)."},
@@ -78,6 +78,15 @@ def exercise(binary, root):
         if ok:
             return json.loads(out.stdout)
 
+    Path("screen").write_text("before")
+    for value in ["!digits [318,40,40,30]", "!choices []",
+                  "!choices [{image: success, rect: [130,40,40,30], value: 4}]"]:
+        bad = profile.rsplit("quantity:", 1)[0] + "quantity: " + value + "\n"
+        Path("task.yaml").write_text("job: edit\n" + bad)
+        run("preview", ok=False)
+        assert not (local / "actions/edit.sqlite3").exists()
+    assert not Path("touches").read_text()
+
     for n, case in enumerate(["lost", "normal", "move"], 1):
         Path("task.yaml").write_text(f"job: job-{n}\n" + profile)
         Path("screen").write_text("before")
@@ -108,6 +117,21 @@ def exercise(binary, root):
         ] * min(n, 2)
         with sqlite3.connect(local / f"actions/job-{n}.sqlite3") as db:
             assert db.execute("SELECT confirmed FROM action_receipts").fetchall() == [(int(case != "move"),)]
+    # Isolate the next simulated workspace from the unconfirmed move.
+    (local / "actions").rename(local / "move-fixture")
+    Path("task.yaml").write_text("job: same\n" + profile)
+    for expected in [5, 10]:
+        Path("screen").write_text("before")
+        token = run("preview")["approve_once"]
+        res = run("normal", token)
+        assert res["confirmed"] and res["usage"]["count"] == expected
+    Path("screen").write_text("before")
+    run("preview", ok=False)
+    Path("task.yaml").write_text("job: late\n" + profile)
+    token = run("preview")["approve_once"]
+    run("late", token, ok=False)
+    run("normal", token, ok=False)
+    assert len(Path("touches").read_text().splitlines()) == 4
     assert not (local / "runs.sqlite3").exists()
 
 

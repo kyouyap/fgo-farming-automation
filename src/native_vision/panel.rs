@@ -63,10 +63,16 @@ pub struct Reader<'a> {
 
 impl Mark {
     fn matches(&self, reader: &mut Reader, image: &Pixels) -> Result<bool> {
+        let t = self.template(reader, [image.width, image.height])?;
+        let [x, y, w, h] = self.rect;
+        Ok(t.locate(image, Rect(x, y, w, h), 0.97).is_some())
+    }
+    fn template(&self, reader: &mut Reader, size: [usize; 2]) -> Result<Template> {
         let [x, y, w, h] = self.rect;
         let area = Rect(x, y, w, h);
+        let (right, bottom) = area.end();
         ensure!(
-            w >= 8 && h >= 8 && image.contains(area),
+            w >= 8 && h >= 8 && right <= size[0] && bottom <= size[1],
             "invalid template region"
         );
         let path = reader.root.join(&self.image);
@@ -80,15 +86,76 @@ impl Mark {
             sample.patch(Rect(0, 0, w, h)).context("empty crop")?
         } else {
             ensure!(
-                [sample.width, sample.height] == [image.width, image.height],
+                [sample.width, sample.height] == size,
                 "reference size mismatch"
             );
             sample.patch(area).context("invalid reference region")?
         };
-        let t = Template::new(&crop).context("blank template")?;
-        Ok(t.locate(image, area, 0.97).is_some())
+        Template::new(&crop).context("blank template")
     }
 }
+impl Field {
+    fn accepts(&self, expected: &Value) -> bool {
+        match self {
+            Self::Digits(_) => expected.is_u64(),
+            Self::Choices(items) => items.iter().any(|item| &item.value == expected),
+            Self::Group(fields) => expected.as_object().is_some_and(|object| {
+                object.len() == fields.len()
+                    && object
+                        .iter()
+                        .all(|(name, v)| fields.get(name).is_some_and(|f| f.accepts(v)))
+            }),
+            Self::Rows(_) => false,
+        }
+    }
+}
+
+fn expected_result(screen: &crate::actions::Screen) -> Option<Value> {
+    use crate::actions::Screen::*;
+    use serde_json::json;
+    Some(match screen {
+        DailyFree {
+            pool,
+            draws,
+            free: true,
+            ..
+        } => json!({"screen":"daily_free_result","pool":pool,"draws":draws,"claimed":true}),
+        FriendPoints {
+            pool, points, cost, ..
+        } => {
+            json!({"screen":"friend_points_result","pool":pool,"points":points.checked_sub(*cost)?})
+        }
+        Lottery {
+            event,
+            box_number,
+            currency,
+            cost,
+            ..
+        } => {
+            json!({"screen":"lottery_result","event":event,"box_number":box_number,"currency":currency.checked_sub(*cost)?})
+        }
+        Reset {
+            event, box_number, ..
+        } => json!({"screen":"reset_result","event":event,"box_number":box_number.checked_add(1)?}),
+        Gift {
+            item,
+            quantity,
+            row,
+            ..
+        } => json!({"screen":"gift_result","item":item,"quantity":quantity,"row":row}),
+        Enhance {
+            target,
+            after,
+            qp,
+            cost,
+            ..
+        } => {
+            json!({"screen":"enhance_result","target":target,"level":after,"qp":qp.checked_sub(*cost)?})
+        }
+        _ => return None,
+    })
+}
+
 fn amount(text: &str) -> Option<u32> {
     let mut groups = text.split(',');
     let first = groups.next()?;
@@ -153,25 +220,52 @@ impl Reader<'_> {
     // Pin every mark, including those on yet unseen result panels.
     pub(crate) fn pin(&mut self, yaml: &[u8]) -> Result<String> {
         use sha2::{Digest, Sha256};
-        fn collect<'a>(fields: &'a BTreeMap<String, Field>, out: &mut Vec<&'a Mark>) {
+        fn collect<'a>(
+            fields: &'a BTreeMap<String, Field>,
+            out: &mut Vec<&'a Mark>,
+            size: [usize; 2],
+        ) -> Result<()> {
             for field in fields.values() {
                 match field {
-                    Field::Choices(items) => out.extend(items.iter().map(|choice| &choice.mark)),
-                    Field::Group(group) => collect(group, out),
+                    Field::Choices(items) => {
+                        ensure!(
+                            !items.is_empty()
+                                && items.iter().all(|item| item.value.is_boolean()
+                                    || item.value.is_string()
+                                    || item.value.is_u64()),
+                            "invalid choices"
+                        );
+                        out.extend(items.iter().map(|choice| &choice.mark));
+                    }
+                    Field::Group(group) => collect(group, out, size)?,
                     Field::Rows(rows) => {
                         for row in rows {
-                            collect(row, out)
+                            collect(row, out, size)?
                         }
                     }
-                    Field::Digits(_) => {}
+                    Field::Digits([x, y, w, h]) => {
+                        ensure!(
+                            *w > 0
+                                && *h > 0
+                                && x.saturating_add(*w) <= size[0]
+                                && y.saturating_add(*h) <= size[1],
+                            "invalid digit region"
+                        );
+                    }
                 }
             }
+            Ok(())
         }
+        let size = self.profile.size;
         let mut marks = vec![];
         for panel in &self.profile.panels {
             marks.extend([&panel.title, &panel.button]);
             marks.extend(&panel.reject);
-            collect(&panel.fields, &mut marks);
+            ensure!(
+                panel.title.rect != panel.button.rect && !panel.fields.contains_key("screen"),
+                "invalid panel"
+            );
+            collect(&panel.fields, &mut marks, size)?;
         }
         let mut hash = Sha256::new().chain_update(Sha256::digest(yaml));
         for mark in marks {
@@ -183,23 +277,21 @@ impl Reader<'_> {
                 hash.update(Sha256::digest(&bytes));
                 entry.insert(Pixels::read(Cursor::new(bytes))?);
             }
+            mark.template(self, size)?;
         }
         Ok(format!("{:x}", hash.finalize()))
     }
-    pub(crate) fn require_result(&self, current: &Reading) -> Result<()> {
-        let (tag, fields): (&str, &[&str]) = match current.fields["screen"].as_str() {
-            Some("daily_free") => ("daily_free_result", &["pool", "draws", "claimed"]),
-            Some("friend_points") => ("friend_points_result", &["pool", "points"]),
-            Some("lottery") => ("lottery_result", &["event", "box_number", "currency"]),
-            Some("reset") => ("reset_result", &["event", "box_number"]),
-            Some("gift") => ("gift_result", &["item", "row", "quantity"]),
-            Some("enhance") => ("enhance_result", &["target", "level", "qp"]),
-            _ => anyhow::bail!("不明な確認画面"),
-        };
+    pub(crate) fn require_result(&self, screen: &crate::actions::Screen) -> Result<()> {
+        let expected = expected_result(screen).context("操作後の残高・状態が不明です")?;
         ensure!(
-            self.profile.panels.iter().any(|panel| panel.screen == tag
-                && fields.iter().all(|name| panel.fields.contains_key(*name))),
-            "結果の確認に必要な画像が未登録です"
+            self.profile.panels.iter().any(|p| {
+                p.screen == expected["screen"]
+                    && expected.as_object().unwrap().iter().all(|(name, value)| {
+                        name == "screen"
+                            || p.fields.get(name).is_some_and(|field| field.accepts(value))
+                    })
+            }),
+            "結果に必要な値を確認できる手本がありません"
         );
         Ok(())
     }
@@ -301,79 +393,13 @@ impl Reading {
     }
 
     pub(crate) fn proves(&self, screen: &crate::actions::Screen) -> bool {
-        use crate::actions::Screen::*;
-        use serde_json::json;
-        let data = &self.fields;
-        match screen {
-            DailyFree {
-                pool,
-                draws,
-                free: true,
-                ..
-            } => {
-                data["screen"] == "daily_free_result"
-                    && data["pool"] == *pool
-                    && data["draws"] == *draws
-                    && data["claimed"] == true
-            }
-            DailyFree { .. } => false,
-            FriendPoints {
-                pool, points, cost, ..
-            } => {
-                data["screen"] == "friend_points_result"
-                    && data["pool"] == *pool
-                    && points
-                        .checked_sub(*cost)
-                        .is_some_and(|n| data["points"] == n)
-            }
-            Lottery {
-                event,
-                box_number,
-                currency,
-                cost,
-                ..
-            } => {
-                data["screen"] == "lottery_result"
-                    && data["event"] == *event
-                    && data["box_number"] == *box_number
-                    && currency
-                        .checked_sub(*cost)
-                        .is_some_and(|n| data["currency"] == n)
-            }
-            Reset {
-                event, box_number, ..
-            } => {
-                data["screen"] == "reset_result"
-                    && data["event"] == *event
-                    && box_number
-                        .checked_add(1)
-                        .is_some_and(|n| data["box_number"] == n)
-            }
-            Gift {
-                item,
-                quantity,
-                row,
-                ..
-            } => {
-                data["screen"] == "gift_result"
-                    && data["item"] == *item
-                    && data["quantity"] == *quantity
-                    && data["row"] == *row
-            }
-            Enhance {
-                target,
-                after,
-                qp,
-                cost,
-                ..
-            } => {
-                data["screen"] == "enhance_result"
-                    && data["target"] == json!(target)
-                    && data["level"] == *after
-                    && qp.checked_sub(*cost).is_some_and(|n| data["qp"] == n)
-            }
-            Unknown => false,
-        }
+        expected_result(screen).is_some_and(|expected| {
+            expected
+                .as_object()
+                .unwrap()
+                .iter()
+                .all(|(key, value)| self.fields[key] == *value)
+        })
     }
 }
 
