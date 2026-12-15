@@ -1,6 +1,6 @@
 # Epic #2 の再開記録
 
-2026年12月16日 06:35 JST 時点。比較元は FGA `972ff4c`。対象は [親と子17件](acceptance.md)。
+2026年12月16日 07:09 JST 時点。比較元は FGA `972ff4c`。対象は [親と子17件](acceptance.md)。
 [機能単位の対応表](features.tsv) は行の全条件が揃った段階を記録する。
 下表の検証欄は各Issueの一部で確認できた範囲。実機検証済み・完了に達した行はない。
 実際の出撃、召喚、強化、受け取り、回復の許可は今回の開発に含まれない。
@@ -9,7 +9,7 @@
 |---|---|---|
 | #1 | [複数Wave再生](../../tests/data/offline_replay.py)、研鑽戦Ⅵの連続出撃、[分岐別の編成選択](party-selection.md)、[一覧の行と開始確認](flow.md) | 別クエストの実際の連続画像を揃える。3 Waveの一部は合成 |
 | #3 | [34機能](features.tsv)・[113設定](settings-coverage.tsv)・[速度](performance.md)・[素材利用条件](notices.md) | 原典の設定以外の操作も照合し、最終版の比較を再計測 |
-| #4 | [倍率、移動、切断、Mission Controlの模擬MCP](../../tests/data/offline_mcp.py) | 実機で復帰後の操作回数を確認 |
+| #4 | [座標変換](point-scale.md)、[余白](canvas.md)、[倍率、移動、切断、Mission Controlの模擬MCP](../../tests/data/offline_mcp.py) | 実機で復帰後の操作回数を確認 |
 | #5 | [類似度の調整](similarity.md)、[新旧の認識比較](recognition.tsv)、[保存PNG・読み取り専用ミラーの起動画面推定](mode-detect.md) | 日本版の未収集画面、重なりと複数言語を検証 |
 | #6 | [サポート画像登録](mode-detect.md)、[AP・在庫の読取範囲と手本編集](template-editor.md)、[詳細画面の顔照合](servant-details.md) | 実際の交代・変身後の詳細画面を検証 |
 | #7 | [候補集合・FGA画像・初回の手動選択と承認見送りからの再開](preferred.md)、[空一覧・クラス切替](class-tabs.md)、[礼装](ce-options.md)、[絆効果](bond-ce-effect.md)、冠位一覧の保存画像 | 手動選択、候補消失、スクロールを実際の連続画面で確認 |
