@@ -201,6 +201,16 @@ def upstream_inventory():
     return lines
 
 
+def tracked_assets():
+    # A source archive beneath another checkout inherits the parent's Git tree.
+    # In that case ls-tree can succeed while reporting no tracked files at all.
+    checkout = Path(os.fsdecode(run("git", "rev-parse", "--show-toplevel").rstrip(b"\n")))
+    if checkout.resolve() != ROOT.resolve():
+        raise ValueError("run the notice audit from its own Git checkout root")
+    names = run("git", "ls-tree", "-rz", "--full-tree", "--name-only", "HEAD").decode().split("\0")
+    return [name for name in names if Path(name).suffix.lower() in ASSET_SUFFIXES]
+
+
 def resource_inventory():
     models = ROOT / ".local/upstream/mash" / MODELS
     sources = json.loads((models / "sources.json").read_text())
@@ -220,10 +230,9 @@ def resource_inventory():
         lines.append(f"| `{name}` | {len(contents)} | `{actual}` |")
 
     lines.extend(["", "## Git-tracked asset files", "", "| File | SHA-256 |", "| --- | --- |"])
-    for name in run("git", "ls-tree", "-rz", "--name-only", "HEAD").decode().split("\0"):
-        if Path(name).suffix.lower() in ASSET_SUFFIXES:
-            contents = run("git", "show", f"HEAD:{name}")
-            lines.append(f"| `{name}` | `{hashlib.sha256(contents).hexdigest()}` |")
+    for name in tracked_assets():
+        contents = run("git", "show", f"HEAD:{name}")
+        lines.append(f"| `{name}` | `{hashlib.sha256(contents).hexdigest()}` |")
     return lines
 
 
