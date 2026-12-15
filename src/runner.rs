@@ -1018,7 +1018,7 @@ impl Runner {
         if self.phase == Phase::Repeating
             && o.screen == "refill_top"
             && self.q.mirrored
-            && !self.q.apples.is_empty()
+            && self.q.apples.iter().any(|a| recovery::remaining(a, u) > 0)
         {
             if u.pending.is_some() || u.selection.is_some() {
                 return Ok(Wait);

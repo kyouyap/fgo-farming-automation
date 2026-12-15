@@ -495,3 +495,20 @@ fn mirrored_blue_and_gold_require_accurate_projection_stock_and_budget() {
         assert!(!used.refilled_before_first_departure(1));
     }
 }
+
+#[test]
+fn disabled_budget_keeps_batch_preferences_inert() {
+    let profile = include_str!("../examples/lancer-vi.yaml");
+    let (_, mut o) = input();
+    o.bronze_required = Some(2);
+    for items in ["[]", "[{type: bronze, limit: 0, batch_max: 9}]"] {
+        let q = parse(&profile.replace(
+            "[{type: bronze, limit: 200}, {type: silver, limit: 10}]",
+            items,
+        ))
+        .unwrap();
+        assert!(q.batch_refill);
+        assert!(q.apples.iter().all(|a| a.limit == 0));
+        assert!(matches!(next(&q, &Usage::default(), &o), Decision::Stop(_)));
+    }
+}

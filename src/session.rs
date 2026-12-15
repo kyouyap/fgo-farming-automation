@@ -1378,7 +1378,7 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         ensure!(
             q.mirrored
                 && !q.confirm_departure
-                && (!q.apples.is_empty() || q.natural_ap_wait_secs.is_some())
+                && (q.apples.iter().any(|a| a.limit > 0) || q.natural_ap_wait_secs.is_some())
                 && matches!(q.runs, config::Runs::Unlimited)
                 && first.capture_origins.is_some()
                 && matches!(first.screen.as_str(), "refill_top" | "refill"),

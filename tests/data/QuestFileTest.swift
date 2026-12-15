@@ -73,6 +73,14 @@ enum QuestFileTest {
         let blue = QuestAppleBudget(apple: .blue, limit: 0)
         let silver = QuestAppleBudget(apple: .silver, limit: 9, batchMax: 2)
         let flow = "apples: [{type: gold, limit: 7}, {type: bronze, limit: 18, batch_max: 3}] # 予算\n" + base
+        let batch = "batch_refill: true\n" + flow
+        let inactive = [QuestAppleBudget(apple: .bronze, limit: 0, batchMax: 3)]
+        let disabled = try QuestFile.settingAppleBudgets(inactive, in: batch, root: root)
+        let reopened = try QuestFile.appleBudgets(disabled, root: root)
+        precondition(reopened == inactive && disabled.contains("batch_refill: true"))
+        let removed = try QuestFile.settingAppleBudgets([], in: batch, root: root)
+        let afterRemoval = try QuestFile.appleBudgets(removed, root: root)
+        precondition(afterRemoval.isEmpty && removed.contains("batch_refill: true"))
         let readFlow = try QuestFile.appleBudgets(flow, root: root)
         precondition(readFlow == [gold, bronze])
         let kept = try QuestFile.settingAppleBudgets(readFlow, in: flow, root: root)
