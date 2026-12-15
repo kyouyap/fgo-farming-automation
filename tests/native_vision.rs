@@ -224,3 +224,27 @@ fn support_library_matches_variants_and_rejects_conflicting_groups() {
     assert_eq!(ambiguous[0][0]["status"], "ambiguous");
     assert!(ambiguous[0][0].get("group").is_none());
 }
+
+#[test]
+#[ignore = "locally registered four-fruit templates and private refill list frames"]
+fn registered_fruit_rows_are_page_specific() {
+    use fgo::config::Fruit::*;
+    let dir = std::path::PathBuf::from(std::env::var_os("FGO_FRUIT_FRAMES").unwrap());
+    let templates = std::path::PathBuf::from(std::env::var_os("FGO_FRUIT_TEMPLATES").unwrap());
+    let r = Recognizer::open(&templates).unwrap();
+    for name in ["ap-top", "ap-low", "ap-bottom", "ap-lowbottom"] {
+        let result = r.recognize(&dir.join(format!("{name}.png"))).unwrap();
+        let (screen, kinds) = if name.ends_with("bottom") {
+            ("refill", vec![Bronze, Silver, Blue])
+        } else {
+            ("refill_top", vec![Gold])
+        };
+        assert_eq!(result.screen, screen);
+        assert_eq!(result.stock.len(), kinds.len());
+        assert_eq!(result.items.len(), kinds.len());
+        for kind in kinds {
+            assert!(result.stock.contains_key(&kind));
+            assert!(result.items.contains_key(&kind));
+        }
+    }
+}

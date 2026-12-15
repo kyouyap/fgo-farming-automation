@@ -741,8 +741,21 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
         ("refill_top", RefillBottom) if calibrated && g.calibrated_viewport(now.mirror_canvas) => {
             Point(541. / 697., 278. / 392.)
         }
-        ("refill", Apple(kind)) => {
-            let [x, y] = now.items[&kind];
+        ("refill", RefillTop) if calibrated && g.calibrated_viewport(now.mirror_canvas) => {
+            Point(541. / 697., 70. / 392.)
+        }
+        ("refill_top", Apple(kind @ crate::config::Fruit::Gold))
+            if calibrated && g.calibrated_viewport(now.mirror_canvas) =>
+        {
+            let [x, y] = *now.items.get(&kind).context("黄金の果実不明")?;
+            ensure!(
+                (0.26..=0.29).contains(&x) && (0.43..=0.47).contains(&y),
+                "黄金の果実の位置不一致"
+            );
+            Point(x, y)
+        }
+        ("refill", Apple(kind)) if !calibrated || kind != crate::config::Fruit::Gold => {
+            let [x, y] = *now.items.get(&kind).context("回復対象不明")?;
             Point(x, y)
         }
         ("confirm", IncreaseFruit(target))

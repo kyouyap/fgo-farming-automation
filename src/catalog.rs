@@ -777,7 +777,14 @@ impl Catalog {
                 add(&format!("preview-{icon}"));
             }
         }
-        let mut keys = vec![];
+        let mut keys = std::collections::BTreeSet::new();
+        if q.mirrored && q.apples.iter().any(|a| a.limit > 0) {
+            // The lower list verifies the AP shortage even for upper-page items.
+            for key in ["bronze", "silver"] {
+                keys.insert(key.to_owned());
+                add(&format!("item-{key}"));
+            }
+        }
         for apple in q.apples.iter().filter(|a| a.limit > 0) {
             let key = format!("{:?}", apple.kind).to_lowercase();
             if q.mirrored {
@@ -786,7 +793,7 @@ impl Catalog {
             add(&format!("item-{key}"));
             add(&format!("confirm-{key}-one"));
             add("confirm-ok");
-            keys.push(key);
+            keys.insert(key);
         }
         let mut invalid = Vec::new();
         if self.track_bond_ce_effect
@@ -816,9 +823,15 @@ impl Catalog {
                 .ok()
                 .and_then(|bytes| serde_json::from_slice(&bytes).ok())
                 .unwrap_or_default();
-            keys.push("ap".into());
+            keys.insert("ap".into());
             for key in keys {
-                if !crate::preflight::valid_box(&boxes[&key]) {
+                if !crate::preflight::valid_box(&boxes[&key])
+                    || (q.mirrored
+                        && !crate::native_vision::valid_refill_region(
+                            &key,
+                            serde_json::from_value(boxes[&key].clone())?,
+                        ))
+                {
                     invalid.push(format!("{} ({key})", path.display()));
                 }
             }

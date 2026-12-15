@@ -379,3 +379,29 @@ fn private_server_assets_are_preflighted_hashed_and_frozen() {
         b"first"
     );
 }
+
+#[test]
+fn mirrored_gold_needs_lower_page_and_rejects_quartz_row_stock() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("preview.json"), "{}").unwrap();
+    let q=parse("version: 1\nquest: pages\nmirrored: true\nparty: p\nruns: 1\nsupport: {}\nturns: [{wave: 1, actions: []}]\nap_cost: 40\napples: [{type: gold, limit: 1}]").unwrap();
+    let cat = fgo::catalog::Catalog {
+        templates: tmp.path().into(),
+        ..Default::default()
+    };
+    std::fs::write(
+        tmp.path().join("counts.json"),
+        r#"{"gold":[0.61,0.17,0.07,0.055]}"#,
+    )
+    .unwrap();
+    let err = cat.preflight(&q).unwrap_err().to_string();
+    for name in [
+        "item-bronze.png",
+        "item-silver.png",
+        "item-gold.png",
+        "preview-kind-gold.png",
+        "counts.json (gold)",
+    ] {
+        assert!(err.contains(name), "{err}");
+    }
+}

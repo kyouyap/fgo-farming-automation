@@ -356,7 +356,7 @@ fn last_action(log: &str, run_id: &str, quest: &str) -> &'static str {
                 "DetailClose" => "顔を取得して詳細を閉じる",
                 "SkipFriend" => "申請をスキップ",
                 "Repeat" => "連続出撃",
-                "RefillBottom" => "回復一覧",
+                "RefillBottom" | "RefillTop" => "回復一覧",
                 "IncreaseFruit" => "りんごの個数を調整",
                 "Apple" => "りんごを選択",
                 "Confirm" => "回復を確定",

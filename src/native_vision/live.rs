@@ -274,10 +274,7 @@ impl Recognizer {
             } else if bottom {
                 self.read_refill(&viewport)
             } else {
-                Some(Recognition {
-                    screen: "refill_top",
-                    ..Default::default()
-                })
+                Some(self.read_refill_top(&viewport))
             };
             if let Some(r) = recovery {
                 out.screen = r.screen.into();

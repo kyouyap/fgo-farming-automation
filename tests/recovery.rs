@@ -443,3 +443,55 @@ fn natural_ap_never_confirms_a_pending_apple() -> anyhow::Result<()> {
     assert_eq!(usage.counts[&Bronze], 1);
     Ok(())
 }
+
+#[test]
+fn mirrored_blue_and_gold_require_accurate_projection_stock_and_budget() {
+    for (kind, name, gain, n, max) in [(Blue, "blue", 40, 2, 4), (Gold, "gold", 155, 1, 1)] {
+        let q=parse(&format!("version: 1\nquest: extra\nmirrored: true\nparty: p\nruns: 1\nsupport: {{}}\nturns: [{{wave: 1, actions: []}}]\nap_cost: 75\nap_cap: 155\napples: [{{type: {name}, limit: {n}, batch_max: {n}}}]")).unwrap();
+        let (_, mut o) = input();
+        o.ap = Some(5);
+        o.ap_cap = Some(155);
+        o.bronze_required = Some(7);
+        o.stock.remove(&Gold);
+        let mut used = Usage::default();
+        assert_eq!(
+            next(&q, &used, &o),
+            Decision::Act(if kind == Gold {
+                Intent::RefillTop
+            } else {
+                Intent::Apple(Blue)
+            })
+        );
+        used.selection = Some(kind);
+        used.before_stock = Some(8);
+        o.stock.insert(kind, 8);
+        o.screen = "confirm".into();
+        o.selected = Some(kind);
+        o.confirm_at = Some([0.64, 0.81]);
+        o.quantity = Some(n);
+        o.quantity_max = Some(max);
+        o.after_ap = Some(5 + gain * n);
+        assert_eq!(next(&q, &used, &o), Decision::Act(Intent::Confirm(kind)));
+        for after in [None, Some(5), Some(5 + gain * n - 1)] {
+            assert!(matches!(
+                next(
+                    &q,
+                    &used,
+                    &Observation {
+                        after_ap: after,
+                        ..o.clone()
+                    }
+                ),
+                Decision::Stop(_)
+            ));
+        }
+        o.stock.insert(kind, 7);
+        assert!(matches!(next(&q, &used, &o), Decision::Stop(_)));
+        o.stock.insert(kind, 8);
+        used.counts.insert(kind, 1);
+        assert!(matches!(next(&q, &used, &o), Decision::Stop(_)));
+        used.before_ap = Some(5);
+        assert!(used.refilled_before_first_departure(0));
+        assert!(!used.refilled_before_first_departure(1));
+    }
+}

@@ -40,6 +40,7 @@ pub enum Intent {
     CloseRefill,
     RetryRepeat,
     RefillBottom,
+    RefillTop,
     Apple(config::Fruit),
     IncreaseFruit(u32),
     Confirm(config::Fruit),

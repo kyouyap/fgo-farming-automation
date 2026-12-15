@@ -1323,12 +1323,8 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
         "natural_ap_wait_secs requires mirrored mode and a timeout of 1–86400 seconds"
     );
     ensure!(
-        !(q.batch_refill || q.apples.iter().any(|a| a.batch_max.is_some()))
-            || (mirrored_recovery
-                && q.apples
-                    .iter()
-                    .any(|a| { a.limit > 0 && matches!(a.kind, Fruit::Bronze | Fruit::Silver) })),
-        "batch recovery requires mirrored bronze or silver"
+        !(q.batch_refill || q.apples.iter().any(|a| a.batch_max.is_some())) || mirrored_recovery,
+        "batch recovery requires a mirrored apple budget"
     );
     if let Some(loot) = &q.loot {
         ensure!(

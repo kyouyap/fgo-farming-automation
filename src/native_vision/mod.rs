@@ -131,6 +131,21 @@ struct CountRegions {
     ap: Option<[f64; 4]>,
     silver: [f64; 4],
     bronze: [f64; 4],
+    blue: Option<[f64; 4]>,
+    gold: Option<[f64; 4]>,
+}
+
+const GOLD_Y: usize = 178;
+const BLUE_Y: usize = 191;
+
+pub(crate) fn valid_refill_region(key: &str, region: [f64; 4]) -> bool {
+    let y = match key {
+        "gold" => GOLD_Y,
+        "blue" => BLUE_Y,
+        _ => return true,
+    };
+    count_rect(region)
+        .is_some_and(|Rect(x, t, w, h)| x >= 408 && x + w <= 518 && t >= y - 36 && t + h <= y - 5)
 }
 
 pub struct Recognizer {
@@ -327,7 +342,7 @@ impl Recognizer {
                 _ => return None,
             },
             _ if fruit => return self.read_confirmation(frame),
-            _ if top => "refill_top",
+            _ if top => return Some(self.read_refill_top(frame)),
             _ if bottom => return self.read_refill(frame),
             _ => return None,
         };
@@ -339,6 +354,45 @@ impl Recognizer {
         let cost = ocr::number(&frame.patch(Rect(365, 156, 53, 22))?)?;
         let ap = crate::recovery::RepeatAp { current, cap, cost };
         ap.valid().then_some(ap)
+    }
+
+    fn read_refill_top(&self, frame: &Pixels) -> Recognition {
+        let mut result = Recognition {
+            screen: "refill_top",
+            ..Default::default()
+        };
+        if let Some(region) = self.count_regions.as_ref().and_then(|r| r.gold) {
+            self.read_extra_row(frame, &mut result, Fruit::Gold, region, GOLD_Y);
+        }
+        result
+    }
+
+    // Gold is on the second row below quartz. Only use an inventory box
+    // aligned with that row and a local template inside the same band.
+    fn read_extra_row(
+        &self,
+        frame: &Pixels,
+        result: &mut Recognition,
+        kind: Fruit,
+        region: [f64; 4],
+        y: usize,
+    ) {
+        let key = if kind == Fruit::Gold {
+            "item-gold"
+        } else {
+            "item-blue"
+        };
+        if !valid_refill_region(key.trim_start_matches("item-"), region) {
+            return;
+        }
+        let band = anchor(key, 148, y - 34, 184, 69);
+        if self.locate(frame, &band).is_none() {
+            return;
+        }
+        if let Some(stock) = count_patch(frame, region).and_then(|p| ocr::number(&p)) {
+            result.stock.insert(kind, stock);
+            result.items.insert(kind, [191. / 697., y as f64 / 392.]);
+        }
     }
 
     fn read_refill(&self, frame: &Pixels) -> Option<Recognition> {
@@ -357,6 +411,9 @@ impl Recognizer {
                 .insert(kind, ocr::number(&count_patch(frame, region)?)?);
             let y = if kind == Fruit::Silver { 110.0 } else { 271.0 };
             result.items.insert(kind, [191.0 / 697.0, y / 392.0]);
+        }
+        if let Some(region) = regions.blue {
+            self.read_extra_row(frame, &mut result, Fruit::Blue, region, BLUE_Y);
         }
         result.bronze_required = ocr::japanese(&frame.patch(Rect(235, 277, 34, 20))?, |text| {
             let first = text.strip_suffix("個消")?;
@@ -378,14 +435,26 @@ impl Recognizer {
     fn read_confirmation(&self, frame: &Pixels) -> Option<Recognition> {
         let button = self.locate(frame, &CONFIRM_BUTTON)?;
         let [x, y] = confirm_button_center(frame, button.point)?;
-        let (kind, name) = match (
-            self.locate(frame, &CONFIRM_BRONZE).is_some(),
-            self.locate(frame, &CONFIRM_SILVER).is_some(),
-        ) {
-            (true, false) => (Fruit::Bronze, "赤銅"),
-            (false, true) => (Fruit::Silver, "白銀"),
-            _ => return None,
-        };
+        let mut kinds = [
+            (CONFIRM_BRONZE, Fruit::Bronze, "赤銅"),
+            (CONFIRM_SILVER, Fruit::Silver, "白銀"),
+            (
+                anchor("preview-kind-blue", 145, 53, 192, 80),
+                Fruit::Blue,
+                "青銅",
+            ),
+            (
+                anchor("preview-kind-gold", 145, 53, 192, 80),
+                Fruit::Gold,
+                "黄金",
+            ),
+        ]
+        .into_iter()
+        .filter(|(a, _, _)| self.locate(frame, a).is_some());
+        let (_, kind, name) = kinds.next()?;
+        if kinds.next().is_some() {
+            return None;
+        }
         let (ap, cap) = self.read_current_ap(frame)?;
         let (after_ap, after_cap) = ocr::ap(&frame.patch(Rect(330, 244, 107, 20))?)?;
         let prefix = format!("{name}の果実の消費数:");
@@ -399,7 +468,7 @@ impl Recognizer {
         )?;
         let stock = ocr::number(&frame.patch(Rect(401, 60, 73, 24))?)?;
         let quantity_max = ocr::number(&frame.patch(Rect(518, 150, 32, 24))?)?;
-        let recovered = if kind == Fruit::Bronze { 10 } else { cap / 2 };
+        let recovered = crate::recovery::gain(kind, cap);
         if cap != after_cap
             || recovered == 0
             || ap >= cap

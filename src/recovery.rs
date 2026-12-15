@@ -111,7 +111,7 @@ impl NaturalWait {
     }
 }
 
-fn remaining(apple: &Apple, used: &Usage) -> u32 {
+pub(crate) fn remaining(apple: &Apple, used: &Usage) -> u32 {
     apple
         .limit
         .saturating_sub(used.counts.get(&apple.kind).copied().unwrap_or_default())
@@ -128,11 +128,7 @@ pub struct Usage {
 }
 impl Usage {
     pub fn refilled_before_first_departure(&self, departure: u64) -> bool {
-        departure == 0
-            && self.before_ap.is_some()
-            && [Fruit::Bronze, Fruit::Silver]
-                .iter()
-                .any(|kind| self.counts.get(kind).is_some_and(|&n| n > 0))
+        departure == 0 && self.before_ap.is_some() && self.counts.values().any(|&n| n > 0)
     }
 }
 
@@ -151,13 +147,17 @@ pub struct RefillAp {
     pub cap: u32,
 }
 
+pub(crate) fn gain(kind: Fruit, cap: u32) -> u32 {
+    match kind {
+        Fruit::Bronze => 10,
+        Fruit::Blue => 40,
+        Fruit::Silver => cap / 2,
+        Fruit::Gold => cap,
+    }
+}
 impl RefillAp {
     pub fn amounts(self, kind: Fruit, cost: u32, stock: u32) -> Option<(u32, u32)> {
-        let gain = match kind {
-            Fruit::Bronze => 10,
-            Fruit::Silver => self.cap / 2,
-            _ => return None,
-        };
+        let gain = gain(kind, self.cap);
         if gain == 0 || !(self.current < cost && cost <= self.cap) {
             return None;
         }
@@ -167,11 +167,7 @@ impl RefillAp {
     }
 
     fn projection(self, kind: Fruit, quantity: u32) -> Option<u32> {
-        let gain = match kind {
-            Fruit::Bronze => 10,
-            Fruit::Silver => self.cap / 2,
-            _ => return None,
-        };
+        let gain = gain(kind, self.cap);
         self.current.checked_add(gain.checked_mul(quantity)?)
     }
 }
@@ -193,6 +189,9 @@ pub(crate) fn confirm_amounts(o: &Observation, cost: u32) -> Option<(u32, u32, u
 }
 
 pub fn next(q: &Quest, used: &Usage, o: &Observation) -> Decision {
+    choose(q, used, o, false)
+}
+pub(crate) fn choose(q: &Quest, used: &Usage, o: &Observation, gold_empty: bool) -> Decision {
     if used.pending.is_some() {
         return Wait;
     }
@@ -274,7 +273,13 @@ pub fn next(q: &Quest, used: &Usage, o: &Observation) -> Decision {
                     Some(gain) => shortage.div_ceil(gain),
                     None => 1,
                 },
-                _ => return Stop("未対応の回復対象"),
+                Fruit::Blue => shortage.div_ceil(40),
+                Fruit::Gold => {
+                    if gold_empty {
+                        continue;
+                    }
+                    return Act(Intent::RefillTop);
+                }
             };
             let Some(&stock) = o.stock.get(&a.kind) else {
                 return Stop("りんご在庫不明");
