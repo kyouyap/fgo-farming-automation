@@ -1041,6 +1041,8 @@ pub struct Quest {
     #[serde(default)]
     pub diagnostic_frames: u8,
     #[serde(default)]
+    pub record_screen: bool,
+    #[serde(default)]
     pub flow: BTreeMap<FlowScreen, FlowPanel>,
     #[serde(default)]
     pub withdraw_on_defeat: bool,

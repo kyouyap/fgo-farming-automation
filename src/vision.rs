@@ -248,7 +248,7 @@ impl Observation {
         }
     }
 
-    pub(crate) fn diagnostic_eligible(&self) -> bool {
+    pub(crate) fn safe_capture_surface(&self) -> bool {
         let g = &self.geometry;
         let [w, h] = g.pixels.map(u64::from);
         let [pw, ph] = g.points_size.map(u64::from);
@@ -263,6 +263,10 @@ impl Observation {
             && !self.screen_overlap
             && !self.bond_prompt
             && self.flow_button.is_none()
+    }
+
+    pub(crate) fn diagnostic_eligible(&self) -> bool {
+        self.safe_capture_surface()
             && match self.screen.as_str() {
                 "battle" => self
                     .wave
@@ -302,6 +306,7 @@ pub struct Vision {
     pub(crate) bond_png: Option<(u64, Vec<u8>)>,
     pub(crate) capture_diagnostics: bool,
     pub(crate) diagnostic_png: Option<(u64, Vec<u8>)>,
+    pub(crate) screen_movie: Option<crate::session::recording::ScreenMovie>,
     requests: mpsc::SyncSender<(Frame, Catalog)>,
     replies: mpsc::Receiver<Result<Observation>>,
     cancel: Arc<AtomicBool>,
@@ -330,10 +335,34 @@ impl Vision {
             bond_png: None,
             capture_diagnostics: false,
             diagnostic_png: None,
+            screen_movie: None,
             requests,
             replies,
             cancel,
         })
+    }
+
+    pub(crate) fn screen_recording_gap(&mut self) {
+        if let Some(movie) = &mut self.screen_movie {
+            movie.gap(Instant::now());
+        }
+    }
+
+    pub(crate) fn observe_live(
+        &mut self,
+        frame: &Frame,
+        catalog: &Catalog,
+        collect_clip: bool,
+    ) -> Result<Observation> {
+        let result = self.observe(frame, catalog);
+        if let Some(movie) = &mut self.screen_movie {
+            let now = Instant::now();
+            match &result {
+                Ok(observation) => movie.observe(frame, observation, now, collect_clip),
+                Err(_) => movie.gap(now),
+            }
+        }
+        result
     }
 
     pub fn observe(&mut self, frame: &Frame, catalog: &Catalog) -> Result<Observation> {
@@ -438,6 +467,7 @@ mod tests {
             bond_png: None,
             capture_diagnostics: false,
             diagnostic_png: None,
+            screen_movie: None,
         };
         let worker = std::thread::spawn(move || {
             let (frame, _) = rx.recv().unwrap();
@@ -451,6 +481,47 @@ mod tests {
         let result = reader.observe(&Frame::default(), &Catalog::default());
         worker.join().unwrap();
         assert_eq!(result.unwrap_err().to_string(), "手動停止");
+    }
+
+    #[test]
+    fn recognized_command_cards_feed_the_movie_without_diagnostic_saves() -> Result<()> {
+        let png = std::fs::read(
+            ".local/upstream/mash/sidecar/cv-code/tests/test_data/screenshots/battle/cards/jp_command.png",
+        )?;
+        let decoder = png::Decoder::new(std::io::Cursor::new(&png)).read_info()?;
+        let size = [decoder.info().width, decoder.info().height];
+        let mut frame = Frame {
+            id: 1,
+            geometry: crate::mirror::Geometry {
+                window: 2,
+                points_size: size,
+                pixels: size,
+                ..Default::default()
+            },
+            png,
+        };
+        let mut vision = Vision::open()?;
+        let root = tempfile::tempdir()?;
+        vision.screen_movie = Some(crate::session::recording::ScreenMovie::default());
+        for id in [1, 2] {
+            frame.id = id;
+            assert_eq!(
+                vision
+                    .observe_live(&frame, &Catalog::default(), true)?
+                    .screen,
+                "cards"
+            );
+        }
+        let path = vision
+            .screen_movie
+            .take()
+            .unwrap()
+            .finish(root.path())?
+            .unwrap();
+        let file = std::io::BufReader::new(std::fs::File::open(path)?);
+        assert!(png::Decoder::new(file).read_info()?.info().is_animated());
+        assert!(!root.path().join("diagnostics").exists());
+        Ok(())
     }
 
     #[test]

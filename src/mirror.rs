@@ -977,12 +977,13 @@ impl Mirror {
         vision: &mut crate::vision::Vision,
         catalog: &crate::catalog::Catalog,
     ) -> Result<Observation> {
-        self.observe_checked(vision, catalog, |_, _, _| Ok(()))
+        self.observe_checked(vision, catalog, true, |_, _, _| Ok(()))
     }
     fn observe_checked(
         &mut self,
         vision: &mut crate::vision::Vision,
         catalog: &crate::catalog::Catalog,
+        collect_clip: bool,
         mut check: impl FnMut(&str, u32, bool) -> Result<()>,
     ) -> Result<Observation> {
         // The mirroring service can publish a reduced temporary surface while
@@ -991,11 +992,20 @@ impl Mirror {
         let mut calibration_retry = 0;
         let mut target_retry = 0;
         loop {
-            let ((status, id), waited) = self.status()?;
-            check(&status, id, waited)?;
-            let result = self
-                .capture_at(status, id, catalog.mirrored)
-                .and_then(|frame| vision.observe(&frame, catalog));
+            let ((status, id), waited) = self
+                .status()
+                .inspect_err(|_| vision.screen_recording_gap())?;
+            if waited {
+                vision.screen_recording_gap();
+            }
+            check(&status, id, waited).inspect_err(|_| vision.screen_recording_gap())?;
+            let result = match self.capture_at(status, id, catalog.mirrored) {
+                Ok(frame) => vision.observe_live(&frame, catalog, collect_clip),
+                Err(error) => {
+                    vision.screen_recording_gap();
+                    Err(error)
+                }
+            };
             let o = match result {
                 Err(err)
                     if catalog.mirrored
@@ -1084,7 +1094,8 @@ impl Mirror {
                 );
                 // No MCP status call after the final verified screenshot. The
                 // viewport can stay fixed while the foreground dialog changes.
-                self.observe_checked(vision, catalog, |status, id, waited| {
+                // Update the recording witness without converting pixels before a tap.
+                self.observe_checked(vision, catalog, false, |status, id, waited| {
                     let g = &approved.snapshot.geometry;
                     ensure!(
                         id == g.window

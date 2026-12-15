@@ -3,7 +3,7 @@ pub mod confirmation;
 mod import_turns;
 mod migrate;
 pub mod monitor_stop;
-mod recording;
+pub(crate) mod recording;
 mod replay;
 
 use monitor_stop::Request;
@@ -1371,7 +1371,17 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         live.diagnostics = Some(recording::Recorder::new(root, runner.q.diagnostic_frames));
         live.vision.capture_diagnostics = true;
     }
+    if runner.q.record_screen {
+        live.vision.screen_movie = Some(recording::ScreenMovie::default());
+    }
     let outcome = drive(&mut live, &mut runner, &mut j, &cancel);
+    if let Some(movie) = live.vision.screen_movie.take() {
+        match movie.finish(root) {
+            Ok(Some(path)) => eprintln!("ゲーム画面の録画 {}", path.display()),
+            Ok(None) => {}
+            Err(error) => eprintln!("ゲーム画面の録画を保存できません {error:#}"),
+        }
+    }
     if let Some(recording) = live.diagnostics.take() {
         match recording.finish() {
             Ok(Some(path)) => eprintln!("診断画像の一覧 {}", path.display()),

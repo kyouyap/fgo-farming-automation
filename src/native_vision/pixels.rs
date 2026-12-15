@@ -452,6 +452,32 @@ pub(crate) fn crop_png(
     Ok(image)
 }
 
+pub(crate) fn recording_rgb(
+    png: &[u8],
+    expected_size: [u32; 2],
+    rect: [u32; 4],
+    size: [usize; 2],
+) -> Result<Vec<u8>> {
+    let (info, mut pixels) = decode(std::io::Cursor::new(png))?;
+    ensure!(
+        [info.width, info.height] == expected_size,
+        "録画画像の寸法が不一致です"
+    );
+    if matches!(
+        info.color_type,
+        png::ColorType::Rgba | png::ColorType::GrayscaleAlpha
+    ) {
+        for pixel in pixels[..info.buffer_size()].chunks_exact_mut(info.color_type.samples()) {
+            let (opacity, color) = pixel.split_last_mut().unwrap();
+            for channel in color {
+                *channel = (u16::from(*channel) * u16::from(*opacity) / 255) as u8;
+            }
+        }
+    }
+    let [x, y, width, height] = rect.map(|n| n as usize);
+    Pixels::rgb(&info, &pixels, Rect(x, y, width, height), size)
+}
+
 pub(crate) fn validate_template(path: &std::path::Path) -> Result<()> {
     let (info, bytes) = decode(std::fs::File::open(path)?)?;
     let stride = info.color_type.samples();

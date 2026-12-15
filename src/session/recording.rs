@@ -1,3 +1,6 @@
+mod screen;
+pub(crate) use screen::ScreenMovie;
+
 use super::replay::SavedFrame;
 use crate::{
     journal::Run,
