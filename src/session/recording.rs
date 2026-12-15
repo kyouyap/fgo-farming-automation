@@ -1,0 +1,277 @@
+use super::replay::SavedFrame;
+use crate::vision::{MAX_DIAGNOSTIC_FRAME_BYTES, Observation};
+use anyhow::{Context, Result, ensure};
+use std::{
+    fs::{self, DirBuilder},
+    io::{ErrorKind, Write},
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    path::{Path, PathBuf},
+    time::Instant,
+};
+
+const MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+
+pub(super) struct Recorder {
+    root: PathBuf,
+    directory: Option<PathBuf>,
+    frames: Vec<SavedFrame>,
+    limit: usize,
+    bytes: usize,
+    last: Option<(u64, Instant)>,
+}
+
+impl Recorder {
+    pub(super) fn new(root: &Path, limit: u8) -> Self {
+        Self {
+            root: root.into(),
+            directory: None,
+            frames: Vec::new(),
+            limit: usize::from(limit),
+            bytes: 0,
+            last: None,
+        }
+    }
+
+    pub(super) fn save(&mut self, o: &Observation, png: &[u8]) -> Result<bool> {
+        if self.frames.len() >= self.limit || self.bytes >= MAX_TOTAL_BYTES {
+            return Ok(false);
+        }
+        if !o.diagnostic_eligible()
+            || self.last.is_some_and(|(id, _)| id == o.id)
+            || png.is_empty()
+            || png.len() > MAX_DIAGNOSTIC_FRAME_BYTES
+            || png.len() > MAX_TOTAL_BYTES - self.bytes
+        {
+            return Ok(true);
+        }
+
+        let now = Instant::now();
+        let name: PathBuf = format!("{:03}-{}.png", self.frames.len() + 1, o.screen).into();
+        let dir = self.directory()?;
+        write_new(dir, &dir.join(&name), png)?;
+        self.frames.push(SavedFrame {
+            png: name,
+            points: o.geometry.points_size,
+            origin: [0, 0],
+            delay_ms: self.last.map_or(0, |(_, time)| {
+                u32::try_from(now.duration_since(time).as_millis()).unwrap_or(u32::MAX)
+            }),
+        });
+        self.bytes += png.len();
+        self.last = Some((o.id, now));
+        Ok(self.frames.len() < self.limit && self.bytes < MAX_TOTAL_BYTES)
+    }
+
+    fn directory(&mut self) -> Result<&Path> {
+        check_directory(&self.root, false)?;
+        let parent = self.root.join("diagnostics");
+        if self.directory.is_none() {
+            match DirBuilder::new().mode(0o700).create(&parent) {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.into()),
+            }
+            check_directory(&parent, true)?;
+            let directory = tempfile::Builder::new()
+                .prefix("capture-")
+                .permissions(fs::Permissions::from_mode(0o700))
+                .tempdir_in(&parent)?
+                .keep();
+            self.directory = Some(directory);
+        }
+        check_directory(&parent, true)?;
+        let dir = self.directory.as_deref().context("保存先がありません")?;
+        check_directory(dir, true)?;
+        Ok(dir)
+    }
+
+    pub(super) fn finish(mut self) -> Result<Option<PathBuf>> {
+        if self.frames.is_empty() {
+            return Ok(None);
+        }
+        let manifest = serde_json::to_vec_pretty(&self.frames)?;
+        let dir = self.directory()?;
+        let path = dir.join("frames.json");
+        write_new(dir, &path, &manifest)?;
+        Ok(Some(path))
+    }
+}
+
+fn check_directory(path: &Path, private: bool) -> Result<()> {
+    let meta = fs::symlink_metadata(path).with_context(|| path.display().to_string())?;
+    ensure!(
+        meta.is_dir() && (!private || meta.permissions().mode() & 0o077 == 0),
+        "診断画像の保存先が安全なディレクトリではありません {}",
+        path.display()
+    );
+    Ok(())
+}
+
+fn write_new(dir: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(bytes)?;
+    file.persist_noclobber(path)
+        .with_context(|| format!("診断画像の保存先 {}", path.display()))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{config::Color, mirror::Geometry, vision::Row};
+    use std::os::unix::fs::symlink;
+
+    fn location() -> (tempfile::TempDir, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join(".local");
+        fs::create_dir(&root).unwrap();
+        (temp, root)
+    }
+
+    fn obs(id: u64, screen: &str) -> Observation {
+        Observation {
+            id,
+            screen: screen.into(),
+            wave: Some(1),
+            turn: Some(1),
+            cards: [Some(Color::Arts); 5],
+            geometry: Geometry {
+                window: 13,
+                origin: [587, 72],
+                pixels: [320, 180],
+                points_size: [320, 180],
+                rect: [0, 0, 320, 180],
+            },
+            ..Default::default()
+        }
+    }
+
+    fn png() -> Vec<u8> {
+        let mut data = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut data, 320, 180);
+            encoder.set_color(png::ColorType::Grayscale);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&vec![32; 320 * 180]).unwrap();
+        }
+        data
+    }
+
+    #[test]
+    fn no_output_for_disabled_frames_or_sensitive_and_unverified_screens() {
+        let (_temp, root) = location();
+        let image = png();
+        let mut disabled = Recorder::new(&root, 0);
+        assert!(!disabled.save(&obs(1, "battle"), &image).unwrap());
+        assert!(disabled.finish().unwrap().is_none());
+
+        let mut recorder = Recorder::new(&root, 5);
+        for name in [
+            "unknown",
+            "loading",
+            "flow_uncertain",
+            "support",
+            "party",
+            "friend_request",
+            "foreign",
+            "loot",
+        ] {
+            assert!(recorder.save(&obs(1, name), &image).unwrap());
+        }
+        let mut ambiguous = obs(1, "battle");
+        ambiguous.turn = None;
+        assert!(recorder.save(&ambiguous, &image).unwrap());
+        let mut overlay = obs(2, "cards");
+        overlay.rows.push(Row {
+            player_alias: Some("fixture".into()),
+            ..Default::default()
+        });
+        assert!(recorder.save(&overlay, &image).unwrap());
+        assert!(recorder.finish().unwrap().is_none());
+        assert!(!root.join("diagnostics").exists());
+    }
+
+    #[test]
+    fn private_recording_is_bounded_and_replayable_without_window_origin() {
+        let (_temp, root) = location();
+        let image = png();
+        let mut recorder = Recorder::new(&root, 2);
+        assert!(recorder.save(&obs(7, "battle"), &image).unwrap());
+        assert!(recorder.save(&obs(7, "battle"), &image).unwrap());
+        assert!(!recorder.save(&obs(9, "cards"), &image).unwrap());
+        assert!(!recorder.save(&obs(10, "battle"), &image).unwrap());
+        let manifest = recorder.finish().unwrap().unwrap();
+        let dir = manifest.parent().unwrap();
+        for path in [dir, dir.parent().unwrap(), &manifest] {
+            assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
+        }
+        let frames: serde_json::Value =
+            serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        let frames = frames.as_array().unwrap();
+        assert_eq!(frames.len(), 2);
+        for (i, name) in ["001-battle.png", "002-cards.png"].into_iter().enumerate() {
+            assert_eq!(frames[i]["png"], name);
+            assert_eq!(frames[i]["origin"], serde_json::json!([0, 0]));
+            assert_eq!(frames[i]["points"], serde_json::json!([320, 180]));
+            assert_eq!(fs::read(dir.join(name)).unwrap(), image);
+        }
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn byte_limit_skips_large_frames_and_stops_at_the_total() {
+        let (_temp, root) = location();
+        let image = png();
+        let mut recorder = Recorder::new(&root, 5);
+        assert!(
+            recorder
+                .save(&obs(1, "battle"), &vec![0; MAX_DIAGNOSTIC_FRAME_BYTES + 1])
+                .unwrap()
+        );
+        assert!(!root.join("diagnostics").exists());
+        recorder.bytes = MAX_TOTAL_BYTES - image.len();
+        assert!(!recorder.save(&obs(2, "battle"), &image).unwrap());
+        assert!(!recorder.save(&obs(3, "cards"), &image).unwrap());
+        let manifest = recorder.finish().unwrap().unwrap();
+        assert_eq!(fs::read_dir(manifest.parent().unwrap()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn recording_refuses_linked_directories_and_existing_images_or_manifests() {
+        let (temp, root) = location();
+        let external = temp.path().join("external");
+        fs::create_dir(&external).unwrap();
+        symlink(&external, root.join("diagnostics")).unwrap();
+        let image = png();
+        assert!(
+            Recorder::new(&root, 1)
+                .save(&obs(1, "battle"), &image)
+                .is_err()
+        );
+        assert_eq!(fs::read_dir(&external).unwrap().count(), 0);
+        fs::remove_file(root.join("diagnostics")).unwrap();
+
+        let mut recorder = Recorder::new(&root, 3);
+        recorder.save(&obs(1, "battle"), &image).unwrap();
+        let dir = recorder.directory().unwrap().to_owned();
+        let preserved = external.join("existing.png");
+        fs::write(&preserved, b"preserve").unwrap();
+        let image_path = dir.join("002-battle.png");
+        symlink(&preserved, &image_path).unwrap();
+        assert!(recorder.save(&obs(2, "battle"), &image).is_err());
+        assert!(fs::symlink_metadata(&image_path).unwrap().is_symlink());
+        let manifest = dir.join("frames.json");
+        fs::write(&manifest, b"existing manifest").unwrap();
+        assert!(recorder.finish().is_err());
+        assert_eq!(fs::read(manifest).unwrap(), b"existing manifest");
+        assert_eq!(fs::read(preserved).unwrap(), b"preserve");
+
+        let linked_root = temp.path().join("linked-root");
+        symlink(&root, &linked_root).unwrap();
+        assert!(
+            Recorder::new(&linked_root, 1)
+                .save(&obs(6, "battle"), &image)
+                .is_err()
+        );
+    }
+}

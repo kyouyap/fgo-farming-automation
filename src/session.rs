@@ -1,5 +1,6 @@
 //! All input paths converge here. Read-only inspection never calls send.
 pub mod monitor_stop;
+mod recording;
 mod replay;
 
 use monitor_stop::Request;
@@ -49,7 +50,13 @@ pub enum Command {
         image: Option<PathBuf>,
     },
     /// Replay saved PNGs through the live decision loop without connecting to a device
-    Replay { yaml: PathBuf, manifest: PathBuf },
+    Replay {
+        yaml: PathBuf,
+        manifest: PathBuf,
+        /// Recognize a sparse set of saved frames without running decisions
+        #[arg(long)]
+        observe_only: bool,
+    },
     /// Start at the support selection screen
     Run {
         yaml: PathBuf,
@@ -131,6 +138,7 @@ pub trait Device {
     fn save_loot(&self, _run: &Run, _frame_id: u64) -> Result<()> {
         Ok(())
     }
+    fn save_diagnostic(&mut self, _observation: &Observation) {}
     fn accept_departure(&mut self, quest: &Quest, wins: u64) -> Result<()> {
         println!(
             "出撃確認待ち　{} / {} / {}周目。実機の条件を確認し「出撃」と入力。空欄で中止",
@@ -159,6 +167,7 @@ struct Live {
     catalog: Catalog,
     cancel: Arc<AtomicBool>,
     monitor_stop: Option<fs::File>,
+    diagnostics: Option<recording::Recorder>,
 }
 impl Device for Live {
     fn select_battle(&mut self, party: &str) -> Result<()> {
@@ -185,6 +194,24 @@ impl Device for Live {
             Err(e) => Err(e.into()),
         }
     }
+    fn save_diagnostic(&mut self, observation: &Observation) {
+        let Some(recording) = &mut self.diagnostics else {
+            return;
+        };
+        let Some((id, png)) = self.vision.diagnostic_png.take() else {
+            return;
+        };
+        if id != observation.id {
+            return;
+        }
+        match recording.save(observation, &png) {
+            Ok(continue_recording) => self.vision.capture_diagnostics = continue_recording,
+            Err(error) => {
+                eprintln!("診断画像の保存を停止 {error:#}");
+                self.vision.capture_diagnostics = false;
+            }
+        }
+    }
     fn send(&mut self, input: CheckedIntent) -> Result<()> {
         self.send_guarded(input, |request| {
             ensure!(request != Some(Request::Immediate), "手動停止");
@@ -203,10 +230,19 @@ impl Device for Live {
     ) -> Result<()> {
         unchanged(&self.path, &self.root, &self.digest)?;
         let monitor_stop = self.monitor_stop.as_ref();
-        self.mirror
-            .send_guarded(input, &mut self.vision, &self.catalog, &self.cancel, || {
-                admit(read_stop(monitor_stop)?)
-            })
+        let observation = self.mirror.send_guarded(
+            input,
+            &mut self.vision,
+            &self.catalog,
+            &self.cancel,
+            || admit(read_stop(monitor_stop)?),
+        )?;
+        if let Some(observation) = observation
+            && observation.screen != "loot"
+        {
+            self.save_diagnostic(&observation);
+        }
+        Ok(())
     }
 }
 
@@ -468,8 +504,11 @@ pub fn drive(
         let verified_loot = if before.screen == "loot" && r.awaiting_loot() {
             let check = d.observe()?;
             crate::mirror::same_target(&before, &check)?;
-            if before.loot.is_some() && r.q.loot.as_ref().is_some_and(|loot| loot.save_png) {
-                d.save_loot(&r.run, check.id)?;
+            if before.loot.is_some() {
+                if r.q.loot.as_ref().is_some_and(|loot| loot.save_png) {
+                    d.save_loot(&r.run, check.id)?;
+                }
+                d.save_diagnostic(&check);
             }
             Some(check)
         } else {
@@ -767,8 +806,13 @@ fn await_monitor_start(path: &Path, mut ready: impl std::io::Read) -> Result<fs:
 }
 
 pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
-    if let Command::Replay { yaml, manifest } = &cmd {
-        replay::execute(yaml, manifest, root)?;
+    if let Command::Replay {
+        yaml,
+        manifest,
+        observe_only,
+    } = &cmd
+    {
+        replay::execute(yaml, manifest, root, *observe_only)?;
         return Ok(ExitCode::SUCCESS);
     }
     let launching = matches!(cmd, Command::Resume { .. } | Command::Run { .. });
@@ -948,6 +992,7 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         catalog: cat,
         cancel: cancel.clone(),
         monitor_stop: stop_file,
+        diagnostics: None,
     };
     live.mirror.cancel = cancel.clone();
     let Some(mut j) = journal else {
@@ -1047,7 +1092,19 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
     if results {
         runner.recover_results(&mut j, &first)?;
     }
-    if let Err(e) = drive(&mut live, &mut runner, &mut j, &cancel) {
+    if runner.q.diagnostic_frames > 0 {
+        live.diagnostics = Some(recording::Recorder::new(root, runner.q.diagnostic_frames));
+        live.vision.capture_diagnostics = true;
+    }
+    let outcome = drive(&mut live, &mut runner, &mut j, &cancel);
+    if let Some(recording) = live.diagnostics.take() {
+        match recording.finish() {
+            Ok(Some(path)) => eprintln!("診断画像の一覧 {}", path.display()),
+            Ok(None) => {}
+            Err(error) => eprintln!("診断画像の一覧を保存できません {error:#}"),
+        }
+    }
+    if let Err(e) = outcome {
         if !runner.run.finished {
             runner.record(&mut j, Event::Stop(e.to_string()))?;
         }

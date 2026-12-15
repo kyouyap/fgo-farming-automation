@@ -932,6 +932,7 @@ impl Mirror {
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<()> {
         self.send_guarded(approved, vision, catalog, cancel, || Ok(()))
+            .map(|_| ())
     }
 
     pub(crate) fn send_guarded(
@@ -941,13 +942,13 @@ impl Mirror {
         catalog: &crate::catalog::Catalog,
         cancel: &std::sync::atomic::AtomicBool,
         admit: impl FnOnce() -> Result<()>,
-    ) -> Result<()> {
+    ) -> Result<Option<Observation>> {
         // Re-read before admitting the input. Status alone cannot describe
         // a changed viewport, pixel scale, or app inside the same window.
         let clear = approved.snapshot.screen == "enemy_clear";
         let animation = approved.animation();
         let mut rechecked = false;
-        loop {
+        let observation = loop {
             let Some(live) = approved.verify_for_send(|| {
                 ensure!(
                     !cancel.load(std::sync::atomic::Ordering::SeqCst),
@@ -956,13 +957,13 @@ impl Mirror {
                 self.observe_live(vision, catalog)
             })?
             else {
-                return Ok(());
+                return Ok(None);
             };
             let ((status, id), waited) = self.status()?;
             if waited {
                 if animation {
                     eprintln!("演出タップ見送り Mission Control待機後");
-                    return Ok(());
+                    return Ok(None);
                 }
                 // The previous verification frame predates Mission Control.
                 ensure!(!rechecked, "Mission Controlが再度開きました");
@@ -974,8 +975,8 @@ impl Mirror {
                 id == g.window && Geometry::window(&status, id)? == (g.points_size, g.origin),
                 "window changed"
             );
-            break;
-        }
+            break live;
+        };
         admit()?;
         ensure!(
             !cancel.load(std::sync::atomic::Ordering::SeqCst),
@@ -989,7 +990,7 @@ impl Mirror {
         } else if animation {
             eprintln!("演出タップ送信済み");
         }
-        Ok(())
+        Ok(Some(observation))
     }
 }
 impl Drop for Mirror {

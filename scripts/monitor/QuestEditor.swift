@@ -24,6 +24,12 @@ enum QuestFile {
         return message
     }
 
+    static func addingDiagnostics(to text: String, root: URL) throws -> String {
+        let draft = text + (text.hasSuffix("\n") ? "" : "\n") + "diagnostic_frames: 20\n"
+        _ = try validate(draft, root: root)
+        return draft
+    }
+
     static func saveCopy(_ text: String, to file: URL, root: URL) throws {
         _ = try validate(text, root: root)
         try Data(text.utf8).write(to: file, options: .withoutOverwriting)
@@ -50,6 +56,10 @@ struct QuestEditor: View {
             HStack {
                 Text("画像と端末は検査対象外です").font(.caption)
                 Spacer()
+                Button("診断画像の設定を追加") {
+                    do { text = try QuestFile.addingDiagnostics(to: text, root: root) }
+                    catch { report(error) }
+                }.help("別名で保存して実行したときだけ、確認済みの戦闘画像を保存します。値はYAMLで変更できます。")
                 Button("設定を検証") {
                     do {
                         message = try QuestFile.validate(text, root: root)

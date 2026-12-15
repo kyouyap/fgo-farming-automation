@@ -7,6 +7,8 @@ use std::sync::{
     mpsc,
 };
 use std::time::{Duration, Instant};
+pub(crate) const MAX_DIAGNOSTIC_FRAME_BYTES: usize = 8 * 1024 * 1024;
+
 #[derive(Clone, Default)]
 pub struct Frame {
     pub id: u64,
@@ -125,6 +127,31 @@ pub struct Observation {
     pub confirm_at: Option<[f64; 2]>,
 }
 impl Observation {
+    pub(crate) fn diagnostic_eligible(&self) -> bool {
+        let g = &self.geometry;
+        let [w, h] = g.pixels.map(u64::from);
+        let [pw, ph] = g.points_size.map(u64::from);
+        g.window != 0
+            && w > h
+            && h > 0
+            && pw > ph
+            && ph > 0
+            && (w * ph).abs_diff(h * pw) <= w
+            && self.rows.is_empty()
+            && self.first_portrait.is_empty()
+            && !self.bond_prompt
+            && self.flow_button.is_none()
+            && match self.screen.as_str() {
+                "battle" => self
+                    .wave
+                    .zip(self.turn)
+                    .is_some_and(|(w, t)| w > 0 && t >= u32::from(w)),
+                "cards" => self.picks <= 2 && self.cards.iter().any(Option::is_some),
+                "loot" => self.loot.is_some(),
+                _ => false,
+            }
+    }
+
     pub fn can_cast_master(&self, slot: u8) -> bool {
         self.master_open == Some(true)
             && (1..=3).contains(&slot)
@@ -142,6 +169,8 @@ impl Observation {
 }
 pub struct Vision {
     pub(crate) loot_png: Option<(u64, Vec<u8>)>,
+    pub(crate) capture_diagnostics: bool,
+    pub(crate) diagnostic_png: Option<(u64, Vec<u8>)>,
     requests: mpsc::SyncSender<(Frame, Catalog)>,
     replies: mpsc::Receiver<Result<Observation>>,
     cancel: Arc<AtomicBool>,
@@ -166,6 +195,8 @@ impl Vision {
             })?;
         Ok(Self {
             loot_png: None,
+            capture_diagnostics: false,
+            diagnostic_png: None,
             requests,
             replies,
             cancel,
@@ -174,6 +205,7 @@ impl Vision {
 
     pub fn observe(&mut self, frame: &Frame, catalog: &Catalog) -> Result<Observation> {
         self.loot_png = None;
+        self.diagnostic_png = None;
         ensure!(!self.cancel.load(Ordering::SeqCst), "手動停止");
         self.requests
             .try_send((frame.clone(), catalog.clone()))
@@ -197,6 +229,12 @@ impl Vision {
         self.loot_png = (obs.screen == "loot"
             && catalog.loot.as_ref().is_some_and(|loot| loot.save_png))
         .then(|| (frame.id, frame.png.clone()));
+        if self.capture_diagnostics
+            && frame.png.len() <= MAX_DIAGNOSTIC_FRAME_BYTES
+            && obs.diagnostic_eligible()
+        {
+            self.diagnostic_png = Some((frame.id, frame.png.clone()));
+        }
         Ok(obs)
     }
 }
@@ -228,6 +266,8 @@ mod tests {
             replies,
             cancel: cancel.clone(),
             loot_png: None,
+            capture_diagnostics: false,
+            diagnostic_png: None,
         };
         let worker = std::thread::spawn(move || {
             let (frame, _) = rx.recv().unwrap();

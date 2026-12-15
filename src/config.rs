@@ -627,6 +627,8 @@ pub struct Quest {
     pub support: Support,
     pub loot: Option<LootPolicy>,
     #[serde(default)]
+    pub diagnostic_frames: u8,
+    #[serde(default)]
     pub flow: BTreeMap<FlowScreen, FlowPanel>,
     #[serde(default)]
     pub withdraw_on_defeat: bool,
@@ -656,6 +658,7 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
         ensure!(q.mirrored, "mirror_canvas requires mirrored: true");
         canvas.resolve(canvas.window)?;
     }
+    ensure!(q.diagnostic_frames <= 100, "diagnostic_frames: 0〜100");
     ensure!(
         q.version == 1 && !q.quest.trim().is_empty() && !q.party.trim().is_empty(),
         "version/quest/party"

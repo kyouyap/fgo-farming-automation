@@ -155,6 +155,8 @@ cargo run --locked -- inspect .local/quest.yaml --image /path/to/support.png
 
 `cargo run --locked --bin detect-mode -- FRAME.png --quest QUEST.yaml --panel PANEL.yaml` は、1枚の保存PNGを登録済みの設定と照合します。一意に一致した場合に、モードと画面名を表示します。 [引数と判定範囲](docs/epic2/mode-detect.md)
 
+周回中に確認できた戦闘画面を後から分析するには、[診断画像の保存](docs/epic2/diagnostic-frames.md) を有効にします。
+
 ### 保存画像で操作順を確認する
 
 ```sh

@@ -25,6 +25,12 @@ enum QuestFileTest {
             fatalError("saved invalid settings")
         } catch {}
         precondition(!fm.fileExists(atPath: bad.path))
+        let diagnostic = try QuestFile.addingDiagnostics(to: text, root: dir)
+        precondition(diagnostic.hasPrefix(text) && diagnostic.hasSuffix("diagnostic_frames: 20\n"))
+        do {
+            _ = try QuestFile.addingDiagnostics(to: diagnostic, root: dir)
+            fatalError("Added a second diagnostics setting")
+        } catch {}
         let retained = try String(contentsOf: dest, encoding: .utf8)
         precondition(retained == text)
     }

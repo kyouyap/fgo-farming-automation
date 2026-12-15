@@ -8,7 +8,7 @@ use crate::{
     vision::{Frame, Observation, Vision},
 };
 use anyhow::{Context, Result, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     fs,
@@ -17,15 +17,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct SavedFrame {
-    png: PathBuf,
-    points: [u32; 2],
+pub(super) struct SavedFrame {
+    pub(super) png: PathBuf,
+    pub(super) points: [u32; 2],
     #[serde(default)]
-    origin: [i32; 2],
+    pub(super) origin: [i32; 2],
     #[serde(default)]
-    delay_ms: u32,
+    pub(super) delay_ms: u32,
 }
 
 impl SavedFrame {
@@ -122,16 +122,14 @@ impl Device for Replay {
     }
 }
 
-pub(super) fn execute(yaml: &Path, manifest: &Path, root: &Path) -> Result<()> {
-    let (quest, catalog, digest) = load(yaml, root, false)?;
-    catalog.preflight(&quest)?;
+pub(super) fn execute(yaml: &Path, manifest: &Path, root: &Path, observe_only: bool) -> Result<()> {
+    let (quest, catalog, digest) = load(yaml, root, observe_only)?;
+    if !observe_only {
+        catalog.preflight(&quest)?;
+    }
     let frames: Vec<SavedFrame> = serde_json::from_slice(&fs::read(manifest)?)
         .with_context(|| format!("保存画像の一覧 {}", manifest.display()))?;
     ensure!(!frames.is_empty(), "保存画像の一覧が空です");
-    let temp = tempfile::tempdir()?;
-    let mut journal = Journal::open(temp.path())?;
-    let run = journal.start(yaml, &digest)?;
-    let mut runner = Runner::new(quest, run, catalog.ce);
     let cancel = Arc::new(AtomicBool::new(false));
     let flag = cancel.clone();
     ctrlc::set_handler(move || flag.store(true, std::sync::atomic::Ordering::SeqCst))?;
@@ -147,6 +145,20 @@ pub(super) fn execute(yaml: &Path, manifest: &Path, root: &Path) -> Result<()> {
         frame_id: 0,
         planned: 0,
     };
+    if observe_only {
+        while !device.exhausted() {
+            let obs = device.observe()?;
+            println!(
+                "{}",
+                json!({"frame":obs.id,"screen":obs.screen,"wave":obs.wave,"turn":obs.turn,"picks":obs.picks,"loot":obs.loot})
+            );
+        }
+        return Ok(());
+    }
+    let temp = tempfile::tempdir()?;
+    let mut journal = Journal::open(temp.path())?;
+    let run = journal.start(yaml, &digest)?;
+    let mut runner = Runner::new(quest, run, device.catalog.ce);
     drive(&mut device, &mut runner, &mut journal, &cancel)?;
     let mut summary = json!({"planned_count": device.planned, "wins": runner.run.wins, "finished": runner.run.finished});
     if runner.q.loot.is_some() {
