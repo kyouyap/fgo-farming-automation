@@ -63,15 +63,19 @@ pub struct Journal {
     db: Connection,
     _lock: File,
 }
+pub(crate) fn lock_device(root: &Path) -> Result<File> {
+    std::fs::create_dir_all(root)?;
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(root.join("run.lock"))?;
+    lock.try_lock().context("別の実行が進行中です")?;
+    Ok(lock)
+}
 impl Journal {
     pub fn open(root: &Path) -> Result<Self> {
-        std::fs::create_dir_all(root)?;
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(root.join("run.lock"))?;
-        lock.try_lock().context("別の実行が進行中です")?;
+        let lock = lock_device(root)?;
         let db = Connection::open(root.join("runs.sqlite3"))?;
         db.execute_batch("PRAGMA synchronous=FULL;
  CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,state TEXT NOT NULL,finished INTEGER NOT NULL);

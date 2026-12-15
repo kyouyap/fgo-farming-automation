@@ -15,21 +15,55 @@ pub enum Reservation {
 
 pub struct Journal {
     db: Connection,
-    policy: Policy,
+    pub(super) policy: Policy,
 }
 
 impl Journal {
     pub fn open(path: &Path, policy: &Policy) -> Result<Self> {
-        Self::initialize(Connection::open(path)?, policy)
+        Self::initialize(Connection::open(path)?, policy, None)
     }
 
     pub(super) fn memory(policy: &Policy) -> Result<Self> {
-        Self::initialize(Connection::open_in_memory()?, policy)
+        Self::initialize(Connection::open_in_memory()?, policy, None)
     }
 
-    fn initialize(mut db: Connection, policy: &Policy) -> Result<Self> {
+    pub(super) fn live(path: &Path, policy: &Policy, profile: &str) -> Result<Self> {
+        Self::initialize(Connection::open(path)?, policy, Some(profile))
+    }
+    pub(super) fn sequence(&self) -> Result<i64> {
+        Ok(self
+            .db
+            .query_row("SELECT count(*) FROM action_receipts", [], |row| row.get(0))?)
+    }
+    fn initialize(mut db: Connection, policy: &Policy, profile: Option<&str>) -> Result<Self> {
         db.pragma_update(None, "synchronous", "FULL")?;
         let tx = db.transaction_with_behavior(Immediate)?;
+        // A structured offline observation must never settle a live reservation.
+        let bound: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='live_profile')",
+            [],
+            |r| r.get(0),
+        )?;
+        match (bound, profile) {
+            (true, Some(id)) => ensure!(
+                tx.query_row("SELECT digest FROM live_profile", [], |r| r
+                    .get::<_, String>(0))?
+                    == id,
+                "登録画像または設定が変更されています"
+            ),
+            (false, Some(id)) => {
+                ensure!(
+                    tx.query_row("SELECT count(*) FROM sqlite_master", [], |r| r
+                        .get::<_, u32>(0))?
+                        == 0,
+                    "別の台帳を流用できません"
+                );
+                tx.execute("CREATE TABLE live_profile(digest TEXT NOT NULL)", [])?;
+                tx.execute("INSERT INTO live_profile VALUES(?)", [id])?;
+            }
+            (true, None) => anyhow::bail!("実機の台帳は照合用に使用できません"),
+            (false, None) => {}
+        }
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS action_policy (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -140,7 +174,15 @@ impl Journal {
 
     /// Record independent evidence that the action succeeded.
     pub fn confirm(&mut self, receipt: &str) -> Result<Usage> {
+        self.confirm_result(receipt, None)
+    }
+    pub(super) fn confirm_result(
+        &mut self,
+        receipt: &str,
+        proof: Option<&[u8; 32]>,
+    ) -> Result<Usage> {
         let tx = self.db.transaction_with_behavior(Immediate)?;
+        bind_proof(&tx, receipt, proof)?;
         let rows = tx.execute(
             "UPDATE action_receipts SET confirmed = 1 WHERE receipt = ?",
             [receipt],

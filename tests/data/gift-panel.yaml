@@ -1,0 +1,19 @@
+policy: {mode: gifts, item: ember, max_stack: 5, max_total: 10}
+profile:
+  size: [320,180]
+  panels:
+    - screen: gift
+      title: {image: before, rect: [0,0,40,32]}
+      button: {image: before, rect: [200,120,60,25]}
+      fields:
+        row: !choices [{image: before, rect: [50,40,40,30], value: r1}]
+        item: !choices [{image: before, rect: [90,40,40,30], value: ember}]
+        quantity: !choices [{image: before, rect: [130,40,40,30], value: 5}]
+        free_slots: !choices [{image: before, rect: [180,40,40,30], value: 7}]
+    - screen: gift_result
+      title: {image: success, rect: [0,0,40,32]}
+      button: {image: success, rect: [200,120,60,25]}
+      fields:
+        row: !choices [{image: success, rect: [50,40,40,30], value: r1}]
+        item: !choices [{image: success, rect: [90,40,40,30], value: ember}]
+        quantity: !choices [{image: success, rect: [130,40,40,30], value: 5}]

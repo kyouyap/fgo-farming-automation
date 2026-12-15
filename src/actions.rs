@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 mod journal;
+pub mod operation;
 pub use journal::{Journal, Reservation};
 
 #[derive(Debug, Serialize, Deserialize)]

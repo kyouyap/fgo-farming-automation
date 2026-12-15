@@ -93,32 +93,15 @@ fn gift_receipt_uses_verified_images_and_survives_an_interrupted_cli() {
     for (file, seed) in [("before", 1), ("success", 2), ("change", 3)] {
         sample_png(&root.join(file), seed);
     }
-    let yaml = r#"
-policy: {mode: gifts, item: ember, max_stack: 5, max_total: 10}
-profile:
-  size: [320,180]
-  panels:
-    - screen: gift
-      title: {image: before, rect: [0,0,40,32]}
-      button: {image: before, rect: [200,120,60,25]}
-      fields:
-        row: !choices [{image: before, rect: [50,40,40,30], value: r1}]
-        item: !choices [{image: before, rect: [90,40,40,30], value: ember}]
-        quantity: !choices [{image: before, rect: [130,40,40,30], value: 5}]
-        free_slots: !choices [{image: before, rect: [180,40,40,30], value: 7}]
-    - screen: gift_result
-      title: {image: success, rect: [0,0,40,32]}
-      button: {image: success, rect: [200,120,60,25]}
-      fields:
-        row: !choices [{image: success, rect: [50,40,40,30], value: r1}]
-        item: !choices [{image: success, rect: [90,40,40,30], value: ember}]
-        quantity: !choices [{image: success, rect: [130,40,40,30], value: 5}]
-observations:
+    let yaml = concat!(
+        include_str!("data/gift-panel.yaml"),
+        r#"observations:
   - receipt: first
     before: before
     recheck: before
     result: success
-"#;
+"#
+    );
     let run = |contents: &str| {
         fs::write(root.join("action.yaml"), contents).unwrap();
         Command::new(env!("CARGO_BIN_EXE_review-actions"))
@@ -166,4 +149,23 @@ observations:
         again.status.success() && String::from_utf8_lossy(&again.stdout).contains("抽選・受取数 5")
     );
     assert!(!root.join(".local").exists());
+}
+
+#[test]
+fn live_confirmation_uses_mcp_stub_and_never_retries_ambiguous_delivery() {
+    let temp = tempfile::tempdir().unwrap();
+    for (file, seed) in [("before", 1), ("success", 2), ("other", 3)] {
+        sample_png(&temp.path().join(file), seed);
+    }
+    let result = std::process::Command::new("/usr/bin/python3")
+        .arg("tests/data/panel_mcp.py")
+        .arg(env!("CARGO_BIN_EXE_panel-action"))
+        .arg(temp.path())
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
 }

@@ -299,3 +299,31 @@ fn competing_writers_leave_only_one_pending_receipt() {
     );
     assert_eq!(journal.confirm(blocked).unwrap().spent, 4000);
 }
+
+#[test]
+fn live_receipts_cannot_be_settled_by_offline_input_or_a_new_profile() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("test.sqlite3");
+    let policy = super::Policy::Gifts {
+        item: "ember".into(),
+        max_stack: 5,
+        max_total: 10,
+    };
+    let screen = super::Screen::Gift {
+        item: "ember".into(),
+        row: "r1".into(),
+        quantity: 5,
+        free_slots: 10,
+    };
+    let mut live = super::Journal::live(&db, &policy, "profile").unwrap();
+    assert_eq!(
+        live.reserve("a", &screen, &screen).unwrap(),
+        super::Reservation::Reserved
+    );
+    drop(live);
+    assert!(super::Journal::open(&db, &policy).is_err());
+    assert!(super::Journal::live(&db, &policy, "changed").is_err());
+    let live = super::Journal::live(&db, &policy, "profile").unwrap();
+    assert_eq!(live.pending().unwrap(), Some(("a".to_string(), screen)));
+    assert_eq!(live.usage().unwrap().count, 5);
+}

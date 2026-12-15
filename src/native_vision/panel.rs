@@ -150,6 +150,59 @@ impl Profile {
     }
 }
 impl Reader<'_> {
+    // Pin every mark, including those on yet unseen result panels.
+    pub(crate) fn pin(&mut self, yaml: &[u8]) -> Result<String> {
+        use sha2::{Digest, Sha256};
+        fn collect<'a>(fields: &'a BTreeMap<String, Field>, out: &mut Vec<&'a Mark>) {
+            for field in fields.values() {
+                match field {
+                    Field::Choices(items) => out.extend(items.iter().map(|choice| &choice.mark)),
+                    Field::Group(group) => collect(group, out),
+                    Field::Rows(rows) => {
+                        for row in rows {
+                            collect(row, out)
+                        }
+                    }
+                    Field::Digits(_) => {}
+                }
+            }
+        }
+        let mut marks = vec![];
+        for panel in &self.profile.panels {
+            marks.extend([&panel.title, &panel.button]);
+            marks.extend(&panel.reject);
+            collect(&panel.fields, &mut marks);
+        }
+        let mut hash = Sha256::new().chain_update(Sha256::digest(yaml));
+        for mark in marks {
+            let path = self.root.join(&mark.image);
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                self.samples.entry(path.clone())
+            {
+                let bytes = std::fs::read(&path)?;
+                hash.update(Sha256::digest(&bytes));
+                entry.insert(Pixels::read(Cursor::new(bytes))?);
+            }
+        }
+        Ok(format!("{:x}", hash.finalize()))
+    }
+    pub(crate) fn require_result(&self, current: &Reading) -> Result<()> {
+        let (tag, fields): (&str, &[&str]) = match current.fields["screen"].as_str() {
+            Some("friend_points") => ("friend_points_result", &["pool", "points"]),
+            Some("lottery") => ("lottery_result", &["event", "box_number", "currency"]),
+            Some("reset") => ("reset_result", &["event", "box_number"]),
+            Some("gift") => ("gift_result", &["item", "row", "quantity"]),
+            Some("enhance") => ("enhance_result", &["target", "level", "qp"]),
+            _ => anyhow::bail!("不明な確認画面"),
+        };
+        ensure!(
+            self.profile.panels.iter().any(|panel| panel.screen == tag
+                && fields.iter().all(|name| panel.fields.contains_key(*name))),
+            "結果の確認に必要な画像が未登録です"
+        );
+        Ok(())
+    }
+
     pub fn read(&mut self, png: &[u8]) -> Result<Reading> {
         Ok(self.read_evidence(png)?.0)
     }
@@ -246,7 +299,7 @@ impl Reading {
         Ok(screen)
     }
 
-    fn proves(&self, screen: &crate::actions::Screen) -> bool {
+    pub(crate) fn proves(&self, screen: &crate::actions::Screen) -> bool {
         use crate::actions::Screen::*;
         use serde_json::json;
         let data = &self.fields;

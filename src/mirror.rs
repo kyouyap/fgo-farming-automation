@@ -834,6 +834,22 @@ impl Mirror {
             target_retry += 1;
         }
     }
+    pub(crate) fn send_panel(&mut self, tap: crate::actions::operation::PanelTap) -> Result<()> {
+        let (geometry, [x, y]) = tap.parts();
+        let ((status, id), waited) = self.status()?;
+        ensure!(
+            !waited
+                && id == geometry.window
+                && Geometry::window(&status, id)? == (geometry.points_size, geometry.origin),
+            "送信前にウィンドウが変更されました"
+        );
+        ensure!(
+            !self.cancel.load(std::sync::atomic::Ordering::SeqCst),
+            "手動停止"
+        );
+        self.tool("tap", json!({"x":x,"y":y}))?;
+        Ok(())
+    }
     pub fn send(
         &mut self,
         approved: CheckedIntent,
