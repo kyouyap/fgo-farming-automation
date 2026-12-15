@@ -940,18 +940,26 @@ fn control(
         .current_dir(&selection.root)
         .arg0("fgo")
         .process_group(0)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(log.try_clone()?)
         .stderr(log);
     // fgo acquires run.lock itself. Serialize monitor requests until the PID is visible.
     drop(runner);
     let mut child = command.spawn().context("周回プログラムを開始できません")?;
     let publish = || -> Result<()> {
-        if let Some(running) = Running::inspect(i32::try_from(child.id())?, &selection.root)? {
-            running.publish(&selection.pid_file, request)?;
-        }
+        let Some(running) = Running::inspect(i32::try_from(child.id())?, &selection.root)? else {
+            bail!("周回の停止先を確認できません。起動を中止します")
+        };
+        running.publish(&selection.pid_file, request)?;
         write!(pid, "{}", child.id())?;
         pid.persist(&selection.pid_file)?;
+        // Release the child only after both files are visible. EOF on a
+        // publisher crash makes the child exit before it opens the journal.
+        child
+            .stdin
+            .take()
+            .context("起動通知なし")?
+            .write_all(b"1")?;
         Ok(())
     };
     if let Err(error) = publish() {

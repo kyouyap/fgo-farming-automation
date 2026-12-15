@@ -646,12 +646,34 @@ fn watch_monitor_stop(file: fs::File, cancel: Arc<AtomicBool>) {
     });
 }
 
+fn await_monitor_start(path: &Path, mut ready: impl std::io::Read) -> Result<fs::File> {
+    let file = fs::File::open(path).context("停止要求ファイルを開けません")?;
+    let mut token = [0];
+    ready
+        .read_exact(&mut token)
+        .context("モニターが起動を中止しました")?;
+    ensure!(
+        &token == b"1" && file.metadata()?.is_file() && file.metadata()?.len() == 0,
+        "起動前に停止しました"
+    );
+    Ok(file)
+}
+
 pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
     if let Command::Replay { yaml, manifest } = &cmd {
         replay::execute(yaml, manifest, root)?;
         return Ok(ExitCode::SUCCESS);
     }
-    let mut journal = if matches!(cmd, Command::Resume { .. } | Command::Run { .. }) {
+    let launching = matches!(cmd, Command::Resume { .. } | Command::Run { .. });
+    let stop_file = if launching && let Some(path) = std::env::var_os("FGO_MONITOR_STOP_FILE") {
+        Some(await_monitor_start(
+            Path::new(&path),
+            std::io::stdin().lock(),
+        )?)
+    } else {
+        None
+    };
+    let mut journal = if launching {
         Some(Journal::open(root)?)
     } else {
         None
@@ -786,10 +808,7 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
     let cancel = Arc::new(AtomicBool::new(false));
     let flag = cancel.clone();
     ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))?;
-    if journal.is_some()
-        && let Some(path) = std::env::var_os("FGO_MONITOR_STOP_FILE")
-        && let Ok(file) = fs::File::open(path)
-    {
+    if let Some(file) = stop_file {
         watch_monitor_stop(file, cancel.clone());
     }
     ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
@@ -932,6 +951,16 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn monitor_must_publish_a_stop_target_before_launch() {
+        let f = tempfile::NamedTempFile::new().unwrap();
+        assert!(await_monitor_start(f.path(), &b""[..]).is_err());
+        assert!(await_monitor_start(f.path(), &b"0"[..]).is_err());
+        assert!(await_monitor_start(f.path(), &b"1"[..]).is_ok());
+        std::fs::write(f.path(), b"stop").unwrap();
+        assert!(await_monitor_start(f.path(), &b"1"[..]).is_err());
+    }
+
     #[test]
     fn monitor_stop_cancels_the_runner() {
         use std::io::Write;

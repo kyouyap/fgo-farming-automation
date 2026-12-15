@@ -82,6 +82,7 @@ int main(int argc, char **argv) {
         fputs(line, stdout);
         return fclose(digest);
     }
+    if (getenv("FGO_MONITOR_STOP_FILE") && getchar() != '1') return 2;
     FILE *launch = fopen(".local/mock-launching", "w");
     if (!launch) return 1;
     for (int i = 1; i < argc; ++i) fprintf(launch, "%s\n", argv[i]);
@@ -175,12 +176,11 @@ def test_refuses_missing_or_ambiguous_ledger(repo, binary):
 
 
 @pytest.fixture
-def control(repo, default_profile, binary):
+def control(repo, default_profile, binary, native_runner):
     exe = repo / 'target/debug/fgo'
     exe.parent.mkdir(parents=True)
     (repo / '.local/digest').write_text('a' * 64)
-    exe.write_text('#!/bin/sh\n' + mock_check() + 'echo "$@"\n')
-    exe.chmod(0o700)
+    shutil.copy(native_runner, exe)
     (repo / '.local/verify2/vi.pid').write_text('0')
 
     def request(mode, run='test', pid=0):
@@ -209,12 +209,12 @@ def test_only_resume_existing_budget(repo, control, mode, flag):
     result = control(mode)
     assert not result.returncode, result.stderr
     assert control(mode).returncode  # Same stale snapshot submitted twice.
-    log = repo / '.local/verify2/vi.log'
+    launch = repo / '.local/mock-launches'
     for _ in range(100):
-        if log.read_text():
+        if launch.exists():
             break
         time.sleep(.01)
-    assert log.read_text().strip() == 'resume test' + flag
+    assert launch.read_text().splitlines() == ['resume', 'test', *flag.split()]
     assert before == ledger.read_bytes()
 
 
@@ -586,3 +586,11 @@ def test_starting_process_can_stop_before_creating_run_id(repo, profiles, hold_r
     invoke('control', '', str(snapshot['pid']), 'stop', '--process-token', snapshot['processToken'])
     assert_stop_received(repo)
     assert not (repo / '.local/runs.sqlite3').exists()
+
+def test_control_does_not_release_a_runner_if_stop_registration_fails(repo, control):
+    exe = repo / 'target/debug/fgo'
+    exe.write_text('#!/bin/sh\n' + mock_check() + 'read -r start && touch .local/released\n')
+    result = control('support')
+    assert result.returncode != 0
+    assert not (repo / '.local/released').exists()
+    assert not (repo / '.local/verify2/vi.process.json').exists()
