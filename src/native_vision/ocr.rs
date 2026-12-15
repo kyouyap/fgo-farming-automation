@@ -20,7 +20,7 @@ fn read(image: &Pixels, scale: usize) -> Option<String> {
     (confidence >= 0.95).then_some(text)
 }
 
-fn concordant<T: PartialEq>(
+pub(super) fn concordant<T: PartialEq>(
     image: &Pixels,
     scales: &[usize],
     parse: impl Fn(&str) -> Option<T>,

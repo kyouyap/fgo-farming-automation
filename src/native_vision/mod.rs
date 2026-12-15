@@ -4,6 +4,7 @@ mod combat;
 mod controls;
 mod layout;
 mod live;
+pub mod panel;
 mod rows;
 mod text;
 pub(crate) use live::LiveReader;
