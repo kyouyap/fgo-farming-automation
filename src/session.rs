@@ -1317,7 +1317,11 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         watch_monitor_stop(file.try_clone()?, cancel.clone());
     }
     ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
-    let mut vision = Vision::with_cancel(cancel.clone())?;
+    let mut vision = if offline {
+        Vision::for_snapshot(cancel.clone())?
+    } else {
+        Vision::with_cancel(cancel.clone())?
+    };
     if let Command::Inspect {
         image: Some(ref image),
         ..

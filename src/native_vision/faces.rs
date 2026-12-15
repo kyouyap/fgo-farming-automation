@@ -685,6 +685,7 @@ turns: [{wave: 1, actions: [{np: 1}]}]",
         dynamic.templates = dir.path().into();
         dynamic.servant_details = Some(spec.clone());
         quest.servant_details = Some(spec.clone());
+        quest.shuffle.as_mut().unwrap().when = config::ShuffleWhen::NoEffective;
         let mut base = vec![0; 868 * 440 * 3];
         let patch =
             |image: &mut [u8], area: [usize; 4], origin: &[u8], source: Rect, label: &str| {
@@ -749,44 +750,127 @@ turns: [{wave: 1, actions: [{np: 1}]}]",
                 (menu, info)
             })
             .collect();
+        let saved_hand = frame(1, &cards);
+        let snapshot = Frame {
+            geometry: Geometry::default(),
+            ..saved_hand.clone()
+        };
+        let diagnosed = crate::vision::Vision::for_snapshot(Default::default())
+            .unwrap()
+            .observe(&snapshot, &dynamic)
+            .unwrap();
+        assert_eq!(diagnosed.screen, "cards");
+        assert!(!diagnosed.nps.is_empty());
+        assert_eq!(diagnosed.np_colors, [None; 3]);
+        assert!(
+            LiveReader::default()
+                .observe(&saved_hand, &dynamic)
+                .unwrap_err()
+                .to_string()
+                .contains("詳細の宝具色が未確認")
+        );
+
         let mut state = battle::Battle::default();
         let mut vision = LiveReader::default();
-        let mut id = 10;
-        for (i, (menu, info)) in dialogs.iter().enumerate() {
-            let n = (i + 1) as u8;
-            for (image, intent) in [
-                (&hud, Intent::DetailOpen(n)),
-                (menu, Intent::DetailInfo(n)),
-                (info, Intent::DetailClose(n)),
-            ] {
-                let o = vision.observe(&frame(id, image), &dynamic).unwrap();
-                assert_eq!(
-                    battle::next(&quest, &mut state, &o),
-                    Decision::Act(intent.clone()),
-                    "screen {} slot {:?}",
-                    o.screen,
-                    o.detail_slot
-                );
-                let check = vision.observe(&frame(id + 1, image), &dynamic).unwrap();
-                guard(&o, &check, intent).unwrap();
-                id += 2;
+        let scan = |vision: &mut LiveReader,
+                    state: &mut battle::Battle,
+                    id: &mut u64,
+                    dialogs: &[(Vec<u8>, Vec<u8>)]| {
+            for (i, (menu, info)) in dialogs.iter().enumerate() {
+                let n = (i + 1) as u8;
+                for (image, intent) in [
+                    (&hud, Intent::DetailOpen(n)),
+                    (menu, Intent::DetailInfo(n)),
+                    (info, Intent::DetailClose(n)),
+                ] {
+                    let o = vision.observe(&frame(*id, image), &dynamic).unwrap();
+                    assert_eq!(
+                        battle::next(&quest, state, &o),
+                        Decision::Act(intent.clone()),
+                        "screen {} slot {:?}",
+                        o.screen,
+                        o.detail_slot
+                    );
+                    let check = vision.observe(&frame(*id + 1, image), &dynamic).unwrap();
+                    guard(&o, &check, intent).unwrap();
+                    *id += 2;
+                }
             }
-        }
-        let seen = vision.observe(&frame(id, &hud), &dynamic).unwrap();
-        assert!(seen.details_ready);
+            let seen = vision.observe(&frame(*id, &hud), &dynamic).unwrap();
+            *id += 1;
+            assert!(seen.details_ready);
+            assert_eq!(
+                battle::next(&quest, state, &seen),
+                Decision::Act(Intent::Attack)
+            );
+            seen
+        };
+
+        let mut id = 10;
+        let seen = scan(&mut vision, &mut state, &mut id, &dialogs);
         use crate::config::Color::{Arts, Buster, Quick};
         assert_eq!(seen.np_colors, [Some(Arts), Some(Buster), Some(Quick)]);
-        assert_eq!(
-            battle::next(&quest, &mut state, &seen),
-            Decision::Act(Intent::Attack)
-        );
-        let dealt = vision.observe(&frame(id + 1, &cards), &dynamic).unwrap();
+        let mut dealt = vision.observe(&frame(id, &cards), &dynamic).unwrap();
+        id += 1;
         assert_eq!(dealt.card_owners, original.card_owners);
         assert!(!dealt.nps.is_empty());
         for n in &dealt.nps {
             let i = usize::from(*n) - 1;
             assert_eq!(dealt.np_colors[i], seen.np_colors[i]);
         }
+        // Supply known neutral affinities to force NoEffective independently of
+        // the appearance of the saved hand.
+        dealt.card_affinities = [Some(config::Affinity::Normal); 5];
+        assert_eq!(
+            battle::next(&quest, &mut state, &dealt),
+            Decision::Act(Intent::CardBack)
+        );
+
+        let mut returned = vision.observe(&frame(id, &hud), &dynamic).unwrap();
+        id += 1;
+        assert!(!returned.details_ready);
+        assert_eq!(returned.np_colors, [None; 3]);
+        assert_eq!(
+            battle::next(&quest, &mut state, &returned),
+            Decision::Act(Intent::MasterMenu(true))
+        );
+        // Keep the verified HUD and simulate the Master skill's feedback.
+        returned.id = id;
+        id += 1;
+        returned.master_open = Some(true);
+        returned.master_ready = vec![3];
+        assert_eq!(
+            battle::next(&quest, &mut state, &returned),
+            Decision::Act(Intent::MasterSkill(3))
+        );
+        returned.id = id;
+        id += 1;
+        returned.master_ready.clear();
+        returned.master_spent = vec![3];
+        assert_eq!(
+            battle::next(&quest, &mut state, &returned),
+            Decision::Act(Intent::MasterMenu(false))
+        );
+
+        // Only the fresh INFO scan can provide this changed color.
+        let mut refreshed = dialogs.clone();
+        let [x, y, w, h] = spec.np_color.unwrap();
+        let splash = crop(&dialogs[1].1, Rect(86 + x, 39 + y, w, h));
+        for (row, pixels) in splash.chunks_exact(w * 3).enumerate() {
+            let start = ((39 + y + row) * 868 + 86 + x) * 3;
+            refreshed[0].1[start..start + pixels.len()].copy_from_slice(pixels);
+        }
+        let seen = scan(&mut vision, &mut state, &mut id, &refreshed);
+        assert_eq!(seen.np_colors, [Some(Buster), Some(Buster), Some(Quick)]);
+        let mut dealt = vision.observe(&frame(id, &cards), &dynamic).unwrap();
+        dealt.card_affinities = [Some(config::Affinity::Normal); 5];
+        assert_eq!(dealt.np_colors[0], Some(Buster));
+        assert_eq!(dealt.card_owners, original.card_owners);
+        assert_eq!(
+            battle::next(&quest, &mut state, &dealt),
+            Decision::Act(Intent::Np(1))
+        );
+
         let mut blank = dialogs[0].1.clone();
         for y in 189..214 {
             blank[(y * 868 + 228) * 3..(y * 868 + 251) * 3].fill(0);

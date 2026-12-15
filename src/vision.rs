@@ -369,12 +369,23 @@ impl Vision {
     }
 
     pub fn with_cancel(cancel: Arc<AtomicBool>) -> Result<Self> {
+        Self::with_reader(cancel, crate::native_vision::LiveReader::default)
+    }
+
+    pub(crate) fn for_snapshot(cancel: Arc<AtomicBool>) -> Result<Self> {
+        Self::with_reader(cancel, crate::native_vision::LiveReader::for_snapshot)
+    }
+
+    fn with_reader(
+        cancel: Arc<AtomicBool>,
+        make_reader: fn() -> crate::native_vision::LiveReader,
+    ) -> Result<Self> {
         let (requests, rx) = mpsc::sync_channel(1);
         let (tx, replies) = mpsc::channel();
         std::thread::Builder::new()
             .name("vision".into())
             .spawn(move || {
-                let mut reader = crate::native_vision::LiveReader::default();
+                let mut reader = make_reader();
                 for (frame, catalog) in rx {
                     if tx.send(reader.observe(&frame, &catalog)).is_err() {
                         break;

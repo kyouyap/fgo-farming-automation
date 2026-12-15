@@ -196,7 +196,7 @@ pub fn detect(
     };
     let mut matches = Vec::new();
     if !quests.is_empty() {
-        let mut vision = Vision::open()?;
+        let mut vision = Vision::for_snapshot(Default::default())?;
         for path in quests {
             let found = (|| {
                 let quest = config::parse(&fs::read_to_string(path)?)?;

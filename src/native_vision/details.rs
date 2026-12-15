@@ -150,6 +150,7 @@ impl Reader {
         similarity: Similarity,
         root: &Path,
         frame: &Pixels,
+        snapshot: bool,
         out: &mut Observation,
     ) -> Result<Option<[Template; 3]>> {
         if cache.as_ref().is_none_or(|c| c.root != root) {
@@ -163,13 +164,17 @@ impl Reader {
         let p = frame
             .patch(Rect(x, 39, 697, 392))
             .context("詳細画面の範囲が不正です")?;
-        cache.as_mut().unwrap().observe(&p, out, similarity)
+        cache
+            .as_mut()
+            .unwrap()
+            .observe(&p, out, similarity, snapshot)
     }
     fn observe(
         &mut self,
         p: &Pixels,
         out: &mut Observation,
         similarity: Similarity,
+        snapshot: bool,
     ) -> Result<Option<[Template; 3]>> {
         if self.close.present(p) {
             ensure!(
@@ -265,7 +270,11 @@ impl Reader {
         ) {
             if let Some(splash) = &mut self.splash {
                 if out.screen == "cards" {
-                    splash.apply(out)?;
+                    if snapshot {
+                        out.np_colors = [None; 3];
+                    } else {
+                        splash.apply(out)?;
+                    }
                 } else if out.screen != "loading" {
                     splash.hand = None;
                 }

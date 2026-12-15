@@ -9,6 +9,7 @@ use std::io::Cursor;
 
 #[derive(Default)]
 pub(crate) struct LiveReader {
+    snapshot: bool,
     calibrated: Option<Recognizer>,
     variant: Option<Recognizer>,
     faces: Option<faces::Faces>,
@@ -16,6 +17,13 @@ pub(crate) struct LiveReader {
 }
 
 impl LiveReader {
+    pub(crate) fn for_snapshot() -> Self {
+        Self {
+            snapshot: true,
+            ..Default::default()
+        }
+    }
+
     pub(crate) fn observe(&mut self, input: &Frame, catalog: &Catalog) -> Result<Observation> {
         let result = self.read(input, catalog);
         if result.is_err() {
@@ -140,6 +148,7 @@ impl LiveReader {
                     catalog.similarity,
                     &battle.root,
                     &frame,
+                    self.snapshot,
                     &mut out,
                 )?
             } else {
