@@ -153,6 +153,34 @@ impl Input for Mirror {
     }
 }
 
+// The opener can still be visible while the server prepares the dialog.
+// Only the exact approved source may persist. Never send the opener twice.
+fn wait_for_dialog(
+    input: &mut impl Input,
+    reader: &mut Reader<'_>,
+    dispatch: &Sample,
+    before: &Screen,
+) -> Result<Sample> {
+    let mut last_id = dispatch.id;
+    for _ in 0..5 {
+        std::thread::sleep(Duration::from_millis(350));
+        let dialog = Sample::read(input.next()?, reader)?;
+        ensure!(
+            dispatch.mapping == dialog.mapping && last_id < dialog.id,
+            "操作確認中に画面位置が変わったか画像が更新されていません"
+        );
+        last_id = dialog.id;
+        if dialog.panel == dispatch.panel {
+            continue;
+        }
+        dialog.panel.confirm_dialog(before)?;
+        let checked = Sample::read(input.next()?, reader)?;
+        dialog.recheck(&checked)?;
+        return Ok(checked);
+    }
+    bail!("確認画面が開きません。再送せずに停止しました")
+}
+
 fn result(
     input: &mut impl Input,
     reader: &mut Reader<'_>,
@@ -544,15 +572,7 @@ fn step(
         // navigation. A fresh approval is mandatory if the dialog is interrupted.
         if opens {
             input.send(&dispatch, reader, || Ok(()))?;
-            std::thread::sleep(Duration::from_millis(350));
-            let dialog = Sample::read(input.next()?, reader)?;
-            ensure!(
-                dispatch.mapping == dialog.mapping && dispatch.id < dialog.id,
-                "操作確認中に画面位置が変わりました"
-            );
-            dialog.panel.confirm_dialog(&before)?;
-            let checked = Sample::read(input.next()?, reader)?;
-            dialog.recheck(&checked)?;
+            let checked = wait_for_dialog(input, reader, &dispatch, &before)?;
             progress("dispatching", &current);
             input.send(&checked, reader, &mut reserve)?;
         } else {

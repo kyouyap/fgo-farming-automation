@@ -41,6 +41,9 @@ def server():
         elif name == "screenshot":
             captures += 1
             file = Path("screen").read_text()
+            if case in {"dialog-late", "dialog-stuck"} and file == "success":
+                if case == "dialog-stuck" or captures <= 7:
+                    file = "before"
             if (case, captures) in {("change", 3), ("late", 4)}:
                 file = "other"
             data = {"content": [
@@ -125,7 +128,7 @@ def server():
             elif case == "full":
                 Path("screen").write_text({"other":"before","before":"success"}[Path("screen").read_text()])
             elif case.startswith("dialog-"):
-                Path("screen").write_text({"before": "success" if case == "dialog-ok" else "last",
+                Path("screen").write_text({"before": "success" if case in {"dialog-ok","dialog-late","dialog-stuck"} else "last",
                                            "success": "other"}[Path("screen").read_text()])
             elif case.startswith("fp"):
                 Path("screen").write_text({"before": "success", "success": "other", "other": "last"}[Path("screen").read_text()])
@@ -1700,6 +1703,52 @@ def exercise_locked_skills(root, run):
     print("Registered locked skills are skipped, and missing or ambiguous evidence cannot send input")
 
 
+def fp_panel(image, points, result=False, advance=False):
+    fields = {"pool": "regular", "points": points}
+    if not result:
+        fields.update(draws=10, cost=2000, free_slots=10, balance_after=points-2000)
+    return panel("friend_points_result" if result else "friend_points", image, fields, advance=advance)
+
+
+def exercise_dialogs(run, binary, env):
+    for suffix, wrong in [("late", {}), ("stuck", {}), ("ok", {}), ("wrong", {"pool": "limited"}), ("count", {"draws": 100})]:
+        # Test-only input and journal isolated for each interrupted navigation.
+        name = "dialog-" + suffix
+        home = dict(pool="regular", points=4000, draws=10, cost=2000, free_slots=12)
+        dialog = dict(pool="regular", points=4000, cost=2000, balance_after=2000)
+        text = (f"job: {name}\npolicy: {{mode: friend_points, pool: regular, max_draws: 10, max_points: 2000}}\n"
+                "profile:\n  size: [320,180]\n  panels:\n"
+                + panel("friend_points_home", "before", home)
+                + panel("friend_points", "success", dialog)
+                + panel("friend_points", "last", dict(dialog, **wrong))
+                + fp_panel("other", 2000, True))
+        Path("task.yaml").write_text(text)
+        Path("screen").write_text("before")
+        Path("touches").write_text("")
+        offer = run("preview")
+        assert offer["opens_dialog"] and not offer["sent"]
+        token = offer["approve_once"]
+        res = run(name, token, ok=not wrong and suffix != "stuck")
+        if wrong or suffix == "stuck":
+            assert len(Path("touches").read_text().splitlines()) == 1
+            run(name, token, ok=False)
+            assert len(Path("touches").read_text().splitlines()) == 1
+            assert run("ledger")["settled_count"] == 0
+            Path("screen").write_text("before")
+            assert run("preview")["approve_once"] != token
+        else:
+            assert res["confirmed"] and res["usage"]["spent"] == 2000
+            assert run("ledger")["settled_count"] == 1
+            assert len(Path("touches").read_text().splitlines()) == 2
+            playback = (text.split("\n", 1)[1] + "observations:\n  - {receipt: round, before: before, recheck: before, "
+                        "dialog: success, dialog_recheck: success, result: other}\n")
+            for sample, accepted in [("success", True), ("other", False), ("before", False)]:
+                Path("offline.yaml").write_text(playback.replace("dialog_recheck: success", "dialog_recheck: "+sample))
+                review = subprocess.run([str(Path(binary).with_name("review-actions")), "offline.yaml", "--frames"],
+                                        capture_output=True, text=True, env=env, timeout=10)
+                assert (review.returncode == 0) == accepted, review.stderr
+
+
 def exercise(binary, root, *, only=None):
     assert set(root.iterdir()) == {root / file for file in FRAMES}, root
     assert all((root / file).is_file() and not (root / file).is_symlink() for file in FRAMES), root
@@ -1765,6 +1814,9 @@ def exercise(binary, root, *, only=None):
         if ok:
             return json.loads(out.stdout)
 
+    if only == "dialogs":
+        exercise_dialogs(run, binary, env)
+        return
     if only == "enhancement-outcomes":
         exercise_enhancement_outcomes(root, run)
         return
@@ -1899,12 +1951,6 @@ def exercise(binary, root, *, only=None):
         assert len(Path("touches").read_text().splitlines()) == count
         with sqlite3.connect(local / f"actions/{case}.sqlite3") as db:
             assert db.execute("SELECT sum(confirmed) FROM action_receipts").fetchone()[0] == (count+1)//2
-    def fp_panel(image, points, result=False, advance=False):
-        fields = {"pool": "regular", "points": points}
-        if not result:
-            fields.update(draws=10, cost=2000, free_slots=10, balance_after=points-2000)
-        return panel("friend_points_result" if result else "friend_points", image, fields, advance=advance)
-
     for case, points, expected in [("fp", 4000, 2), ("fp-budget", 2000, 1)]:
         text = (f"job: {case}\npolicy: {{mode: friend_points, pool: regular, max_draws: 30, max_points: {points}}}\n"
                 "profile:\n  size: [320,180]\n  panels:\n" + fp_panel("before", 4000)
@@ -1922,42 +1968,7 @@ def exercise(binary, root, *, only=None):
         run(case, token, ok=False, limit=3)
         assert len(Path("touches").read_text().splitlines()) == 2*expected-1
 
-    for suffix, wrong in [("ok", {}), ("wrong", {"pool": "limited"}), ("count", {"draws": 100})]:
-        # Test-only input and journal isolated for each interrupted navigation.
-        name = "dialog-" + suffix
-        home = dict(pool="regular", points=4000, draws=10, cost=2000, free_slots=12)
-        dialog = dict(pool="regular", points=4000, cost=2000, balance_after=2000)
-        text = (f"job: {name}\npolicy: {{mode: friend_points, pool: regular, max_draws: 10, max_points: 2000}}\n"
-                "profile:\n  size: [320,180]\n  panels:\n"
-                + panel("friend_points_home", "before", home)
-                + panel("friend_points", "success", dialog)
-                + panel("friend_points", "last", dict(dialog, **wrong))
-                + fp_panel("other", 2000, True))
-        Path("task.yaml").write_text(text)
-        Path("screen").write_text("before")
-        Path("touches").write_text("")
-        offer = run("preview")
-        assert offer["opens_dialog"] and not offer["sent"]
-        token = offer["approve_once"]
-        res = run(name, token, ok=not wrong)
-        if wrong:
-            assert len(Path("touches").read_text().splitlines()) == 1
-            run(name, token, ok=False)
-            assert len(Path("touches").read_text().splitlines()) == 1
-            assert run("ledger")["settled_count"] == 0
-            Path("screen").write_text("before")
-            assert run("preview")["approve_once"] != token
-        else:
-            assert res["confirmed"] and res["usage"]["spent"] == 2000
-            assert run("ledger")["settled_count"] == 1
-            assert len(Path("touches").read_text().splitlines()) == 2
-            playback = (text.split("\n", 1)[1] + "observations:\n  - {receipt: round, before: before, recheck: before, "
-                        "dialog: success, dialog_recheck: success, result: other}\n")
-            for sample, accepted in [("success", True), ("other", False), ("before", False)]:
-                Path("offline.yaml").write_text(playback.replace("dialog_recheck: success", "dialog_recheck: "+sample))
-                review = subprocess.run([str(Path(binary).with_name("review-actions")), "offline.yaml", "--frames"],
-                                        capture_output=True, text=True, env=env, timeout=10)
-                assert (review.returncode == 0) == accepted, review.stderr
+    exercise_dialogs(run, binary, env)
 
     listing = Path(__file__).resolve().with_name("gift-list.yaml").read_text()
     transfer = ("job: transfer\npolicy: {mode: lottery, event: winter, first_box: 1, max_boxes: 1, "
