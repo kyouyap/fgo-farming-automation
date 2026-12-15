@@ -13,6 +13,9 @@ for name in fgo farm-status review-actions support-crops panel-action recognize 
     ln -s "$bin/$name" "$fixture/target/debug/$name"
 done
 swiftc -swift-version 5 -warnings-as-errors -module-cache-path "$tmp/swift-modules" -D FGO_MONITOR_TEST "$root"/scripts/monitor/*.swift "$root/tests/monitor_roundtrip.swift" -o "$fixture/client"
+if [[ -n "${FGO_SYNTHETIC_AREA_PAIR:-}" ]]; then
+    "$fixture/client" --farm-status-pair < "$FGO_SYNTHETIC_AREA_PAIR"
+fi
 cp "$root/examples/lancer-vi.yaml" "$fixture/source.yaml"
 cp "$root/examples/review-actions.yaml" "$fixture/preview.yaml"
 {

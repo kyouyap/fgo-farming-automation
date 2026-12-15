@@ -610,7 +610,11 @@ def test_recognition_area_is_fresh_and_bound_to_live_process(repo, profiles, hol
     assert '@recognition-area' not in snapshot['detail']
 
     append_area(None)
-    assert 'recognition_area' not in invoke()
+    cleared = invoke()
+    assert 'recognition_area' not in cleared
+    if output := os.environ.get('FGO_SYNTHETIC_AREA_PAIR'):
+        with Path(output).open('x', encoding='utf-8') as stream:
+            json.dump([snapshot, cleared], stream)
     append_area(dict(area, captured_at_ms=1))
     assert 'recognition_area' not in invoke()
 

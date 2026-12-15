@@ -12,6 +12,20 @@ struct Roundtrip {
         case "--panel-preview": try await panelPreview(root)
         case "--import-turns": try importTurns(root)
         case "--confirmation-only": try departureApproval(root)
+        case "--farm-status-pair":
+            let data = FileHandle.standardInput.readDataToEndOfFile()
+            let snapshots = try JSONDecoder().decode([Snapshot].self, from: data)
+            precondition(snapshots.count == 2)
+            let live = snapshots[0]
+            let profile = URL(fileURLWithPath: live.profile)
+            let selection = Selection(profile: profile, run: "area-check")
+            guard let epoch = live.recognition_area?.area?.capturedAtMS else { fatalError("Missing sample") }
+            let time = Date(timeIntervalSince1970: Double(epoch + 500) / 1000)
+            guard case .visible(let diagram, _) = FarmRecognitionDisplay.current(live, for: selection, now: time)
+            else { fatalError("Rust status is not visible") }
+            precondition(diagram.regions.first { $0.id == .cards }?.rect == CGRect(x: 64, y: 29, width: 522, height: 294))
+            precondition(FarmRecognitionDisplay.current(snapshots[1], for: selection, now: time) == .missing)
+            print("Swift showed and cleared the live Rust farm-status regions")
         case "--farm-regions-only": try farmRegions(root)
         case nil:
             try farmRegions(root)

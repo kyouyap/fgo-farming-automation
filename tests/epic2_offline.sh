@@ -67,8 +67,12 @@ if [[ -n "${FGA_DRAWABLE:-}" ]]; then
     archived --test=material_candidates pinned_materials_locate_jp_and_cn_cells_without_a_ledger
 fi
 cargo build --offline --locked --bins
-tests/native_runtime.sh
+area_dir=$(mktemp -d "${TMPDIR:-/tmp}/fgo-area.XXXXXX")
+trap 'rm -rf -- "$area_dir"' EXIT
+export FGO_SYNTHETIC_AREA_PAIR="$area_dir/area.json"
 FARM_STATUS_BIN="$CARGO_TARGET_DIR/debug/farm-status" .venv/bin/python -m pytest -q vision/tests scripts/monitor
+tests/native_runtime.sh
+unset FGO_SYNTHETIC_AREA_PAIR
 tests/monitor_offline.sh
 bash tests/monitor_hosting.sh
 tests/diagnostic_movie.sh
