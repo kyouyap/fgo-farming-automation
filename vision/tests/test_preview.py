@@ -302,3 +302,18 @@ def test_proportional_window_maps_to_native_pixels_and_rejects_wrong_aspect(tmp_
     assert o["capture_origins"]["cards"] == 129
     with pytest.raises(ValueError,match="calibration"):
         recognize(None,cv2.imencode(".png",frame[:,:1250])[1],catalog,[1250,660])
+
+
+def test_skill_animation_recovers_dim_glyphs_but_not_missing_numerals(tmp_path):
+    from vision.preview import animation_digits
+    rng = np.random.default_rng(45)
+    image = np.zeros((440, 868, 3), np.uint8)
+    for key, top, value, cutoff in [('turn', 76, 140, .85), ('wave', 39, 150, .93)]:
+        ref = rng.choice([40, 210], (18, 37)).astype(np.uint8)
+        cv2.imwrite(str(tmp_path / f'preview-{key}-1.png'), ref)
+        crop = image[top+5:top+23, 618:655]
+        crop[:] = np.where(ref > 145, value if key == 'turn' else 210,
+                           value if key == 'wave' else 40)[:, :, None]
+        assert animation_digits(image, tmp_path, key, top, cutoff)
+        crop[:] = 0
+        assert not animation_digits(image, tmp_path, key, top, cutoff)

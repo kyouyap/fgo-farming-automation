@@ -21,10 +21,20 @@ def animation_digits(image, root, key, top, threshold):
         ref = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
         if ref is None or any(a < b for a, b in zip(area.shape, ref.shape)):
             continue
-        glyph = (ref > 145).astype(np.uint8)
-        if glyph.min() != glyph.max() and cv2.matchTemplate(
-                (area > 145).astype(np.uint8), glyph, cv2.TM_CCOEFF_NORMED).max() >= threshold:
-            return True
+        for cutoff in (145, 155) if key == "wave" else (145, 135):
+            glyph = (ref > cutoff).astype(np.uint8)
+            if glyph.min() == glyph.max():
+                continue
+            _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(
+                (area > cutoff).astype(np.uint8), glyph, cv2.TM_CCOEFF_NORMED))
+            if score >= threshold:
+                return True
+            # At 1x the suffix is blurred. Require the numeral itself at
+            # the same match location before accepting the softer text.
+            if key == "turn" and cutoff == 135 and ref.shape == (18, 37) and score >= .82:
+                if cv2.matchTemplate(area[y+2:y+16, x+5:x+14], ref[2:16, 5:14],
+                                     cv2.TM_CCOEFF_NORMED).max() >= .80:
+                    return True
     return False
 
 
@@ -38,7 +48,10 @@ def cooldown_digits(image, path):
     patch = cv2.cvtColor(image[230:259, 730:802], cv2.COLOR_BGR2GRAY)
     edges = cv2.Laplacian(patch, cv2.CV_32F)
     digits = cv2.Laplacian(ref, cv2.CV_32F)[3:-3, 5:-5]
-    return bool(cv2.matchTemplate(edges, digits, cv2.TM_CCOEFF_NORMED).max() >= .84)
+    _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(edges, digits, cv2.TM_CCOEFF_NORMED))
+    # A moving weapon can cross the label. Check the "13" separately.
+    return bool(score >= .84 or (score >= .78 and cv2.matchTemplate(
+        edges[y:y+13, x+17:x+31], digits[:, 17:31], cv2.TM_CCOEFF_NORMED).max() >= .90))
 
 
 def scroll_thumb(game):
@@ -210,7 +223,8 @@ def preview(reader, image, catalog):
             # The menu button stays visible when the skill icons expand.
             result["master_open"] = True if menu else (False if closed else None)
             if mirrored and closed and not menu and (badge("master-slot1-spent", .90, .46, 1.03, .56, .95)
-                    or cooldown_digits(image, root/"preview-master-slot1-spent.png")):
+                    or any(cooldown_digits(image, root/f"preview-master-slot1-spent{s}.png")
+                           for s in ("", "-2x", "-1x"))):
                 result["master_spent"] = [1]
             if result["master_open"]:
                 master = view("master")
