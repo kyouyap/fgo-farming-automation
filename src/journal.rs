@@ -59,6 +59,8 @@ pub struct Run {
     pub last_victory: Option<u64>,
     #[serde(default)]
     pub last_loot: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loot_progress: Option<crate::loot_pages::Progress>,
     #[serde(default)]
     pub loot: BTreeMap<String, u64>,
     #[serde(default)]
@@ -93,6 +95,7 @@ pub enum Event {
     Depart,
     Victory,
     Loot(BTreeMap<String, u32>),
+    LootPage(Box<crate::loot_pages::Page>),
     Abort,
     Select(Fruit, Option<u32>, u32),
     Reserve(Fruit),
@@ -285,7 +288,14 @@ impl Journal {
     pub fn apply(&mut self, id: &str, event: Event) -> Result<Run> {
         let mut r = self.get(id)?;
         ensure!(!r.finished, "終了済み");
-        let label = format!("{event:?}");
+        let label = match &event {
+            Event::LootPage(p) => format!("LootPage({}, last={})", p.index, p.drag.is_none()),
+            _ => format!("{event:?}"),
+        };
+        ensure!(
+            r.loot_progress.is_none() || matches!(event, Event::LootPage(_) | Event::Stop(_)),
+            "戦利品一覧が未完了です"
+        );
         let won = r.just_won();
         let u = &mut r.usage;
         match event {
@@ -322,6 +332,24 @@ impl Journal {
                 r.last_victory = Some(r.departure);
                 r.reason.clear();
                 r.active = false;
+            }
+            Event::LootPage(page) => {
+                ensure!(
+                    won && r.last_loot != Some(r.departure),
+                    "戦利品の対象外です"
+                );
+                let progress =
+                    crate::loot_pages::advance(&page, r.loot_progress.as_ref(), r.departure)?;
+                if page.drag.is_some() {
+                    r.loot_progress = Some(progress);
+                } else {
+                    for (item, n) in progress.counts {
+                        let total = r.loot.entry(item).or_default();
+                        *total = total.checked_add(n.into()).context("戦利品の集計上限")?;
+                    }
+                    r.last_loot = Some(r.departure);
+                    r.loot_progress = None;
+                }
             }
             Event::Loot(counts) => {
                 ensure!(won, "未確定の勝利に戦利品を登録できません");

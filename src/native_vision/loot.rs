@@ -26,7 +26,93 @@ impl CeMarks {
     }
 }
 
-pub(super) fn read(game: &Pixels, catalog: &Catalog) -> Result<Option<BTreeMap<String, u32>>> {
+pub(super) fn observe(
+    game: &Pixels,
+    catalog: &Catalog,
+    out: &mut crate::vision::Observation,
+) -> Result<()> {
+    let Some(policy) = &catalog.loot else {
+        return Ok(());
+    };
+    if !policy.scroll_pages.is_empty() {
+        let frame = game.resize_area(1920, 1080);
+        if !dark(&frame, Rect(1699, 130, 63, 600)) {
+            out.loot_page = page(&frame, catalog, &policy.scroll_pages)?;
+            return Ok(());
+        }
+    }
+    out.loot = read(game, catalog)?;
+    Ok(())
+}
+
+fn page(
+    game: &Pixels,
+    catalog: &Catalog,
+    pages: &[crate::loot_pages::PageSpec],
+) -> Result<Option<crate::loot_pages::Page>> {
+    use crate::loot_pages::*;
+    validate(pages)?;
+    // Accept a single bright thumb on the dark track. Split, truncated,
+    // transitional or unknown positions never request a gesture.
+    let bright = |y| (1720..1740).filter(|x| game.pixel(*x, y) > 180).count() >= 13;
+    let Some(top) = (124..735).find(|y| bright(*y)) else {
+        return Ok(None);
+    };
+    let end = (top..735).find(|y| !bright(*y)).unwrap_or(735);
+    if (end..735).any(bright) {
+        return Ok(None);
+    }
+    let Some(index) = pages
+        .iter()
+        .position(|p| p.thumb[0].abs_diff(top) <= 4 && p.thumb[1].abs_diff(end) <= 4)
+    else {
+        return Ok(None);
+    };
+    let first = pages[index].first_y;
+    let next = pages.get(index + 1);
+    let row = |y, partial| -> Result<Option<Row>> {
+        let Some(counts) = scan(game, catalog, Some((y, partial)))? else {
+            return Ok(None);
+        };
+        let mut samples = Vec::with_capacity(COLUMNS.len() * 36);
+        for x in COLUMNS {
+            let patch = game
+                .patch(Rect(x + 16, y + 16, 144, 144))
+                .context("戦利品の範囲外")?;
+            samples.extend_from_slice(patch.resize_area(6, 6).bytes());
+        }
+        Ok(Some(Row { counts, samples }))
+    };
+    let Some(a) = row(first, false)? else {
+        return Ok(None);
+    };
+    let Some(b) = row(first + 213, next.is_none())? else {
+        return Ok(None);
+    };
+    if index == 0 {
+        let qp = Pixels::read(File::open(catalog.templates.join("loot-qp.png"))?)?;
+        if Template::new(&qp)
+            .and_then(|t| t.locate(game, Rect(232, first, 177, 194), MATCH))
+            .is_none()
+        {
+            return Ok(None);
+        }
+    }
+    Ok(Some(Page {
+        index,
+        rows: [a, b],
+        drag: next.map(|p| [pages[index].center(), p.center()]),
+    }))
+}
+
+fn read(game: &Pixels, catalog: &Catalog) -> Result<Option<BTreeMap<String, u32>>> {
+    scan(game, catalog, None)
+}
+fn scan(
+    game: &Pixels,
+    catalog: &Catalog,
+    row: Option<(usize, bool)>,
+) -> Result<Option<BTreeMap<String, u32>>> {
     let Some(policy) = &catalog.loot else {
         return Ok(None);
     };
@@ -41,9 +127,15 @@ pub(super) fn read(game: &Pixels, catalog: &Catalog) -> Result<Option<BTreeMap<S
         )?)
         .with_context(|| format!("invalid loot template {}", path.display()))
     };
-    let game = game.resize_area(1920, 1080);
+    let resized;
+    let game = if row.is_some() {
+        game
+    } else {
+        resized = game.resize_area(1920, 1080);
+        &resized
+    };
     if load("loot-layout")?
-        .locate(&game, Rect(0, 0, 1000, 131), MATCH)
+        .locate(game, Rect(0, 0, 1000, 131), MATCH)
         .is_none()
     {
         return Ok(None);
@@ -51,13 +143,14 @@ pub(super) fn read(game: &Pixels, catalog: &Catalog) -> Result<Option<BTreeMap<S
     let complete_grid = policy.complete_grid();
     if complete_grid
         && (load("loot-footer")?
-            .locate(&game, Rect(130, 749, 480, 73), MATCH)
+            .locate(game, Rect(130, 749, 480, 73), MATCH)
             .is_none()
-            || load("loot-qp")?
-                .locate(&game, Rect(232, 131, 177, 194), MATCH)
-                .is_none()
-            || !dark(&game, Rect(1699, 130, 63, 600))
-            || !dark(&game, Rect(232, 559, 1414, 174)))
+            || (row.is_none()
+                && (load("loot-qp")?
+                    .locate(game, Rect(232, 131, 177, 194), MATCH)
+                    .is_none()
+                    || !dark(game, Rect(1699, 130, 63, 600))
+                    || !dark(game, Rect(232, 559, 1414, 174)))))
     {
         return Ok(None);
     }
@@ -88,11 +181,19 @@ pub(super) fn read(game: &Pixels, catalog: &Catalog) -> Result<Option<BTreeMap<S
         }
     }
     let mut saw_empty = false;
-    for y in ROWS {
+    let single = [row.unwrap_or_default().0];
+    for &y in if row.is_some() {
+        &single[..]
+    } else {
+        &ROWS[..]
+    } {
         for x in COLUMNS {
             let cell = Rect(x, y, 177, 194);
             if complete_grid {
-                if dark(&game, cell) {
+                if dark(game, cell) {
+                    if row.is_some_and(|(_, partial)| !partial || x == COLUMNS[0]) {
+                        return Ok(None);
+                    }
                     saw_empty = true;
                     continue;
                 }
@@ -101,7 +202,7 @@ pub(super) fn read(game: &Pixels, catalog: &Catalog) -> Result<Option<BTreeMap<S
                 }
             }
             let five_star_ce = match &ce {
-                Some(ce) => match ce.cell(&game, x, y) {
+                Some(ce) => match ce.cell(game, x, y) {
                     Some(count) => count,
                     None => return Ok(None),
                 },
@@ -109,9 +210,7 @@ pub(super) fn read(game: &Pixels, catalog: &Catalog) -> Result<Option<BTreeMap<S
             };
             let item = if complete_grid {
                 let mut identities = icons.iter().filter(|(_, template)| {
-                    template
-                        .locate(&game, Rect(x, y, 177, 130), MATCH)
-                        .is_some()
+                    template.locate(game, Rect(x, y, 177, 130), MATCH).is_some()
                 });
                 let item = identities.next().map(|(key, _)| key);
                 if identities.next().is_some() || (five_star_ce && item.is_some()) {
@@ -128,7 +227,7 @@ pub(super) fn read(game: &Pixels, catalog: &Catalog) -> Result<Option<BTreeMap<S
             };
             let mut hits = templates.iter().filter(|(key, _, template)| {
                 (!complete_grid || item == Some(key))
-                    && template.locate(&game, amount_area, MATCH).is_some()
+                    && template.locate(game, amount_area, MATCH).is_some()
             });
             let quantity = hits.next();
             if hits.next().is_some() || (item.is_some() && quantity.is_none()) {
@@ -318,6 +417,27 @@ mod tests {
         let ce_only = catalog(
             root.into(),
             "  five_star_ce: true\n  stop_at: {five_star_ce: 1}",
+        );
+        let pages = (0..6)
+            .map(|i| crate::loot_pages::PageSpec {
+                thumb: [135 + 72 * i, 366 + 72 * i],
+                first_y: 131 + 38 * i,
+            })
+            .collect::<Vec<_>>();
+        let start = page(&image, &ce_only, &pages).unwrap().unwrap();
+        assert_eq!(start.index, 0);
+        assert_eq!(start.rows[0].counts[FIVE_STAR_CE], 1);
+        assert!(start.rows[1].counts.is_empty());
+        assert_eq!(start.drag, Some([250, 322]));
+        let interrupted = with_pixels(&image, &[(Rect(1710, 240, 40, 35), 5)]);
+        assert!(
+            page(
+                &Pixels::read(Cursor::new(interrupted)).unwrap(),
+                &ce_only,
+                &pages
+            )
+            .unwrap()
+            .is_none()
         );
         assert!(read(&image, &ce_only).unwrap().is_none());
 

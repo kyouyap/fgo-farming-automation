@@ -113,11 +113,12 @@ impl LiveReader {
             }
             if out.screen == "loot" {
                 let x = out.capture_origins.as_ref().unwrap().cards as usize;
-                out.loot = loot::read(
+                loot::observe(
                     &frame
                         .patch(Rect(x, 39, 697, 392))
                         .context("loot viewport")?,
                     catalog,
+                    &mut out,
                 )?;
             }
             let sx = |x: u32| (x as f64 * w as f64 / 868.).round_ties_even() as u32;
@@ -141,7 +142,7 @@ impl LiveReader {
             out.geometry.rect = [0, 0, game.width as u32, h as u32];
             layout::observe(&game, &rgb, catalog, &mut out)?;
             if out.screen == "loot" {
-                out.loot = loot::read(&game, catalog)?;
+                loot::observe(&game, catalog, &mut out)?;
             }
             out.geometry.rect[0] = x as u32;
         }

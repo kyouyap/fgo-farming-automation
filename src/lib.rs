@@ -30,6 +30,7 @@ pub enum Intent {
     Bond,
     Exp,
     Loot,
+    LootScroll,
     SkipFriend,
     Flow(config::FlowScreen),
     Repeat,
@@ -56,6 +57,7 @@ pub enum Intent {
     Card(u8),
 }
 pub mod journal;
+pub mod loot_pages;
 pub mod mirror;
 pub mod recovery;
 pub mod runner;

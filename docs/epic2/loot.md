@@ -34,10 +34,37 @@ loot:
 
 礼装の手本2枚は `five_star_ce: true` のときに使う。どちらかの新しい条件を使う場合、`templates` の全項目についてアイコンと数量の手本を別々に登録する。アイコンに一致して数量が読めないときや、礼装のラベルと星の片方しか一致しないときは手動確認のために停止する。
 
-上から2行が照合範囲。3行目にアイテムがある場合、スクロールバーが見える場合、見出し・フッター・QP枠が一致しない場合は、集計と次の出撃を保留する。既存の `loot.templates`、`loot.stop_at`、`loot.save_png` だけの設定では、従来の照合方法を使う。
+既定では上から2行が照合範囲。3行目にアイテムがある場合、スクロールバーが見える場合、見出し・フッター・QP枠が一致しない場合は、集計と次の出撃を保留する。既存の `loot.templates`、`loot.stop_at`、`loot.save_png` だけの設定では、従来の照合方法を使う。
 
 ## 保存画像での検証
 
 `cargo test --locked --lib native_vision::loot::tests` は固定版Mashの通常戦利品PNGと、星5礼装が1枠だけ写っているJPEGを使う。後者はスクロールバーと3行目が写っているため、星5礼装の特徴を1枠で確認しても元画像の集計は確定しない。加工した同じ画像で、全体が見える場合の集計と、片方の特徴を隠した場合の拒否を確認する。 `cargo test --locked --test loot` は累計による停止と台帳を検証する。実機の戦利品一覧は未検証。
 
 FGAの礼装判定は種別ラベルと星を使い、素材判定は登録したアイコンの出現数を数える。FGAの保存処理はスクロールバーが見えると一覧の末尾も撮影する。 [CEDropsTracker](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/CEDropsTracker.kt) [MaterialsTracker](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/MaterialsTracker.kt) [ScreenshotDrops](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/ScreenshotDrops.kt)
+
+## 複数ページの戦利品
+
+`mirrored: true` で全枠の確認を使う場合に `loot.scroll_pages` を任意で追加できる。
+1920×1080のゲーム領域で各停止位置の白いつまみの上下端と、完全に見えている
+先頭行の上端を登録する。各ページに2行が完全に入り、隣のページと1行重なるようにする。
+
+```yaml
+loot:
+  five_star_ce: true
+  save_png: true
+  scroll_pages:
+    - {thumb: [131, 704], first_y: 131}
+    - {thumb: [155, 728], first_y: 319}
+```
+
+この数値は3行用のテスト例。実際の画像で調整する。先頭のQP、見出し、下部ラベル、
+つまみの位置と長さ、移動量を検査する。設定外の停止位置、行の欠落、重複行で
+絵柄や集計値が一致しない場合は集計前に停止する。途中の台帳には次のページ番号、
+前の最終行の照合用データと仮集計を保存する。移動後に中断した場合は次のページから
+再開できる。移動できたか不明なときに同じスワイプは再送しない。
+全体の累計には末尾の確認時にだけ反映し、重複行は足さない。
+画像保存を有効にすると出撃番号に `-page-1` 等を付けて保存する。
+
+固定版Mashの中国版スクロール画像で最初の2行と星5礼装1件を検出し、つまみの分断を拒否した。
+以降のページ順、中断後の再開と重複集計の防止は模擬観測で検証する。
+日本版のスクロール画像と実機での移動は未確認。

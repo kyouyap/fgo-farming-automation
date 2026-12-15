@@ -92,6 +92,8 @@ pub struct Observation {
     pub details_ready: bool,
     pub bond_prompt: bool,
     pub flow_button: Option<[f64; 2]>,
+    #[serde(skip)]
+    pub loot_page: Option<crate::loot_pages::Page>,
     pub loot: Option<std::collections::BTreeMap<String, u32>>,
     pub capture_origins: Option<CaptureOrigins>,
     #[serde(skip)]

@@ -514,6 +514,8 @@ impl<'de> Deserialize<'de> for Runs {
 #[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct LootPolicy {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scroll_pages: Vec<crate::loot_pages::PageSpec>,
     #[serde(default)]
     pub templates: std::collections::BTreeMap<String, Vec<std::num::NonZeroU32>>,
     #[serde(default)]
@@ -828,6 +830,13 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
         "batch recovery requires mirrored bronze or silver"
     );
     if let Some(loot) = &q.loot {
+        if !loot.scroll_pages.is_empty() {
+            ensure!(
+                q.mirrored && loot.complete_grid(),
+                "戦利品の複数ページにはミラーリングと全枠照合が必要です"
+            );
+            crate::loot_pages::validate(&loot.scroll_pages)?;
+        }
         ensure!(
             (loot.save_png || loot.five_star_ce || !loot.templates.is_empty())
                 && (!loot.five_star_ce || !loot.templates.contains_key(FIVE_STAR_CE))

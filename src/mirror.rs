@@ -349,6 +349,7 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
         after_ap,
         bronze_required,
         loot,
+        loot_page,
         confirm_at
     );
     changed
@@ -420,7 +421,8 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
             Skill(..) => layout.skills,
             MasterMenu(_) | MasterSkill(_) | OrderChangeSkill | Attack => layout.master,
             OrderChangeSelect(..) | OrderChangeConfirm(_) => layout.cards,
-            Card(_) | Np(_) | Bond | Exp | Loot | Repeat | RetryRepeat | SkipFriend => layout.cards,
+            Card(_) | Np(_) | Bond | Exp | Loot | LootScroll | Repeat | RetryRepeat
+            | SkipFriend => layout.cards,
             DetailOpen(_) | DetailInfo(_) | DetailClose(_) | Flow(_) => layout.cards,
             _ => g.rect[0],
         };
@@ -579,6 +581,27 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
         ("cards", Np(n @ 1..=3)) if now.nps.contains(&n) => NOBLE_PHANTASMS[n as usize - 1],
         ("win" | "bond_up", Bond) => BATTLE_RESULT_BOND_NEXT,
         ("exp" | "master_up" | "exp_up", Exp) => BATTLE_RESULT_EXP_NEXT,
+        ("loot", LootScroll)
+            if calibrated && now.geometry.calibrated_viewport(now.mirror_canvas) =>
+        {
+            let [from, to] = now
+                .loot_page
+                .as_ref()
+                .and_then(|p| p.drag)
+                .context("戦利品の移動先なし")?;
+            ensure!(from >= 130 && from < to && to < 730, "戦利品の移動範囲外");
+            let point = |y: usize| g.points([1730. / 1920., y as f64 / 1080.]);
+            let [x, y] = point(from)?;
+            let [tx, ty] = point(to)?;
+            ensure!(ty > y, "戦利品の移動量が不足しています");
+            return Ok(CheckedIntent {
+                method: "swipe",
+                optional_report: false,
+                intent: Some(intent),
+                snapshot: Box::new(now.clone()),
+                args: json!({"from_x":x,"from_y":y,"to_x":tx,"to_y":ty,"duration_ms":470,"expect_change":true}),
+            });
+        }
         ("loot", Loot) => BATTLE_RESULT_LOOT_NEXT,
         ("friend_request", SkipFriend) => BATTLE_RESULT_FRIEND_SKIP,
         (screen, Flow(flow))

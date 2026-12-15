@@ -297,3 +297,45 @@ fn enemy_clear_requires_third_card_and_fresh_identical_confirmation() {
         assert!(guard_animation_skip(&cards, &clear).is_err());
     }
 }
+
+#[test]
+fn swipe_uses_the_validated_loot_track_on_the_cards_origin_at_both_scales() {
+    use fgo::loot_pages::{Page, Row};
+    for scale in [1, 2] {
+        let row = Row {
+            counts: Default::default(),
+            samples: vec![100; 252],
+        };
+        let o = Observation {
+            screen: "loot".into(),
+            geometry: Geometry {
+                window: 9,
+                origin: [0, 0],
+                points_size: [868, 440],
+                pixels: [868 * scale, 440 * scale],
+                rect: [98, 39, 697, 392].map(|v| v * scale),
+            },
+            capture_origins: Some(CaptureOrigins {
+                skills: 43 * scale,
+                master: 117 * scale,
+                cards: 86 * scale,
+            }),
+            loot_page: Some(Page {
+                index: 0,
+                rows: [row.clone(), row],
+                drag: Some([250, 322]),
+            }),
+            ..Default::default()
+        };
+        let mut check = o.clone();
+        check.id = 1;
+        let swipe = guard(&o, &check, Intent::LootScroll).unwrap();
+        let x = swipe.arguments()["from_x"].as_u64().unwrap();
+        assert!((713..=715).contains(&x));
+        assert!(swipe.arguments()["from_y"].as_u64() < swipe.arguments()["to_y"].as_u64());
+        check.id = 2;
+        check.loot_page.as_mut().unwrap().drag = None;
+        assert!(swipe.verify_latest(&check).is_err());
+        assert!(guard(&o, &check, Intent::LootScroll).is_err());
+    }
+}

@@ -609,6 +609,7 @@ impl Runner {
             return Ok(Act(Bond));
         }
         if self.last.as_deref() == Some(&o.screen)
+            && !(o.screen == "loot" && self.awaiting_loot())
             && !matches!(
                 o.screen.as_str(),
                 "support"
@@ -797,10 +798,36 @@ impl Runner {
             "exp" | "master_up" | "exp_up" if self.phase == Phase::Results => Act(Exp),
             "loot" if self.phase == Phase::Results => {
                 if self.awaiting_loot() {
-                    let Some(counts) = o.loot.as_ref() else {
-                        return Ok(Stop("戦利品の照合に失敗しました"));
-                    };
-                    self.record(j, Event::Loot(counts.clone()))?;
+                    if let Some(page) = &o.loot_page {
+                        let pages = &self.q.loot.as_ref().unwrap().scroll_pages;
+                        let Some(spec) = pages.get(page.index) else {
+                            return Ok(Stop("未登録の戦利品ページです"));
+                        };
+                        if page.drag
+                            != pages
+                                .get(page.index + 1)
+                                .map(|next| [spec.center(), next.center()])
+                            || crate::loot_pages::advance(
+                                page,
+                                self.run.loot_progress.as_ref(),
+                                self.run.departure,
+                            )
+                            .is_err()
+                        {
+                            return Ok(Stop("戦利品のページ順または重複行が一致しません"));
+                        }
+                        self.record(j, Event::LootPage(Box::new(page.clone())))?;
+                        if page.drag.is_some() {
+                            return Ok(Act(LootScroll));
+                        }
+                    } else {
+                        let Some(counts) =
+                            o.loot.as_ref().filter(|_| self.run.loot_progress.is_none())
+                        else {
+                            return Ok(Stop("戦利品の照合に失敗しました"));
+                        };
+                        self.record(j, Event::Loot(counts.clone()))?;
+                    }
                     if self.target_met() || matches!(self.q.runs,Runs::Count(n) if self.run.wins>=n)
                     {
                         return Ok(Done);

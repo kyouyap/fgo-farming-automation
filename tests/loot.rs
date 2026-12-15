@@ -270,3 +270,86 @@ fn generic_ce_limit_only_finishes_after_a_verified_drop() {
     );
     assert_eq!(state.loot["five_star_ce"], 1);
 }
+
+#[test]
+fn saves_only_adjacent_pages_and_never_counts_the_overlap_twice() {
+    use fgo::loot_pages::*;
+    let spec = vec![
+        PageSpec {
+            thumb: [131, 704],
+            first_y: 131,
+        },
+        PageSpec {
+            thumb: [155, 728],
+            first_y: 319,
+        },
+    ];
+    validate(&spec).unwrap();
+    let mut bad = spec.clone();
+    bad[1].first_y = 132;
+    assert!(validate(&bad).is_err());
+    for restart in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut store = Journal::open(tmp.path()).unwrap();
+        let id = store.start(Path::new("quest"), "hash").unwrap().id;
+        store.apply(&id, Event::Depart).unwrap();
+        let run = store.apply(&id, Event::Victory).unwrap();
+        let mut policy = parse(&quest(3)).unwrap();
+        policy.loot.as_mut().unwrap().scroll_pages = spec.clone();
+        let mut runner = Runner::new(policy.clone(), run, None);
+        let row = |v| fgo::loot_pages::Row {
+            counts: [("dust".to_string(), v)].into(),
+            samples: vec![v as u8 * 20; 252],
+        };
+        let mut top = frame(1, "loot");
+        top.loot_page = Some(Page {
+            index: 0,
+            rows: [row(1), row(2)],
+            drag: Some([417, 441]),
+        });
+        let mut last = frame(2, "loot");
+        last.loot_page = Some(Page {
+            index: 1,
+            rows: [row(2), row(4)],
+            drag: None,
+        });
+        runner.recover_results(&mut store, &top).unwrap();
+        assert_eq!(
+            runner.step(&top, Duration::ZERO, &mut store).unwrap(),
+            Decision::Act(Intent::LootScroll)
+        );
+        assert!(store.get(&id).unwrap().loot.is_empty());
+        assert!(store.apply(&id, Event::Loot(Default::default())).is_err());
+        assert!(store.apply(&id, Event::Depart).is_err());
+        if restart {
+            top.id += 1;
+            assert!(matches!(
+                runner.step(&top, Duration::ZERO, &mut store).unwrap(),
+                Decision::Stop(_)
+            ));
+            drop(store);
+            store = Journal::open(tmp.path()).unwrap();
+            let mut wrong = last.loot_page.clone().unwrap();
+            wrong.rows[0].samples.fill(123);
+            assert!(store.apply(&id, Event::LootPage(Box::new(wrong))).is_err());
+            let mut wrong = last.loot_page.clone().unwrap();
+            wrong.rows[0].counts.clear();
+            assert!(store.apply(&id, Event::LootPage(Box::new(wrong))).is_err());
+            runner = Runner::new(policy, store.resume(&id, "hash").unwrap(), None);
+            runner.recover_results(&mut store, &last).unwrap();
+        }
+        assert_eq!(
+            runner.step(&last, Duration::ZERO, &mut store).unwrap(),
+            Decision::Act(Intent::Loot)
+        );
+        assert!(
+            store
+                .apply(&id, Event::LootPage(Box::new(last.loot_page.unwrap())))
+                .is_err()
+        );
+        let done = store.get(&id).unwrap();
+        assert_eq!(done.loot["dust"], 7);
+        assert_eq!(done.wins, 1);
+        assert!(done.loot_progress.is_none());
+    }
+}

@@ -143,7 +143,7 @@ pub trait Device {
         admit(self.stop_request()?)?;
         self.send(input)
     }
-    fn save_loot(&self, _run: &Run, _frame_id: u64) -> Result<()> {
+    fn save_loot(&self, _run: &Run, _frame_id: u64, _page: Option<usize>) -> Result<()> {
         Ok(())
     }
     fn save_bond(&self, _run: &Run, _observation: &Observation) -> Result<()> {
@@ -187,7 +187,7 @@ impl Device for Live {
     fn observe(&mut self) -> Result<Observation> {
         self.mirror.observe_live(&mut self.vision, &self.catalog)
     }
-    fn save_loot(&self, run: &Run, frame_id: u64) -> Result<()> {
+    fn save_loot(&self, run: &Run, frame_id: u64, page: Option<usize>) -> Result<()> {
         let (_, png) = self
             .vision
             .loot_png
@@ -198,7 +198,8 @@ impl Device for Live {
         fs::create_dir_all(&dir)?;
         let mut image = tempfile::NamedTempFile::new_in(&dir)?;
         std::io::Write::write_all(&mut image, png)?;
-        let path = dir.join(format!("{}.png", run.departure));
+        let suffix = page.map_or_else(String::new, |i| format!("-page-{}", i + 1));
+        let path = dir.join(format!("{}{suffix}.png", run.departure));
         match image.persist_noclobber(&path) {
             Ok(_) => Ok(()),
             Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
@@ -571,9 +572,9 @@ pub fn drive(
         let verified_loot = if before.screen == "loot" && r.awaiting_loot() {
             let check = d.observe()?;
             crate::mirror::same_target(&before, &check)?;
-            if before.loot.is_some() {
+            if before.loot.is_some() || before.loot_page.is_some() {
                 if r.q.loot.as_ref().is_some_and(|loot| loot.save_png) {
-                    d.save_loot(&r.run, check.id)?;
+                    d.save_loot(&r.run, check.id, check.loot_page.as_ref().map(|p| p.index))?;
                 }
                 d.save_diagnostic(&check);
             }
@@ -788,7 +789,9 @@ pub fn drive(
             Intent::Skill(..) => timing
                 .skill_ms
                 .unwrap_or(if r.q.mirrored { 100 } else { 450 }),
-            Intent::Scroll | Intent::ScrollTop | Intent::ScrollBack(_) => timing.scroll_ms,
+            Intent::LootScroll | Intent::Scroll | Intent::ScrollTop | Intent::ScrollBack(_) => {
+                timing.scroll_ms
+            }
             Intent::Attack if r.q.mirrored => timing.before_cards_ms,
             Intent::DetailOpen(_) | Intent::DetailInfo(_) => timing.servant_details_wait_ms,
             Intent::DetailClose(_) => 250,
