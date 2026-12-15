@@ -622,6 +622,9 @@ turns: [{wave: 1, cards_before_np: 1, actions: [{np: 3}, {np: 1}]}]",
 
     let (mut battle, mut hand) = fresh_hand();
     assert_eq!(next(&quest, &mut battle, &hand), Decision::Wait);
+    for _ in 0..8 {
+        assert_eq!(next(&quest, &mut battle, &hand), Decision::Wait);
+    }
     hand.id += 1;
     hand.selected_widgets = Some([Some(Face(2)), None]);
     assert_eq!(
@@ -667,4 +670,57 @@ turns: [{wave: 1, cards_before_np: 1, actions: [{np: 3}, {np: 1}]}]",
         next(&quest, &mut battle, &hand),
         Decision::Stop(_)
     ));
+
+    // A missing badge has the same deadline as an ambiguous badge. Each
+    // complete selection starts a fresh budget for the next card.
+    for count in [0, 1] {
+        let (mut battle, mut hand) = fresh_hand();
+        hand.picks = count;
+        for _ in 0..4 {
+            assert_eq!(next(&quest, &mut battle, &hand), Decision::Wait);
+            hand.id += 1;
+        }
+        assert!(matches!(
+            next(&quest, &mut battle, &hand),
+            Decision::Stop(_)
+        ));
+    }
+
+    let (mut battle, mut hand) = fresh_hand();
+    for _ in 0..4 {
+        assert_eq!(next(&quest, &mut battle, &hand), Decision::Wait);
+        hand.id += 1;
+    }
+    hand.selected_widgets = Some([Some(Face(2)), None]);
+    assert_eq!(
+        next(&quest, &mut battle, &hand),
+        Decision::Act(Intent::Np(3))
+    );
+    hand.id += 1;
+    hand.selected_widgets = Some([None, Some(Np(3))]);
+    hand.picks = 2;
+    assert_eq!(next(&quest, &mut battle, &hand), Decision::Wait);
+    hand.id += 1;
+    hand.selected_widgets = Some([Some(Face(2)), Some(Np(1))]);
+    assert!(matches!(
+        next(&quest, &mut battle, &hand),
+        Decision::Stop(_)
+    ));
+
+    let (mut battle, mut hand) = fresh_hand();
+    hand.nps.clear();
+    hand.selected_widgets = Some([Some(Face(2)), None]);
+    assert_eq!(next(&quest, &mut battle, &hand), Decision::Wait);
+    hand.id += 1;
+    hand.picks = 0;
+    hand.selected_widgets = Some([None, None]);
+    assert_eq!(next(&quest, &mut battle, &hand), Decision::Wait);
+    hand.id += 1;
+    hand.picks = 1;
+    hand.selected_widgets = Some([Some(Face(2)), None]);
+    hand.nps = vec![1, 3];
+    assert_eq!(
+        next(&quest, &mut battle, &hand),
+        Decision::Act(Intent::Np(3))
+    );
 }

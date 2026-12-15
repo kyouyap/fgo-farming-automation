@@ -132,6 +132,7 @@ pub struct Battle {
     attack: Option<Attack>,
     hand_view: Option<CaptureView>,
     observing_widgets: bool,
+    widget_waits: u8,
     picked: Vec<CardWidget>,
     card_plan: Option<CardPlan>,
     np_check: Option<NpCheck>,
@@ -337,7 +338,7 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
         && (o.screen != "cards"
             || o.geometry != check.geometry
             || o.capture_origins.as_ref() != Some(&check.origins)
-            || usize::from(o.picks) != s.picked.len())
+            || (o.selected_widgets.is_none() && usize::from(o.picks) != s.picked.len()))
     {
         return Stop("宝具再確認中に画面・選択数が変化");
     }
@@ -476,16 +477,22 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
         if !s.hand_view.as_ref().is_some_and(|view| view.continues(o)) {
             return Stop("カード選択中に画面位置が変わりました");
         }
-        if selected
-            .into_iter()
-            .zip(&s.picked)
-            .any(|(observed, expected)| observed.is_some_and(|widget| widget != *expected))
-        {
+        if selected.iter().enumerate().any(|(index, observed)| {
+            observed
+                .as_ref()
+                .is_some_and(|widget| s.picked.get(index) != Some(widget))
+        }) {
             return Stop("選択済みカードの位置または順番が不一致");
         }
-        if !o.card_selection_complete() {
-            return Wait;
+        if picks < 3 && (usize::from(o.picks) < picks || !o.card_selection_complete()) {
+            s.widget_waits = s.widget_waits.saturating_add(1);
+            return if s.widget_waits >= 5 {
+                Stop("選択済みカードの位置を5回の画面取得で確認できません")
+            } else {
+                Wait
+            };
         }
+        s.widget_waits = 0;
     } else if s.observing_widgets {
         return Stop("選択済みカードの位置を確認できません");
     }

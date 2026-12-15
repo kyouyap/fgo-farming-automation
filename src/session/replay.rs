@@ -164,10 +164,13 @@ pub(super) fn execute(
     if observe_only {
         while !device.exhausted() {
             let obs = device.observe()?;
-            println!(
-                "{}",
-                json!({"frame":obs.id,"screen":obs.screen,"wave":obs.wave,"turn":obs.turn,"picks":obs.picks,"loot":obs.loot})
-            );
+            let mut report = json!({"frame":obs.id,"screen":obs.screen,"wave":obs.wave,"turn":obs.turn,"picks":obs.picks,"loot":obs.loot});
+            if obs.screen == "cards"
+                && let Some(selected) = obs.selected_widgets
+            {
+                report["selected_widgets"] = json!(selected);
+            }
+            println!("{report}");
         }
         return Ok(());
     }

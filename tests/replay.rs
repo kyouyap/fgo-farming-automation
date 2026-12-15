@@ -1,5 +1,105 @@
 use fgo::{config::parse, journal::Journal, runner::Runner, vision::*, *};
 use std::{path::Path, time::Duration};
+
+#[test]
+fn saved_card_diagnostics_distinguish_equal_counts() {
+    use serde_json::{Value, json};
+    use std::{fs, process::Command};
+
+    fn mark(side: usize, seed: u64) -> Vec<u8> {
+        let blocks: Vec<_> = (0..16)
+            .scan(seed, |state, _| {
+                *state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                Some((*state >> 56) as u8)
+            })
+            .collect();
+        (0..side * side)
+            .map(|i| blocks[4 * (4 * (i / side) / side) + 4 * (i % side) / side])
+            .collect()
+    }
+
+    fn png(path: &Path, width: u32, height: u32, data: &[u8]) {
+        let mut encoder = png::Encoder::new(fs::File::create(path).unwrap(), width, height);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(data)
+            .unwrap();
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let templates = root.join(".local/templates");
+    fs::create_dir_all(&templates).unwrap();
+    let mash = Path::new(".local/upstream/mash").canonicalize().unwrap();
+    fs::create_dir(root.join(".local/upstream")).unwrap();
+    std::os::unix::fs::symlink(mash, root.join(".local/upstream/mash")).unwrap();
+    fs::write(
+        root.join(".local/catalog.json"),
+        r#"{"parties":{"p":"p.png"}}"#,
+    )
+    .unwrap();
+    fs::write(templates.join("preview.json"), r#"{"size":[868,440],"viewport":[98,39,697,392],"battle":{"skills":98,"master":98,"cards":86}}"#).unwrap();
+    fs::write(root.join("q.yaml"), "version: 1\nquest: q\nparty: p\nsupport: {}\nruns: 1\nmirrored: true\nturns: [{wave: 1, actions: []}]\n").unwrap();
+    png(&root.join(".local/p.png"), 16, 16, &mark(16, 13));
+    png(&templates.join("preview-cards.png"), 16, 16, &mark(16, 21));
+    png(&templates.join("selected-1.png"), 44, 44, &mark(44, 37));
+    png(&templates.join("selected-2.png"), 44, 44, &mark(44, 59));
+
+    let mut manifest = Vec::new();
+    for (name, badges) in [
+        ("first", vec![(154, 299)]),
+        ("other", vec![(308, 135)]),
+        ("ambiguous", vec![(154, 299), (308, 135)]),
+    ] {
+        let mut frame = vec![25; 868 * 440];
+        for ((x, y), seed) in std::iter::once(((750, 392), 21))
+            .chain(badges.into_iter().map(|position| (position, 37)))
+        {
+            for (row, pixels) in mark(16, seed).chunks_exact(16).enumerate() {
+                let start = (y - 8 + row) * 868 + x - 8;
+                frame[start..start + 16].copy_from_slice(pixels);
+            }
+        }
+        let filename = format!("{name}.png");
+        png(&root.join(&filename), 868, 440, &frame);
+        manifest.push(json!({"png":filename,"points":[868,440]}));
+    }
+    fs::write(root.join("frames.json"), json!(manifest).to_string()).unwrap();
+
+    let cli = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_fgo"))
+            .args(args)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let output = cli(&["replay", "q.yaml", "frames.json", "--observe-only"]);
+    let frames: Vec<Value> = output
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(frames.len(), 3);
+    for (frame, widgets) in frames.iter().zip([
+        json!([{"face":1},null]),
+        json!([{"np":1},null]),
+        json!([null, null]),
+    ]) {
+        assert_eq!(frame["screen"], "cards");
+        assert_eq!(frame["picks"], 1);
+        assert_eq!(frame["selected_widgets"], widgets);
+    }
+    assert!(cli(&["inspect", "q.yaml", "--image", "other.png"]).contains("[Some(Np(1)), None]"));
+    assert!(!root.join(".local/runs.sqlite3").exists());
+}
+
 fn setup(tmp: &Path) -> (Runner, Journal) {
     let mut j = Journal::open(tmp).unwrap();
     let run = j.start(Path::new("a"), "q").unwrap();

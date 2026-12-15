@@ -143,7 +143,7 @@ impl OrderChangeSelection {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CardWidget {
     Face(u8),
@@ -275,7 +275,7 @@ impl TurnView {
 }
 
 impl Observation {
-    pub(crate) fn card_selection_complete(&self) -> bool {
+    pub fn card_selection_complete(&self) -> bool {
         self.selected_widgets
             .is_none_or(|selected| match (self.picks, selected) {
                 (0, [None, None]) | (1, [Some(_), None]) => true,

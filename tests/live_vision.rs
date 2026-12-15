@@ -1,7 +1,17 @@
 use fgo::vision::{Frame, Observation, Vision};
 use std::{fs, path::Path};
 
-fn matches_reference(actual: &mut Observation, expected: &mut Observation) -> bool {
+fn matches_reference(
+    actual: &mut Observation,
+    expected: &mut Observation,
+    includes_widgets: bool,
+) -> bool {
+    if expected.screen == "cards" && !includes_widgets {
+        if actual.selected_widgets.is_none() || !actual.card_selection_complete() {
+            return false;
+        }
+        actual.selected_widgets = None;
+    }
     // Fingerprint encodings differ. Compare their availability and game-pixel positions.
     if expected
         .rows
@@ -49,21 +59,26 @@ fn saved_observations_match_the_live_reader() {
             let mut expected: Observation =
                 serde_json::from_value(case["expected"].clone()).unwrap();
             expected.id = frame.id;
-            (frame, catalog, expected)
+            (
+                frame,
+                catalog,
+                expected,
+                case["expected"].get("selected_widgets").is_some(),
+            )
         })
         .collect::<Vec<_>>();
     assert!(!cases.is_empty());
     let mut reader = Vision::open().unwrap();
     let mut timings = Vec::with_capacity(cases.len());
     for pass in 0..=warmup_passes {
-        for (frame, catalog, expected) in &cases {
+        for (frame, catalog, expected, includes_widgets) in &cases {
             let start = Instant::now();
             let result = reader.observe(frame, catalog);
             let elapsed = start.elapsed();
             let mut actual =
                 result.unwrap_or_else(|_| panic!("recognition failed for frame {}", frame.id + 1));
             assert!(
-                matches_reference(&mut actual, &mut expected.clone()),
+                matches_reference(&mut actual, &mut expected.clone(), *includes_widgets),
                 "observation differs for frame {}",
                 frame.id + 1
             );
@@ -301,7 +316,11 @@ fn padded_window_preserves_decisions_and_offsets_all_origins() {
         origins.master += x;
         origins.cards += x;
         assert!(
-            matches_reference(&mut actual, &mut expected),
+            matches_reference(
+                &mut actual,
+                &mut expected,
+                sample["expected"].get("selected_widgets").is_some(),
+            ),
             "{} at {scale}x",
             expected.screen
         );

@@ -430,6 +430,9 @@ fn report(o: &Observation, q: &Quest, ce: Option<u32>) {
             "宝具 {:?} / 選択済み {}枚 / 通常カード {:?}",
             o.nps, o.picks, o.cards
         );
+        if let Some(selected) = o.selected_widgets {
+            println!("選択位置（選択順） {selected:?}");
+        }
         if q.uses_card_affinity() {
             println!("通常カードの相性 {:?}", o.card_affinities);
         }
