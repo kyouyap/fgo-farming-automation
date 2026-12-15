@@ -62,6 +62,10 @@ if [[ $# -eq 1 ]]; then
 else
     echo 'Private archive tests skipped'
 fi
+if [[ -n "${FGA_DRAWABLE:-}" ]]; then
+    archived --lib native_vision::loot::tests::registered_candidates_return_through_the_same_loot_reader
+    archived --test=material_candidates pinned_materials_locate_jp_and_cn_cells_without_a_ledger
+fi
 cargo build --offline --locked --bins
 tests/native_runtime.sh
 FARM_STATUS_BIN="$CARGO_TARGET_DIR/debug/farm-status" .venv/bin/python -m pytest -q vision/tests scripts/monitor

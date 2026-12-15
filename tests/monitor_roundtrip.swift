@@ -8,6 +8,7 @@ struct Roundtrip {
         let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         switch CommandLine.arguments.dropFirst().first {
         case "--mock-mirror": try mirrorFixture(root)
+        case "--material-preview": try await materialPreview(root)
         case "--panel-preview": try await panelPreview(root)
         case "--import-turns": try importTurns(root)
         case "--confirmation-only": try departureApproval(root)
@@ -211,6 +212,35 @@ struct Roundtrip {
         precondition(panels[1].screen == "gift_result" && panels[1].regions[0].status == .missing)
         print("Region overlay used the saved PNG and distinguished the gift screen from its result")
         print("Panel editor validated relative assets, and detect-mode accepted only the matching PNG")
+    }
+
+    private static func materialPreview(_ root: URL) async throws {
+        let session = PanelMaterialSession(root: root)
+        session.chooseImage(URL(fileURLWithPath: CommandLine.arguments[2]))
+        session.chooseDrawable(URL(fileURLWithPath: CommandLine.arguments[3]))
+        session.read()
+        try await waitUntilIdle {
+            if case .loading = session.phase { return true }
+            return false
+        }
+        guard case .ready(let id, let preview) = session.phase,
+              let item = preview.candidates.first(where: { $0.key == "ghost_lantern" }) else {
+            fatalError("Missing material preview")
+        }
+        precondition(item.row == 1 && item.column == 2)
+        let folder = root.appendingPathComponent("settings")
+        let file = try session.save(item.id, from: id, to: folder)
+        precondition(file.lastPathComponent == "loot-ghost_lantern-icon.png")
+        let image = try Data(contentsOf: file)
+        precondition(!image.isEmpty)
+        do {
+            _ = try session.save(item.id, from: id, to: folder)
+            fatalError("Replaced a registered material")
+        } catch {
+            let after = try Data(contentsOf: file)
+            precondition(image == after)
+        }
+        print("Monitor saved a pinned material candidate once and refused replacement")
     }
 
     private static func panelPreview(_ root: URL) async throws {

@@ -20,6 +20,9 @@ cp "$root/examples/review-actions.yaml" "$fixture/preview.yaml"
     sed -e 's/image: before,/image: "受取 確認.png",/g' -e 's/image: success,/image: "受取 結果.png",/g' \
         "$root/tests/data/gift-panel.yaml"
 } > "$fixture/settings/パネル original.yaml"
+if [[ -n "${FGA_DRAWABLE:-}" ]]; then
+    drawable="$(cd "$FGA_DRAWABLE" && pwd -P)"
+fi
 cd "$fixture"
 printf '%s' "$(pwd -P)" > workspace
 sqlite3 .local/runs.sqlite3 <<'SQL'
@@ -36,6 +39,10 @@ run() {
         GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL= "$@"
 }
 run "$PWD/client"
+if [[ -n "${FGA_DRAWABLE:-}" ]]; then
+    run "$PWD/client" --material-preview \
+        "$root/.local/upstream/mash/sidecar/cv-code/tests/test_data/screenshots/battle_result/jp_loot_event.png" "$drawable"
+fi
 cmp source.yaml settings/別の編成.yaml
 cmp saved .local/runs.sqlite3
 cmp source.yaml untouched
