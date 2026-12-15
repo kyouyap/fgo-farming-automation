@@ -1,5 +1,6 @@
 import AppKit
 import CryptoKit
+import Darwin
 import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
@@ -52,7 +53,14 @@ struct PanelRegionReport: Decodable {
     }
 
     let sha256: String
+    let taskSHA256: String
     let size: [Int]
+
+    enum CodingKeys: String, CodingKey {
+        case sha256, size, panels
+        case taskSHA256 = "task_sha256"
+    }
+
     let panels: [Panel]
 
     static func fit(image: CGSize, in available: CGSize) -> CGRect {
@@ -75,6 +83,9 @@ struct PanelRegionPreview {
     enum Failure: String, LocalizedError {
         case image = "保存PNGを読み取れません。"
         case changedImage = "照合結果と保存PNGが一致しません。画像を選び直してください。"
+        case task = "操作YAMLを読み取れません。"
+        case changedTask = "照合結果と操作YAMLが一致しません。設定を選び直してください。"
+        case timeout = "認識範囲の照合が時間内に終わりませんでした。"
         case tool = "範囲を照合できません。判別ツールと操作YAMLの手本を確認してください。"
         case response = "照合範囲または画像の寸法が不正です。"
 
@@ -85,32 +96,29 @@ struct PanelRegionPreview {
     let report: PanelRegionReport
 
     static func read(root: URL, png: URL, task: URL) throws -> Self {
-        guard let original = try? Data(contentsOf: png),
-              let source = CGImageSourceCreateWithData(original as CFData, nil),
+        try read(root: root, png: png, task: task, timeout: .seconds(20))
+    }
+
+    fileprivate static func read(root: URL, png: URL, task: URL, timeout: Duration) throws -> Self {
+        let deadline = ContinuousClock.now + timeout
+        let original = try file(png, deadline: deadline, failure: .image)
+        let yaml = try file(task, deadline: deadline, failure: .task)
+        guard let source = CGImageSourceCreateWithData(original as CFData, nil),
               CGImageSourceGetType(source) as String? == UTType.png.identifier,
               CGImageSourceGetCount(source) == 1,
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw Failure.image }
-        let digest = SHA256.hash(data: original).map { String(format: "%02x", $0) }.joined()
+        try check(deadline)
 
-        let process = Process()
-        let output = Pipe()
-        process.currentDirectoryURL = root
-        process.executableURL = root.appendingPathComponent("target/debug/detect-mode")
-        process.arguments = [png.path, "--panel", task.path, "--debug-regions"]
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = output
-        let reply: Data
-        do {
-            try process.run()
-            reply = try output.fileHandleForReading.readToEnd() ?? Data()
-            process.waitUntilExit()
-        } catch {
-            throw Failure.tool
-        }
-        guard process.terminationStatus == 0 else { throw Failure.tool }
+        let reply = try reportBytes(root: root, png: png, task: task, deadline: deadline)
         guard let report = try? JSONDecoder().decode(PanelRegionReport.self, from: reply) else { throw Failure.response }
-        guard report.sha256 == digest, (try? Data(contentsOf: png)) == original else {
+        let digest = { (data: Data) in SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+        guard report.sha256 == digest(original),
+              try file(png, deadline: deadline, failure: .changedImage) == original else {
             throw Failure.changedImage
+        }
+        guard report.taskSHA256 == digest(yaml),
+              try file(task, deadline: deadline, failure: .changedTask) == yaml else {
+            throw Failure.changedTask
         }
         let width = image.width
         let height = image.height
@@ -125,7 +133,131 @@ struct PanelRegionPreview {
                               && r[0] <= width - r[2] && r[1] <= height - r[3]
                       }
               }) else { throw Failure.response }
+        try check(deadline)
         return Self(image: image, report: report)
+    }
+
+    private static func check(_ deadline: ContinuousClock.Instant) throws {
+        try Task.checkCancellation()
+        guard ContinuousClock.now < deadline else { throw Failure.timeout }
+    }
+
+    private static func file(_ url: URL, deadline: ContinuousClock.Instant, failure: Failure) throws -> Data {
+        try check(deadline)
+        let fd = Darwin.open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
+        guard fd >= 0 else { throw failure }
+        defer { Darwin.close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw failure }
+        var bytes = Data()
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while true {
+            try check(deadline)
+            let count = Darwin.read(fd, &buffer, buffer.count)
+            if count == 0 { return bytes }
+            if count < 0 {
+                if errno == EINTR { continue }
+                throw failure
+            }
+            bytes.append(contentsOf: buffer.prefix(count))
+        }
+    }
+
+    private static func reportBytes(root: URL, png: URL, task: URL, deadline: ContinuousClock.Instant) throws -> Data {
+        var pipeFDs: [Int32] = [-1, -1]
+        guard pipe(&pipeFDs) == 0 else { throw Failure.tool }
+        let reader = pipeFDs[0]
+        let writer = pipeFDs[1]
+        defer {
+            Darwin.close(reader)
+            if pipeFDs[1] >= 0 { Darwin.close(writer) }
+        }
+        guard reader > STDERR_FILENO, writer > STDERR_FILENO,
+              fcntl(reader, F_SETFD, FD_CLOEXEC) == 0,
+              fcntl(writer, F_SETFD, FD_CLOEXEC) == 0,
+              fcntl(reader, F_SETFL, O_NONBLOCK) == 0 else { throw Failure.tool }
+
+        var actions: posix_spawn_file_actions_t?
+        var attributes: posix_spawnattr_t?
+        guard posix_spawn_file_actions_init(&actions) == 0 else { throw Failure.tool }
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        guard posix_spawnattr_init(&attributes) == 0 else { throw Failure.tool }
+        defer { posix_spawnattr_destroy(&attributes) }
+        #if compiler(>=6.2)
+        let directory: Int32
+        if #available(macOS 26, *) {
+            directory = posix_spawn_file_actions_addchdir(&actions, root.path)
+        } else {
+            directory = posix_spawn_file_actions_addchdir_np(&actions, root.path)
+        }
+        #else
+        let directory = posix_spawn_file_actions_addchdir_np(&actions, root.path)
+        #endif
+        guard directory == 0,
+              posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT)) == 0,
+              posix_spawnattr_setpgroup(&attributes, 0) == 0,
+              posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0) == 0,
+              posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) == 0,
+              posix_spawn_file_actions_adddup2(&actions, writer, STDOUT_FILENO) == 0 else { throw Failure.tool }
+
+        let executable = root.appendingPathComponent("target/debug/detect-mode").path
+        let args = [executable, png.path, "--panel", task.path, "--debug-regions"].map { strdup($0) }
+        let environment = ProcessInfo.processInfo.environment.map { strdup("\($0.key)=\($0.value)") }
+        defer {
+            args.forEach { free($0) }
+            environment.forEach { free($0) }
+        }
+        guard args.allSatisfy({ $0 != nil }), environment.allSatisfy({ $0 != nil }) else { throw Failure.tool }
+        try check(deadline)
+        var argv = args + [nil]
+        var envp = environment + [nil]
+        var pid: pid_t = 0
+        guard posix_spawn(&pid, executable, &actions, &attributes, &argv, &envp) == 0 else {
+            throw Failure.tool
+        }
+        Darwin.close(writer)
+        pipeFDs[1] = -1
+        var reaped = false
+        defer {
+            if !reaped {
+                // Only this diagnostic and its subprocesses share the group.
+                kill(-pid, SIGKILL)
+                while waitpid(pid, nil, 0) < 0 && errno == EINTR {}
+            }
+        }
+
+        var output = Data()
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        var status: Int32 = 0
+        var eof = false
+        while true {
+            try check(deadline)
+            if eof {
+                let result = waitpid(pid, &status, WNOHANG)
+                if result == pid {
+                    reaped = true
+                    guard status == 0 else { throw Failure.tool }
+                    return output
+                }
+                if result < 0 && errno != EINTR {
+                    reaped = errno == ECHILD
+                    throw Failure.tool
+                }
+                Darwin.usleep(20_000)
+                continue
+            }
+            var event = pollfd(fd: reader, events: Int16(POLLIN), revents: 0)
+            let ready = poll(&event, 1, 20)
+            if ready == 0 || (ready < 0 && errno == EINTR) { continue }
+            guard ready > 0 else { throw Failure.tool }
+            let count = Darwin.read(reader, &buffer, buffer.count)
+            if count < 0 {
+                if errno == EINTR || errno == EAGAIN { continue }
+                throw Failure.tool
+            }
+            eof = count == 0
+            output.append(contentsOf: buffer.prefix(count))
+        }
     }
 }
 
@@ -142,8 +274,13 @@ final class PanelRegionsSession: ObservableObject {
     @Published private(set) var image: URL?
     @Published private(set) var task: URL?
     private let root: URL
+    private let timeout: Duration
+    private var worker: Task<Result<PanelRegionPreview, Error>, Never>?
 
-    init(root: URL) { self.root = root }
+    init(root: URL, timeout: Duration = .seconds(20)) {
+        self.root = root
+        self.timeout = timeout
+    }
 
     var canRead: Bool {
         if case .loading = phase { return false }
@@ -151,29 +288,33 @@ final class PanelRegionsSession: ObservableObject {
     }
 
     func chooseImage(_ file: URL) {
+        reset()
         image = file.resolvingSymlinksInPath()
-        phase = .idle
     }
 
     func chooseTask(_ file: URL) {
+        reset()
         task = file.resolvingSymlinksInPath()
-        phase = .idle
     }
 
     func reset() {
+        worker?.cancel()
+        worker = nil
         phase = .idle
     }
 
     func read() {
         guard canRead, let image, let task else { return }
         let id = UUID()
-        let root = self.root
+        let worker = Task.detached(priority: .userInitiated) { [root, timeout] in
+            Result { try PanelRegionPreview.read(root: root, png: image, task: task, timeout: timeout) }
+        }
+        self.worker = worker
         phase = .loading(id)
         Task { [weak self] in
-            let result = await Task.detached(priority: .userInitiated) {
-                Result { try PanelRegionPreview.read(root: root, png: image, task: task) }
-            }.value
+            let result = await worker.value
             guard let self, case .loading(let current) = phase, current == id else { return }
+            self.worker = nil
             switch result {
             case .success(let preview): phase = .ready(id, preview)
             case .failure(let error): phase = .failed(error.localizedDescription)

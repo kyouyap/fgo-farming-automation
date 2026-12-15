@@ -1,5 +1,6 @@
 import CoreGraphics
 import CryptoKit
+import Darwin
 import Foundation
 import ImageIO
 
@@ -22,14 +23,20 @@ enum PanelRegionsTest {
         try """
         #!/bin/sh
         printf '%s\\n' "$@" > args
+        printf '%s\\n' 'mock private path' >&2
         case "$1" in
           *saved*)
             if [ -f delay ]; then
-                : > started
-                while [ ! -f release ]; do /bin/sleep 0.01; done
-                : > released
+                /bin/sleep 60 &
+                printf '%s %s' "$$" "$!" > started
+                wait
             fi
             if [ -f change ]; then /bin/cp 'updated frame.png' "$1"; fi
+            if [ -f change-task ]; then printf '%s' 'job: changed' > "$3"; fi
+            if [ -f block ]; then
+                printf '%s' "$$" > started
+                exec /bin/cat blocked-file
+            fi
             exec /bin/cat response.json ;;
           *) exec /bin/cat alternate.json ;;
         esac
@@ -97,29 +104,83 @@ enum PanelRegionsTest {
         reject(.changedImage)
         try fm.removeItem(at: change)
         try original.write(to: png)
+        let changeTask = root.appendingPathComponent("change-task")
+        try Data().write(to: changeTask)
+        reject(.changedTask)
+        try fm.removeItem(at: changeTask)
+        try Data().write(to: task)
+        try response(original, task: Data("job: stale".utf8), panels: panel).write(to: fixture)
+        reject(.changedTask)
+        try response(original, panels: panel).write(to: fixture)
+
+        try fm.removeItem(at: png)
+        precondition(mkfifo(png.path, 0o600) == 0)
+        reject(.image)
+        try fm.removeItem(at: png)
+        try original.write(to: png)
+        try fm.removeItem(at: task)
+        precondition(mkfifo(task.path, 0o600) == 0)
+        reject(.task)
+        try fm.removeItem(at: task)
+        try Data().write(to: task)
 
         let updated = try Data(contentsOf: alternate)
         try response(updated, panels: [["screen": "gift", "regions": []]])
             .write(to: root.appendingPathComponent("alternate.json"))
-        try Data().write(to: root.appendingPathComponent("delay"))
+        let delay = root.appendingPathComponent("delay")
+        let started = root.appendingPathComponent("started")
+        try Data().write(to: delay)
         session.read()
-        try await wait { fm.fileExists(atPath: root.appendingPathComponent("started").path) }
+        let superseded = try await processIDs(in: started, count: 2)
         session.chooseImage(alternate)
         session.read()
         try await wait { session.canRead }
-        guard case .ready(let id, let latest) = session.phase, latest.report.panels[0].screen == "gift" else {
+        guard case .ready(_, let latest) = session.phase, latest.report.panels[0].screen == "gift" else {
             fatalError("New selection did not produce the matching report")
         }
-        try Data().write(to: root.appendingPathComponent("release"))
-        try await wait { fm.fileExists(atPath: root.appendingPathComponent("released").path) }
-        try await Task.sleep(for: .milliseconds(150))
-        guard case .ready(let final, _) = session.phase, final == id else {
-            fatalError("Old response replaced the new preview")
-        }
+        try await wait { superseded.allSatisfy(isGone) }
+        try fm.removeItem(at: started)
+
+        session.chooseImage(png)
+        session.read()
+        let closed = try await processIDs(in: started, count: 2)
         session.reset()
         guard case .idle = session.phase else { fatalError("Closed preview remained visible") }
+        try await wait { closed.allSatisfy(isGone) }
+        try fm.removeItem(at: started)
+        try fm.removeItem(at: delay)
+
+        let blocked = root.appendingPathComponent("blocked-file")
+        precondition(mkfifo(blocked.path, 0o600) == 0)
+        try Data().write(to: root.appendingPathComponent("block"))
+        let timed = PanelRegionsSession(root: root, timeout: .milliseconds(700))
+        timed.chooseImage(png)
+        timed.chooseTask(task)
+        timed.read()
+        let stuck = try await processIDs(in: started, count: 1)
+        try await wait { timed.canRead }
+        guard case .failed(let message) = timed.phase else { fatalError("Blocked helper did not time out") }
+        precondition(message == PanelRegionPreview.Failure.timeout.errorDescription)
+        try await wait { stuck.allSatisfy(isGone) }
+
+        try fm.removeItem(at: root.appendingPathComponent("block"))
+        let errors = root.appendingPathComponent("stderr")
+        let previous = dup(STDERR_FILENO)
+        let recorded = Darwin.open(errors.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+        precondition(previous >= 0 && recorded >= 0)
+        do {
+            precondition(dup2(recorded, STDERR_FILENO) >= 0)
+            Darwin.close(recorded)
+            defer {
+                _ = dup2(previous, STDERR_FILENO)
+                Darwin.close(previous)
+            }
+            _ = try PanelRegionPreview.read(root: root, png: png, task: task)
+        }
+        let diagnostics = try Data(contentsOf: errors)
+        precondition(diagnostics.isEmpty)
         precondition(!fm.fileExists(atPath: root.appendingPathComponent(".local").path))
-        print("Saved panel overlays keep pixel bounds, validate the PNG digest, and reject stale responses")
+        print("Panel overlays verify both input digests, cancel child groups, time out, and suppress diagnostics")
     }
 
     private static func makePNG(value: CGFloat) throws -> Data {
@@ -135,9 +196,26 @@ enum PanelRegionsTest {
         return bytes as Data
     }
 
-    private static func response(_ png: Data, size: [Int] = [1600, 800], panels: [[String: Any]]) throws -> Data {
-        let digest = SHA256.hash(data: png).map { String(format: "%02x", $0) }.joined()
-        return try JSONSerialization.data(withJSONObject: ["sha256": digest, "size": size, "panels": panels])
+    private static func response(_ png: Data, task: Data = Data(), size: [Int] = [1600, 800],
+                                 panels: [[String: Any]]) throws -> Data {
+        let digest = { (data: Data) in SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+        return try JSONSerialization.data(withJSONObject: [
+            "sha256": digest(png), "task_sha256": digest(task), "size": size, "panels": panels
+        ])
+    }
+
+    private static func processIDs(in file: URL, count: Int) async throws -> [pid_t] {
+        var ids: [pid_t] = []
+        try await wait {
+            let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+            ids = text.split(separator: " ").compactMap { pid_t($0) }
+            return ids.count == count && ids.allSatisfy { $0 > 1 && kill($0, 0) == 0 }
+        }
+        return ids
+    }
+
+    private static func isGone(_ pid: pid_t) -> Bool {
+        kill(pid, 0) == -1 && errno == ESRCH
     }
 
     private static func wait(_ condition: () -> Bool) async throws {
