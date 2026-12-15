@@ -36,6 +36,20 @@ loot:
 
 既定では上から2行が照合範囲。3行目にアイテムがある場合、スクロールバーが見える場合、見出し・フッター・QP枠が一致しない場合は、集計と次の出撃を保留する。既存の `loot.templates`、`loot.stop_at`、`loot.save_png` だけの設定では、従来の照合方法を使う。
 
+## 戦利品のPNGを保存する
+
+`loot.save_png: true` で保存を有効にする。画像は `.local/loot/<実行ID>/` に所有者だけが読み書きできるファイルとして保存する。
+
+```yaml
+loot:
+  save_png: true
+  png_format: game_area
+```
+
+`game_area` は、戦利品の照合に使ったゲーム領域を元の解像度と色で切り出す。ミラーリングに余白がある場合は、登録した `mirror_canvas` の位置と倍率を反映する。省略時の `original` は、確認したウィンドウのPNGをそのまま保存する。どちらの形式も戦利品画面を連続で照合し、出撃とページが台帳に一致した時点で保存する。
+
+固定版FGAの `screenshotDropsUnmodified` はスクリーンショット全体を保存し、無効の場合はゲーム領域を切り出す。ここでは戦利品の記録と同じ認識範囲を使う。日本版の保存PNGとその周囲に余白を合成した等倍・2倍の画像で、切り出し後の位置・寸法・画素を確認した。 [ScreenshotDrops](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/ScreenshotDrops.kt)
+
 ## 保存画像での検証
 
 `cargo test --locked --lib native_vision::loot::tests` は固定版Mashの通常戦利品PNGと、星5礼装が1枠だけ写っているJPEGを使う。後者はスクロールバーと3行目が写っているため、星5礼装の特徴を1枠で確認しても元画像の集計は確定しない。加工した同じ画像で、全体が見える場合の集計と、片方の特徴を隠した場合の拒否を確認する。 `cargo test --locked --test loot` は累計による停止と台帳を検証する。実機の戦利品一覧は未検証。

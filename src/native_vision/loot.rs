@@ -319,6 +319,174 @@ mod tests {
     }
 
     #[test]
+    fn color_screenshot_contains_only_the_calibrated_loot_area() {
+        use crate::{
+            config::MirrorCanvas,
+            mirror::{Geometry, same_target},
+            vision::{Frame, Vision},
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let game = jp_loot().resize_area(697, 392);
+        std::fs::write(
+            root.join("preview.json"),
+            r#"{"size":[868,440],"viewport":[98,39,697,392],"battle":{"skills":98,"master":98,"cards":86}}"#,
+        )
+        .unwrap();
+        template(root, "preview-loot", &game, Rect(59, 19, 91, 19));
+        template(root, "preview-result-next", &game, Rect(569, 338, 82, 22));
+        let mut catalog = catalog(root.into(), "  save_png: true\n  png_format: game_area");
+        catalog.mirrored = true;
+        catalog.mirror_canvas = Some(MirrorCanvas {
+            window: [1024, 512],
+            crop: [76, 32, 868, 440],
+        });
+        let mut reader = Vision::open().unwrap();
+        let game_color: Vec<_> = game
+            .bytes()
+            .iter()
+            .flat_map(|&value| [value.saturating_add(1), value, value.saturating_sub(1), 254])
+            .collect();
+        let encode = |[w, h]: [u32; 2], data: &[u8]| {
+            let mut png = Vec::new();
+            let mut encoder = png::Encoder::new(&mut png, w, h);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(data)
+                .unwrap();
+            png
+        };
+        for scale in [1, 2] {
+            let [w, h, x, y] = [1024, 512, 76 + 86, 32 + 39].map(|n| n * scale);
+            let mut outer = [249, 1, 237, 255].repeat((w * h) as usize);
+            let expected: Vec<_> = (0..392 * scale as usize)
+                .flat_map(|row| {
+                    let game_color = &game_color;
+                    (0..697 * scale as usize).flat_map(move |col| {
+                        let start = (row / scale as usize * 697 + col / scale as usize) * 4;
+                        game_color[start..start + 4].iter().copied()
+                    })
+                })
+                .collect();
+            for (row, pixels) in expected
+                .chunks_exact((697 * scale * 4) as usize)
+                .enumerate()
+            {
+                let start = ((row + y as usize) * w as usize + x as usize) * 4;
+                outer[start..start + pixels.len()].copy_from_slice(pixels);
+            }
+            let mut frame = Frame {
+                id: 10,
+                geometry: Geometry {
+                    window: 41,
+                    points_size: [1024, 512],
+                    pixels: [w, h],
+                    ..Default::default()
+                },
+                png: encode([w, h], &outer),
+            };
+            let before = reader.observe(&frame, &catalog).unwrap();
+            frame.id += 1;
+            outer[0] = 120;
+            frame.png = encode([w, h], &outer);
+            let verified = reader.observe(&frame, &catalog).unwrap();
+            same_target(&before, &verified).unwrap();
+            assert_eq!(verified.screen, "loot");
+            assert!(verified.loot.is_some());
+            assert!(reader.loot_screenshot(before.id).is_err());
+            let cropped = reader.loot_screenshot(verified.id).unwrap();
+            let (info, pixels) =
+                super::super::pixels::decode(Cursor::new(cropped.as_ref())).unwrap();
+            assert_eq!([info.width, info.height], [697 * scale, 392 * scale]);
+            assert_eq!(info.color_type, png::ColorType::Rgba);
+            assert_eq!(pixels, expected);
+
+            // Same outer window and dimensions with unrelated content.
+            outer.fill(90);
+            frame.id += 1;
+            frame.png = encode([w, h], &outer);
+            let unknown = reader.observe(&frame, &catalog).unwrap();
+            assert_eq!(unknown.screen, "unknown");
+            assert!(reader.loot_screenshot(unknown.id).is_err());
+            assert!(reader.loot_screenshot(verified.id).is_err());
+        }
+    }
+
+    #[test]
+    fn original_loot_png_remains_opt_in_and_only_valid_geometry_can_be_archived() {
+        use crate::{
+            mirror::Geometry,
+            vision::{Frame, Vision},
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let image = jp_loot();
+        let mut catalog = catalog(tmp.path().into(), "  save_png: true");
+        let mut reader = Vision::open().unwrap();
+        let mut frame = Frame {
+            id: 1,
+            geometry: Geometry {
+                window: 44,
+                pixels: [1920, 1080],
+                ..Default::default()
+            },
+            png: encode(image.width, image.height, image.bytes()),
+        };
+        let observed = reader.observe(&frame, &catalog).unwrap();
+        assert_eq!(observed.screen, "loot");
+        assert_eq!(
+            reader.loot_screenshot(frame.id).unwrap().as_ref(),
+            frame.png
+        );
+
+        frame.id += 1;
+        let result = Pixels::read(File::open(Path::new(FIXTURES).join("exp.png")).unwrap())
+            .unwrap()
+            .resize_area(1920, 1080);
+        let prior = std::mem::replace(
+            &mut frame.png,
+            encode(result.width, result.height, result.bytes()),
+        );
+        assert_eq!(reader.observe(&frame, &catalog).unwrap().screen, "exp");
+        assert!(reader.loot_screenshot(frame.id).is_err());
+        frame.png = prior;
+        frame.id += 1;
+        catalog.loot.as_mut().unwrap().save_png = false;
+        assert_eq!(reader.observe(&frame, &catalog).unwrap().screen, "loot");
+        assert!(reader.loot_screenshot(frame.id).is_err());
+
+        frame.id += 1;
+        catalog.loot.as_mut().unwrap().save_png = true;
+        frame.geometry.pixels = [1920, 1081];
+        assert!(reader.observe(&frame, &catalog).is_err());
+        assert!(reader.loot_screenshot(frame.id).is_err());
+
+        catalog.loot.as_mut().unwrap().png_format = crate::config::LootPngFormat::GameArea;
+        let width = image.width + 128;
+        let mut letterboxed = vec![0; width * image.height];
+        for (index, row) in image.bytes().chunks_exact(image.width).enumerate() {
+            let start = index * width + 64;
+            letterboxed[start..start + row.len()].copy_from_slice(row);
+        }
+        frame.id += 1;
+        frame.geometry.pixels = [width as u32, image.height as u32];
+        frame.png = encode(width, image.height, &letterboxed);
+        let observed = reader.observe(&frame, &catalog).unwrap();
+        assert_eq!(observed.screen, "loot");
+        let cropped = reader.loot_screenshot(observed.id).unwrap();
+        let (info, pixels) = super::super::pixels::decode(Cursor::new(cropped.as_ref())).unwrap();
+        assert_eq!([info.width, info.height], [1920, 1080]);
+        assert_eq!(pixels, image.bytes());
+        assert!(
+            parse(&format!(
+                "{BASIC}loot: {{png_format: game_area, templates: {{ember: [1]}}}}"
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
     fn real_japanese_results_refuse_truncated_grid_or_unknown_material_quantity() {
         let tmp = tempfile::tempdir().unwrap();
         let image = jp_loot();

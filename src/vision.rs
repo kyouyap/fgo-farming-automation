@@ -1,6 +1,7 @@
 use crate::catalog::Catalog;
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -288,8 +289,15 @@ impl Observation {
                 .is_some_and(|n| (1..=6).contains(&n) && self.enemies.contains(&n))
     }
 }
+struct LootScreenshot {
+    frame_id: u64,
+    pixels: [u32; 2],
+    png: Vec<u8>,
+    crop: Option<[u32; 4]>,
+}
+
 pub struct Vision {
-    pub(crate) loot_png: Option<(u64, Vec<u8>)>,
+    loot_png: Option<LootScreenshot>,
     pub(crate) capture_bond: bool,
     pub(crate) bond_png: Option<(u64, Vec<u8>)>,
     pub(crate) capture_diagnostics: bool,
@@ -352,9 +360,27 @@ impl Vision {
         ensure!(!self.cancel.load(Ordering::SeqCst), "手動停止");
         ensure!(obs.id == frame.id, "stale frame");
         obs.filter_ready_skills(catalog);
-        self.loot_png = (obs.screen == "loot"
-            && catalog.loot.as_ref().is_some_and(|loot| loot.save_png))
-        .then(|| (frame.id, frame.png.clone()));
+        if let Some(loot) = catalog.loot.as_ref().filter(|loot| loot.save_png)
+            && obs.screen == "loot"
+            && !obs.screen_overlap
+            && (obs.loot.is_some() != obs.loot_page.is_some())
+            && obs.geometry.window != 0
+        {
+            let crop = (loot.png_format == crate::config::LootPngFormat::GameArea).then(|| {
+                let mut rect = obs.geometry.rect;
+                if let Some(origins) = &obs.capture_origins {
+                    // Loot recognition uses the card-centered game area.
+                    rect[0] = origins.cards;
+                }
+                rect
+            });
+            self.loot_png = Some(LootScreenshot {
+                frame_id: frame.id,
+                pixels: frame.geometry.pixels,
+                png: frame.png.clone(),
+                crop,
+            });
+        }
         if self.capture_bond && obs.bond_capture_label().is_some() {
             self.bond_png = Some((frame.id, frame.png.clone()));
         }
@@ -365,6 +391,19 @@ impl Vision {
             self.diagnostic_png = Some((frame.id, frame.png.clone()));
         }
         Ok(obs)
+    }
+
+    pub(crate) fn loot_screenshot(&self, frame_id: u64) -> Result<Cow<'_, [u8]>> {
+        let screenshot = self
+            .loot_png
+            .as_ref()
+            .filter(|image| image.frame_id == frame_id)
+            .context("照合した戦利品画像がありません")?;
+        match screenshot.crop {
+            Some(rect) => crate::native_vision::crop_png(&screenshot.png, screenshot.pixels, rect)
+                .map(Cow::Owned),
+            None => Ok(Cow::Borrowed(&screenshot.png)),
+        }
     }
 }
 

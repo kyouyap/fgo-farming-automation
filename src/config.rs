@@ -784,6 +784,22 @@ pub struct LootPolicy {
     pub stop_at_materials: Option<MaterialGoal>,
     #[serde(default)]
     pub save_png: bool,
+    #[serde(default, skip_serializing_if = "LootPngFormat::is_original")]
+    pub png_format: LootPngFormat,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LootPngFormat {
+    #[default]
+    Original,
+    GameArea,
+}
+
+impl LootPngFormat {
+    fn is_original(&self) -> bool {
+        *self == Self::Original
+    }
 }
 
 pub(crate) const FIVE_STAR_CE: &str = "five_star_ce";
@@ -1137,6 +1153,10 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
         "batch recovery requires mirrored bronze or silver"
     );
     if let Some(loot) = &q.loot {
+        ensure!(
+            loot.save_png || loot.png_format.is_original(),
+            "loot.png_format: game_area には save_png: true が必要です"
+        );
         if !loot.scroll_pages.is_empty() {
             ensure!(
                 q.mirrored && loot.complete_grid(),

@@ -24,7 +24,7 @@ pub(crate) use faces::{OwnerTemplates, validate_cast_actor};
 use std::collections::HashMap;
 mod ocr;
 mod pixels;
-pub(crate) use pixels::validate_template;
+pub(crate) use pixels::{crop_png, validate_template};
 pub mod support;
 
 use anyhow::{Result, ensure};

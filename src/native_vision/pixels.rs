@@ -411,6 +411,47 @@ pub(super) fn decode(input: impl Read + Seek) -> Result<(png::OutputInfo, Vec<u8
     Ok((info, bytes))
 }
 
+pub(crate) fn crop_png(
+    png: &[u8],
+    expected_size: [u32; 2],
+    [x, y, width, height]: [u32; 4],
+) -> Result<Vec<u8>> {
+    use std::io::Write;
+    let (info, pixels) = decode(std::io::Cursor::new(png))?;
+    ensure!(
+        [info.width, info.height] == expected_size,
+        "保存する画像の寸法が不一致です"
+    );
+    ensure!(
+        width > 0
+            && height > 0
+            && x.checked_add(width)
+                .is_some_and(|right| right <= info.width)
+            && y.checked_add(height)
+                .is_some_and(|bottom| bottom <= info.height),
+        "戦利品画像のゲーム領域が範囲外です"
+    );
+    let channels = info.color_type.samples();
+    let start = x as usize * channels;
+    let end = start + width as usize * channels;
+    let mut image = Vec::new();
+    let mut encoder = png::Encoder::new(&mut image, width, height);
+    encoder.set_color(info.color_type);
+    encoder.set_depth(info.bit_depth);
+    let mut writer = encoder.write_header()?;
+    let mut stream = writer.stream_writer()?;
+    for row in pixels
+        .chunks_exact(info.line_size)
+        .skip(y as usize)
+        .take(height as usize)
+    {
+        stream.write_all(&row[start..end])?;
+    }
+    stream.finish()?;
+    writer.finish()?;
+    Ok(image)
+}
+
 pub(crate) fn validate_template(path: &std::path::Path) -> Result<()> {
     let (info, bytes) = decode(std::fs::File::open(path)?)?;
     let stride = info.color_type.samples();

@@ -227,15 +227,10 @@ impl Device for Live {
         self.mirror.observe_live(&mut self.vision, &self.catalog)
     }
     fn save_loot(&self, run: &Run, frame_id: u64, page: Option<usize>) -> Result<()> {
-        let (_, png) = self
-            .vision
-            .loot_png
-            .as_ref()
-            .filter(|(id, _)| *id == frame_id)
-            .context("照合した戦利品画像がありません")?;
+        let png = self.vision.loot_screenshot(frame_id)?;
         let dir = self.root.join("loot").join(&run.id);
         let suffix = page.map_or_else(String::new, |i| format!("-page-{}", i + 1));
-        persist_loot(&dir.join(format!("{}{suffix}.png", run.departure)), png)
+        persist_loot(&dir.join(format!("{}{suffix}.png", run.departure)), &png)
     }
     fn save_bond(&self, run: &Run, observation: &Observation) -> Result<()> {
         let (_, png) = self
@@ -1522,7 +1517,12 @@ turns: [{wave: 1, actions: []}]
         super::persist_loot(&path, b"first").unwrap();
         super::persist_loot(&path, b"first").unwrap();
         assert!(super::persist_loot(&path, b"second").is_err());
-        assert_eq!(std::fs::read(path).unwrap(), b"first");
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        }
     }
 
     #[test]
