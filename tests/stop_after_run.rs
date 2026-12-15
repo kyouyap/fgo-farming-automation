@@ -47,25 +47,29 @@ fn frame(screen: &str, mirrored: bool) -> Observation {
         }),
         party_ok: screen == "party",
         scroll_position: (screen == "support" && mirrored).then_some(96),
-        rows: (screen == "support")
-            .then(|| {
-                vec![Row {
-                    y: 0.4,
-                    fingerprint: Some("support-row".into()),
-                    ..Default::default()
-                }]
-            })
-            .unwrap_or_default(),
+        rows: if screen == "support" {
+            vec![Row {
+                y: 0.4,
+                fingerprint: Some("support-row".into()),
+                ..Default::default()
+            }]
+        } else {
+            vec![]
+        },
         wave: (screen == "battle").then_some(1),
         turn: (screen == "battle").then_some(1),
         master_open: (screen == "battle").then_some(false),
         loot: (screen == "loot").then(|| [("ce".into(), 1)].into()),
-        stock: (screen == "refill")
-            .then(|| [(Fruit::Bronze, 20)].into())
-            .unwrap_or_default(),
-        items: (screen == "refill")
-            .then(|| [(Fruit::Bronze, [0.3, 0.6])].into())
-            .unwrap_or_default(),
+        stock: if screen == "refill" {
+            [(Fruit::Bronze, 20)].into()
+        } else {
+            Default::default()
+        },
+        items: if screen == "refill" {
+            [(Fruit::Bronze, [0.3, 0.6])].into()
+        } else {
+            Default::default()
+        },
         bronze_required: (screen == "refill").then_some(2),
         ..Default::default()
     }
