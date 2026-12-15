@@ -19,7 +19,7 @@ git archive "$revision" -- Cargo.toml Cargo.lock rust-toolchain.toml build.rs up
     THIRD_PARTY_NOTICES.md 'src/*.rs' 'examples/*.yaml' scripts/monitor/install.sh \
     'scripts/monitor/*.swift' tests/{native_runtime,monitor_bundle,monitor_offline}.sh \
     tests/migrate.rs tests/monitor_roundtrip.swift tests/data/gift-panel.yaml \
-    tests/data/{MonitorStart,TemplateEditor,PanelRegions,QuestFile,PanelTaskEditor,SupportImages}Test.swift \
+    tests/data/{MonitorStart,TemplateEditor,PanelRegions,PanelMaterials,QuestFile,PanelTaskEditor,SupportImages}Test.swift \
     | tar -x -C "$tmp"
 if grep -nE '(^|/)(python[0-9.]*|java|kotlin)([[:space:]]|$)' "$tmp"/tests/data/*.swift; then
     echo "Unexpected interpreter in native monitor fixtures" >&2

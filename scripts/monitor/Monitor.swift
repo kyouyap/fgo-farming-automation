@@ -122,6 +122,7 @@ struct Dashboard: View {
     let importTurns: () -> Void
     let detectMode: () -> Void
     let panelRegions: () -> Void
+    let panelMaterials: () -> Void
     let diagnosticMovie: () -> Void
     let panelActions: () -> Void
     let quit: () -> Void
@@ -296,6 +297,7 @@ struct Dashboard: View {
                     Button("FGAコマンドをYAMLに変換…", action: importTurns)
                     Button("モードを判別…", action: detectMode)
                     Button("操作パネルの認識範囲…", action: panelRegions)
+                    Button("戦利品の素材アイコンを登録…", action: panelMaterials)
                     #if compiler(>=6.2)
                     if #available(macOS 26.0, *) {
                         Button("診断画像から動画を作成…", action: diagnosticMovie)
@@ -635,6 +637,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
                                  }
                              },
                              panelRegions:{ [root] in PanelRegions.open(root: root) },
+                             panelMaterials:{ [root] in PanelMaterials.open(root: root) },
                              diagnosticMovie:{ [root] in
                                  #if compiler(>=6.2)
                                  if #available(macOS 26.0, *) { DiagnosticMovieWindow.open(root: root) }

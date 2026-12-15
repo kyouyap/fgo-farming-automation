@@ -128,8 +128,8 @@ struct PanelRegionPreview {
     }
 
     fileprivate static func read(root: URL, png: URL, task: URL, timeout: Duration) throws -> Self {
-        let deadline = ContinuousClock.now + timeout
-        let original = try file(png, deadline: deadline, failure: .image)
+        let reader = helper(timeout: timeout)
+        let original = try reader.file(png, failure: Failure.image)
         guard let source = CGImageSourceCreateWithData(original as CFData, nil),
               CGImageSourceGetType(source) as String? == UTType.png.identifier,
               CGImageSourceGetCount(source) == 1,
@@ -138,15 +138,15 @@ struct PanelRegionPreview {
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
               width > 0 && height > 0 else { throw Failure.image }
 
-        let report = try checkedReport(root: root, source: .saved(png), task: task, deadline: deadline)
+        let report = try checkedReport(root: root, source: .saved(png), task: task, reader: reader)
         guard !report.live, report.size == [width, height] else { throw Failure.response }
         guard report.sha256 == digest(original),
-              try file(png, deadline: deadline, failure: .changedImage) == original else {
+              try reader.file(png, failure: Failure.changedImage) == original else {
             throw Failure.changedImage
         }
         guard let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
               image.width == width && image.height == height else { throw Failure.image }
-        try check(deadline)
+        try reader.check()
         return Self(image: image, report: report)
     }
 
@@ -155,8 +155,8 @@ struct PanelRegionPreview {
     }
 
     fileprivate static func readLive(root: URL, task: URL, timeout: Duration) throws -> PanelRegionReport {
-        let deadline = ContinuousClock.now + timeout
-        let report = try checkedReport(root: root, source: .live, task: task, deadline: deadline)
+        let reader = helper(timeout: timeout)
+        let report = try checkedReport(root: root, source: .live, task: task, reader: reader)
         guard report.live else { throw Failure.response }
         return report
     }
@@ -165,14 +165,18 @@ struct PanelRegionPreview {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
+    private static func helper(timeout: Duration) -> MonitorReadHelper {
+        MonitorReadHelper(timeout: timeout, timeoutError: Failure.timeout, toolError: Failure.tool)
+    }
+
     private static func checkedReport(root: URL, source: Source, task: URL,
-                                      deadline: ContinuousClock.Instant) throws -> PanelRegionReport {
-        let yaml = try file(task, deadline: deadline, failure: .task)
-        let reply = try reportBytes(root: root, arguments: source.arguments(task: task), deadline: deadline)
+                                      reader: MonitorReadHelper) throws -> PanelRegionReport {
+        let yaml = try reader.file(task, failure: Failure.task)
+        let reply = try reader.run(root: root, helper: "detect-mode", arguments: source.arguments(task: task))
         guard let report = try? JSONDecoder().decode(PanelRegionReport.self, from: reply),
               report.size.count == 2 else { throw Failure.response }
         guard report.taskSHA256 == digest(yaml),
-              try file(task, deadline: deadline, failure: .changedTask) == yaml else {
+              try reader.file(task, failure: Failure.changedTask) == yaml else {
             throw Failure.changedTask
         }
         let width = report.size[0]
@@ -193,39 +197,53 @@ struct PanelRegionPreview {
                               && r[0] <= width - r[2] && r[1] <= height - r[3]
                       }
               }) else { throw Failure.response }
-        try check(deadline)
+        try reader.check()
         return report
     }
+}
 
-    private static func check(_ deadline: ContinuousClock.Instant) throws {
-        try Task.checkCancellation()
-        guard ContinuousClock.now < deadline else { throw Failure.timeout }
+struct MonitorReadHelper {
+    private let deadline: ContinuousClock.Instant
+    private let timeoutError: Error
+    private let toolError: Error
+
+    init(timeout: Duration, timeoutError: Error, toolError: Error) {
+        deadline = ContinuousClock.now + timeout
+        self.timeoutError = timeoutError
+        self.toolError = toolError
     }
 
-    private static func file(_ url: URL, deadline: ContinuousClock.Instant, failure: Failure) throws -> Data {
-        try check(deadline)
+    func check() throws {
+        try Task.checkCancellation()
+        guard ContinuousClock.now < deadline else { throw timeoutError }
+    }
+
+    func file(_ url: URL, failure: Error, limit: Int = .max) throws -> Data {
+        try check()
         let fd = Darwin.open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
         guard fd >= 0 else { throw failure }
         defer { Darwin.close(fd) }
         var info = stat()
-        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw failure }
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_size <= limit else { throw failure }
         var bytes = Data()
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
         while true {
-            try check(deadline)
+            try check()
             let count = Darwin.read(fd, &buffer, buffer.count)
             if count == 0 { return bytes }
             if count < 0 {
                 if errno == EINTR { continue }
                 throw failure
             }
+            guard count <= limit - bytes.count else { throw failure }
             bytes.append(contentsOf: buffer.prefix(count))
         }
     }
 
-    private static func reportBytes(root: URL, arguments: [String], deadline: ContinuousClock.Instant) throws -> Data {
+    func run(root: URL, helper: String, arguments: [String], limit: Int = .max) throws -> Data {
         var pipeFDs: [Int32] = [-1, -1]
-        guard pipe(&pipeFDs) == 0 else { throw Failure.tool }
+        guard pipe(&pipeFDs) == 0 else { throw toolError }
         let reader = pipeFDs[0]
         let writer = pipeFDs[1]
         defer {
@@ -235,13 +253,13 @@ struct PanelRegionPreview {
         guard reader > STDERR_FILENO, writer > STDERR_FILENO,
               fcntl(reader, F_SETFD, FD_CLOEXEC) == 0,
               fcntl(writer, F_SETFD, FD_CLOEXEC) == 0,
-              fcntl(reader, F_SETFL, O_NONBLOCK) == 0 else { throw Failure.tool }
+              fcntl(reader, F_SETFL, O_NONBLOCK) == 0 else { throw toolError }
 
         var actions: posix_spawn_file_actions_t?
         var attributes: posix_spawnattr_t?
-        guard posix_spawn_file_actions_init(&actions) == 0 else { throw Failure.tool }
+        guard posix_spawn_file_actions_init(&actions) == 0 else { throw toolError }
         defer { posix_spawn_file_actions_destroy(&actions) }
-        guard posix_spawnattr_init(&attributes) == 0 else { throw Failure.tool }
+        guard posix_spawnattr_init(&attributes) == 0 else { throw toolError }
         defer { posix_spawnattr_destroy(&attributes) }
         #if compiler(>=6.2)
         let directory: Int32
@@ -258,22 +276,22 @@ struct PanelRegionPreview {
               posix_spawnattr_setpgroup(&attributes, 0) == 0,
               posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0) == 0,
               posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) == 0,
-              posix_spawn_file_actions_adddup2(&actions, writer, STDOUT_FILENO) == 0 else { throw Failure.tool }
+              posix_spawn_file_actions_adddup2(&actions, writer, STDOUT_FILENO) == 0 else { throw toolError }
 
-        let executable = root.appendingPathComponent("target/debug/detect-mode").path
+        let executable = root.appendingPathComponent("target/debug/\(helper)").path
         let args = ([executable] + arguments).map { strdup($0) }
         let environment = ProcessInfo.processInfo.environment.map { strdup("\($0.key)=\($0.value)") }
         defer {
             args.forEach { free($0) }
             environment.forEach { free($0) }
         }
-        guard args.allSatisfy({ $0 != nil }), environment.allSatisfy({ $0 != nil }) else { throw Failure.tool }
-        try check(deadline)
+        guard args.allSatisfy({ $0 != nil }), environment.allSatisfy({ $0 != nil }) else { throw toolError }
+        try check()
         var argv = args + [nil]
         var envp = environment + [nil]
         var pid: pid_t = 0
         guard posix_spawn(&pid, executable, &actions, &attributes, &argv, &envp) == 0 else {
-            throw Failure.tool
+            throw toolError
         }
         Darwin.close(writer)
         pipeFDs[1] = -1
@@ -291,17 +309,17 @@ struct PanelRegionPreview {
         var status: Int32 = 0
         var eof = false
         while true {
-            try check(deadline)
+            try check()
             if eof {
                 let result = waitpid(pid, &status, WNOHANG)
                 if result == pid {
                     reaped = true
-                    guard status == 0 else { throw Failure.tool }
+                    guard status == 0 else { throw toolError }
                     return output
                 }
                 if result < 0 && errno != EINTR {
                     reaped = errno == ECHILD
-                    throw Failure.tool
+                    throw toolError
                 }
                 Darwin.usleep(20_000)
                 continue
@@ -309,13 +327,14 @@ struct PanelRegionPreview {
             var event = pollfd(fd: reader, events: Int16(POLLIN), revents: 0)
             let ready = poll(&event, 1, 20)
             if ready == 0 || (ready < 0 && errno == EINTR) { continue }
-            guard ready > 0 else { throw Failure.tool }
+            guard ready > 0 else { throw toolError }
             let count = Darwin.read(reader, &buffer, buffer.count)
             if count < 0 {
                 if errno == EINTR || errno == EAGAIN { continue }
-                throw Failure.tool
+                throw toolError
             }
             eof = count == 0
+            guard count <= limit - output.count else { throw toolError }
             output.append(contentsOf: buffer.prefix(count))
         }
     }

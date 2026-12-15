@@ -29,13 +29,15 @@ for name in MonitorStart TemplateEditor PanelRegions; do
     compile_test "$name" "scripts/monitor/$name.swift"
     "$scratch/$name"
 done
+compile_test PanelMaterials scripts/monitor/{PanelRegions,PanelMaterials}.swift
+"$scratch/PanelMaterials"
 compile_test PanelTaskEditor scripts/monitor/PanelTaskEditor.swift
 "$scratch/PanelTaskEditor" "$bin/panel-action"
 compile_test QuestFile scripts/monitor/QuestEditor.swift
 "$scratch/QuestFile" "$bin/fgo"
 compile_test SupportImages scripts/monitor/SupportImages.swift
 "$scratch/SupportImages" --mock-only
-echo "Monitor native checks passed (6 harnesses)"
+echo "Monitor native checks passed (7 harnesses)"
 if ! "$native_only"; then
     # These harnesses launch Python stand-ins for services or helpers.
     .venv/bin/python tests/data/offline_mcp.py "$bin/fgo" crops-ui "$scratch/SupportImages"
@@ -45,5 +47,5 @@ if ! "$native_only"; then
     done
     compile_test PanelSession scripts/monitor/Panel{Response,Session}.swift
     "$scratch/PanelSession"
-    echo "Monitor offline tests passed (9 harnesses)"
+    echo "Monitor offline tests passed (10 harnesses)"
 fi
