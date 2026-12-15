@@ -111,6 +111,16 @@ enum TemplateEditorTest {
         precondition(doubled.calibratedCountViewport == TemplateRect(x: 196, y: 78, width: 1394, height: 784))
 
         for scale in [1,2] {
+            let outer = try image(width: 868*scale, height: 440*scale) { x, y in
+                let game = (182*scale..<700*scale).contains(x) && (88*scale..<373*scale).contains(y)
+                return game ? [0,255,0,255] : [0,0,0,255]
+            }
+            let override = TemplateRect(x:105*scale,y:55*scale,width:650*scale,height:330*scale)
+            precondition(outer.calibratedCountViewport != override)
+            let corrected = try outer.normalized(to:.counts,viewport:override)
+            precondition(pixel(corrected.image,x:100,y:80) == [0,255,0,255])
+            let auto = try outer.normalized(to:.counts,viewport:outer.calibratedCountViewport!)
+            precondition(pixel(auto.image,x:20,y:20) != pixel(corrected.image,x:20,y:20))
             let small = try image(width: 712*scale, height: 366*scale) { x, y in
                 let inside = (108*scale..<620*scale).contains(x) && (50*scale..<325*scale).contains(y)
                 return inside ? [255,0,0,255] : [0,0,0,255]

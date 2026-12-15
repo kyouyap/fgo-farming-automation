@@ -474,8 +474,13 @@ struct TemplateEditor: View {
                             if let selection { normalize(selection) }
                         }.disabled(selection == nil)
                     } else {
-                        if viewport != nil && (coordinates != .counts || input.png.calibratedCountViewport == nil) {
-                            Button("表示領域を選び直す") { changeCoordinates(coordinates) }
+                        if viewport != nil {
+                            Button("表示領域を選び直す") {
+                                viewport = nil
+                                selection = nil
+                                saved = nil
+                                error = nil
+                            }
                         }
                         if coordinates != .counts {
                             Button("切り出したPNGを保存…", action: saveCrop)
