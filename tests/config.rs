@@ -221,3 +221,24 @@ fn owner_priority_requires_distinct_mirrored_field_slots() {
     let standard = include_str!("../examples/quest.yaml");
     assert!(parse(&format!("{standard}\ncard_owner_priority: [1]\n")).is_err());
 }
+
+#[test]
+fn recording_window_requires_opt_in_and_rejects_unsupported_values() {
+    let yaml =
+        "version: 1\nquest: q\nparty: p\nruns: 1\nsupport: {}\nturns: [{wave: 1, actions: []}]\n";
+    for window in ["first", "latest"] {
+        assert!(
+            parse(&format!(
+                "{yaml}record_screen: true\nrecord_window: {window}"
+            ))
+            .is_ok()
+        );
+        assert!(parse(&format!("{yaml}record_window: {window}")).is_err());
+    }
+    assert!(
+        parse(&format!(
+            "{yaml}record_screen: true\nrecord_window: forever"
+        ))
+        .is_err()
+    );
+}

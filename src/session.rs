@@ -1487,7 +1487,12 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         live.vision.capture_diagnostics = true;
     }
     if runner.q.record_screen {
-        live.vision.screen_movie = Some(recording::ScreenMovie::default());
+        live.vision.screen_movie = Some(recording::ScreenMovie::new(
+            runner
+                .q
+                .record_window
+                .unwrap_or(config::RecordWindow::First),
+        ));
     }
     let outcome = drive(&mut live, &mut runner, &mut j, &cancel);
     if let Some(movie) = live.vision.screen_movie.take() {

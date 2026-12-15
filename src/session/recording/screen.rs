@@ -100,16 +100,36 @@ pub(crate) struct ScreenMovie {
     first: Option<Instant>,
     last_slot: usize,
     previous: Option<Witness>,
-    samples: Vec<Sample>,
+    samples: std::collections::VecDeque<Sample>,
+    latest: bool,
+    first_slot: usize,
 }
 
 impl ScreenMovie {
+    pub(crate) fn new(window: crate::config::RecordWindow) -> Self {
+        Self {
+            latest: window == crate::config::RecordWindow::Latest,
+            ..Self::default()
+        }
+    }
     fn slot(&mut self, now: Instant) -> usize {
         let slot = self.first.map_or(0, |start| {
             (now.saturating_duration_since(start).as_millis() / u128::from(FRAME_MS))
-                .min(MAX_FRAMES as u128) as usize
+                .min((usize::MAX - 1) as u128) as usize
         });
-        self.last_slot = slot.min(MAX_FRAMES - 1);
+        if self.latest {
+            self.last_slot = slot.max(self.last_slot);
+            self.first_slot = (self.last_slot + 1).saturating_sub(MAX_FRAMES);
+            while self
+                .samples
+                .front()
+                .is_some_and(|s| s.slot < self.first_slot)
+            {
+                self.samples.pop_front();
+            }
+        } else {
+            self.last_slot = slot.min(MAX_FRAMES - 1);
+        }
         slot
     }
 
@@ -126,7 +146,7 @@ impl ScreenMovie {
         collect: bool,
     ) {
         let slot = self.slot(now);
-        if slot >= MAX_FRAMES {
+        if slot < self.first_slot || slot > self.last_slot {
             return;
         }
         let current = View::read(observation).filter(|view| {
@@ -153,7 +173,7 @@ impl ScreenMovie {
             || now.saturating_duration_since(previous.time) > PROOF_AGE
             || self
                 .samples
-                .last()
+                .back()
                 .is_some_and(|sample| slot <= sample.slot)
         {
             return;
@@ -164,7 +184,7 @@ impl ScreenMovie {
             return;
         };
         self.first.get_or_insert(now);
-        self.samples.push(Sample { slot, rgb });
+        self.samples.push_back(Sample { slot, rgb });
     }
 
     pub(crate) fn finish(self, root: &Path) -> Result<Option<PathBuf>> {
@@ -181,12 +201,12 @@ impl ScreenMovie {
             let [width, height] = SIZE.map(|n| n as u32);
             let mut encoder = png::Encoder::new(scratch.as_file_mut(), width, height);
             encoder.set_color(png::ColorType::Rgb);
-            encoder.set_animated((self.last_slot + 1) as u32, 1)?;
+            encoder.set_animated((self.last_slot + 1 - self.first_slot) as u32, 1)?;
             encoder.set_frame_delay(FRAME_MS, 1000)?;
             let mut writer = encoder.write_header()?;
             let black = vec![0; SIZE[0] * SIZE[1] * 3];
             let mut samples = self.samples.into_iter().peekable();
-            for slot in 0..=self.last_slot {
+            for slot in self.first_slot..=self.last_slot {
                 if samples.peek().is_some_and(|sample| sample.slot == slot) {
                     writer.write_image_data(&samples.next().unwrap().rgb)?;
                 } else {
@@ -380,5 +400,63 @@ mod tests {
             .read_info()
             .unwrap();
         assert_eq!(reader.info().animation_control.unwrap().num_frames, 240);
+    }
+    #[test]
+    fn latest_window_forgets_old_frames_and_preserves_gaps() {
+        let temp = tempfile::tempdir().unwrap();
+        let now = Instant::now();
+        let mut movie = ScreenMovie::new(crate::config::RecordWindow::Latest);
+        for (ms, id) in [(0, 1), (10, 2), (510, 3), (60000, 4), (60260, 5)] {
+            let color = if id < 4 {
+                [212, 0, 0, 255]
+            } else {
+                [0, 123, 0, 255]
+            };
+            feed(
+                &mut movie,
+                now + Duration::from_millis(ms),
+                id,
+                "battle",
+                color,
+                |_| {},
+            );
+        }
+        // Slots 0 and 1 have expired. Slot 240 needs a new witness after the gap.
+        assert_eq!(
+            movie.samples.iter().map(|s| s.slot).collect::<Vec<_>>(),
+            [2, 241]
+        );
+        let path = movie.finish(temp.path()).unwrap().unwrap();
+        let mut reader = png::Decoder::new(BufReader::new(fs::File::open(path).unwrap()))
+            .read_info()
+            .unwrap();
+        assert_eq!(reader.info().animation_control.unwrap().num_frames, 240);
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        for i in 0..240 {
+            reader.next_frame(&mut pixels).unwrap();
+            let expected = match i {
+                0 => [212, 0, 0],
+                239 => [0, 123, 0],
+                _ => [0; 3],
+            };
+            assert_eq!(&pixels[..3], &expected, "frame {i}");
+        }
+    }
+    #[test]
+    fn latest_window_can_expire_during_disconnect_without_allocating_the_gap() {
+        let now = Instant::now();
+        let mut movie = ScreenMovie::new(crate::config::RecordWindow::Latest);
+        for id in [1, 2] {
+            feed(&mut movie, now, id, "battle", [0, 123, 0, 255], |_| {});
+        }
+        assert_eq!(movie.samples.len(), 1);
+        movie.gap(now + Duration::from_secs(86400));
+        assert!(movie.samples.is_empty());
+        assert!(
+            movie
+                .finish(tempfile::tempdir().unwrap().path())
+                .unwrap()
+                .is_none()
+        );
     }
 }

@@ -1235,6 +1235,13 @@ impl MirrorCanvas {
     }
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordWindow {
+    First,
+    Latest,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Quest {
@@ -1278,6 +1285,7 @@ pub struct Quest {
     pub diagnostic_frames: u8,
     #[serde(default)]
     pub record_screen: bool,
+    pub record_window: Option<RecordWindow>,
     #[serde(default)]
     pub flow: BTreeMap<FlowScreen, FlowPanel>,
     pub command_spell: Option<crate::command_spell::Profile>,
@@ -1454,6 +1462,10 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
         ensure!(q.mirrored, "mirror_canvas requires mirrored: true");
         canvas.resolve(canvas.window)?;
     }
+    ensure!(
+        q.record_screen || q.record_window.is_none(),
+        "record_window には record_screen: true が必要です"
+    );
     ensure!(q.diagnostic_frames <= 100, "diagnostic_frames: 0〜100");
     ensure!(
         q.version == 1 && !q.quest.trim().is_empty() && !q.party.trim().is_empty(),
