@@ -127,6 +127,17 @@ fn animation_skip_only_accepts_the_verified_skill_animation() {
     let mut animation = battle.clone();
     animation.id += 1;
     animation.screen = "skill_animation".into();
+    for change in [
+        |o: &mut Observation| o.screen_overlap = true,
+        |o: &mut Observation| o.mirror_canvas = Some([0, 0, 868, 440]),
+    ] {
+        let mut altered = animation.clone();
+        change(&mut altered);
+        assert!(guard_animation_skip(&battle, &altered).is_err());
+        let mut altered = battle.clone();
+        change(&mut altered);
+        assert!(guard_animation_skip(&altered, &animation).is_err());
+    }
     let skip = guard_animation_skip(&battle, &animation).unwrap();
     assert_eq!(skip.method(), "tap");
     assert_eq!(skip.arguments(), &serde_json::json!({"x":276,"y":336}));
@@ -280,6 +291,9 @@ fn enemy_clear_requires_third_card_and_fresh_identical_confirmation() {
     clear.picks = 0;
     assert!(guard_animation_skip(&cards, &clear).is_err());
     cards.picks = 2;
+    let mut overlap = clear.clone();
+    overlap.screen_overlap = true;
+    assert!(guard_animation_skip(&cards, &overlap).is_err());
     let skip = guard_animation_skip(&cards, &clear).unwrap();
     assert!(skip.verify_latest(&clear).is_err());
     clear.id += 1;

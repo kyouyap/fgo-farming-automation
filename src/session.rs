@@ -607,8 +607,8 @@ pub fn drive(
         ensure!(request != Some(Request::Immediate), "手動停止");
         if let Some(card) = final_card.take()
             && d.now().duration_since(last) < Duration::from_secs(90)
-            && card.geometry == before.geometry
-            && card.capture_origins == before.capture_origins
+            && crate::vision::CaptureView::capture(&card)
+                .is_some_and(|view| view.continues(&before))
             && r.run.active
         {
             match before.screen.as_str() {
@@ -629,8 +629,8 @@ pub fn drive(
             eprintln!("演出確認 +{}ms {}", elapsed.as_millis(), before.screen);
             if elapsed >= Duration::from_secs(2) {
                 eprintln!("演出タップ見送り 検出期限");
-            } else if skill.geometry != before.geometry
-                || skill.capture_origins != before.capture_origins
+            } else if !crate::vision::CaptureView::capture(&skill)
+                .is_some_and(|view| view.continues(&before))
             {
                 eprintln!("演出タップ見送り 表示変更");
             } else {

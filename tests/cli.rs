@@ -209,6 +209,7 @@ fn changed_support_before_input_rechecks_list_without_sending_stale_pick() {
 #[test]
 fn one_skill_only_accelerates_once_even_with_repeated_animation_frames() {
     struct Replay {
+        changed_canvas: bool,
         step: usize,
         taps: Vec<serde_json::Value>,
     }
@@ -236,6 +237,9 @@ fn one_skill_only_accelerates_once_even_with_repeated_animation_frames() {
             )?;
             o.id = self.step as u64;
             o.screen = screen.to_string();
+            if self.step == 4 && self.changed_canvas {
+                o.mirror_canvas = Some([0, 0, 868, 440]);
+            }
             if self.step == 3 {
                 o.enemy_target = Some(2);
                 o.ready.clear();
@@ -252,43 +256,46 @@ fn one_skill_only_accelerates_once_even_with_repeated_animation_frames() {
             Ok(())
         }
     }
-    let tmp = tempfile::tempdir().unwrap();
-    let mut journal = Journal::open(tmp.path()).unwrap();
-    let run = journal.start(Path::new("q"), "h").unwrap();
-    let mut quest = q();
-    quest.mirrored = true;
-    quest.confirm_departure = true;
-    quest.turns[0].actions.push(Action::Skill {
-        skill: Skill {
-            servant: 1,
-            slot: 1,
-            target: None,
-        },
-    });
-    let mut runner = fgo::runner::Runner::new(quest, run, None);
-    runner.record(&mut journal, Event::Depart).unwrap();
-    let mut device = Replay {
-        step: 0,
-        taps: vec![],
-    };
-    runner.resume_turn_one(&device.observe().unwrap()).unwrap();
-    device.step = 0;
-    assert!(
-        drive(
-            &mut device,
-            &mut runner,
-            &mut journal,
-            &AtomicBool::new(false)
-        )
-        .is_err()
-    );
-    assert_eq!(device.step, 8);
-    assert_eq!(device.taps[0], serde_json::json!({"x":83,"y":343}));
-    if std::env::var_os("FGO_NO_SKILL_SKIP").is_none() {
-        assert_eq!(device.taps[1], serde_json::json!({"x":237,"y":259}));
-        assert_eq!(device.taps.len(), 2);
-    } else {
-        assert_eq!(device.taps.len(), 1);
+    for changed_canvas in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut journal = Journal::open(tmp.path()).unwrap();
+        let run = journal.start(Path::new("q"), "h").unwrap();
+        let mut quest = q();
+        quest.mirrored = true;
+        quest.confirm_departure = true;
+        quest.turns[0].actions.push(Action::Skill {
+            skill: Skill {
+                servant: 1,
+                slot: 1,
+                target: None,
+            },
+        });
+        let mut runner = fgo::runner::Runner::new(quest, run, None);
+        runner.record(&mut journal, Event::Depart).unwrap();
+        let mut device = Replay {
+            changed_canvas,
+            step: 0,
+            taps: vec![],
+        };
+        runner.resume_turn_one(&device.observe().unwrap()).unwrap();
+        device.step = 0;
+        assert!(
+            drive(
+                &mut device,
+                &mut runner,
+                &mut journal,
+                &AtomicBool::new(false)
+            )
+            .is_err()
+        );
+        assert_eq!(device.step, 8);
+        assert_eq!(device.taps[0], serde_json::json!({"x":83,"y":343}));
+        if !changed_canvas && std::env::var_os("FGO_NO_SKILL_SKIP").is_none() {
+            assert_eq!(device.taps[1], serde_json::json!({"x":237,"y":259}));
+            assert_eq!(device.taps.len(), 2);
+        } else {
+            assert_eq!(device.taps.len(), 1);
+        }
     }
 }
 

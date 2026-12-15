@@ -819,10 +819,7 @@ pub fn guard_animation_skip(before: &Observation, now: &Observation) -> Result<C
     ensure!(now.id > before.id, "stale frame");
     ensure!(
         now.screen == expected
-            && now.geometry == before.geometry
-            && now.capture_origins == before.capture_origins
-            && now.capture_origins.is_some()
-            && now.geometry.window != 0,
+            && crate::vision::CaptureView::capture(before).is_some_and(|view| view.continues(now)),
         "戦闘演出を確認できません"
     );
     let [x, y] = now.geometry.points([0.20, 0.56])?;
