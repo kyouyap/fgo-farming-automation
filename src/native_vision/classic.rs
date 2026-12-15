@@ -1,13 +1,15 @@
 //! Conservative recognition for a normal 16:9 FGO game viewport.
 //!
 //! `Scene` is the only data shape crossing this boundary.  It carries a
-//! screen state that has one unambiguous JP template, then `apply` translates
+//! screen state that has one unambiguous server template, then `apply` translates
 //! it into the runner's existing observation.  A missing or repeated template
 //! therefore remains `unknown` and cannot cause an input.
 
 use super::{Pixels, Rect, Template};
-use crate::{catalog::Catalog, vision::Observation};
-use std::{fs::File, path::Path};
+use crate::{catalog::Catalog, config::GameServer, vision::Observation};
+use std::fs::File;
+#[cfg(test)]
+use std::path::Path;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scene {
@@ -25,8 +27,6 @@ enum Scene {
     Refill,
 }
 
-const UPSTREAM: &str = ".local/upstream/mash/src-tauri/resources/servers/jp/templates";
-
 pub(super) fn observe(game: &Pixels, catalog: &Catalog, out: &mut Observation) -> bool {
     if game.width * 9 != game.height * 16 || game.width < 320 || game.height < 180 {
         return false;
@@ -42,11 +42,14 @@ pub(super) fn classify(
 ) -> bool {
     let mut scenes = PROBES
         .iter()
-        .filter_map(|probe| matches(game, probe).then_some(probe.scene))
+        .filter_map(|probe| matches(game, catalog.server, probe).then_some(probe.scene))
         .collect::<Vec<_>>();
 
     scenes.dedup();
-    if !results_only && (scenes.is_empty() || scenes == [Scene::Battle]) && command_cards(game) {
+    if !results_only
+        && (scenes.is_empty() || scenes == [Scene::Battle])
+        && command_cards(game, catalog.server)
+    {
         out.screen = "cards".into();
         return true;
     }
@@ -168,12 +171,13 @@ const PROBES: &[Probe] = &[
     },
 ];
 
-fn matches(game: &Pixels, probe: &Probe) -> bool {
+fn matches(game: &Pixels, server: GameServer, probe: &Probe) -> bool {
     let path = match probe.path.strip_prefix("shared/") {
-        Some(name) => Path::new(UPSTREAM)
-            .join("../../shared/templates")
-            .join(name),
-        None => Path::new(UPSTREAM).join(probe.path),
+        Some(name) => std::path::Path::new(
+            ".local/upstream/mash/src-tauri/resources/servers/shared/templates",
+        )
+        .join(name),
+        None => server.templates().join(probe.path),
     };
     let Ok(file) = File::open(path) else {
         return false;
@@ -181,7 +185,7 @@ fn matches(game: &Pixels, probe: &Probe) -> bool {
     let Ok(template) = Pixels::read(file) else {
         return false;
     };
-    // JP upstream templates are at 2560x1440.  Scaling both axes separately
+    // Mash templates are at 2560x1440.  Scaling both axes separately
     // retains the original screen-relative position on valid 16:9 captures.
     let template_width = (template.width * game.width)
         .div_ceil(probe.reference_width)
@@ -239,7 +243,7 @@ fn party_matches(game: &Pixels, catalog: &Catalog) -> bool {
         threshold: 0.75,
         reference_width: 2560,
     };
-    if !matches(game, &header) || catalog.party.as_os_str().is_empty() {
+    if !matches(game, catalog.server, &header) || catalog.party.as_os_str().is_empty() {
         return false;
     }
     let Ok(file) = File::open(&catalog.party) else {
@@ -256,9 +260,16 @@ fn party_matches(game: &Pixels, catalog: &Catalog) -> bool {
         .is_some()
 }
 
-pub(super) fn probe(game: &Pixels, path: &'static str, region: [f64; 4], threshold: f64) -> bool {
+pub(super) fn probe(
+    game: &Pixels,
+    server: GameServer,
+    path: &'static str,
+    region: [f64; 4],
+    threshold: f64,
+) -> bool {
     matches(
         game,
+        server,
         &Probe {
             scene: Scene::Support,
             path,
@@ -269,7 +280,7 @@ pub(super) fn probe(game: &Pixels, path: &'static str, region: [f64; 4], thresho
     )
 }
 
-fn command_cards(game: &Pixels) -> bool {
+fn command_cards(game: &Pixels, server: GameServer) -> bool {
     let area = Rect(
         game.width * 85 / 100,
         game.height * 4 / 100,
@@ -277,7 +288,9 @@ fn command_cards(game: &Pixels) -> bool {
         game.height * 9 / 100,
     );
     [1, 2].into_iter().any(|key| {
-        let file = Path::new(UPSTREAM).join(format!("battle/button_battle_speed_{key}.png"));
+        let file = server
+            .templates()
+            .join(format!("battle/button_battle_speed_{key}.png"));
         let Some(img) = File::open(file)
             .ok()
             .and_then(|file| Pixels::read(file).ok())
@@ -311,8 +324,12 @@ mod tests {
     #[test]
     fn one_result_template_selects_its_observable_screen() {
         let template = Pixels::read(
-            File::open(Path::new(UPSTREAM).join("battle-result/text_battle_result_bond.png"))
-                .unwrap(),
+            File::open(
+                GameServer::Jp
+                    .templates()
+                    .join("battle-result/text_battle_result_bond.png"),
+            )
+            .unwrap(),
         )
         .unwrap();
         let mut image = vec![24; 2560 * 1440];
@@ -325,6 +342,29 @@ mod tests {
         let mut observation = Observation::default();
         assert!(observe(&image, &Catalog::default(), &mut observation));
         assert_eq!(observation.screen, "win");
+    }
+
+    #[test]
+    fn chinese_result_uses_the_selected_server_only() {
+        let root = Path::new(
+            ".local/upstream/mash/sidecar/cv-code/tests/test_data/screenshots/battle_result",
+        );
+        for (file, label) in [
+            ("cn_loot_event.png", "loot"),
+            ("cn_bond_level_up_6.png", "bond_up"),
+        ] {
+            let image = Pixels::read(File::open(root.join(file)).unwrap()).unwrap();
+            let mut out = Observation::default();
+            let cn = Catalog {
+                server: GameServer::Cn,
+                ..Default::default()
+            };
+            classify(&image, &cn, &mut out, true);
+            assert_eq!(out.screen, label, "{file} {}x{}", image.width, image.height);
+            let mut jp = Observation::default();
+            classify(&image, &Catalog::default(), &mut jp, true);
+            assert_ne!(jp.screen, label);
+        }
     }
 
     #[test]

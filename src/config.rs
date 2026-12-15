@@ -1,6 +1,40 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum GameServer {
+    #[default]
+    Jp,
+    Cn,
+    Tw,
+}
+
+impl GameServer {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Jp => "jp",
+            Self::Cn => "cn",
+            Self::Tw => "tw",
+        }
+    }
+    pub fn templates(self) -> std::path::PathBuf {
+        std::path::Path::new(".local/upstream/mash/src-tauri/resources/servers")
+            .join(self.code())
+            .join("templates")
+    }
+    pub fn support_anchor(self) -> std::path::PathBuf {
+        self.templates()
+            .join("screen_support/button_support_form_confirm.png")
+    }
+    pub(crate) fn registration(self, root: &std::path::Path) -> std::path::PathBuf {
+        if self == Self::Jp {
+            root.to_owned()
+        } else {
+            root.join("servers").join(self.code())
+        }
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Color {
     Arts,
@@ -834,6 +868,8 @@ impl MirrorCanvas {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Quest {
+    #[serde(default)]
+    pub server: GameServer,
     pub servant_details: Option<ServantDetails>,
     pub mirror_canvas: Option<MirrorCanvas>,
     #[serde(default)]

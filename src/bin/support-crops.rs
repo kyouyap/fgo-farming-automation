@@ -9,6 +9,8 @@ use std::path::PathBuf;
 )]
 struct Args {
     image: PathBuf,
+    #[arg(long,conflicts_with_all=["tab_yaml","anchor","library","include_crops"],help="選択サーバーの登録画像でGUI用の候補を返します")]
+    profile_library: bool,
     #[arg(
         long,
         conflicts_with = "tab_yaml",
@@ -19,11 +21,8 @@ struct Args {
     tab_yaml: Option<PathBuf>,
     #[arg(long,requires="tab_yaml",value_parser=["on","off"])]
     tab_state: Option<String>,
-    #[arg(
-        long,
-        default_value = ".local/upstream/mash/src-tauri/resources/servers/jp/templates/screen_support/button_support_form_confirm.png"
-    )]
-    anchor: PathBuf,
+    #[arg(long)]
+    anchor: Option<PathBuf>,
     #[arg(long, help = "登録済み画像のディレクトリを指定して各行と照合します")]
     library: Option<PathBuf>,
     #[arg(
@@ -41,20 +40,28 @@ fn main() -> Result<()> {
         println!("{}", path.display());
         return Ok(());
     }
-    let canvas = if let Some(path) = args.quest {
-        fgo::config::parse(&std::fs::read_to_string(path)?)?.mirror_canvas
-    } else {
-        None
-    };
+    let quest = args
+        .quest
+        .map(|p| fgo::config::parse(&std::fs::read_to_string(p)?))
+        .transpose()?;
+    let canvas = quest.as_ref().and_then(|q| q.mirror_canvas);
+    let server = quest.as_ref().map(|q| q.server).unwrap_or_default();
+    if args.profile_library {
+        let rows =
+            support::preview_library(&args.image, std::path::Path::new(".local"), server, canvas)?;
+        println!("{}", serde_json::json!({"server":server,"rows":rows}));
+        return Ok(());
+    }
+    let anchor = args.anchor.unwrap_or_else(|| server.support_anchor());
     let json = match args.library {
         Some(path) => serde_json::to_string(&support::match_library(
             &args.image,
-            &args.anchor,
+            &anchor,
             &path,
             args.include_crops,
             canvas,
         )?)?,
-        None => serde_json::to_string(&support::candidates_in(&args.image, &args.anchor, canvas)?)?,
+        None => serde_json::to_string(&support::candidates_in(&args.image, &anchor, canvas)?)?,
     };
     println!("{json}");
     Ok(())

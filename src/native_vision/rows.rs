@@ -18,6 +18,7 @@ use std::{
 };
 
 pub(super) const SIZE: [usize; 2] = [1920, 1080];
+#[cfg(test)]
 const CONFIRM: &str = ".local/upstream/mash/src-tauri/resources/servers/jp/templates/screen_support/button_support_form_confirm.png";
 const GRAND: &str = ".local/upstream/mash/src-tauri/resources/servers/shared/templates/icon_grand_craft_essence.png";
 const BOND: &str =
@@ -127,7 +128,7 @@ pub(crate) fn observe(
         .then(|| bond_effect_template(&catalog.templates))
         .transpose()?;
 
-    let tops = button_tops(source, Path::new(CONFIRM))?;
+    let tops = button_tops(source, &catalog.server.support_anchor())?;
     if tops.is_empty() {
         out.screen = "unknown".into();
         return Ok(());
@@ -313,8 +314,8 @@ pub(super) fn complete_row(source_y: usize, height: usize) -> Option<(f64, usize
 
 pub(super) fn button_tops(game: &Pixels, anchor: &Path) -> Result<Vec<usize>> {
     let icon = support::confirm_button(anchor)?;
-    let width = (game.width * 179 + 1280) / 2560;
-    let height = (game.height * 88 + 720) / 1440;
+    let width = (game.width * icon.width + 1280) / 2560;
+    let height = (game.height * icon.height + 720) / 1440;
     if width == 0 || height == 0 {
         return Ok(vec![]);
     }

@@ -12,7 +12,13 @@ struct SupportImages: View {
         let png: Data?
     }
 
+    private struct Preview: Decodable {
+        let server: String
+        let rows: [[Match]]
+    }
+
     struct Crop: Identifiable {
+        let server: String
         let id: String
         let kind: String
         let label: String
@@ -25,7 +31,13 @@ struct SupportImages: View {
             guard !name.isEmpty, name.first != ".", !name.contains("/"), !name.contains(":") else {
                 throw NSError(domain: "SupportImages", code: 1, userInfo: [NSLocalizedDescriptionKey: "登録名を確認してください"])
             }
-            let dir = root.appendingPathComponent(".local/support-library").appendingPathComponent(name)
+            let folder: String
+            switch server {
+            case "jp": folder = ".local/support-library"
+            case "cn", "tw": folder = ".local/servers/" + server + "/support-library"
+            default: throw CocoaError(.fileReadCorruptFile)
+            }
+            let dir = root.appendingPathComponent(folder).appendingPathComponent(name)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let path = dir.appendingPathComponent(kind + "-" + UUID().uuidString + ".png")
             guard let data = normalizedPNG ?? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
@@ -40,10 +52,7 @@ struct SupportImages: View {
         let p = Process(), pipe = Pipe()
         p.currentDirectoryURL = root
         p.executableURL = root.appendingPathComponent("target/debug/support-crops")
-        let library = root.appendingPathComponent(".local/support-library")
-        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true,
-                                                attributes: [.posixPermissions: 0o700])
-        p.arguments = [file.path, "--library", library.path, "--include-crops"] + (profile.map { ["--quest", $0.path] } ?? [])
+        p.arguments = [file.path, "--profile-library"] + (profile.map { ["--quest", $0.path] } ?? [])
         p.standardOutput = pipe
         try p.run()
         let json = pipe.fileHandleForReading.readDataToEndOfFile()
@@ -52,7 +61,8 @@ struct SupportImages: View {
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        let rows = try JSONDecoder().decode([[Match]].self, from: json)
+        let preview = try JSONDecoder().decode(Preview.self, from: json)
+        let rows = preview.rows
         let names = ["portrait": ("portrait", "顔"), "player": ("player", "名前"),
                      "normal_ce": ("ce", "通常礼装"), "grand_ce1": ("grand-1", "冠位礼装 1"),
                      "grand_ce2": ("grand-2", "冠位礼装 2"), "grand_ce3": ("grand-3", "冠位礼装 3")]
@@ -73,7 +83,7 @@ struct SupportImages: View {
                 case .ambiguous: registration = "複数の登録名が一致"
                 case .unmatched: registration = "一致なし"
                 }
-                result.append(Crop(id: "\(index)-\(kind)", kind: kind,
+                result.append(Crop(server: preview.server, id: "\(index)-\(kind)", kind: kind,
                                    label: "\(index + 1)行目  " + label,
                                    registration: registration, image: crop, normalizedPNG: match.png))
             }

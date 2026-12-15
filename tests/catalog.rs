@@ -259,3 +259,37 @@ fn automatic_cast_preflight_requires_actor_and_priority_evidence_only_when_used(
         assert!(!error.contains(name), "{name}: {error}");
     }
 }
+
+#[test]
+fn server_catalog_is_explicit_and_never_borrows_japanese_assets() {
+    use fgo::config::GameServer;
+    let tmp = tempfile::tempdir().unwrap();
+    let base =
+        "version: 1\nquest: q\nparty: p\nsupport: {}\nruns: 1\nturns: [{wave: 1, actions: []}]";
+    assert_eq!(parse(base).unwrap().server, GameServer::Jp);
+    assert!(parse(&format!("{base}\nserver: ../jp")).is_err());
+    for server in [GameServer::Jp, GameServer::Cn, GameServer::Tw] {
+        let root = tmp.path();
+        let folder = if server == GameServer::Jp {
+            root.to_owned()
+        } else {
+            root.join("servers").join(server.code())
+        };
+        let quest = parse(&format!("{base}\nserver: {}", server.code())).unwrap();
+        assert!(resolve(&quest, root).is_err());
+        std::fs::create_dir_all(folder.join("templates")).unwrap();
+        std::fs::write(
+            folder.join("catalog.json"),
+            r#"{"parties":{"p":"party.png"}}"#,
+        )
+        .unwrap();
+        std::fs::write(folder.join("party.png"), server.code()).unwrap();
+        let cat = resolve(&quest, root).unwrap();
+        assert_eq!(cat.server, server);
+        let (pinned, _dir) = cat.pin(&quest, root).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(pinned.party).unwrap(),
+            server.code()
+        );
+    }
+}

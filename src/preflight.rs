@@ -29,7 +29,7 @@ fn verify_git(path: &Path, pin: &Pin) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn dependencies(root: &Path) -> Result<()> {
+pub(crate) fn dependencies(root: &Path, server: crate::config::GameServer) -> Result<()> {
     let pins: Pins =
         serde_json::from_slice(&fs::read("upstream.lock.json").context("upstream.lock.json")?)?;
     let upstream = root.join("upstream");
@@ -38,7 +38,7 @@ pub(crate) fn dependencies(root: &Path) -> Result<()> {
         verify_git(&path, &pin).with_context(|| path.display().to_string())?;
     }
     let mash = upstream.join("mash");
-    for server in ["jp", "shared"] {
+    for server in [server.code(), "shared"] {
         let folder = mash
             .join("src-tauri/resources/servers")
             .join(server)

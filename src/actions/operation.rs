@@ -476,7 +476,7 @@ pub fn run(
     let data = std::fs::read(yaml)?;
     let task = Task::parse(&data)?;
     let root = Path::new(".local");
-    crate::preflight::dependencies(root)?;
+    crate::preflight::dependencies(root, Default::default())?;
     let _lock = crate::journal::lock_device(root)?;
     let mut reader = task.reader(yaml)?;
     let pin = reader.pin(&data)?;

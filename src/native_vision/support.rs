@@ -131,7 +131,7 @@ pub(super) fn registration_frame(viewport: Pixels) -> Pixels {
 pub(super) fn confirm_button(anchor: &Path) -> Result<Pixels> {
     let icon = Pixels::read(File::open(anchor)?)?;
     ensure!(
-        (icon.width, icon.height) == (179, 88),
+        matches!((icon.width, icon.height), (179, 88) | (173, 85)),
         "サポート確認ボタンの寸法が異なります"
     );
     Ok(icon)
@@ -141,7 +141,10 @@ const MIRROR_VISIBLE_TOPS: std::ops::RangeInclusive<usize> = 111..=298;
 
 fn mirror_rows(frame: &Pixels, anchor: &Path) -> Result<Vec<Candidate>> {
     let icon = confirm_button(anchor)?;
-    let button = Template::new(&icon.resize_area(49, 24)).context("確認ボタンの画像が不正です")?;
+    let width = (icon.width * 697 + 1280) / 2560;
+    let height = (icon.height * 392 + 720) / 1440;
+    let button =
+        Template::new(&icon.resize_area(width, height)).context("確認ボタンの画像が不正です")?;
     let mut rows = vec![];
     // Overlapping strips include buttons crossing a strip boundary.
     let mut previous = 0;
@@ -149,7 +152,7 @@ fn mirror_rows(frame: &Pixels, anchor: &Path) -> Result<Vec<Candidate>> {
         let Some(hit) = button.locate(frame, Rect(680, y, 78, 48), 0.80) else {
             continue;
         };
-        let top = hit.point[1] - 12 - live::SUPPORT_VIEW.1;
+        let top = hit.point[1] - height / 2 - live::SUPPORT_VIEW.1;
         if !MIRROR_VISIBLE_TOPS.contains(&top) || top < previous + 70 {
             continue;
         }
@@ -251,8 +254,35 @@ pub fn match_library(
     include_crops: bool,
     canvas: Option<MirrorCanvas>,
 ) -> Result<Vec<Vec<CropMatch>>> {
-    let saved = SavedRows::read(source, anchor, canvas)?;
     let (library, _) = read_library(library_root)?;
+    matched_rows(source, anchor, &library, include_crops, canvas)
+}
+
+/// Preview a workspace even before its first registration. Reading candidates
+/// must not create a library or fall back to another server's images.
+pub fn preview_library(
+    source: &Path,
+    root: &Path,
+    server: crate::config::GameServer,
+    canvas: Option<MirrorCanvas>,
+) -> Result<Vec<Vec<CropMatch>>> {
+    let folder = server.registration(root).join("support-library");
+    let library = if folder.try_exists()? {
+        read_library(&folder)?.0
+    } else {
+        Library::new()
+    };
+    matched_rows(source, &server.support_anchor(), &library, true, canvas)
+}
+
+fn matched_rows(
+    source: &Path,
+    anchor: &Path,
+    library: &Library,
+    include_crops: bool,
+    canvas: Option<MirrorCanvas>,
+) -> Result<Vec<Vec<CropMatch>>> {
+    let saved = SavedRows::read(source, anchor, canvas)?;
     let include_crops = include_crops && saved.needs_normalized_crop();
     saved
         .rows

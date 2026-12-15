@@ -56,12 +56,10 @@ impl LiveReader {
                 mirrored_dimensions(w, h),
                 "missing or mismatched mirroring calibration ({w}x{h}px)"
             );
-            if self
-                .calibrated
-                .as_ref()
-                .is_none_or(|reader| reader.root != catalog.templates)
-            {
-                self.calibrated = Some(Recognizer::open(&catalog.templates)?);
+            if self.calibrated.as_ref().is_none_or(|reader| {
+                reader.root != catalog.templates || reader.server != catalog.server
+            }) {
+                self.calibrated = Some(Recognizer::for_server(&catalog.templates, catalog.server)?);
             }
             let reader = self.calibrated.as_ref().context("missing calibration")?;
             out.capture_origins = Some(
@@ -79,8 +77,12 @@ impl LiveReader {
                 .as_ref()
                 .filter(|p| **p != reader.root)
             {
-                if self.variant.as_ref().is_none_or(|v| v.root != *path) {
-                    self.variant = Some(Recognizer::open(path)?);
+                if self
+                    .variant
+                    .as_ref()
+                    .is_none_or(|v| v.root != *path || v.server != catalog.server)
+                {
+                    self.variant = Some(Recognizer::for_server(path, catalog.server)?);
                 }
                 self.variant.as_ref().context("missing battle variant")?
             } else {

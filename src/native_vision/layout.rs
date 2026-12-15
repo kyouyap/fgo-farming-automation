@@ -110,6 +110,7 @@ pub(super) fn observe(
         "support" => {
             if classic::probe(
                 game,
+                catalog.server,
                 "screen_support/dialog_refresh_support.png",
                 [0.411, 0.142, 0.182, 0.089],
                 0.85,
@@ -124,12 +125,14 @@ pub(super) fn observe(
             out.caster_tab = (on != off).then_some(on);
             out.end = classic::probe(
                 game,
+                catalog.server,
                 "shared/ui_scroll_bar_end.png",
                 [0.937, 0.904, 0.063, 0.096],
                 0.85,
             );
             out.refresh_ready = classic::probe(
                 game,
+                catalog.server,
                 "shared/screen_support_refresh_button.png",
                 [0.711, 0.176, 0.03, 0.045],
                 0.75,

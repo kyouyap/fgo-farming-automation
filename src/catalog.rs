@@ -26,6 +26,8 @@ struct Index {
 }
 #[derive(Clone, Serialize, Debug, Default)]
 pub struct Catalog {
+    #[serde(skip)]
+    pub server: crate::config::GameServer,
     pub player_aliases: HashMap<String, String>,
     pub friend_template_height: Option<std::num::NonZeroU32>,
     pub name: Option<String>,
@@ -85,7 +87,7 @@ pub struct Catalog {
     pub digest: String,
 }
 pub fn resolve(q: &Quest, root: &Path) -> Result<Catalog> {
-    resolve_in(q, root, None, false)
+    resolve_in(q, &q.server.registration(root), None, false)
 }
 fn resolve_in(
     q: &Quest,
@@ -332,6 +334,7 @@ fn resolve_in(
         })
         .transpose()?;
     Ok(Catalog {
+        server: q.server,
         party_selection,
         registration,
         flow,
@@ -409,7 +412,7 @@ impl Catalog {
             .prefix("session-")
             .tempdir_in(root)?;
         fs::create_dir(dir.path().join("templates"))?;
-        let mut frozen = resolve_in(q, root, Some(dir.path()), false)?;
+        let mut frozen = resolve_in(q, &q.server.registration(root), Some(dir.path()), false)?;
         ensure!(frozen.digest == self.digest, "手本が変更されています");
         frozen.templates = dir.path().join("templates");
         frozen.party = dir.path().join("party.png");

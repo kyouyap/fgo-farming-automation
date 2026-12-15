@@ -133,6 +133,7 @@ struct CountRegions {
 }
 
 pub struct Recognizer {
+    server: crate::config::GameServer,
     root: std::path::PathBuf,
     origins: Option<CaptureOrigins>,
     templates: BTreeMap<String, Template>,
@@ -141,6 +142,9 @@ pub struct Recognizer {
 
 impl Recognizer {
     pub fn open(root: &Path) -> Result<Self> {
+        Self::for_server(root, Default::default())
+    }
+    pub fn for_server(root: &Path, server: crate::config::GameServer) -> Result<Self> {
         let calibration: Calibration =
             serde_json::from_slice(&fs::read(root.join("preview.json"))?)?;
         ensure!(
@@ -174,10 +178,9 @@ impl Recognizer {
                 templates.insert(name.to_owned(), template);
             }
         }
-        // Mash compares this JP template after scaling from its static reference width of 2560.
-        let path = Path::new(
-            ".local/upstream/mash/src-tauri/resources/servers/jp/templates/battle-result/text_battle_result_bond.png",
-        );
+        let path = server
+            .templates()
+            .join("battle-result/text_battle_result_bond.png");
         if path.is_file() {
             let bond = Pixels::read(File::open(path)?)?;
             let bond = bond.resize_area(
@@ -195,6 +198,7 @@ impl Recognizer {
         };
         Ok(Self {
             root: root.to_owned(),
+            server,
             origins: calibration.battle,
             templates,
             count_regions,

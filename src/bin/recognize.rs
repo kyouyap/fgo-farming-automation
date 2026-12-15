@@ -7,6 +7,8 @@ use std::time::Instant;
 #[derive(Parser)]
 #[command(about = "Recognize saved calibrated PNG frames without issuing input")]
 struct Args {
+    #[arg(long, value_enum, default_value = "jp")]
+    server: fgo::config::GameServer,
     #[arg(long)]
     templates: PathBuf,
     #[arg(required = true)]
@@ -15,7 +17,7 @@ struct Args {
 
 fn main() -> Result<()> {
     let args = Args::parse();
-    let recognizer = Recognizer::open(&args.templates)?;
+    let recognizer = Recognizer::for_server(&args.templates, args.server)?;
     for frame in args.frames {
         let start = Instant::now();
         let result = recognizer.recognize(&frame);

@@ -41,6 +41,15 @@ enum SupportImagesTest {
         _ = try portrait.save(root: dir, group: "duplicate")
         let ambiguous = try SupportImages.read(root: dir, file: frame)
         precondition(ambiguous[0].registration == "複数の登録名が一致")
+        let cn = dir.appendingPathComponent("demo.yaml")
+        try "version: 1\nquest: q\nparty: p\nserver: cn\nsupport: {}\nruns: 1\nturns: [{wave: 1, actions: []}]".write(to: cn, atomically: true, encoding: .utf8)
+        let sourceCN = dir.appendingPathComponent(".local/upstream/mash/sidecar/cv-code/tests/test_data/screenshots/support/cn_grand_bond.png")
+        let chinese = try SupportImages.read(root: dir, file: sourceCN, profile: cn)
+        precondition(chinese.count == 12 && chinese.allSatisfy { $0.server == "cn" && $0.registration == "一致なし" })
+        let other = try chinese[0].save(root: dir, group: "sample")
+        precondition(other.path.contains("/.local/servers/cn/support-library/sample/"))
+        let reread = try SupportImages.read(root: dir, file: sourceCN, profile: cn)
+        precondition(reread[0].registration == "sample")
         print("2 rows, 12 previews, variant and CE matched, duplicate flagged")
     }
 }

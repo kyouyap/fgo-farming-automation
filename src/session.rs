@@ -1087,7 +1087,7 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         cat.preflight(&q)?;
     }
     if !offline {
-        crate::preflight::dependencies(root)?;
+        crate::preflight::dependencies(root, q.server)?;
     }
     let ce = cat.ce;
     if let Command::Check { print_digest, .. } = cmd {
