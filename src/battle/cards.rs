@@ -57,6 +57,8 @@ pub(super) fn choose(
     }
 
     let mut best = None;
+    let avoid_order_by_owner =
+        needed > 1 && policy.avoid_order_by_owner && known.iter().all(|card| card.owner.is_some());
     let limit = 1_u8 << known.len();
     for mask in (1..limit)
         .rev()
@@ -92,8 +94,22 @@ pub(super) fn choose(
             .chains
             .iter()
             .position(|&kind| (kind == Chain::Brave && brave) || Some(kind) == color_chain);
-        // Prefer a different owner after each face, keeping the highest-ranked face first.
-        if avoided
+        let chain = chain_rank.map(|i| policy.chains[i]);
+        let alternate_avoid =
+            avoid_order_by_owner && chain == Some(Chain::Avoid) && !(prefer_brave && brave);
+        // FGA's Avoid search gives a different previous owner priority before face rank.
+        // Within a fixed combination, this only changes order, not its valid colors.
+        if alternate_avoid {
+            for i in 1..faces.len() {
+                let previous = faces[i - 1].1.owner;
+                if let Some(next) = faces[i..]
+                    .iter()
+                    .position(|(_, face)| face.owner != previous)
+                {
+                    faces[i..=i + next].rotate_right(1);
+                }
+            }
+        } else if avoided
             && faces.len() == 3
             && faces[0].1.owner == faces[1].1.owner
             && faces[0].1.owner != faces[2].1.owner
@@ -102,7 +118,10 @@ pub(super) fn choose(
         }
         let face_rank: [(bool, usize); 3] = std::array::from_fn(|i| {
             faces.get(i).map_or((false, 0), |&(rank, card)| {
-                (avoided && i > 0 && faces[i - 1].1.owner == card.owner, rank)
+                (
+                    (avoided || alternate_avoid) && i > 0 && faces[i - 1].1.owner == card.owner,
+                    rank,
+                )
             })
         });
         let score = (
@@ -111,13 +130,13 @@ pub(super) fn choose(
             face_rank,
         );
         if best.as_ref().is_none_or(|(prior, _)| score < *prior) {
-            let chain = chain_rank.map(|i| policy.chains[i]);
             best = Some((
                 score,
                 Selection {
                     faces: faces.into_iter().map(|(_, face)| face).collect(),
                     chain,
                     verify_owner: avoid_brave
+                        || alternate_avoid
                         || (prefer_brave && brave)
                         || chain == Some(Chain::Brave),
                 },

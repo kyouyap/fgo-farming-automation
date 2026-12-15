@@ -109,6 +109,7 @@ impl CardOrder {
 pub(crate) struct CardPolicy<'a> {
     pub priority: Priority,
     pub chains: &'a [Chain],
+    pub avoid_order_by_owner: bool,
     pub rearrange: bool,
     pub brave: BraveChain,
     pub servants: Option<&'a [ServantTarget]>,
@@ -2152,7 +2153,8 @@ impl Quest {
             let for_scope = |chains, brave| {
                 let wave = self.wave_cards.get(&t.wave);
                 let chains = Self::resolved_chains(wave, chains);
-                needs_owners(self.resolved_brave(wave, brave, chains))
+                self.avoid_order_by_owner(chains)
+                    || needs_owners(self.resolved_brave(wave, brave, chains))
             };
             for_scope(t.chain_priority.as_deref(), t.brave_chain)
                 || t.if_enemies_remain.as_ref().is_some_and(|follow| {
@@ -2187,6 +2189,10 @@ impl Quest {
             .unwrap_or_default()
     }
 
+    fn avoid_order_by_owner(&self, chains: &[Chain]) -> bool {
+        self.mirrored && self.card_order == CardOrder::Fga && chains.contains(&Chain::Avoid)
+    }
+
     fn resolved_brave(
         &self,
         wave: Option<&WaveCards>,
@@ -2219,6 +2225,7 @@ impl Quest {
                 .or(wave_cards.and_then(|w| w.card_priority))
                 .unwrap_or(self.card_priority),
             chains,
+            avoid_order_by_owner: self.avoid_order_by_owner(chains),
             rearrange: rearrange
                 .or(wave_cards.and_then(|w| w.rearrange_cards))
                 .unwrap_or(self.rearrange_cards),

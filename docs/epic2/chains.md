@@ -84,6 +84,7 @@ Brave チェインを確認できない場合、`with_np` と `always` は通常
 - `chain_priority` が空のときは、`brave_chain: always` を `with_np` として扱う。最初に押す宝具と所属が一致する通常カードを、1枚だけでも優先する。宝具がなければ通常の優先順に従う。この場合、`always` の指定だけであれば、名前と通常カードの顔の手本は不要。 [設定分岐の比較元](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/Card.kt#L90-L98)
 - `chain_priority` が空で、宝具1枚の前に通常カードを1枚押すときは、`with_np` と `always` で `rearrange_cards: true` を使うと優先度の高い通常カードを宝具の後に回す。`none` は選んだ通常カードの順序を保つ。
 - `chain_priority` に指定があれば、上記の Brave チェイン判定と並べ替え表を適用する。`avoid` は照合できた所属から、前衛が混ざる組み合わせを選ぶ。
+- ミラーリングで `chain_priority` の `Avoid` が成立し、候補の前衛枠を確認できたときは、2色を保ちながら直前と異なる前衛の通常カードを優先する。必要な Brave チェインが成立する場合はそちらを保つ。所属を確認できない手札は、従来の優先順で比較する。この設定では前衛名と通常カードの顔の手本、または INFO の照合設定が必要。 [FGA の色チェイン回避](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/attack/AvoidChainHandler.kt)
 
 使用予定の宝具と通常カードの色を確認してから選ぶ。照合に使った未選択カードの所属が選択中に変わったり、読めなくなったりした場合は停止する。 [チェイン指定を使わない場合の比較元](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/ApplyBraveChains.kt) [チェイン指定を使う場合の比較元](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/attack/AttackPriorityHandler.kt)
 

@@ -349,6 +349,118 @@ fn brave_settings_are_typed_and_require_the_mirrored_owner_reader() {
 }
 
 #[test]
+fn fga_avoid_chain_prefers_a_different_owner_even_without_brave_avoid() {
+    for (order, expected) in [("fga", [1, 3, 2]), ("native", [1, 2, 3])] {
+        let q = quest(
+            &format!("card_order: {order}\ncard_priority: [Buster, Arts, Quick]"),
+            "[{wave: 1, actions: [], chain_priority: [Avoid]}]",
+        );
+        let mut cards = hand(2, &[]);
+        cards.cards = [Buster, Buster, Arts, Arts, Buster].map(Some);
+        cards.card_owners = [2, 2, 3, 3, 2].map(Some);
+        let mut state = Battle::default();
+        assert_eq!(next(&q, &mut state, &hud(1, 1)), Act(Attack));
+        select(&q, &mut state, cards, expected.map(Card));
+    }
+}
+
+#[test]
+fn fga_avoid_chain_rechecks_owners_and_defaults_to_color_if_evidence_is_incomplete() {
+    let q = quest(
+        "card_order: fga\ncard_priority: [Buster, Arts, Quick]",
+        "[{wave: 1, actions: [], chain_priority: [Avoid]}]",
+    );
+    let mut cards = hand(2, &[]);
+    cards.cards = [Buster, Buster, Arts, Arts, Quick].map(Some);
+    cards.card_owners = [1, 1, 1, 2, 3].map(Some);
+    let mut state = Battle::default();
+    assert_eq!(next(&q, &mut state, &hud(1, 1)), Act(Attack));
+    select(&q, &mut state, cards.clone(), [Card(1), Card(4), Card(2)]);
+
+    let mut state = Battle::default();
+    assert_eq!(next(&q, &mut state, &hud(1, 1)), Act(Attack));
+    assert_eq!(next(&q, &mut state, &cards), Act(Card(1)));
+    let mut changed = cards.clone();
+    changed.id += 1;
+    changed.picks = 1;
+    changed.card_owners[3] = None;
+    assert!(matches!(next(&q, &mut state, &changed), Decision::Stop(_)));
+
+    let mut state = Battle::default();
+    cards.card_owners[3] = None;
+    assert_eq!(next(&q, &mut state, &hud(1, 1)), Act(Attack));
+    select(&q, &mut state, cards, [Card(1), Card(2), Card(3)]);
+}
+
+#[test]
+fn fga_avoid_chain_with_two_nps_does_not_depend_on_the_single_face_owner() {
+    let q = quest(
+        "card_order: fga",
+        "[{wave: 1, actions: [{np: 1}, {np: 2}], chain_priority: [Avoid]}]",
+    );
+    let mut cards = hand(2, &[1, 2]);
+    cards.np_colors = [Some(Arts), Some(Arts), None];
+    let mut state = Battle::default();
+    assert_eq!(next(&q, &mut state, &hud(1, 1)), Act(Attack));
+    assert_eq!(next(&q, &mut state, &cards), Act(Np(1)));
+    cards.id += 1;
+    cards.picks = 1;
+    cards.nps.remove(0);
+    cards.card_owners[3] = None;
+    assert_eq!(next(&q, &mut state, &cards), Act(Np(2)));
+    cards.id += 1;
+    cards.picks = 2;
+    cards.nps.clear();
+    assert_eq!(next(&q, &mut state, &cards), Act(Card(4)));
+}
+
+#[test]
+fn fga_avoid_chain_keeps_a_required_brave_chain() {
+    let q = quest(
+        "card_order: fga\nbrave_chain: always\ncard_priority: [Buster, Arts, Quick]",
+        "[{wave: 1, actions: [], chain_priority: [Avoid]}]",
+    );
+    let mut cards = hand(2, &[]);
+    cards.cards = [Buster, Buster, Arts, Arts, Quick].map(Some);
+    cards.card_owners = [1, 1, 1, 2, 3].map(Some);
+    let mut state = Battle::default();
+    assert_eq!(next(&q, &mut state, &hud(1, 1)), Act(Attack));
+    select(&q, &mut state, cards, [Card(1), Card(2), Card(3)]);
+}
+
+#[test]
+fn fga_avoid_chain_preflight_requests_owner_templates_for_effective_turns() {
+    let temp = tempfile::tempdir().unwrap();
+    let catalog = fgo::catalog::Catalog {
+        templates: temp.path().into(),
+        ..Default::default()
+    };
+    for (options, turn, expects_portraits) in [
+        ("card_order: native", "chain_priority: [Avoid]", false),
+        ("card_order: fga", "chain_priority: [Avoid]", true),
+        ("card_order: fga", "chain_priority: [Mighty]", false),
+        (
+            "card_order: fga\nwave_cards: {1: {chain_priority: [Avoid]}}",
+            "chain_priority: []",
+            false,
+        ),
+        (
+            "card_order: fga\nwave_cards: {1: {chain_priority: [Avoid]}}",
+            "chain_priority: [], if_enemies_remain: {max_turns: 1}",
+            true,
+        ),
+    ] {
+        let q = quest(options, &format!("[{{wave: 1, actions: [], {turn}}}]"));
+        let message = format!("{:#}", catalog.preflight(&q).unwrap_err());
+        assert_eq!(
+            message.contains("card-owner-1-name.png"),
+            expects_portraits,
+            "{message}"
+        );
+    }
+}
+
+#[test]
 fn fga_avoid_orders_the_top_three_owners_once() {
     for (owners, slots) in [
         ([1, 1, 2, 3, 3], [1, 3, 2]),
