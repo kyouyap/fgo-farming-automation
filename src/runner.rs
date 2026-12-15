@@ -319,6 +319,10 @@ impl Runner {
                 "未使用スキルの確認失敗"
             );
         } else {
+            anyhow::ensure!(
+                !self.q.auto_choose_target || actions.iter().any(Action::targets_enemy),
+                "自動選択した敵を使用済みスキルから復元できません"
+            );
             self.battle = Battle::after_buffs(actions, o)
                 .or_else(|_| Battle::after_partial_skills(actions, o))?;
         }
@@ -861,12 +865,13 @@ impl Runner {
             && o.screen == "battle"
             && o.turn == Some(1)
             && o.enemy_target.is_none()
-            && self.q.turns.iter().flat_map(|t| &t.actions).any(|a| {
-                matches!(
-                    a,
-                    config::Action::EnemyTarget { .. } | config::Action::AutoTarget { .. }
-                )
-            })
+            && (self.q.auto_choose_target
+                || self.q.turns.iter().flat_map(|t| &t.actions).any(|a| {
+                    matches!(
+                        a,
+                        config::Action::EnemyTarget { .. } | config::Action::AutoTarget { .. }
+                    )
+                }))
         {
             return Ok(Wait);
         }

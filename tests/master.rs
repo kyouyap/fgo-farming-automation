@@ -326,3 +326,68 @@ fn priority_target_requires_a_positive_marker_and_locks_the_selected_enemy() {
         Act(Attack)
     );
 }
+
+#[test]
+fn quest_target_selects_once_per_turn_including_follow_up_without_skipping_skills() {
+    let yaml = "version: 1\nquest: q\nparty: p\nruns: 1\nmirrored: true\nauto_choose_target: true\nsupport: {}\nturns: [{wave: 1, actions: [{skill: {servant: 1, slot: 1}}], if_enemies_remain: {max_turns: 1}}]";
+    assert!(parse(&yaml.replace("mirrored: true", "mirrored: false")).is_err());
+    let q = parse(yaml).unwrap();
+    let mut s = Battle::default();
+    for (i, (fields, expected)) in [
+        (json!({"priority_enemies":[3,1]}), Act(EnemyTarget(3))),
+        (json!({"priority_enemies":[1]}), Wait),
+        (json!({"enemy_target":3,"ready":[1]}), Act(Skill(1, 1))),
+        (json!({"enemy_target":3,"spent":[1]}), Act(Attack)),
+        (json!({"screen":"cards","cards":(["Arts";5])}), Act(Card(1))),
+        (
+            json!({"screen":"cards","cards":(["Arts";5]),"picks":1}),
+            Act(Card(2)),
+        ),
+        (
+            json!({"screen":"cards","cards":(["Arts";5]),"picks":2}),
+            Act(Card(3)),
+        ),
+        (
+            json!({"turn":2,"priority_enemies":[1]}),
+            Act(EnemyTarget(1)),
+        ),
+        (json!({"turn":2,"enemy_target":1}), Act(Attack)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            next(&q, &mut s, &frame(i as u64 + 1, fields)),
+            expected,
+            "{i}"
+        );
+    }
+    for values in [
+        json!({"enemy_target":null}),
+        json!({"enemies":[2],"priority_enemies":[1]}),
+    ] {
+        assert!(matches!(
+            next(&q, &mut Battle::default(), &frame(1, values)),
+            Stop(_)
+        ));
+    }
+    for values in [
+        json!({"ready":[1]}),
+        json!({"ready":[1],"priority_enemies":[2]}),
+    ] {
+        assert_eq!(
+            next(&q, &mut Battle::default(), &frame(1, values)),
+            Act(Skill(1, 1))
+        );
+    }
+    let manual =
+        parse(&yaml.replace("{skill: {servant: 1, slot: 1}}", "{enemy_target: 1}")).unwrap();
+    assert_eq!(
+        next(
+            &manual,
+            &mut Battle::default(),
+            &frame(1, json!({"priority_enemies":[3]}))
+        ),
+        Act(EnemyTarget(1))
+    );
+}

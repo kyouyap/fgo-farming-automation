@@ -671,9 +671,10 @@ impl Catalog {
             add("master-spent-3");
             add("preview-card-back");
         }
-        if q.automatic_casts()
-            .flat_map(crate::config::AutoCasts::conditions)
-            .any(|when| when.priority_enemy)
+        if q.auto_choose_target
+            || q.automatic_casts()
+                .flat_map(crate::config::AutoCasts::conditions)
+                .any(|when| when.priority_enemy)
         {
             for slot in 1..=3 {
                 add_enemy(&mut add, slot);

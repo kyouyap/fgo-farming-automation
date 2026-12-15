@@ -719,6 +719,10 @@ pub enum Action {
     Np { np: u8 },
 }
 impl Action {
+    pub(crate) fn targets_enemy(&self) -> bool {
+        matches!(self, Self::EnemyTarget { .. } | Self::AutoTarget { .. })
+    }
+
     pub(crate) fn servant_skill_key(&self) -> Option<u8> {
         match self {
             Self::Skill { skill } | Self::Transform { transform: skill } => Some(skill.key()),
@@ -1021,6 +1025,8 @@ pub struct Quest {
     #[serde(default)]
     pub mirrored: bool,
     #[serde(default)]
+    pub auto_choose_target: bool,
+    #[serde(default)]
     pub confirm_departure: bool,
     #[serde(default)]
     pub apples: Vec<Apple>,
@@ -1085,6 +1091,10 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
             "party_selection: ミラーリングで固定編成の枠番号1〜15を指定してください"
         );
     }
+    ensure!(
+        !q.auto_choose_target || q.mirrored,
+        "auto_choose_target はミラーリングのみ"
+    );
     ensure!(
         q.servant_details.is_none() || q.mirrored,
         "servant_details はミラーリングのみ"

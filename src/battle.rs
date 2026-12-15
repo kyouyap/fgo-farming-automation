@@ -75,6 +75,7 @@ pub struct Battle {
     pending: Option<Pending>,
     menu_request: Option<bool>,
     locked_enemy: Option<u8>,
+    choose_at_start: bool,
     attack: Option<Attack>,
     picks: usize,
     card_plan: Option<CardPlan>,
@@ -296,6 +297,7 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
             let within = if s.wave == wave { s.within + 1 } else { 0 };
             *s = Battle {
                 shuffle: s.shuffle,
+                choose_at_start: q.auto_choose_target,
                 wave,
                 turn,
                 within,
@@ -355,6 +357,14 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
     if o.screen == "battle" {
         if s.attack.is_some() {
             return Wait;
+        }
+        // An explicit target in the active route takes precedence, even when
+        // it is chosen after a skill. Follow-up turns have no explicit actions.
+        if s.choose_at_start && !actions.iter().any(Action::targets_enemy) {
+            if let Some(decision) = choose_at_start(s, o) {
+                return decision;
+            }
+            s.choose_at_start = false;
         }
         let decision = prepare(actions, auto_casts, s, o, q.servant_details.is_some());
         if q.mirrored
@@ -826,6 +836,27 @@ struct DetailScan {
     tab_requested: bool,
     closing: bool,
 }
+// Keep the opening selection separate from the scripted action index.
+// While waiting for its acknowledgement, never switch to a new candidate.
+fn choose_at_start(s: &mut Battle, o: &Observation) -> Option<Decision> {
+    if o.master_open != Some(false) {
+        return Some(Stop("敵の自動選択時に戦闘画面を確認できません"));
+    }
+    if let Some(slot) = s.locked_enemy {
+        return (!(o.visible_enemy(slot) && o.enemy_target == Some(slot))).then_some(Wait);
+    }
+    if !o.enemy_target.is_some_and(|n| o.visible_enemy(n))
+        || o.priority_enemies
+            .iter()
+            .any(|&n| !(1..=3).contains(&n) || !o.visible_enemy(n))
+    {
+        return Some(Stop("敵の位置または選択状態が不明"));
+    }
+    let slot = *o.priority_enemies.iter().max()?;
+    s.locked_enemy = Some(slot);
+    (o.enemy_target != Some(slot)).then_some(Act(Intent::EnemyTarget(slot)))
+}
+
 fn prepare(
     actions: &[Action],
     auto_casts: &AutoCasts,
