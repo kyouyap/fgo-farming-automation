@@ -35,3 +35,17 @@ wave_cards:
 `cargo test --locked --test affinity` は、同じ手札に対する色順、相性順、前衛指定、チェイン指定の選択結果を比較する。ターンごとの上書きと、相性を確認できないときの停止も検証する。
 
 FGA はカードごとの領域で相性表示を照合し、色と相性の組を優先順に並べる。Rust 版は同じ9区分を使い、各区分を1回ずつ指定する。 [FGA の相性照合](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/CardParser.kt) [FGA の優先順](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/models/CardPriorityPerWave.kt)
+
+## FGA の優先順を使う
+
+[固定版の CardPriorityPerWave](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/models/CardPriorityPerWave.kt) の設定文字列はクエスト直下の `fga_card_priority` に貼り付ける。
+
+```yaml
+fga_card_priority: |
+  WB, WA, WQ, B, A, Q, RB, RA, RQ
+  WA, A, WB, B, WQ, Q, RA, RB, RQ
+```
+
+1行目がWave 1、2行目がWave 2以降に適用される。行数は戦術のWave数以内とする。空文字列 `''` でFGAの既定順（例の1行目）を使える。大文字・小文字と通常相性の `XA`、`XB`、`XQ` は同じ意味に変換する。相性の判定用の手本が必要になる。
+
+全体・Wave別の `card_priority` との重複を拒否する。ターンと追撃の個別指定は引き続き優先する。項目を省略した従来のYAMLの順序は変わらない。

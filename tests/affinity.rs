@@ -163,3 +163,51 @@ fn absent_or_changed_affinity_refuses_card_input_and_planned_np() {
     verify.picks = 1;
     assert!(matches!(next(&q, &mut s, &verify), Decision::Stop(_)));
 }
+
+#[test]
+fn fga_priority_import_uses_default_or_repeats_last_wave() {
+    use CardScore::*;
+    let turns = "[{wave: 1, actions: []}, {wave: 2, actions: []}, {wave: 3, actions: []}]";
+    let q = quest("fga_card_priority: ''", turns).unwrap();
+    assert_eq!(
+        q.card_priority,
+        Priority::Affinities([WB, WA, WQ, B, A, Q, RB, RA, RQ])
+    );
+    let mut state = Battle::default();
+    assert_eq!(
+        next(&q, &mut state, &hud(1, 1, 1)),
+        Decision::Act(Intent::Attack)
+    );
+    assert_eq!(
+        next(&q, &mut state, &hand(2)),
+        Decision::Act(Intent::Card(2))
+    );
+    let q=quest("wave_cards: {1: {rearrange_cards: true}}\nfga_card_priority: |\n  wq, wb, wa, xa, xb, xq, rb, ra, rq\n  A,B,Q,WB,WA,WQ,RB,RA,RQ",turns).unwrap();
+    assert_eq!(q.wave_cards[&1].rearrange_cards, Some(true));
+    assert_eq!(
+        q.wave_cards[&1].card_priority,
+        Some(Priority::Affinities([WQ, WB, WA, A, B, Q, RB, RA, RQ]))
+    );
+    assert_eq!(
+        q.card_priority,
+        Priority::Affinities([A, B, Q, WB, WA, WQ, RB, RA, RQ])
+    );
+    assert!(!q.wave_cards.contains_key(&3));
+}
+
+#[test]
+fn fga_priority_import_rejects_bad_tokens_conflicts_and_unused_waves() {
+    for policy in [
+        "fga_card_priority: WB,WA,WQ,A,Q,B,RB,RA,RA",
+        "fga_card_priority: WB,WA,WQ,A,Q,B,RB,RA,YQ",
+        "fga_card_priority: A,B,Q",
+        "fga_card_priority: |\n  WB,WA,WQ,A,Q,B,RB,RA,RQ\n  WB,WA,WQ,A,Q,B,RB,RA,RQ",
+        "fga_card_priority: ''\ncard_priority: [Buster, Arts, Quick]",
+        "fga_card_priority: ''\nwave_cards: {1: {card_priority: [Buster, Arts, Quick]}}",
+    ] {
+        assert!(
+            quest(policy, "[{wave: 1, actions: []}]").is_err(),
+            "{policy}"
+        );
+    }
+}

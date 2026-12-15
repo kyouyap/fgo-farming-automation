@@ -213,6 +213,47 @@ impl Priority {
     }
 }
 
+fn parse_fga_priority(input: &str) -> Result<Vec<Priority>> {
+    let raw = if input.trim().is_empty() {
+        "WB, WA, WQ, B, A, Q, RB, RA, RQ"
+    } else {
+        input
+    };
+    raw.lines()
+        .enumerate()
+        .map(|(index, line)| {
+            let parse = || -> Result<Priority> {
+                let values = line
+                    .split(',')
+                    .map(|token| {
+                        use CardScore::*;
+                        Ok(match token.trim().to_ascii_uppercase().as_str() {
+                            "WB" => WB,
+                            "WA" => WA,
+                            "WQ" => WQ,
+                            "B" | "XB" => B,
+                            "A" | "XA" => A,
+                            "Q" | "XQ" => Q,
+                            "RB" => RB,
+                            "RA" => RA,
+                            "RQ" => RQ,
+                            _ => anyhow::bail!("不明な色または相性です"),
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let priority = Priority::Affinities(
+                    values
+                        .try_into()
+                        .map_err(|_| anyhow::anyhow!("9種類を指定してください"))?,
+                );
+                ensure!(priority.valid(), "色と相性の組が重複しています");
+                Ok(priority)
+            };
+            parse().with_context(|| format!("fga_card_priority: Wave {}", index + 1))
+        })
+        .collect()
+}
+
 fn priority() -> Priority {
     Priority::Colors([Color::Arts, Color::Buster, Color::Quick])
 }
@@ -406,7 +447,7 @@ pub struct Follow {
     #[serde(default)]
     pub auto_casts: AutoCasts,
 }
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WaveCards {
     pub card_priority: Option<Priority>,
@@ -1222,6 +1263,7 @@ pub struct Quest {
     pub card_order: CardOrder,
     #[serde(default = "priority")]
     pub card_priority: Priority,
+    pub fga_card_priority: Option<String>,
     #[serde(default)]
     pub rearrange_cards: bool,
     #[serde(default)]
@@ -1317,8 +1359,29 @@ pub fn parse(text: &str) -> Result<Quest> {
 
 pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
     // Reject duplicate mapping keys before untagged actions can discard them.
-    let _: serde_yaml_ng::Value = serde_yaml_ng::from_str(text)?;
-    let q: Quest = serde_yaml_ng::from_str(text).context("quest YAML")?;
+    let raw: serde_yaml_ng::Value = serde_yaml_ng::from_str(text)?;
+    let mut q: Quest = serde_yaml_ng::from_str(text).context("quest YAML")?;
+    if let Some(order) = &q.fga_card_priority {
+        ensure!(
+            raw.get("card_priority").is_none()
+                && q.wave_cards.values().all(|w| w.card_priority.is_none()),
+            "fga_card_priority: 全体・Wave別のcard_priorityと同時指定できません"
+        );
+        let rows = parse_fga_priority(order)?;
+        ensure!(
+            rows.len() <= q.turns.last().map_or(0, |t| usize::from(t.wave)),
+            "fga_card_priority: Wave数を超えています"
+        );
+        // FGA repeats the last row for any remaining waves. Keep turn overrides local.
+        let (last, earlier) = rows.split_last().context("fga_card_priority")?;
+        q.card_priority = *last;
+        for (index, priority) in earlier.iter().enumerate() {
+            q.wave_cards
+                .entry((index + 1) as u8)
+                .or_default()
+                .card_priority = Some(*priority);
+        }
+    }
     q.timing.validate()?;
     ensure!(
         q.mirrored || !q.similarity.checks_np_type(),
