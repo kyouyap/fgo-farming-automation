@@ -466,3 +466,67 @@ fn class_switch_never_picks_an_old_or_ambiguous_row() {
         Decision::Act(Intent::Pick(0))
     );
 }
+
+#[test]
+fn also_all_checks_each_tab_once_per_update_and_waits_for_new_portrait() {
+    use config::SupportClass::{All, Caster};
+    let t = tempfile::tempdir().unwrap();
+    let (mut r, mut j) = setup(t.path());
+    r.q.mirrored = true;
+    r.q.support.class_tab = Some(Caster);
+    r.q.support.also_check_all = true;
+    r.q.support.swipes_per_update = Some(0);
+    r.q.support.max_refreshes = 1;
+    let mut frame:Observation=serde_json::from_str(r#"{"screen":"support","scroll_position":96,"rows":[{"y":0.41,"fingerprint":"r"}],"geometry":{"rect":[98,39,697,392],"window":1,"points_size":[868,440],"pixels":[868,440]}}"#).unwrap();
+    frame.first_portrait = vec![70; 144];
+    frame.class_tab = Some((Caster, true));
+    frame.rows[0].y = 0.20;
+    let mut step = |r: &mut Runner, o: &mut Observation| {
+        o.id += 1;
+        r.step(o, Duration::from_secs(1), &mut j).unwrap()
+    };
+    assert_eq!(step(&mut r, &mut frame), Decision::Wait);
+    frame.all_tab = Some(true);
+    assert_eq!(step(&mut r, &mut frame), Decision::Wait);
+    frame.all_tab = Some(false);
+    assert_eq!(
+        step(&mut r, &mut frame),
+        Decision::Act(Intent::SupportTab(All))
+    );
+    let mut check = frame.clone();
+    check.id += 1;
+    assert!(mirror::guard(&frame, &check, Intent::SupportTab(All)).is_ok());
+    check.all_tab = Some(true);
+    assert!(mirror::guard(&frame, &check, Intent::SupportTab(All)).is_err());
+    frame.class_tab = Some((Caster, false));
+    frame.all_tab = Some(true);
+    frame.rows[0].y = 0.41;
+    assert_eq!(step(&mut r, &mut frame), Decision::Wait);
+    frame.first_portrait.fill(110);
+    frame.rows[0].y = 0.20;
+    frame.refresh_ready = true;
+    assert_eq!(step(&mut r, &mut frame), Decision::Act(Intent::Refresh));
+    frame.screen = "refresh_confirm".into();
+    assert_eq!(
+        step(&mut r, &mut frame),
+        Decision::Act(Intent::RefreshConfirm)
+    );
+    frame.screen = "support".into();
+    assert_eq!(
+        step(&mut r, &mut frame),
+        Decision::Act(Intent::SupportTab(Caster))
+    );
+    frame.first_portrait.fill(160);
+    frame.class_tab = Some((Caster, true));
+    frame.all_tab = Some(false);
+    assert_eq!(
+        step(&mut r, &mut frame),
+        Decision::Act(Intent::SupportTab(All))
+    );
+    frame.all_tab = Some(true);
+    frame.class_tab = Some((Caster, false));
+    frame.first_portrait.fill(110);
+    frame.rows[0].y = 0.41;
+    assert_eq!(step(&mut r, &mut frame), Decision::Act(Intent::Pick(0)));
+    assert_eq!(r.run.support_refreshes, 1);
+}

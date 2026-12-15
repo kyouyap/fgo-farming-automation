@@ -109,6 +109,7 @@ pub struct Observation {
     pub party_ok: bool,
     pub caster_tab: Option<bool>,
     pub first_portrait: Vec<u8>,
+    pub all_tab: Option<bool>,
     pub class_tab: Option<(crate::config::SupportClass, bool)>,
     pub end: bool,
     pub scroll_position: Option<u32>,
@@ -128,6 +129,15 @@ pub struct Observation {
     pub confirm_at: Option<[f64; 2]>,
 }
 impl Observation {
+    pub(crate) fn tab_selected(&self, tab: crate::config::SupportClass) -> Option<bool> {
+        if tab == crate::config::SupportClass::All && self.all_tab.is_some() {
+            self.all_tab
+        } else {
+            self.class_tab
+                .filter(|(observed, _)| *observed == tab)
+                .map(|(_, on)| on)
+        }
+    }
     pub(crate) fn diagnostic_eligible(&self) -> bool {
         let g = &self.geometry;
         let [w, h] = g.pixels.map(u64::from);

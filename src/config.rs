@@ -181,6 +181,9 @@ impl SupportClass {
 pub struct Support {
     pub class_tab: Option<SupportClass>,
     #[serde(default)]
+    pub also_check_all: bool,
+    pub swipes_per_update: Option<u32>,
+    #[serde(default)]
     pub mode: SupportMode,
     #[serde(default)]
     pub images: BTreeMap<crate::native_vision::support::CropKind, String>,
@@ -783,6 +786,16 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
                     .iter()
                     .any(|k| s.images.contains_key(k))),
         "通常礼装と冠位の画像は併用できません"
+    );
+    ensure!(
+        !s.also_check_all
+            || (s.mode == SupportMode::Preferred
+                && s.class_tab.is_some_and(|tab| tab != SupportClass::All)),
+        "also_check_all requires a specific preferred class tab"
+    );
+    ensure!(
+        s.swipes_per_update.is_none() || (s.mode == SupportMode::Preferred && q.mirrored),
+        "swipes_per_update requires mirrored preferred mode"
     );
     ensure!(
         s.mode != SupportMode::Manual || s.class_tab.is_none(),

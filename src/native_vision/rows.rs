@@ -40,7 +40,11 @@ pub(crate) fn observe(
         .patch(Rect(rect[0], rect[1], rect[2], rect[3]))
         .context("empty game viewport")?;
     let game = viewport.resize_cubic(SIZE[0], SIZE[1]);
-    if let Some(tab) = catalog.class_tab {
+    for tab in catalog.class_tab.into_iter().chain(
+        catalog
+            .also_check_all
+            .then_some(crate::config::SupportClass::All),
+    ) {
         let [x, y] = tab.center();
         let area = Rect(x - 55, y - 55, 110, 110);
         let read = |on: bool| -> Result<bool> {
@@ -57,7 +61,11 @@ pub(crate) fn observe(
                 .is_some())
         };
         let (on, off) = (read(true)?, read(false)?);
-        out.class_tab = (on != off).then_some((tab, on));
+        if catalog.also_check_all && tab == crate::config::SupportClass::All {
+            out.all_tab = (on != off).then_some(on);
+        } else {
+            out.class_tab = (on != off).then_some((tab, on));
+        }
     }
     let native = rgb;
     let rgb = Pixels::resize_rgb(
@@ -258,7 +266,8 @@ pub(crate) fn observe(
             out.last_level = last;
             out.end |= last.is_some_and(|n| n < min);
         }
-        out.refresh_ready = out.end && badge("refresh", Rect(530, 82, 84, 51), 0.96);
+        out.refresh_ready =
+            (out.end || catalog.early_refresh) && badge("refresh", Rect(530, 82, 84, 51), 0.96);
     }
     out.screen = "support".into();
     Ok(())

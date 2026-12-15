@@ -34,3 +34,21 @@ FGA 972ff4c の SupportScreenLocations のクラス順と日本版のヘッダ�
 `confirm_departure: true` と有限の回数を設定した場合、通常一覧でも分岐を使える。フレンド限定にする場合は `friends_only: true` を設定する。従来の確認なしの自動分岐は、ミラーリングでの冠位フレンド限定・全分岐の編成と手順指定・無制限周回という制約を維持する。設定を追加しても実機検証の承認にはならない。
 
 日本版の保存済み冠位一覧で2種類の礼装と最大解放を照合した。画像を重複させた場合と、礼装名または最大解放が不明な場合もテストした。
+
+## 指定クラスに続いてALLを探す
+
+```yaml
+support:
+  mode: preferred
+  class_tab: caster
+  also_check_all: true
+  swipes_per_update: 3
+  max_refreshes: 2
+  friends_only: true
+```
+
+`also_check_all` は既定でオフ。指定クラスの末尾かスワイプ上限で候補がなければ、更新する前にALLを探す。指定クラスに加え、同じ編成の `class_tab: all` にした登録用の設定でALLの選択・未選択の手本も登録する。その際は `also_check_all` を外す。2つのタブの選択状態が両立し、切替後に先頭の肖像が変わるまで候補を選ばない。肖像が同じままだとタイムアウトで停止する。
+
+`swipes_per_update` はミラーリングの優先検索専用。未指定では末尾まで探し、0では現在の表示範囲を調べる。各タブで別々に数える。スクロールが行き過ぎたときの補正は回数に含めない。一覧更新後は指定クラスから探し直す。更新上限はタブ共通で、既存の出撃台帳で管理する。
+
+[FGAの検索順](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/SupportSelectionLoop.kt) を参照した。模擬観測でタブの不一致、切替遅延、ALL検索、更新後の再検索を確認した。実機の連続表示は未確認。

@@ -44,6 +44,8 @@ pub struct Catalog {
     pub registration: Option<std::sync::Arc<crate::native_vision::support::Registration>>,
     #[serde(skip)]
     pub class_tab: Option<crate::config::SupportClass>,
+    pub also_check_all: bool,
+    pub early_refresh: bool,
     pub keep_unmatched_supports: bool,
     pub mirrored: bool,
     pub require_max_ascended: bool,
@@ -161,7 +163,11 @@ fn resolve_in(
         }
     }
     // Registering a tab must not invalidate unrelated ongoing quests.
-    if let Some(tab) = q.support.class_tab {
+    for tab in q.support.class_tab.into_iter().chain(
+        q.support
+            .also_check_all
+            .then_some(crate::config::SupportClass::All),
+    ) {
         for on in [true, false] {
             let path = templates.join(format!("{}.png", tab.mark(on)));
             if path.is_file() {
@@ -307,6 +313,8 @@ fn resolve_in(
         loot: q.loot.clone(),
         min_level: q.support.min_level,
         class_tab: q.support.class_tab,
+        also_check_all: q.support.also_check_all,
+        early_refresh: q.support.swipes_per_update.is_some(),
         keep_unmatched_supports: q.support.mode == crate::config::SupportMode::First
             || q.support.fallback == Some(crate::config::SupportFallback::First),
         read_details: !q.support.routes.is_empty()
@@ -382,7 +390,11 @@ impl Catalog {
         let mut add = |name: &str| {
             files.insert(self.templates.join(format!("{name}.png")));
         };
-        if let Some(tab) = q.support.class_tab {
+        for tab in q.support.class_tab.into_iter().chain(
+            q.support
+                .also_check_all
+                .then_some(crate::config::SupportClass::All),
+        ) {
             add(&tab.mark(true));
             add(&tab.mark(false));
         }

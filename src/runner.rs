@@ -35,6 +35,8 @@ pub struct Runner {
     correcting: Option<u32>,
     scroll_retries: u8,
     prior_portrait: Option<Vec<u8>>,
+    checking_all: bool,
+    swipes: u32,
     adjusting_from: Option<u32>,
     natural_wait: recovery::NaturalWait,
 }
@@ -71,6 +73,8 @@ impl Runner {
             correcting: None,
             scroll_retries: 0,
             prior_portrait: None,
+            checking_all: false,
+            swipes: 0,
             adjusting_from: None,
             natural_wait: Default::default(),
         }
@@ -234,12 +238,23 @@ impl Runner {
                     > 12 * 144
         })
     }
+    fn requested_class(&self) -> Option<config::SupportClass> {
+        if self.checking_all {
+            Some(config::SupportClass::All)
+        } else {
+            self.q.support.class_tab
+        }
+    }
+    fn tabs_clear(&self, o: &Observation) -> bool {
+        !self.q.support.also_check_all
+            || matches!((o.class_tab,o.all_tab,self.q.support.class_tab),
+            (Some((seen,on)),Some(all),Some(requested)) if seen==requested && !(on && all))
+    }
     pub(crate) fn visible_support(&self, o: &Observation) -> Option<Choice> {
-        if self
-            .q
-            .support
-            .class_tab
-            .is_some_and(|tab| o.class_tab != Some((tab, true)) || !self.list_changed(o))
+        if !self.tabs_clear(o)
+            || self
+                .requested_class()
+                .is_some_and(|tab| o.tab_selected(tab) != Some(true) || !self.list_changed(o))
         {
             return Some(Choice::Wait);
         }
@@ -550,13 +565,13 @@ impl Runner {
                     return Ok(Stop("未確定の選択"));
                 }
                 self.phase = Phase::Search;
-                if let Some(tab) = self.q.support.class_tab {
-                    match o.class_tab {
-                        Some((seen, true)) if seen == tab && self.list_changed(o) => {
+                if let Some(tab) = self.requested_class() {
+                    match o.tab_selected(tab) {
+                        Some(true) if self.tabs_clear(o) && self.list_changed(o) => {
                             self.prior_portrait = None
                         }
-                        Some((seen, false))
-                            if seen == tab
+                        Some(false)
+                            if self.tabs_clear(o)
                                 && self.prior_portrait.is_none()
                                 && o.first_portrait.len() == 144
                                 && self.scroll_from.is_none() =>
@@ -605,12 +620,29 @@ impl Runner {
                     self.correcting = None;
                     self.scroll_from = None;
                 }
-                self.search.end = o.end;
+                self.search.end = o.end
+                    || self
+                        .q
+                        .support
+                        .swipes_per_update
+                        .is_some_and(|limit| self.swipes >= limit);
                 self.search.ready = o.refresh_ready;
-                match self
-                    .visible_support(o)
-                    .unwrap_or_else(|| support::advance(&self.q, &mut self.search))
+                let visible = self.visible_support(o);
+                if visible.is_none()
+                    && self.search.end
+                    && self.q.support.also_check_all
+                    && !self.checking_all
+                    && self.search.mode(&self.q) == SupportMode::Preferred
                 {
+                    if o.all_tab != Some(false) || o.first_portrait.len() != 144 {
+                        return Ok(Wait);
+                    }
+                    self.checking_all = true;
+                    self.swipes = 0;
+                    self.prior_portrait = Some(o.first_portrait.clone());
+                    return Ok(Act(SupportTab(config::SupportClass::All)));
+                }
+                match visible.unwrap_or_else(|| support::advance(&self.q, &mut self.search)) {
                     Choice::Pick(index) => {
                         if let Some(rank) = support::eligible_route(
                             &o.rows[index],
@@ -646,6 +678,7 @@ impl Runner {
                     }
                     Choice::Manual => Stop("サポートを手動で選択してください"),
                     Choice::Scroll => {
+                        self.swipes = self.swipes.saturating_add(1);
                         self.scroll_from = o.scroll_position;
                         Act(Scroll)
                     }
@@ -662,6 +695,8 @@ impl Runner {
             "refresh_confirm" if self.phase == Phase::Refresh => {
                 // Reserve before dispatch so a crash cannot reset the budget.
                 self.record(j, Event::RefreshSupport)?;
+                self.checking_all = false;
+                self.swipes = 0;
                 self.phase = Phase::Search;
                 Act(RefreshConfirm)
             }
@@ -713,6 +748,8 @@ impl Runner {
                 self.repeat = true;
                 self.battle = Battle::default();
                 self.search.refreshes = 0;
+                self.checking_all = false;
+                self.swipes = 0;
                 self.search.fallback_first = false;
                 self.correcting = None;
                 Act(Repeat)
