@@ -14,6 +14,7 @@ private enum PanelKey: String, CodingKey {
     case onFull, full
     case stage, nextCap, redirect, destination, ascendTo
     case ceBomb, rarity, maxBases, baseRarity, duplicateRarity, duplicateLevel, duplicateId
+    case base, baseSlot, selectBase, level
 }
 
 private typealias PanelValues = KeyedDecodingContainer<PanelKey>
@@ -45,11 +46,15 @@ struct PanelTarget: Decodable, Equatable {
     private enum CodingKeys: String, CodingKey { case kind, id, slot }
 
     let fields: [PanelField]
+    let id: String
+    private let kind: Kind
+    var isCraftEssence: Bool { kind == .craftEssence }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        let id = try values.decode(String.self, forKey: .id)
-        switch try values.decode(Kind.self, forKey: .kind) {
+        id = try values.decode(String.self, forKey: .id)
+        kind = try values.decode(Kind.self, forKey: .kind)
+        switch kind {
         case .servant:
             fields = [PanelField(label: "サーヴァント", value: id)]
         case .skill:
@@ -90,7 +95,29 @@ struct PanelMaterialSelection: Decodable, Equatable {
     }
 }
 
+struct PanelCEBase: Decodable, Equatable {
+    let slot, duplicateSlot, item: String
+    let level: UInt32
+    let rarity: UInt8
+
+    var valid: Bool {
+        level == 1 && (1...2).contains(rarity) && slot != duplicateSlot
+            && [slot, duplicateSlot, item].allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    var fields: [PanelField] {
+        [PanelField(label: "ベース礼装", value: item), PanelField(label: "レアリティ / レベル", value: "★\(rarity) / Lv.\(level)"),
+         PanelField(label: "ベースの枠", value: slot), PanelField(label: "同名素材の枠", value: duplicateSlot)]
+    }
+}
+
+struct PanelCEBaseStage: Decodable, Equatable {
+    let base: PanelCEBase
+    let materialsOpen: Bool
+}
+
 struct PanelMaterialInventory: Decodable, Equatable {
+    let baseSlot: String?
     let target: PanelTarget
     let current, levelCap: UInt32
     var selected: [String: PanelMaterial]
@@ -153,13 +180,18 @@ struct PanelConfirmation: Decodable {
         case pickMaterial = "pick_material", scrollGifts = "scroll_gifts"
         case selectGift = "select_gift", receiveGift = "receive_gift"
         case selectMaterial = "select_material", reviewMaterials = "review_materials"
+        case selectCEBase = "select_ce_base", openCEMaterials = "open_ce_materials"
     }
 
     private struct EnhancementIdentity: Equatable {
         let target: PanelTarget
         let current, levelCap: UInt32
+        let baseSlot: String?
 
         init(values: PanelValues) throws {
+            baseSlot = values.contains(.ceBomb)
+                ? try values.nestedContainer(keyedBy: PanelKey.self, forKey: .ceBomb).decodeIfPresent(String.self, forKey: .baseSlot)
+                : nil
             target = try values.decode(PanelTarget.self, forKey: .target)
             current = try values.decode(UInt32.self, forKey: .current)
             levelCap = try values.decode(UInt32.self, forKey: .levelCap)
@@ -175,7 +207,12 @@ struct PanelConfirmation: Decodable {
     let materialSelection: PanelMaterialSelection?
     let materialInventory: PanelMaterialInventory?
     let plannedInventory: PanelMaterialInventory?
+    let ceBase: PanelCEBase?
+    private let openBaseSlot: String?
+    private let openBaseItem: String?
+    private let openBaseRarity: UInt8?
 
+    var opensCEMaterials: Bool { screen == .openCEMaterials }
     var selectsMaterial: Bool { screen == .pickMaterial || screen == .selectMaterial }
     let giftScroll: PanelGiftScroll?
     let checkboxGift: PanelGiftRow?
@@ -186,18 +223,49 @@ struct PanelConfirmation: Decodable {
     var isEnhancement: Bool { screen == .enhance }
     var isLotteryFull: Bool { screen == .lotteryFull }
     var isGiftScroll: Bool { giftScroll != nil }
-    var hasPendingState: Bool { isLotteryFull || isGiftScroll || checkboxGift != nil || materialSelection != nil || materialInventory != nil }
+    var hasPendingState: Bool {
+        isLotteryFull || isGiftScroll || checkboxGift != nil || materialSelection != nil || materialInventory != nil
+            || ceBase != nil || opensCEMaterials
+    }
+
+    func matchesOpenCE(_ base: PanelCEBase) -> Bool {
+        opensCEMaterials && openBaseSlot == base.slot && openBaseItem == base.item && openBaseRarity == base.rarity
+    }
 
     func matchesInventory(_ inventory: PanelMaterialInventory) -> Bool {
         guard let identity = enhancementIdentity else { return false }
         return identity.target == inventory.target && identity.current == inventory.current
-            && identity.levelCap == inventory.levelCap && inventory.matchesMaterials(materials)
+            && identity.levelCap == inventory.levelCap && identity.baseSlot == inventory.baseSlot && inventory.matchesMaterials(materials)
     }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: PanelKey.self)
         screen = try values.decode(Screen.self, forKey: .screen)
         enhancementIdentity = screen == .enhance ? try EnhancementIdentity(values: values) : nil
+        if screen == .selectCEBase {
+            let base = try values.decode(PanelCEBase.self, forKey: .base)
+            guard base.valid else {
+                throw DecodingError.dataCorruptedError(forKey: .base, in: values, debugDescription: "別枠の同名礼装を確認できません")
+            }
+            ceBase = base
+        } else {
+            ceBase = nil
+        }
+        if screen == .openCEMaterials {
+            let target = try values.decode(PanelTarget.self, forKey: .target)
+            let level = try values.decode(UInt32.self, forKey: .level)
+            let selected = try values.decode(UInt32.self, forKey: .selectedTotal)
+            guard target.isCraftEssence, level == 1, selected == 0 else {
+                throw DecodingError.dataCorruptedError(forKey: .target, in: values, debugDescription: "素材一覧を開く前のベース礼装が不正")
+            }
+            openBaseSlot = try values.decode(String.self, forKey: .baseSlot)
+            openBaseItem = target.id
+            openBaseRarity = try values.decode(UInt8.self, forKey: .rarity)
+        } else {
+            openBaseSlot = nil
+            openBaseItem = nil
+            openBaseRarity = nil
+        }
         materialSelection = screen == .pickMaterial ? try PanelMaterialSelection(values: values) : nil
         if screen == .selectMaterial || screen == .reviewMaterials {
             let inventory = try values.decode(PanelMaterialInventory.self, forKey: .selection)
@@ -307,6 +375,16 @@ struct PanelConfirmation: Decodable {
             fields = try values.decode(PanelTarget.self, forKey: .target).fields
                 + [values.field(.current, "現在のレベル", UInt32.self),
                    values.field(.levelCap, "レベル上限", UInt32.self)]
+        case .selectCEBase, .openCEMaterials:
+            mode = .enhance
+            if let ceBase {
+                title = "ベース礼装を1枚選択"
+                fields = ceBase.fields
+            } else {
+                title = "ベース礼装の素材一覧へ移動"
+                fields = try values.decode(PanelTarget.self, forKey: .target).fields
+                    + [values.field(.baseSlot, "ベースの枠", String.self)]
+            }
         case .selectMaterial, .reviewMaterials:
             mode = .enhance
             title = screen == .selectMaterial ? "強化素材を1件追加" : "素材一覧から強化確認へ"
@@ -380,6 +458,7 @@ struct PanelUsage: Decodable, Equatable {
     private(set) var received: UInt32?
     let staged: PanelMaterialSelection?
     let materialInventory: PanelMaterialInventory?
+    let ceBase: PanelCEBaseStage?
     let selectedGift: PanelGiftRow?
     private let scrolls, summons: UInt32?
 
@@ -409,8 +488,13 @@ struct PanelUsage: Decodable, Equatable {
         return sameCounters(as: expected) && staged == prior.staged && scrollCount == prior.scrollCount
     }
 
+    func matchesCEBase(_ expected: PanelCEBaseStage, from prior: PanelUsage) -> Bool {
+        ceBase == expected && materialInventory == nil && staged == prior.staged
+            && selectedGift == prior.selectedGift && scrollCount == prior.scrollCount && sameCounters(as: prior)
+    }
+
     func matchesInventory(_ planned: PanelMaterialInventory, from prior: PanelUsage) -> Bool {
-        materialInventory == planned && staged == prior.staged && selectedGift == prior.selectedGift
+        materialInventory == planned && ceBase == prior.ceBase && staged == prior.staged && selectedGift == prior.selectedGift
             && scrollCount == prior.scrollCount && sameCounters(as: prior)
     }
 
@@ -467,6 +551,9 @@ struct PanelPolicy: Decodable {
     let pickMaterials: Bool
     let maxPickMaterials: UInt32?
     let maxSummons: UInt32?
+    private let ceBaseItem: String?
+    private let ceBaseRarity: UInt8?
+    var selectsCEBase: Bool { ceBaseItem != nil }
 
     struct GiftPlan: Decodable {
         let item: String
@@ -493,8 +580,10 @@ struct PanelPolicy: Decodable {
 
     func acceptsUsage(_ usage: PanelUsage) -> Bool {
         (usage.staged == nil || (pickMaterials && maxPickMaterials == nil))
+            && (usage.ceBase.map { acceptsCEBase($0.base) } ?? true)
             && (usage.materialInventory.map { inventory in
                 return inventory.valid && !inventory.selected.isEmpty && inventory.selected.count <= Int(maxPickMaterials ?? 0)
+                    && inventory.baseSlot == usage.ceBase?.base.slot && (!selectsCEBase || usage.ceBase?.materialsOpen == true)
             } ?? true)
             && usage.scrollCount <= (maxScrolls ?? 0)
             && (usage.selectedGift == nil || (selectsGifts && usage.selectedGift?.valid == true
@@ -504,7 +593,24 @@ struct PanelPolicy: Decodable {
             && (mode != .lottery || usage.received != nil || usage.scrollCount == 0)
     }
 
+    private func acceptsCEBase(_ base: PanelCEBase) -> Bool {
+        base.valid && base.item == ceBaseItem && base.rarity == ceBaseRarity
+    }
+
     func acceptsPreview(_ action: PanelConfirmation, usage: PanelUsage) -> Bool {
+        if let base = action.ceBase { return acceptsCEBase(base) && usage.ceBase == nil }
+        if action.opensCEMaterials {
+            guard let stage = usage.ceBase, !stage.materialsOpen else { return false }
+            return acceptsCEBase(stage.base) && action.matchesOpenCE(stage.base)
+        }
+        if selectsCEBase {
+            guard let stage = usage.ceBase, stage.materialsOpen else { return false }
+            if let inventory = action.plannedInventory {
+                guard inventory.baseSlot == stage.base.slot && inventory.selected[stage.base.slot] == nil
+                    && inventory.selected.allSatisfy({ ($0.key == stage.base.duplicateSlot) == ($0.value.item == stage.base.item) })
+                else { return false }
+            } else if !action.isEnhancement { return false }
+        }
         if let maxSummons, usage.summonCount >= maxSummons { return false }
         if let gift = action.checkboxGift {
             guard acceptsCheckbox(gift, usage: usage) else { return false }
@@ -525,6 +631,11 @@ struct PanelPolicy: Decodable {
     }
 
     func acceptsRelocation(_ action: PanelConfirmation, usage: PanelUsage) -> Bool {
+        if let base = action.ceBase { return acceptsCEBase(base) && usage.ceBase == PanelCEBaseStage(base: base, materialsOpen: false) }
+        if action.opensCEMaterials {
+            guard let stage = usage.ceBase, stage.materialsOpen else { return false }
+            return acceptsCEBase(stage.base) && action.matchesOpenCE(stage.base)
+        }
         if let gift = action.checkboxGift {
             guard selectsGifts, mode == .gifts || usage.received != nil else { return false }
             if action.selectsGift { return usage.selectedGift == gift && acceptsCheckbox(gift, usage: usage) }
@@ -574,9 +685,33 @@ struct PanelPolicy: Decodable {
             throw DecodingError.dataCorruptedError(forKey: .maxSummons, in: values, debugDescription: "召喚操作の上限を設定できるのはフレンドポイント召喚です")
         }
         self.maxSummons = maxSummons
+        if values.contains(.ceBomb) {
+            let bomb = try values.nestedContainer(keyedBy: PanelKey.self, forKey: .ceBomb)
+            if try bomb.decodeIfPresent(Bool.self, forKey: .selectBase) == true {
+                let target = try values.decode(PanelTarget.self, forKey: .target)
+                let rarity = try bomb.decode(UInt8.self, forKey: .rarity)
+                guard mode == .enhance, target.isCraftEssence, (1...2).contains(rarity) else {
+                    throw DecodingError.dataCorruptedError(forKey: .ceBomb, in: values, debugDescription: "ベース礼装の設定が不正")
+                }
+                ceBaseItem = target.id
+                ceBaseRarity = rarity
+            } else {
+                ceBaseItem = nil
+                ceBaseRarity = nil
+            }
+        } else {
+            ceBaseItem = nil
+            ceBaseRarity = nil
+        }
         pickMaterials = try values.decodeIfPresent(Bool.self, forKey: .pickMaterials) ?? false
         maxPickMaterials = try values.decodeIfPresent(UInt32.self, forKey: .maxPickMaterials)
-        if let maximum = maxPickMaterials, !pickMaterials || !(2...20).contains(maximum) {
+        let validMaterialLimit: Bool
+        if let maximum = maxPickMaterials {
+            validMaterialLimit = pickMaterials && (2...20).contains(maximum)
+        } else {
+            validMaterialLimit = ceBaseItem == nil
+        }
+        guard validMaterialLimit else {
             throw DecodingError.dataCorruptedError(forKey: .maxPickMaterials, in: values, debugDescription: "複数素材の選択上限が不正")
         }
         guard mode == .enhance || !pickMaterials else {
@@ -845,6 +980,18 @@ enum PanelResponse: Decodable {
             }
         } else if projected.scrollCount != usage.scrollCount {
             throw DecodingError.dataCorruptedError(forKey: .projected, in: values, debugDescription: "操作とスクロール回数が不一致")
+        }
+        if let base = confirmation.ceBase {
+            guard !opensDialog, projected.matchesCEBase(PanelCEBaseStage(base: base, materialsOpen: false), from: usage) else {
+                throw DecodingError.dataCorruptedError(forKey: .projected, in: values, debugDescription: "ベース礼装の選択後の見込みが不一致")
+            }
+        } else if confirmation.opensCEMaterials {
+            guard let base = usage.ceBase?.base, !opensDialog,
+                  projected.matchesCEBase(PanelCEBaseStage(base: base, materialsOpen: true), from: usage) else {
+                throw DecodingError.dataCorruptedError(forKey: .projected, in: values, debugDescription: "素材一覧への移動後の見込みが不一致")
+            }
+        } else if projected.ceBase != (confirmation.isEnhancement ? nil : usage.ceBase) {
+            throw DecodingError.dataCorruptedError(forKey: .projected, in: values, debugDescription: "ベース礼装と操作が不一致")
         }
         if let planned = confirmation.plannedInventory {
             guard !opensDialog, projected.matchesInventory(planned, from: usage) else {

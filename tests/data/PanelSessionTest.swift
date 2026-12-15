@@ -25,7 +25,8 @@ enum PanelSessionTest {
                         "changed-scroll", "summon-cap", "summon-missing-count", "summon-over-cap", "summon-wrong-result",
                         "checkbox-pick", "checkbox-receive", "checkbox-wrong-row", "checkbox-wrong-total",
                         "checkbox-disabled", "checkbox-wrong-projection",
-                        "inventory-add", "inventory-review", "inventory-enhance", "inventory-wrong", "inventory-duplicate"]
+                        "inventory-add", "inventory-review", "inventory-enhance", "inventory-wrong", "inventory-duplicate",
+                        "ce-base-pick", "ce-base-open", "ce-base-duplicate", "ce-base-wrong-slot", "ce-base-bad-result"]
         for name in fixtures {
             try "fixture: true\n".write(to: root.appendingPathComponent(name + ".yaml"), atomically: true, encoding: .utf8)
         }
@@ -161,6 +162,41 @@ enum PanelSessionTest {
         print("プレゼントの単一選択と受取、選択行と予算の一致を確認")
         try await verifyMultipleMaterials(root)
         print("複数素材の選択と強化確認への移動、素材・レベルの照合を確認")
+        try await verifyCEBase(root)
+        print("ベース礼装と同名素材の別枠、素材一覧への移動前後、利用量の整合性を確認")
+    }
+
+    private static func verifyCEBase(_ root: URL) async throws {
+        let session = PanelSession(root: root) { _ in nil }
+        for name in ["ce-base-pick", "ce-base-open"] {
+            session.choose(root.appendingPathComponent(name + ".yaml"))
+            session.preview()
+            try await finish(session)
+            let review = previewOf(session)
+            guard let stage = review.offer.projected.ceBase else { fatalError("Missing CE base projection") }
+            precondition(stage.base.slot == "base-row" && stage.base.duplicateSlot == "duplicate-row")
+            precondition(stage.materialsOpen == (name == "ce-base-open"))
+            precondition(review.offer.projected.spent == review.offer.summary.usage.spent)
+            session.requestApproval(review.id)
+            session.approve(review.id, reviewed: true)
+            try await finish(session)
+            guard case .completed(_, let summary) = session.phase else { fatalError("CE base action not confirmed") }
+            precondition(summary.usage.ceBase == stage)
+        }
+        for name in ["ce-base-duplicate", "ce-base-wrong-slot"] {
+            session.choose(root.appendingPathComponent(name + ".yaml"))
+            session.preview()
+            try await finish(session)
+            guard case .failed(_, requiresResult: false) = session.phase else { fatalError("Invalid CE selection armed approval") }
+        }
+        session.choose(root.appendingPathComponent("ce-base-bad-result.yaml"))
+        session.preview()
+        try await finish(session)
+        let wrong = previewOf(session)
+        session.requestApproval(wrong.id)
+        session.approve(wrong.id, reviewed: true)
+        try await finish(session)
+        guard case .failed(_, requiresResult: true) = session.phase else { fatalError("Invalid CE result accepted") }
     }
 
     private static func verifyMultipleMaterials(_ root: URL) async throws {
@@ -710,6 +746,32 @@ enum PanelSessionTest {
         policy = dict(mode="gifts", item="種火", max_stack=4, max_total=10)
         confirmation = dict(screen="gift", row="row1", item="種火", quantity=3, free_slots=9)
         projected = dict(usage, count=5)
+        if path.stem.startswith("ce-base-"):
+            name = path.stem
+            target = dict(kind="craft_essence", id="fixture")
+            base = dict(slot="base-row", duplicate_slot="base-row" if name == "ce-base-duplicate" else "duplicate-row",
+                        item="fixture", level=1, rarity=2)
+            policy = dict(mode="enhance", target=target, goal=9, max_qp=100, pick_materials=True,
+                          max_pick_materials=2, materials={"fixture": 1, "種火": 1},
+                          ce_bomb=dict(select_base=True, max_bases=1, rarity=2))
+            stage = dict(base=base, materials_open=False)
+            if name in ("ce-base-open", "ce-base-wrong-slot"):
+                usage = dict(usage, ce_base=stage)
+                confirmation = dict(screen="open_ce_materials", base_slot="wrong" if name == "ce-base-wrong-slot" else "base-row",
+                                    target=target, level=1, rarity=2, selected_total=0)
+                projected = dict(usage, ce_base=dict(stage, materials_open=True))
+            else:
+                confirmation = dict(screen="select_ce_base", base=base)
+                projected = dict(usage, ce_base=stage)
+            response = dict(job="fixture", policy=policy, usage=usage, sent=False)
+            if approved:
+                changed = dict(projected, spent=10) if name == "ce-base-bad-result" else projected
+                response.update(usage=changed, sent=True, confirmed=True, completed=1)
+            else:
+                response.update(confirmation=confirmation, projected=projected, approve_once=token)
+            print(json.dumps(response))
+            sys.exit()
+
         if path.stem.startswith("inventory-"):
             name = path.stem
             target = dict(kind="servant", id="fixture")

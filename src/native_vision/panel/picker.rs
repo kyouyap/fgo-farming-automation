@@ -3,7 +3,9 @@ use super::{
     materials::{contains, overlaps, rect, scalar_rects},
     *,
 };
-use crate::actions::{InventorySelection, Material, Policy, Screen, Usage};
+use crate::actions::{
+    CeBaseSelection, InventorySelection, Material, Policy, Screen, Target, Usage,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -33,29 +35,43 @@ impl Panel {
         marks: &mut Vec<&'a Mark>,
         [w, h]: [usize; 2],
         multi_pick: bool,
+        select_ce_base: bool,
     ) -> Result<()> {
         ensure!(
             !matches!(
                 self.screen.as_str(),
-                "pick_material" | "select_material" | "review_materials"
+                "pick_material" | "select_material" | "review_materials" | "select_ce_base"
             ),
             "素材選択は material_list と candidates で登録してください"
         );
-        if self.screen != "material_list" {
+        let base_list = self.screen == "ce_base_list";
+        if self.screen != "material_list" && !base_list {
             ensure!(
                 self.candidates.is_empty() && self.selection_done.is_none(),
                 "candidates は material_list 専用です"
             );
             return Ok(());
         }
+        let common: &[&str] = if base_list {
+            &["empty"]
+        } else if select_ce_base {
+            &[
+                "target",
+                "current",
+                "level_cap",
+                "selected_total",
+                "base_slot",
+            ]
+        } else {
+            &["target", "current", "level_cap", "selected_total"]
+        };
         ensure!(
             !self.candidates.is_empty()
-                && self.selection_done.is_some() == multi_pick
-                && self.fields.len() == 4
-                && ["target", "current", "level_cap", "selected_total"]
-                    .iter()
-                    .all(|k| self.fields.contains_key(*k)),
-            "素材一覧に必要な対象・Lv・上限・総数または候補がありません"
+                && self.selection_done.is_some() == (multi_pick && !base_list)
+                && self.fields.len() == common.len()
+                && common.iter().all(|key| self.fields.contains_key(*key))
+                && (!base_list || select_ce_base && self.candidates.len() >= 2),
+            "一覧の対象・項目または候補が不正です"
         );
         let mut forbidden = vec![rect(self.title.rect), rect(self.button.rect)];
         for f in self.fields.values() {
@@ -82,19 +98,49 @@ impl Panel {
             forbidden.push(slot);
             marks.push(&row.button);
             ensure!(
-                row.id.is_some() == multi_pick && row.selected_button.is_some() == multi_pick,
-                "複数素材の選択には枠IDと選択済みの手本が必要です"
+                row.id.is_some() == (multi_pick || base_list)
+                    && row.selected_button.is_some() == (multi_pick && !base_list),
+                "候補の枠IDまたは選択済みの手本が不正です"
             );
-            if let (Some(id), Some(selected)) = (&row.id, &row.selected_button) {
+            if let Some(id) = &row.id {
                 ensure!(
-                    !id.trim().is_empty() && ids.insert(id) && selected.rect == row.button.rect,
-                    "素材枠IDが重複、または選択前後の位置が不一致です"
+                    !id.trim().is_empty() && ids.insert(id),
+                    "候補の枠IDが重複しています"
+                );
+            }
+            if let Some(selected) = &row.selected_button {
+                ensure!(
+                    selected.rect == row.button.rect,
+                    "素材枠の選択前後の位置が不一致です"
                 );
                 marks.push(selected);
             }
-            ensure!(row.fields.len() == 5, "素材候補の項目数が不正です");
+            let keys: &[&str] = if base_list {
+                &[
+                    "item",
+                    "slot_id",
+                    "level",
+                    "rarity",
+                    "protected",
+                    "equipped",
+                ]
+            } else if select_ce_base {
+                &[
+                    "item",
+                    "slot_id",
+                    "level",
+                    "rarity",
+                    "stock",
+                    "quantity",
+                    "protected",
+                    "equipped",
+                ]
+            } else {
+                &["item", "stock", "quantity", "protected", "equipped"]
+            };
+            ensure!(row.fields.len() == keys.len(), "候補の項目数が不正です");
             let mut used = vec![rect(row.button.rect)];
-            for k in ["item", "stock", "quantity", "protected", "equipped"] {
+            for &k in keys {
                 let f = row.fields.get(k).context("素材候補の項目不足")?;
                 let areas = scalar_rects(f)?;
                 ensure!(
@@ -125,6 +171,75 @@ impl Reader<'_> {
             }
         )
         .then(|| (policy.clone(), usage.clone()));
+    }
+
+    pub(super) fn choose_ce_base(
+        &mut self,
+        image: &Pixels,
+        panel: &Panel,
+        data: Value,
+    ) -> Result<(Value, [usize; 4])> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct CopyEvidence {
+            item: String,
+            slot_id: String,
+            level: u32,
+            rarity: u8,
+            protected: bool,
+            equipped: bool,
+        }
+        let (policy, usage) = self
+            .material_plan
+            .clone()
+            .context("ベース礼装の設定がありません")?;
+        let Policy::Enhance {
+            target: Target::CraftEssence { ref id },
+            ce_bomb: Some(ref plan),
+            ..
+        } = policy
+        else {
+            anyhow::bail!("ベース礼装の設定がありません");
+        };
+        ensure!(
+            plan.select_base && data["empty"] == true,
+            "ベース礼装が未選択の一覧を確認できません"
+        );
+        let mut eligible = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for row in &panel.candidates {
+            ensure!(
+                row.button.matches(self, image)?,
+                "礼装の枠の位置が変わりました"
+            );
+            let copy: CopyEvidence = serde_json::from_value(fields(self, image, &row.fields)?)?;
+            ensure!(
+                row.id.as_ref() == Some(&copy.slot_id) && seen.insert(copy.slot_id.clone()),
+                "礼装の枠の識別子が一致しません"
+            );
+            if copy.item == *id
+                && copy.level == 1
+                && copy.rarity == plan.rarity
+                && !copy.protected
+                && !copy.equipped
+            {
+                eligible.push((copy, row.button.rect));
+            }
+        }
+        let [(base, button), (duplicate, _), ..] = eligible.as_slice() else {
+            anyhow::bail!("別枠の保護・装備されていない同名レベル1礼装を2枚確認できません");
+        };
+        let screen = Screen::SelectCeBase {
+            base: CeBaseSelection {
+                item: base.item.clone(),
+                slot: base.slot_id.clone(),
+                duplicate_slot: duplicate.slot_id.clone(),
+                level: base.level,
+                rarity: base.rarity,
+            },
+        };
+        policy.review(&screen, &mut usage.clone())?;
+        Ok((serde_json::to_value(screen)?, *button))
     }
 
     pub(super) fn choose_material(
@@ -173,10 +288,22 @@ impl Reader<'_> {
         usage: &Usage,
     ) -> Result<(Value, [usize; 4])> {
         let mut selection = InventorySelection {
+            base_slot: serde_json::from_value(data["base_slot"].clone())?,
             target: serde_json::from_value(data["target"].clone())?,
             current: serde_json::from_value(data["current"].clone())?,
             level_cap: serde_json::from_value(data["level_cap"].clone())?,
             selected: BTreeMap::new(),
+        };
+        let duplicate = if policy.selects_ce_base() {
+            Some(
+                &usage
+                    .ce_base
+                    .as_ref()
+                    .context("選択したベース礼装の記録がありません")?
+                    .base,
+            )
+        } else {
+            None
         };
         let mut candidates = Vec::new();
         for row in &panel.candidates {
@@ -190,7 +317,32 @@ impl Reader<'_> {
                 selected != row.button.matches(self, image)?,
                 "素材枠の選択状態が不明または重複しています"
             );
-            let material: Material = serde_json::from_value(fields(self, image, &row.fields)?)?;
+            let mut evidence = fields(self, image, &row.fields)?;
+            if let Some(base) = duplicate {
+                let evidence = evidence.as_object_mut().context("素材枠の情報が不明です")?;
+                ensure!(
+                    evidence.remove("slot_id").as_ref().and_then(Value::as_str) == Some(slot),
+                    "素材一覧の枠の識別子が一致しません"
+                );
+                let level = evidence
+                    .remove("level")
+                    .and_then(|value| value.as_u64())
+                    .context("素材のレベルが不明です")?;
+                let rarity = evidence
+                    .remove("rarity")
+                    .and_then(|value| value.as_u64())
+                    .context("素材のレアリティが不明です")?;
+                if *slot == base.duplicate_slot
+                    && (level != u64::from(base.level) || rarity != u64::from(base.rarity))
+                {
+                    ensure!(
+                        !selected,
+                        "選択した同名素材のレベルまたはレアリティが一致しません"
+                    );
+                    continue;
+                }
+            }
+            let material: Material = serde_json::from_value(evidence)?;
             if selected {
                 ensure!(
                     selection.selected.insert(slot.clone(), material).is_none(),

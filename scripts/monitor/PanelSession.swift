@@ -267,6 +267,18 @@ final class PanelSession: ObservableObject {
                         return
                     }
                 }
+                if count == 1, (preview.offer.confirmation.ceBase != nil || preview.offer.confirmation.opensCEMaterials) {
+                    guard summary.policy.selectsCEBase, let expected = preview.offer.projected.ceBase,
+                          summary.usage.matchesCEBase(expected, from: prior.usage) else {
+                        phase = .failed("ベース礼装の操作結果と承認内容が一致しませんでした。", requiresResult: true)
+                        return
+                    }
+                    let message = expected.materialsOpen
+                        ? "素材一覧を開きました。素材の選択には別の承認が必要です。"
+                        : "ベース礼装を選択しました。素材一覧を開くには別の承認が必要です。"
+                    phase = .completed(message, summary)
+                    return
+                }
                 if count == 1, let planned = preview.offer.confirmation.plannedInventory {
                     guard summary.policy.maxPickMaterials == prior.policy.maxPickMaterials,
                           summary.usage.matchesInventory(planned, from: prior.usage) else {
@@ -289,7 +301,7 @@ final class PanelSession: ObservableObject {
                     return
                 }
                 if count == 1, preview.offer.confirmation.isEnhancement,
-                   summary.usage.staged != nil || summary.usage.materialInventory != nil {
+                   summary.usage.staged != nil || summary.usage.materialInventory != nil || summary.usage.ceBase != nil {
                     phase = .failed("強化後に素材が選択済みとして記録されています。", requiresResult: true)
                     return
                 }

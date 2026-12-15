@@ -284,6 +284,10 @@ private struct PanelOfferDetails: View {
                         Text("設定の範囲内で、抽選と箱の切替を行うことがあります。")
                     }
                 case .enhance:
+                    if offer.summary.policy.selectsCEBase {
+                        Text("ベース礼装の選択と素材一覧への移動は、それぞれ1回に数えます。別枠で確認した同名礼装だけを素材に使います。")
+                            .foregroundStyle(.orange)
+                    }
                     if offer.summary.policy.maxPickMaterials != nil {
                         Text("素材1件の追加、一覧から強化確認への移動、強化の確定は、それぞれ1回に数えます。選択内容と予算が合えばQPと素材を消費して強化します。")
                             .foregroundStyle(.orange)
@@ -305,6 +309,9 @@ private struct PanelOfferDetails: View {
                 }
                 Divider()
                 Text("初回の確認内容").font(.headline)
+            }
+            if offer.run == .once && (offer.confirmation.ceBase != nil || offer.confirmation.opensCEMaterials) {
+                Text("今回はベース礼装の選択または素材一覧への移動までです。素材とQPを消費する強化には別の承認が必要です。")
             }
             if offer.selectsMaterialOnly {
                 Text("今回は素材の選択までです。QPと素材を消費する強化には別の承認が必要です。")
@@ -386,6 +393,11 @@ private struct PanelBudgetView: View {
             PanelFields(fields: summary.policy.fields)
             if let gift = (confirmedUsage ?? summary.usage).selectedGift {
                 LabeledContent("選択済みのプレゼント", value: "\(gift.item) ×\(gift.quantity)（\(gift.row)）")
+            }
+            if let stage = (confirmedUsage ?? summary.usage).ceBase {
+                Text("選択済みのベース礼装").font(.headline)
+                PanelFields(fields: stage.base.fields)
+                LabeledContent("素材一覧", value: stage.materialsOpen ? "確認済み" : "移動前")
             }
             if let inventory = (confirmedUsage ?? summary.usage).materialInventory {
                 Text("選択済みの素材").font(.headline)

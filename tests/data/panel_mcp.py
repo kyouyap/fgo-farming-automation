@@ -63,9 +63,10 @@ def server():
             elif case.startswith("inventory"):
                 frame = Path("screen").read_text()
                 next_frame = {"inventory-empty": "inventory-one", "inventory-one": "inventory-two",
-                              "inventory-two": "other", "other": "success"}[frame]
+                              "inventory-two": "other", "other": "success",
+                              "before": "inventory-base-ready", "inventory-base-ready": "inventory-empty"}[frame]
                 Path("screen").write_text(next_frame)
-                if case == "inventory-lost":
+                if case in ("inventory-lost", "inventory-base-lost"):
                     return
             elif case.startswith("checkbox"):
                 frame = Path("screen").read_text()
@@ -512,7 +513,7 @@ def exercise_checkboxes(root, run):
     print("Checked gift flow preserved the reserved row, rejected multiple/unknown selections, and received only after approval")
 
 
-def exercise_material_inventory(root, run):
+def exercise_material_inventory(root, run, *, ce_base=False):
     rng = random.Random(91)
     base = rng.randbytes(320 * 180)
     total = [122, 40, 20, 20]
@@ -544,38 +545,74 @@ def exercise_material_inventory(root, run):
     frame("inventory-two", first, second, two, enabled)
     frame("inventory-wrong", second, one, enabled)
     frame("inventory-count", first, two, enabled)
+    if ce_base:
+        # The ready screen has its own title; the material list remains separately recognizable.
+        frame("inventory-base-ready", patch([0, 0, 40, 32]))
 
-    target = dict(kind="servant", id="base")
+    target = dict(kind="craft_essence" if ce_base else "servant", id="base")
+    current = 1 if ce_base else 8
     material = dict(item="ember", quantity=1, stock=3, protected=False, equipped=False)
-    other = dict(material, item="fou")
-    selections = {"first": material, "second": other}
+    other = dict(material, item="base" if ce_base else "fou")
+    duplicate_slot = "duplicate-row" if ce_base else "second"
+    selections = {"first": material, duplicate_slot: other}
     policy = dict(mode="enhance", target=target, goal=9, max_qp=100, pick_materials=True,
-                  max_pick_materials=2, materials={"ember": 1, "fou": 1})
-    header = panel("material_list", "inventory-empty", dict(target=target, current=8, level_cap=10, selected_total=0))
+                  max_pick_materials=2, materials={material["item"]: 1, other["item"]: 1})
+    common = dict(target=target, current=current, level_cap=10, selected_total=0)
+    if ce_base:
+        policy["ce_bomb"] = dict(rarity=2, max_bases=1, select_base=True)
+        common["base_slot"] = "base-row"
+    header = panel("material_list", "inventory-empty", common)
     start = header.index("selected_total:")
     choices = [dict(image=f"inventory-{name}", rect=total, value=index)
                for index, name in enumerate(["empty", "one", "two"])]
     header = header[:start] + "selected_total: !choices " + json.dumps(choices) + "}\n"
+    if ce_base:
+        base = dict(image="inventory-empty", rect=[150, 40, 20, 20], value="base-row")
+        header = header.rstrip()[:-1] + ", base_slot: !choices " + json.dumps([base]) + "}\n"
     header += f"      selection_done: {{image: inventory-two, rect: {done}}}\n"
     header += "      candidates:\n"
     for ((slot, candidate), y, button) in zip(selections.items(), [70, 150], buttons):
+        if ce_base:
+            candidate = dict(candidate, slot_id=slot, level=1, rarity=2)
         marks = [f"{key}: !choices " + json.dumps([dict(image="inventory-empty", value=value,
-                                                         rect=[12 + index * 40, y + 3, 20, 20])])
+                                                         rect=[12 + index * 28, y + 3, 20, 20])])
                  for index, (key, value) in enumerate(candidate.items())]
         header += (f"        - slot: [5,{y},300,26]\n          id: {slot}\n"
                    f"          button: {{image: inventory-empty, rect: {button}}}\n"
                    f"          selected_button: {{image: inventory-two, rect: {button}}}\n"
                    "          fields: {" + ", ".join(marks) + "}\n")
-    confirm = panel("enhance", "other", dict(target=target, current=8, after=9, level_cap=10,
-                                            qp=100, cost=90, selected_total=2))
+    confirmation = dict(target=target, current=current, after=9, level_cap=10,
+                        qp=100, cost=90, selected_total=2)
+    if ce_base:
+        confirmation["ce_bomb"] = dict(base_slot="base-row", base_rarity=2, duplicate_id="base",
+                                       duplicate_level=1, duplicate_rarity=2)
+    confirm = panel("enhance", "other", confirmation)
     selected = []
-    for candidate, y in [(material, 70), (other, 148)]:
+    first_slot_y = 94 if ce_base else 70
+    for candidate, y in [(material, first_slot_y), (other, 148)]:
         marks = [f"{key}: !choices " + json.dumps([dict(image="other", rect=[12 + index * 32, y, 20, 20], value=value)])
                  for index, (key, value) in enumerate(candidate.items())]
         selected.append("{" + ", ".join(marks) + "}")
     confirm = confirm.rstrip()[:-1] + ", selected: !rows [" + ", ".join(selected) + "]}\n"
-    confirm += "      material_slots: [[5,70,210,24],[5,148,210,24]]\n"
-    result = panel("enhance_result", "success", dict(target=target, level=9, qp=10))
+    confirm += f"      material_slots: [[5,{first_slot_y},210,24],[5,148,210,24]]\n"
+    outcome = dict(target=target, level=9, qp=10)
+    if ce_base:
+        outcome.update(base_slot="base-row", base_rarity=2)
+    result = panel("enhance_result", "success", outcome)
+    base_panels = ""
+    if ce_base:
+        base_panels = panel("ce_base_list", "before", dict(empty=True)) + "      candidates:\n"
+        for slot, y in [("base-row", 70), (duplicate_slot, 150)]:
+            face = dict(item="base", level=1, rarity=2, protected=False, equipped=False, slot_id=slot)
+            marks = [f"{key}: !choices " + json.dumps([dict(image="before", value=value,
+                                                             rect=[12 + index * 40, y + 3, 20, 20])])
+                     for index, (key, value) in enumerate(face.items())]
+            base_panels += (f"        - slot: [5,{y},300,26]\n          id: {slot}\n"
+                            f"          button: {{image: before, rect: [260,{y + 3},20,20]}}\n"
+                            "          fields: {" + ", ".join(marks) + "}\n")
+        for image, slot in [("inventory-base-ready", "base-row"), ("last", "wrong-row")]:
+            base_panels += panel("open_ce_materials", image, dict(base_slot=slot, target=target,
+                                                                 level=1, rarity=2, selected_total=0))
 
     def workspace(name):
         cwd = root / name
@@ -586,10 +623,13 @@ def exercise_material_inventory(root, run):
         for image in ["inventory-empty", "inventory-one", "inventory-two", "inventory-wrong", "inventory-count",
                       "other", "success", "upstream.lock.json"]:
             (cwd / image).symlink_to(root / image)
-        (cwd / "screen").write_text("inventory-empty")
+        if ce_base:
+            for image in ["before", "last", "inventory-base-ready"]:
+                (cwd / image).symlink_to(root / image)
+        (cwd / "screen").write_text("before" if ce_base else "inventory-empty")
         (cwd / "touches").touch()
         (cwd / "task.yaml").write_text(f"job: {name}\npolicy: {json.dumps(policy)}\n"
-                                      "profile:\n  size: [320,180]\n  panels:\n" + header + confirm + result)
+                                      "profile:\n  size: [320,180]\n  panels:\n" + base_panels + header + confirm + result)
         return cwd
 
     def touches(cwd):
@@ -599,6 +639,39 @@ def exercise_material_inventory(root, run):
     second_click = {"x": 270, "y": 163}
     finish_click = {"x": 289, "y": 17}
     enhance_click = {"x": 230, "y": 132}
+    if ce_base:
+        cwd = workspace("ce-base-lost")
+        task_file = cwd / "task.yaml"
+        original = task_file.read_text()
+        second = '"value": 2, "rect": [92, 153, 20, 20]'
+        assert second in original
+        task_file.write_text(original.replace(second, second.replace('"value": 2', '"value": 1')))
+        run("preview", ok=False, cwd=cwd)
+        assert not touches(cwd)
+        task_file.write_text(original)
+        approval = run("preview", cwd=cwd)
+        base = dict(slot="base-row", duplicate_slot=duplicate_slot, item="base", level=1, rarity=2)
+        assert approval["confirmation"] == dict(screen="select_ce_base", base=base)
+        stale = approval["approve_once"]
+        assert approval["projected"]["ce_base"] == dict(base=base, materials_open=False)
+        run("inventory-base-lost", stale, ok=False, cwd=cwd)
+        assert touches(cwd) == [first_click]
+        (cwd / "screen").write_text("last")
+        run("normal", check=True, ok=False, cwd=cwd)
+        (cwd / "screen").write_text("inventory-base-ready")
+        recovered = run("normal", check=True, cwd=cwd)
+        assert recovered["confirmed"] and not recovered["sent"] and recovered["usage"]["ce_base"]["base"] == base
+        run("inventory-normal", stale, ok=False, cwd=cwd)
+        assert touches(cwd) == [first_click]
+        approval = run("preview", limit=5, cwd=cwd)
+        assert approval["confirmation"]["screen"] == "open_ce_materials"
+        done = run("inventory-normal", approval["approve_batch"], limit=5, cwd=cwd)
+        assert done["completed"] == 5 and done["usage"]["count"] == 1 and done["usage"]["spent"] == 90
+        assert done["usage"]["materials"] == {"base": 1, "ember": 1} and "ce_base" not in done["usage"]
+        assert touches(cwd) == [first_click, enhance_click, first_click, second_click, finish_click, enhance_click]
+        print("CE base choice is bound to distinct copies, recovered without repeat input and authenticated through the result")
+        return
+
     cwd = workspace("inventory-batch")
     approval = run("preview", limit=4, cwd=cwd)
     assert approval["confirmation"]["slot"] == "first"
@@ -693,8 +766,8 @@ def exercise(binary, root, *, only=None):
     if only == "checkbox":
         exercise_checkboxes(root, run)
         return
-    if only == "inventory":
-        exercise_material_inventory(root, run)
+    if only in ("inventory", "ce-base"):
+        exercise_material_inventory(root, run, ce_base=only == "ce-base")
         return
 
     Path("screen").write_text("before")
@@ -985,6 +1058,7 @@ def exercise(binary, root, *, only=None):
     exercise_lottery_and_enhancement(root, run)
     exercise_checkboxes(root, run)
     exercise_material_inventory(root, run)
+    exercise_material_inventory(root, run, ce_base=True)
     assert not list(root.rglob("runs.sqlite3"))
 
 

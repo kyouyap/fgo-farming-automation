@@ -238,6 +238,9 @@ fn expected_result(screen: &crate::actions::Screen) -> Option<Value> {
         } => {
             let mut proof = json!({"screen":"enhance_result","target":target,"level":after,"qp":qp.checked_sub(*cost)?});
             if let Some(bomb) = ce_bomb {
+                if let Some(slot) = &bomb.base_slot {
+                    proof["base_slot"] = slot.clone().into();
+                }
                 proof["base_rarity"] = bomb.base_rarity.into();
             }
             if current == after {
@@ -378,7 +381,11 @@ impl Reader<'_> {
                 size,
                 self.gifts.as_ref().is_some_and(|plan| plan.2),
             )?;
-            panel.validate_candidates(&mut marks, size, multi_pick)?;
+            let select_ce_base = self
+                .material_plan
+                .as_ref()
+                .is_some_and(|(policy, _)| policy.selects_ce_base());
+            panel.validate_candidates(&mut marks, size, multi_pick, select_ce_base)?;
             panel.validate_material_slots(size)?;
             collect(&panel.fields, &mut marks, size)?;
         }
@@ -428,6 +435,19 @@ impl Reader<'_> {
     }
 
     pub(crate) fn require_result(&self, screen: &crate::actions::Screen) -> Result<()> {
+        if matches!(
+            screen,
+            crate::actions::Screen::SelectCeBase { .. }
+                | crate::actions::Screen::OpenCeMaterials { .. }
+        ) {
+            for name in ["open_ce_materials", "material_list", "enhance_result"] {
+                ensure!(
+                    self.profile.panels.iter().any(|p| p.screen == name),
+                    "礼装の選択・素材一覧・強化結果の手本が必要です"
+                );
+            }
+            return Ok(());
+        }
         if matches!(
             screen,
             crate::actions::Screen::PickMaterial { .. }
@@ -521,6 +541,8 @@ impl Reader<'_> {
             self.choose_gift(&normalized, panel, data, &mut gift_page)?
         } else if panel.screen == "material_list" {
             self.choose_material(&normalized, panel, data)?
+        } else if panel.screen == "ce_base_list" {
+            self.choose_ce_base(&normalized, panel, data)?
         } else {
             (data, panel.button.rect)
         };
@@ -685,6 +707,20 @@ impl Reading {
             return matches!(self.checked(),Ok(crate::actions::Screen::Enhance{target:t,current:c,level_cap:l,selected_total:1,selected,..}) if target==&t && *current==c && *level_cap==l && selected.as_slice()==std::slice::from_ref(material));
         }
         use crate::actions::Screen;
+        if let Screen::SelectCeBase { base } = screen {
+            return self.checked().is_ok_and(|reading| base.matches(&reading));
+        }
+        if let Screen::OpenCeMaterials {
+            base_slot,
+            target,
+            level,
+            ..
+        } = screen
+        {
+            return matches!(self.checked(), Ok(Screen::SelectMaterial { selection, .. })
+                if selection.base_slot.as_ref() == Some(base_slot) && selection.target == *target
+                    && selection.current == *level && selection.selected.is_empty());
+        }
         if let Screen::SelectMaterial {
             selection,
             slot,

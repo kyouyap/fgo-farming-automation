@@ -136,6 +136,8 @@ pub struct Material {
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct BombPlan {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub select_base: bool,
     pub rarity: u8,
     pub max_bases: u32,
 }
@@ -143,6 +145,8 @@ pub struct BombPlan {
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct BombProof {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) base_slot: Option<String>,
     pub(crate) base_rarity: u8,
     duplicate_rarity: u8,
     duplicate_level: u32,
@@ -232,6 +236,16 @@ pub enum Screen {
         selected_total: u32,
         selected: Vec<Material>,
     },
+    SelectCeBase {
+        base: CeBaseSelection,
+    },
+    OpenCeMaterials {
+        base_slot: String,
+        target: Target,
+        level: u32,
+        rarity: u8,
+        selected_total: u32,
+    },
     PickMaterial {
         target: Target,
         current: u32,
@@ -273,7 +287,34 @@ pub struct Staged {
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+pub struct CeBaseSelection {
+    pub(crate) slot: String,
+    pub(crate) duplicate_slot: String,
+    pub(crate) item: String,
+    pub(crate) level: u32,
+    pub(crate) rarity: u8,
+}
+
+impl CeBaseSelection {
+    pub(crate) fn matches(&self, screen: &Screen) -> bool {
+        matches!(screen, Screen::OpenCeMaterials {
+            base_slot, target: Target::CraftEssence { id }, level, rarity, selected_total: 0
+        } if self.slot == *base_slot && self.item == *id && self.level == *level && self.rarity == *rarity)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CeBaseStage {
+    pub(crate) base: CeBaseSelection,
+    pub(crate) materials_open: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct InventorySelection {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) base_slot: Option<String>,
     pub(crate) target: Target,
     pub(crate) current: u32,
     pub(crate) level_cap: u32,
@@ -302,9 +343,12 @@ impl InventorySelection {
                 level_cap,
                 selected_total,
                 selected,
+                ce_bomb,
                 ..
             } => {
-                self.target == *target
+                self.base_slot.as_ref()
+                    == ce_bomb.as_ref().and_then(|proof| proof.base_slot.as_ref())
+                    && self.target == *target
                     && self.current == *current
                     && self.level_cap == *level_cap
                     && *selected_total as usize == self.selected.len()
@@ -321,6 +365,8 @@ impl InventorySelection {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Usage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ce_base: Option<CeBaseStage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub material_inventory: Option<InventorySelection>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -444,6 +490,8 @@ impl Screen {
                 | Self::ScrollGifts { .. }
                 | Self::SelectGift { .. }
                 | Self::PickMaterial { .. }
+                | Self::SelectCeBase { .. }
+                | Self::OpenCeMaterials { .. }
                 | Self::SelectMaterial { .. }
                 | Self::ReviewMaterials { .. }
         )
@@ -451,7 +499,30 @@ impl Screen {
 }
 
 impl Policy {
+    pub(crate) fn selects_ce_base(&self) -> bool {
+        matches!(self, Self::Enhance { ce_bomb: Some(plan), .. } if plan.select_base)
+    }
+
     pub(crate) fn validate_inventory_plan(&self) -> Result<()> {
+        if let Self::Enhance {
+            target,
+            pick_materials,
+            max_pick_materials,
+            ce_bomb: Some(plan),
+            materials,
+            ..
+        } = self
+            && plan.select_base
+        {
+            ensure!(
+                matches!(target, Target::CraftEssence { id } if !id.trim().is_empty() && materials.get(id).is_some_and(|&max| max > 0))
+                    && *pick_materials
+                    && max_pick_materials.is_some()
+                    && (1..=2).contains(&plan.rarity)
+                    && plan.max_bases > 0,
+                "ベース礼装の選択には1〜2★の概念礼装・同名素材予算・複数素材の選択上限が必要です"
+            );
+        }
         if let Self::Enhance {
             target,
             pick_materials,
@@ -465,6 +536,63 @@ impl Policy {
                     && !matches!(target, Target::Skill { .. }),
                 "複数素材の選択には対象の強化・自動選択・2〜20件の上限が必要です"
             );
+        }
+        Ok(())
+    }
+
+    fn review_ce_base(&self, screen: &Screen, state: &mut Usage) -> Result<()> {
+        let Self::Enhance {
+            target: Target::CraftEssence { id },
+            goal,
+            max_qp,
+            materials,
+            ce_bomb: Some(plan),
+            ..
+        } = self
+        else {
+            bail!("ベース礼装の自動選択が無効です");
+        };
+        ensure!(
+            plan.select_base
+                && state.count < plan.max_bases
+                && *goal > 1
+                && state.spent < *max_qp
+                && state.staged.is_none()
+                && state.material_inventory.is_none()
+                && state.redirected.is_none()
+                && state.materials.get(id).copied().unwrap_or(0)
+                    < materials.get(id).copied().unwrap_or(0),
+            "ベース礼装の設定・予算・強化段階が不一致です"
+        );
+        match screen {
+            Screen::SelectCeBase { base } => {
+                ensure!(
+                    state.ce_base.is_none()
+                        && base.item == *id
+                        && base.rarity == plan.rarity
+                        && base.level == 1
+                        && !base.slot.trim().is_empty()
+                        && !base.duplicate_slot.trim().is_empty()
+                        && base.slot != base.duplicate_slot,
+                    "ベース礼装と別枠の同名・同レアリティのレベル1礼装を確認できません"
+                );
+                state.ce_base = Some(CeBaseStage {
+                    base: base.clone(),
+                    materials_open: false,
+                });
+            }
+            Screen::OpenCeMaterials { .. } => {
+                let stage = state
+                    .ce_base
+                    .as_mut()
+                    .context("ベース礼装が選択されていません")?;
+                ensure!(
+                    !stage.materials_open && stage.base.matches(screen),
+                    "選択したベース礼装が一致しません"
+                );
+                stage.materials_open = true;
+            }
+            _ => bail!("ベース礼装の操作が不明です"),
         }
         Ok(())
     }
@@ -513,6 +641,25 @@ impl Policy {
                     .map_or(selection.selected.is_empty(), |saved| saved == selection),
             "素材一覧の選択内容・対象・上限が一致しません"
         );
+        if self.selects_ce_base() {
+            let stage = state
+                .ce_base
+                .as_ref()
+                .context("ベース礼装が選択されていません")?;
+            ensure!(
+                stage.materials_open && selection.base_slot.as_ref() == Some(&stage.base.slot),
+                "素材一覧のベース礼装が一致しません"
+            );
+            if let Some((slot, material)) = candidate {
+                ensure!(
+                    *slot != stage.base.slot
+                        && (*slot == stage.base.duplicate_slot) == (material.item == *id),
+                    "選択したベース礼装と同名素材の枠が一致しません"
+                );
+            }
+        } else {
+            ensure!(selection.base_slot.is_none(), "未登録のベース礼装です");
+        }
         let next = if let Some((slot, material)) = candidate {
             selection.adding(slot, material)?
         } else {
@@ -640,6 +787,23 @@ impl Policy {
                 ),
             "受取に移行した後は抽選・箱切替に戻れません"
         );
+        if matches!(
+            screen,
+            Screen::SelectCeBase { .. } | Screen::OpenCeMaterials { .. }
+        ) {
+            return self.review_ce_base(screen, state);
+        }
+        if self.selects_ce_base() {
+            ensure!(
+                matches!(
+                    screen,
+                    Screen::SelectMaterial { .. }
+                        | Screen::ReviewMaterials { .. }
+                        | Screen::Enhance { .. }
+                ),
+                "ベース礼装を先に照合してください"
+            );
+        }
         if matches!(
             screen,
             Screen::SelectMaterial { .. } | Screen::ReviewMaterials { .. }
@@ -1105,8 +1269,23 @@ impl Policy {
                         && (ce_bomb.is_some() || state.level.is_none_or(|last| last == *current)),
                     "強化対象またはレベル"
                 );
+                if self.selects_ce_base() {
+                    let stage = state
+                        .ce_base
+                        .as_ref()
+                        .context("ベース礼装が選択されていません")?;
+                    ensure!(
+                        stage.materials_open
+                            && observed_bomb
+                                .as_ref()
+                                .and_then(|proof| proof.base_slot.as_ref())
+                                == Some(&stage.base.slot),
+                        "強化前に選択したベース礼装が一致しません"
+                    );
+                }
                 state.staged = None;
                 state.material_inventory = None;
+                state.ce_base = None;
                 let remaining = match exp {
                     Some(progress) => {
                         ensure!(

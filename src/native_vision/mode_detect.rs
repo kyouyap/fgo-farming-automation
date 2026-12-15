@@ -121,6 +121,24 @@ fn panel_mode(reading: &Reading, policy: &Policy) -> Result<Mode> {
             },
         ) if data["target"] == serde_json::to_value(target)? => Mode::ServantEnhance,
         (
+            Some("select_ce_base"),
+            Policy::Enhance {
+                target: Target::CraftEssence { id },
+                ..
+            },
+        ) if policy.selects_ce_base() && data["base"]["item"].as_str() == Some(id) => {
+            Mode::CraftEssenceEnhance
+        }
+        (
+            Some("open_ce_materials"),
+            Policy::Enhance {
+                target: target @ Target::CraftEssence { .. },
+                ..
+            },
+        ) if policy.selects_ce_base() && data["target"] == serde_json::to_value(target)? => {
+            Mode::CraftEssenceEnhance
+        }
+        (
             Some(
                 "pick_material" | "select_material" | "review_materials" | "enhance_ready"
                 | "enhance" | "enhance_result",

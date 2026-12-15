@@ -608,6 +608,7 @@ materials: {base: 1, other: 1, extra: 1}",
     .unwrap();
     let target = Target::CraftEssence { id: "base".into() };
     let empty = InventorySelection {
+        base_slot: None,
         target: target.clone(),
         current: 1,
         level_cap: 10,
@@ -699,6 +700,7 @@ materials: {base: 1, other: 1, extra: 1}",
                 qp: 100,
                 cost: 90,
                 ce_bomb: Some(BombProof {
+                    base_slot: None,
                     base_rarity: 2,
                     duplicate_rarity: 2,
                     duplicate_level: 1,
@@ -717,4 +719,123 @@ materials: {base: 1, other: 1, extra: 1}",
         BTreeMap::from([("base".into(), 1), ("other".into(), 1)])
     );
     assert!(usage.material_inventory.is_none());
+}
+
+#[test]
+fn ce_base_and_duplicate_stay_bound_across_inventory_and_confirmation() {
+    let policy: Policy = serde_yaml_ng::from_str(
+        "mode: enhance
+target: {kind: craft_essence, id: base}
+goal: 9
+pick_materials: true
+max_pick_materials: 2
+max_qp: 100
+ce_bomb: {rarity: 2, max_bases: 1, select_base: true}
+materials: {base: 1, filler: 1}",
+    )
+    .unwrap();
+    let target = Target::CraftEssence { id: "base".into() };
+    let base = CeBaseSelection {
+        slot: "base-row".into(),
+        duplicate_slot: "duplicate-row".into(),
+        item: "base".into(),
+        level: 1,
+        rarity: 2,
+    };
+    let mut usage = Usage::default();
+    assert!(
+        policy
+            .review(
+                &Screen::SelectCeBase {
+                    base: CeBaseSelection {
+                        duplicate_slot: base.slot.clone(),
+                        ..base.clone()
+                    }
+                },
+                &mut usage
+            )
+            .is_err()
+    );
+    policy
+        .review(&Screen::SelectCeBase { base: base.clone() }, &mut usage)
+        .unwrap();
+    let open = Screen::OpenCeMaterials {
+        base_slot: base.slot.clone(),
+        target: target.clone(),
+        level: 1,
+        rarity: 2,
+        selected_total: 0,
+    };
+    let wrong_open = Screen::OpenCeMaterials {
+        base_slot: base.duplicate_slot.clone(),
+        target: target.clone(),
+        level: 1,
+        rarity: 2,
+        selected_total: 0,
+    };
+    assert!(policy.review(&wrong_open, &mut usage).is_err());
+    assert!(!usage.ce_base.as_ref().unwrap().materials_open);
+    policy.review(&open, &mut usage).unwrap();
+    assert!(policy.review(&open, &mut usage).is_err());
+    let inventory = InventorySelection {
+        base_slot: Some(base.slot.clone()),
+        target: target.clone(),
+        current: 1,
+        level_cap: 10,
+        selected: BTreeMap::new(),
+    };
+    let duplicate = Material {
+        item: "base".into(),
+        quantity: 1,
+        stock: 2,
+        protected: false,
+        equipped: false,
+    };
+    for slot in [&base.slot, &"wrong-duplicate".to_owned()] {
+        assert!(
+            policy
+                .review(
+                    &Screen::SelectMaterial {
+                        selection: inventory.clone(),
+                        slot: slot.clone(),
+                        material: duplicate.clone(),
+                    },
+                    &mut usage
+                )
+                .is_err()
+        );
+    }
+    policy
+        .review(
+            &Screen::SelectMaterial {
+                selection: inventory,
+                slot: base.duplicate_slot.clone(),
+                material: duplicate.clone(),
+            },
+            &mut usage,
+        )
+        .unwrap();
+    for (slot, allowed) in [(base.duplicate_slot, false), (base.slot, true)] {
+        let action = Screen::Enhance {
+            target: target.clone(),
+            current: 1,
+            after: 9,
+            level_cap: 10,
+            qp: 100,
+            cost: 90,
+            ce_bomb: Some(BombProof {
+                base_slot: Some(slot),
+                base_rarity: 2,
+                duplicate_rarity: 2,
+                duplicate_level: 1,
+                duplicate_id: "base".into(),
+            }),
+            selected_total: 1,
+            selected: vec![duplicate.clone()],
+            exp: None,
+        };
+        assert_eq!(policy.review(&action, &mut usage).is_ok(), allowed);
+    }
+    assert!(usage.ce_base.is_none() && usage.material_inventory.is_none());
+    assert_eq!((usage.count, usage.spent), (1, 90));
 }
