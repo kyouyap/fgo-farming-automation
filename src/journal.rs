@@ -15,18 +15,36 @@ pub struct Run {
     pub digest: String,
     pub wins: u64,
     pub departure: u64,
+    #[serde(default)]
+    pub last_victory: Option<u64>,
+    #[serde(default)]
+    pub support_refreshes: u32,
+    #[serde(default)]
+    pub battle_route: Option<usize>,
     pub active: bool,
     pub finished: bool,
     pub usage: Usage,
     pub reason: String,
 }
+impl Run {
+    pub fn just_won(&self) -> bool {
+        !self.active
+            && self.wins > 0
+            && self
+                .last_victory
+                .map_or(self.wins == self.departure, |n| n == self.departure)
+    }
+}
 #[derive(Debug)]
 pub enum Event {
+    ChooseRoute(usize),
+    RefreshSupport,
     Depart,
     Victory,
     Abort,
     Select(Fruit, Option<u32>, u32),
     Reserve(Fruit),
+    ReserveBatch(Fruit, u32, u32),
     Confirmed,
     Reconcile(u32),
     Stop(String),
@@ -93,15 +111,41 @@ impl Journal {
         );
         Ok(r)
     }
+    pub fn resolve_battle(&mut self, id: &str, departure: u64, won: bool) -> Result<Run> {
+        let r = self.get(id)?;
+        ensure!(
+            r.active
+                && departure > 0
+                && r.departure == departure
+                && r.wins < departure
+                && r.usage.pending.is_none()
+                && r.usage.selection.is_none(),
+            "未確定の出撃番号と一致しません"
+        );
+        self.apply(id, if won { Event::Victory } else { Event::Abort })
+    }
     pub fn apply(&mut self, id: &str, event: Event) -> Result<Run> {
         let mut r = self.get(id)?;
         ensure!(!r.finished, "終了済み");
         let label = format!("{event:?}");
         let u = &mut r.usage;
         match event {
+            Event::ChooseRoute(index) => {
+                ensure!(
+                    !r.active && u.pending.is_none() && u.selection.is_none(),
+                    "戦闘中・回復中の分岐変更"
+                );
+                r.battle_route = Some(index);
+            }
+            Event::RefreshSupport => {
+                ensure!(!r.active, "戦闘中は一覧更新できません");
+                r.support_refreshes = r.support_refreshes.checked_add(1).context("更新数上限")?;
+            }
             Event::Depart => {
                 ensure!(!r.active && u.pending.is_none(), "出撃重複");
                 r.departure += 1;
+                r.support_refreshes = 0;
+                r.reason.clear();
                 r.active = true;
             }
             Event::Victory => {
@@ -109,10 +153,13 @@ impl Journal {
                     return Ok(r);
                 }
                 r.wins += 1;
+                r.last_victory = Some(r.departure);
+                r.reason.clear();
                 r.active = false;
             }
             Event::Abort => {
                 ensure!(r.active, "出撃なし");
+                r.reason = "敗北・撤退。通常のサポート選択から再開してください".into();
                 r.active = false;
             }
             Event::Select(f, ap, n) => {
@@ -124,10 +171,29 @@ impl Journal {
                 u.before_ap = ap;
                 u.before_stock = Some(n);
             }
-            Event::Reserve(f) => {
+            Event::Reserve(f) | Event::ReserveBatch(f, ..) => {
+                let n = if let Event::ReserveBatch(_, n, ap) = event {
+                    ensure!(
+                        (match f {
+                            Fruit::Bronze =>
+                                ap < 40
+                                    && ((40 - ap).div_ceil(10)..=(142 - ap).div_ceil(10))
+                                        .contains(&n),
+                            Fruit::Silver => ap < 40 && (1..=2).contains(&n),
+                            _ => false,
+                        }) && u.before_stock.is_some_and(|v| v >= n),
+                        "消費数不明"
+                    );
+                    u.before_ap = Some(ap);
+                    n
+                } else {
+                    1
+                };
+                u.pending_quantity = Some(n);
                 ensure!(u.selection == Some(f) && u.pending.is_none(), "予約重複");
                 u.pending = Some(f);
-                *u.counts.entry(f).or_default() += 1;
+                let total = u.counts.entry(f).or_default();
+                *total = total.checked_add(n).context("消費数上限")?;
             }
             Event::Confirmed => {
                 ensure!(u.pending.is_some(), "予約なし");
@@ -137,7 +203,10 @@ impl Journal {
             Event::Reconcile(n) => {
                 u.pending.context("予約なし")?;
                 let old = u.before_stock.context("在庫不明")?;
-                ensure!(n == old || n.checked_add(1) == Some(old), "在庫不一致");
+                ensure!(
+                    n == old || n.checked_add(u.pending_quantity.unwrap_or(1)) == Some(old),
+                    "在庫不一致"
+                );
                 // An unchanged inventory can hide a debit followed by a new grant.
                 // Once a confirmation may have left the process, retain the debit.
                 u.pending = None;
@@ -153,6 +222,9 @@ impl Journal {
                 ensure!(!r.active && u.pending.is_none(), "未確定");
                 r.finished = true;
             }
+        }
+        if u.pending.is_none() {
+            u.pending_quantity = None;
         }
         let tx = self.db.transaction()?;
         tx.execute(

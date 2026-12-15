@@ -50,3 +50,36 @@ fn equal_stock_cannot_refund_a_possible_send() {
     let r = j.resume(&r.id, "d").unwrap();
     assert_eq!(r.usage.counts[&Gold], 1);
 }
+
+#[test]
+fn batch_survives_restart() {
+    use fgo::config::Fruit::Bronze;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut j = Journal::open(tmp.path()).unwrap();
+    let r = j.start(Path::new("q"), "digest").unwrap();
+    j.apply(&r.id, Event::Select(Bronze, None, 666)).unwrap();
+    j.apply(&r.id, Event::ReserveBatch(Bronze, 3, 11)).unwrap();
+    drop(j);
+    let mut j = Journal::open(tmp.path()).unwrap();
+    assert!(j.resume(&r.id, "digest").is_err());
+    assert!(j.apply(&r.id, Event::Reconcile(665)).is_err());
+    j.apply(&r.id, Event::Reconcile(663)).unwrap();
+    assert_eq!(j.resume(&r.id, "digest").unwrap().usage.counts[&Bronze], 3);
+}
+
+#[test]
+fn multi_run_refills_debit_once_and_reconcile_exact_stock() {
+    use fgo::config::Fruit::{Bronze, Silver};
+    for (fruit, n) in [(Bronze, 14), (Silver, 2)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut j = Journal::open(tmp.path()).unwrap();
+        let id = j.start(Path::new("test"), "digest").unwrap().id;
+        j.apply(&id, Event::Select(fruit, None, 100)).unwrap();
+        assert!(j.apply(&id, Event::ReserveBatch(fruit, n + 1, 11)).is_err());
+        j.apply(&id, Event::ReserveBatch(fruit, n, 11)).unwrap();
+        assert!(j.apply(&id, Event::ReserveBatch(fruit, n, 11)).is_err());
+        assert!(j.apply(&id, Event::Reconcile(99)).is_err());
+        let r = j.apply(&id, Event::Reconcile(100 - n)).unwrap();
+        assert_eq!(r.usage.counts[&fruit], n);
+    }
+}

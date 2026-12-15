@@ -59,3 +59,219 @@ fn reject_unsafe() {
     q.apples.clear();
     assert!(matches!(next(&q, &used, &o), Decision::Stop(_)));
 }
+
+#[test]
+fn lancer_vi_budget_and_ap_gate() {
+    let q = parse(include_str!("../examples/lancer-vi.yaml")).unwrap();
+    assert_eq!(q.ap_cost, Some(40));
+    assert_eq!(q.apples.len(), 2);
+    let (_, mut o) = input();
+    o.bronze_required = Some(1);
+    o.quantity_max = Some(8);
+    let mut u = Usage::default();
+    for (kind, limit) in [(Bronze, 200), (Silver, 10)] {
+        u.counts.insert(kind, limit - 1);
+        assert_eq!(next(&q, &u, &o), Decision::Act(Intent::Apple(kind)));
+        u.selection = Some(kind);
+        u.before_stock = Some(8);
+        o.screen = "confirm".into();
+        o.selected = Some(kind);
+        o.quantity_max = Some(if kind == Bronze { 8 } else { 2 });
+        o.confirm_at = Some([0.64, 0.8]);
+        o.quantity = Some(1);
+        for ap in [None, Some(40), Some(128)] {
+            o.ap = ap;
+            assert!(matches!(next(&q, &u, &o), Decision::Stop(_)));
+        }
+        o.ap = Some(39);
+        o.after_ap = Some(if kind == Bronze { 49 } else { 110 });
+        assert_eq!(next(&q, &u, &o), Decision::Act(Intent::Confirm(kind)));
+        o.stock.insert(kind, 7);
+        assert!(matches!(next(&q, &u, &o), Decision::Stop(_)));
+        o.screen = "refill".into();
+        u.selection = None;
+        u.counts.insert(kind, limit);
+    }
+    assert!(matches!(next(&q, &u, &o), Decision::Stop(_)));
+}
+
+#[test]
+fn default_bronze_must_be_minimal_and_fit_budget() {
+    let q = parse(&include_str!("../examples/lancer-vi.yaml").replace("batch_refill: true", ""))
+        .unwrap();
+    let (_, mut o) = input();
+    let mut u = Usage::default();
+    o.bronze_required = Some(3);
+    u.counts.insert(Bronze, 198);
+    assert_eq!(next(&q, &u, &o), Decision::Act(Intent::Apple(Silver)));
+    u.selection = Some(Bronze);
+    u.before_stock = Some(8);
+    o.selected = Some(Bronze);
+    o.screen = "confirm".into();
+    o.confirm_at = Some([0.64, 0.8]);
+    o.ap = Some(11);
+    o.quantity = Some(3);
+    o.after_ap = Some(41);
+    assert!(matches!(next(&q, &u, &o), Decision::Stop(_)));
+    u.counts.insert(Bronze, 197);
+    assert_eq!(next(&q, &u, &o), Decision::Act(Intent::Confirm(Bronze)));
+    o.quantity = Some(4);
+    o.after_ap = Some(51);
+    u.counts.clear();
+    assert!(matches!(next(&q, &u, &o), Decision::Stop(_)));
+    o.ap = Some(3);
+    assert!(matches!(next(&q, &u, &o), Decision::Stop(_)));
+    o.after_ap = Some(43);
+    assert_eq!(next(&q, &u, &o), Decision::Act(Intent::Confirm(Bronze)));
+}
+
+#[test]
+fn batch_targets_visible_max_bounded_by_budget_and_stock() {
+    let q = parse(include_str!("../examples/lancer-vi.yaml")).unwrap();
+    assert!(q.batch_refill);
+    let mut u = Usage {
+        selection: Some(Bronze),
+        before_stock: Some(633),
+        ..Default::default()
+    };
+    let mut o = Observation {
+        screen: "confirm".into(),
+        selected: Some(Bronze),
+        confirm_at: Some([0.64, 0.81]),
+        ..Default::default()
+    };
+    for ap in 0u32..40 {
+        let needed = (40 - ap).div_ceil(10);
+        for stock in [needed, 7, 633] {
+            u.before_stock = Some(stock);
+            o.stock.insert(Bronze, stock);
+            let max = (142 - ap).div_ceil(10).min(stock);
+            o.ap = Some(ap);
+            o.quantity_max = Some(max);
+            for left in [0, needed - 1, needed, 6, 14, 167] {
+                u.counts.insert(Bronze, 200 - left);
+                for n in 1..=16 {
+                    o.quantity = Some(n);
+                    o.after_ap = Some(ap + 10 * n);
+                    let d = next(&q, &u, &o);
+                    if n < needed || n > max.min(left) {
+                        assert!(matches!(d, Decision::Stop(_)));
+                    } else if n == max.min(left) {
+                        assert_eq!(d, Decision::Act(Intent::Confirm(Bronze)));
+                    } else {
+                        assert_eq!(d, Decision::Act(Intent::IncreaseFruit(max.min(left))));
+                    }
+                }
+            }
+        }
+    }
+    o.ap = Some(11);
+    o.quantity = Some(14);
+    o.after_ap = Some(151);
+    for max in [None, Some(13), Some(15)] {
+        o.quantity_max = max;
+        assert!(matches!(next(&q, &u, &o), Decision::Stop(_)));
+    }
+    o.quantity_max = Some(14);
+    o.after_ap = Some(141);
+    assert!(matches!(next(&q, &u, &o), Decision::Stop(_)));
+}
+
+#[test]
+fn silver_two_only_when_budget_stock_and_screen_allow() {
+    let q = parse(include_str!("../examples/lancer-vi.yaml")).unwrap();
+    let mut u = Usage {
+        selection: Some(Silver),
+        before_stock: Some(579),
+        ..Default::default()
+    };
+    let mut o = Observation {
+        screen: "confirm".into(),
+        selected: Some(Silver),
+        ap: Some(11),
+        quantity: Some(1),
+        quantity_max: Some(2),
+        after_ap: Some(82),
+        confirm_at: Some([0.64, 0.81]),
+        ..Default::default()
+    };
+    o.stock.insert(Silver, 579);
+    u.counts.insert(Silver, 8);
+    assert_eq!(next(&q, &u, &o), Decision::Act(Intent::IncreaseFruit(2)));
+    o.quantity = Some(2);
+    o.after_ap = Some(153);
+    assert_eq!(next(&q, &u, &o), Decision::Act(Intent::Confirm(Silver)));
+    u.counts.insert(Silver, 9);
+    assert!(matches!(next(&q, &u, &o), Decision::Stop(_)));
+    o.quantity = Some(1);
+    o.after_ap = Some(82);
+    assert_eq!(next(&q, &u, &o), Decision::Act(Intent::Confirm(Silver)));
+    u.counts.insert(Silver, 8);
+    o.quantity_max = Some(1);
+    assert_eq!(next(&q, &u, &o), Decision::Act(Intent::Confirm(Silver)));
+    o.quantity_max = Some(3);
+    assert!(matches!(next(&q, &u, &o), Decision::Stop(_)));
+    o.quantity_max = Some(2);
+    o.stock.insert(Silver, 1);
+    u.before_stock = Some(1);
+    assert!(matches!(next(&q, &u, &o), Decision::Stop(_)));
+}
+
+#[test]
+fn adjusting_a_batch_never_confirms_on_the_old_frame() {
+    use fgo::{
+        journal::{Event, Journal},
+        mirror::guard,
+        runner::Runner,
+    };
+    use std::{path::Path, time::Duration};
+    for (kind, n, goal, gain) in [(Bronze, 3, 14, 10), (Silver, 1, 2, 71)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut j = Journal::open(dir.path()).unwrap();
+        let id = j.start(Path::new("q"), "digest").unwrap().id;
+        j.apply(&id, Event::Depart).unwrap();
+        let run = j.apply(&id, Event::Victory).unwrap();
+        let mut r = Runner::new(
+            parse(include_str!("../examples/lancer-vi.yaml")).unwrap(),
+            run,
+            None,
+        );
+        let mut o:Observation=serde_json::from_str(r#"{"id":1,"screen":"support","capture_origins":{"skills":43,"master":117,"cards":86},"geometry":{"rect":[98,39,697,392],"window":1,"points_size":[868,440],"pixels":[868,440]}}"#).unwrap();
+        r.resume_repeat_support(&o).unwrap();
+        r.record(&mut j, Event::Select(kind, None, 600)).unwrap();
+        o.screen = "confirm".into();
+        o.confirm_at = Some([445. / 697., 317. / 392.]);
+        o.stock.insert(kind, 600);
+        o.ap = Some(11);
+        o.quantity = Some(n);
+        o.selected = Some(kind);
+        o.quantity_max = Some(goal);
+        o.after_ap = Some(11 + n * gain);
+        assert_eq!(
+            r.step(&o, Duration::ZERO, &mut j).unwrap(),
+            Decision::Act(Intent::IncreaseFruit(goal))
+        );
+        let first = o.clone();
+        o.id += 1;
+        let adjustment = guard(&first, &o, Intent::IncreaseFruit(goal)).unwrap();
+        assert_eq!(adjustment.arguments()["y"], 203);
+        assert_eq!(r.step(&o, Duration::ZERO, &mut j).unwrap(), Decision::Wait);
+        o.id += 1;
+        o.quantity = Some(goal);
+        o.after_ap = Some(11 + goal * gain);
+        assert!(adjustment.verify_latest(&o).is_err());
+        assert_eq!(
+            r.step(&o, Duration::ZERO, &mut j).unwrap(),
+            Decision::Act(Intent::Confirm(kind))
+        );
+        let ready = o.clone();
+        o.id += 1;
+        assert_eq!(
+            guard(&ready, &o, Intent::Confirm(kind))
+                .unwrap()
+                .arguments()["y"],
+            356
+        );
+        assert!(r.run.usage.counts.is_empty());
+    }
+}

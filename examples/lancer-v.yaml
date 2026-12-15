@@ -1,0 +1,39 @@
+# 前衛左からエルキドゥ、槍アルトリア、フレンドのインドラ。
+# 決戦用カルデア制服を装備し、両冠位の絆礼装をNP50%に設定。
+# 宝具2のみ凸黒の聖杯必須。対ランサー攻撃適性は一覧で判別できないため出撃前に確認。
+version: 1
+quest: ランサー冠位研鑽戦Ⅴ
+party: 槍研鑽戦前衛
+runs: 1
+mirrored: true
+confirm_departure: true
+apples: []
+support:
+  servant: インドラ
+  grand: true
+  min_level: 120
+  min_np_level: 2
+  # 同一画面では上から優先。いずれも出撃前に詳細を確認する。
+  routes:
+    - {label: "前回相当・適性Lv10を確認", min_level: 120, min_np_level: 5}
+    - {label: "凸黒聖杯・未検証", min_level: 120, min_np_level: 2, mlb_ce: 黒の聖杯}
+    - {label: "礼装不問・未検証・適性を確認", min_level: 120, min_np_level: 3}
+  min_skills: [10, 10, 10]
+  min_class_score: 62
+  min_grand_score: 16
+  require_bond_np50: true
+  friends_only: true
+  max_refreshes: 6
+turns:
+  - wave: 1
+    actions:
+      - enemy_target: 2
+      - skill: {servant: 2, slot: 2}
+      - skill: {servant: 1, slot: 1}
+      - skill: {servant: 1, slot: 3}
+      - skill: {servant: 3, slot: 1}
+      - skill: {servant: 3, slot: 2}
+      - skill: {servant: 3, slot: 3}
+      - master_skill: {slot: 1}
+      - np: 3
+      - np: 1

@@ -84,3 +84,56 @@ fn refresh_limit() {
     assert_eq!(choose(&[], &q, &mut s), Choice::Stop);
     assert_eq!(s.refreshes, 3);
 }
+
+#[test]
+fn grand_conditions_must_all_hold_on_the_same_row() {
+    let q = parse(&include_str!("../examples/quest.yaml").replace(
+        "support:",
+        "support:
+  grand: true
+  min_level: 100
+  min_np_level: 5
+  min_class_score: 62
+  min_grand_score: 16
+  require_bond_np50: true
+  reward_ce: 報酬
+  reward_mlb: true",
+    ))
+    .unwrap();
+    let mut search = Search {
+        ce: Some(48),
+        ..Default::default()
+    };
+    let mut good = serde_json::to_value(row()).unwrap();
+    let mut bad = Vec::new();
+    for (key, value, wrong) in [
+        ("grand", true.into(), false.into()),
+        ("level", 100.into(), 99.into()),
+        ("np_level", 5.into(), 4.into()),
+        ("class_score", 62.into(), 61.into()),
+        ("grand_score", 16.into(), 15.into()),
+        ("bond_np50", true.into(), false.into()),
+        ("reward_ce_matched", true.into(), false.into()),
+        ("reward_mlb", true.into(), false.into()),
+    ] {
+        good[key] = value;
+        bad.push((key, wrong));
+    }
+    let valid: Row = serde_json::from_value(good.clone()).unwrap();
+    assert_eq!(
+        choose(std::slice::from_ref(&valid), &q, &mut search),
+        Choice::Pick(0)
+    );
+    for (key, wrong) in bad {
+        for value in [wrong, serde_json::Value::Null] {
+            let mut changed = good.clone();
+            changed[key] = value;
+            let changed = serde_json::from_value(changed).unwrap();
+            assert_eq!(
+                choose(&[changed, valid.clone()], &q, &mut search),
+                Choice::Pick(1),
+                "{key}"
+            );
+        }
+    }
+}

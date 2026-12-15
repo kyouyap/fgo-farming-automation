@@ -17,6 +17,9 @@ def test_jp_select():
             assert [r['level'] for r in pair]==[100,92]
             assert all(r['skills']==[10]*3 for r in pair)
             assert rows(a,m)==[]
+            both = reader.rows(frame, dict(candidates={b:[m], a:[n]}))
+            assert sorted(r["name"] for r in both) == sorted([a,b])
+            assert both[0]["y"] < both[1]["y"]
     finally:
         reader.close()
 

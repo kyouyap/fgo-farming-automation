@@ -86,3 +86,90 @@ fn skills_require_ack() {
     o.screen = "win".into();
     assert_eq!(next(&q, &mut s, &o), Decision::Done);
 }
+
+#[test]
+fn mirrored_follow_up_obeys_yaml_and_does_not_repeat_skills_or_np() {
+    let mut quest = q();
+    quest.mirrored = true;
+    let mut s = Battle::default();
+    play(&mut s, &quest, 1, 1);
+    let mut o = frame(20, 1, 2);
+    o.master_open = Some(false);
+    assert_eq!(next(&quest, &mut s, &o), Decision::Act(Intent::Attack));
+    o.screen = "cards".into();
+    o.nps = vec![1, 2, 3];
+    o.cards = [
+        Some(Color::Arts),
+        Some(Color::Buster),
+        Some(Color::Quick),
+        Some(Color::Buster),
+        None,
+    ];
+    for (i, slot) in [2, 4, 1].into_iter().enumerate() {
+        o.id += 1;
+        o.picks = i as u8;
+        assert_eq!(next(&quest, &mut s, &o), Decision::Act(Intent::Card(slot)));
+    }
+    assert_eq!(
+        next(&quest, &mut s, &frame(30, 1, 3)),
+        Decision::Stop("追撃上限")
+    );
+}
+
+fn mirrored_np_screen() -> (Quest, Battle, Observation) {
+    let mut quest = q();
+    quest.mirrored = true;
+    quest.turns[0].actions = vec![Action::Np { np: 3 }, Action::Np { np: 1 }];
+    let mut s = Battle::default();
+    let mut o = frame(1, 1, 1);
+    o.master_open = Some(false);
+    o.capture_origins = Some(vision::CaptureOrigins {
+        skills: 43,
+        master: 117,
+        cards: 86,
+    });
+    assert_eq!(next(&quest, &mut s, &o), Decision::Act(Intent::Attack));
+    o.screen = "cards".into();
+    o.id += 1;
+    (quest, s, o)
+}
+
+#[test]
+fn np_recheck_requires_one_complete_frame_and_never_replays_a_pick() {
+    let (q, mut s, mut o) = mirrored_np_screen();
+    for slot in [1, 3, 1, 3] {
+        o.nps = vec![slot];
+        assert_eq!(next(&q, &mut s, &o), Decision::Wait);
+        o.id += 1;
+    }
+    o.nps = vec![1, 3];
+    assert_eq!(next(&q, &mut s, &o), Decision::Act(Intent::Np(3)));
+    o.id += 1;
+    o.picks = 1;
+    o.nps.clear();
+    assert_eq!(next(&q, &mut s, &o), Decision::Wait);
+    o.id += 1;
+    o.nps = vec![1];
+    assert_eq!(next(&q, &mut s, &o), Decision::Act(Intent::Np(1)));
+}
+
+#[test]
+fn np_recheck_stops_on_missing_np_or_changed_context() {
+    for mode in 0..4 {
+        let (q, mut s, mut o) = mirrored_np_screen();
+        for _ in 0..4 {
+            assert_eq!(next(&q, &mut s, &o), Decision::Wait);
+            o.id += 1;
+        }
+        if mode != 0 {
+            o.nps = vec![1, 3];
+        }
+        match mode {
+            1 => o.geometry.window += 1,
+            2 => o.picks = 1,
+            3 => o.screen = "battle".into(),
+            _ => {}
+        }
+        assert!(matches!(next(&q, &mut s, &o), Decision::Stop(_)));
+    }
+}

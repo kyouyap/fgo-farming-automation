@@ -1,8 +1,10 @@
 """Read JP HUD with Mash and local, position-specific crops."""
+from functools import lru_cache
 from pathlib import Path
 import re
 import cv2
 from vision.support import SERVERS
+from vision.battle_controls import battle_controls
 from mash_cv.battle import cards, predictions
 from mash_cv.battle.scene import _read_battle_scene
 from mash_cv.detection.screen import _detect_screen
@@ -40,12 +42,29 @@ def card_colors(reader, img):
             if not c["isStunned"] and c.get("iconScore",0)>.5 else None for c in found["cards"]]
 
 
-def match(img, path, center=None, threshold=.94):
-    if not path or not Path(path).is_file():
-        return False
-    ref=cv2.imread(str(path))
+@lru_cache(maxsize=128)
+def _template(path, inode, mtime, ctime, size):
+    # Cache the registered image only. A live screen is always read anew.
+    ref = cv2.imread(str(path))
     if ref is None or max(cv2.meanStdDev(ref)[1].ravel()) < 3:
+        return None
+    ref.flags.writeable = False
+    return ref
+
+
+def match(img, path, center=None, threshold=.94, inset=0):
+    if not path:
         return False
+    path = Path(path)
+    try:
+        stat = path.stat()
+    except OSError:
+        return False
+    ref = _template(path, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
+    if ref is None:
+        return False
+    if inset and min(ref.shape[:2]) >= 27:
+        ref = ref[inset:-inset, inset:-inset]
     h,w=img.shape[:2]
     if center:
         x,y=center
@@ -53,6 +72,41 @@ def match(img, path, center=None, threshold=.94):
     if any(a>b for a,b in zip(ref.shape,img.shape)):
         return False
     return bool(cv2.matchTemplate(img,ref,cv2.TM_CCOEFF_NORMED).max()>=threshold)
+
+
+def skill_icons(img, root):
+    xs = (.058, .127, .196, .305, .374, .443, .553, .622, .691)
+    return {state: [i for i, x in enumerate(xs, 1)
+                    if root and any(match(img, root/f"{state}-{i}{suffix}.png", (x, .807))
+                                    for suffix in ("", "-2x"))]
+            for state in ("ready", "spent")}
+
+
+def command_cards(reader, img, root, *, mirrored=False):
+    def local(label, center=None):
+        # Animated gold highlights cross the portrait. Keep the search
+        # restricted to that servant’s NP slot and leave pick markers strict.
+        threshold = .86 if mirrored and label.startswith("np-") else .94
+        if not root:
+            return False
+        path = root/f"{label}.png"
+        # NP picks are usually in the upper band. Keep the full search for
+        # ordinary cards and for layouts where that position differs.
+        if mirrored and label.startswith("selected-"):
+            h, w = img.shape[:2]
+            band = img[h//8:3*h//8, w//4:3*w//4]
+            if match(band, path, threshold=threshold):
+                return True
+        if match(img, path, center, threshold):
+            return True
+        # Alternate ascension portraits share the same NP slot and threshold.
+        return (mirrored and label.startswith("np-")
+                and any(match(img, root/f"{label}-{variant}.png", center, threshold)
+                        for variant in ("alt", "1x")))
+
+    return dict(screen="cards", cards=card_colors(reader, img),
+                nps=[i for i, x in enumerate((.319, .497, .68), 1) if local(f"np-{i}", (x, .242))],
+                picks=2 if local("selected-2") else int(local("selected-1")))
 
 
 def scene(reader,img,catalog):
@@ -100,18 +154,19 @@ def scene(reader,img,catalog):
                           end=bool(element("SupportSelect","support_scroll_end")),
                           refresh_ready=bool(element("SupportSelect","refresh_available")))
     elif detected in ("Battle","Attack") or local("target"):
+        if detected == "Battle" and element("Battle", "order_change_close_button"):
+            return result
         if local("target"):
             return dict(screen="target",rows=[])
+        if detected == "Battle" and element("Battle", "skill_target_close_button"):
+            return result
         if detected=="Attack":
-            result.update(screen="cards",cards=card_colors(reader,img),
-                          nps=[i+1 for i,x in enumerate((.319,.497,.68)) if local(f"np-{i+1}",(x,.242))],
-                          picks=2 if local("selected-2") else int(local("selected-1")))
+            result.update(command_cards(reader, img, root))
         elif element("Battle","attack_button"):
             result.update(screen="battle",wave=wave_number(reader,img),
                           turn=turn_number(reader,img))
-            for state in ("ready","spent"):
-                xs=(.058,.127,.196,.305,.374,.443,.553,.622,.691)
-                result[state]=[i+1 for i,x in enumerate(xs) if local(f"{state}-{i+1}",(x,.807))]
+            result.update(battle_controls(img, root))
+            result.update(skill_icons(img, root))
     return result
 
 

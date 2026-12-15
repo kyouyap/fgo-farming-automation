@@ -1,0 +1,20 @@
+# inspect専用。戦闘手順が空のため run / resume は受け付けません。
+version: 1
+quest: ランサー冠位研鑽戦・サポート確認
+party: 未登録
+runs: 1
+apples: []
+support:
+  servant: インドラ
+  grand: true
+  min_level: 100
+  min_np_level: 5
+  min_skills: [10, 10, 10]
+  min_class_score: 62
+  min_grand_score: 16
+  ce: 黒の聖杯
+  mlb: true
+  require_bond_np50: true
+  friends_only: true
+  max_refreshes: 0
+turns: []

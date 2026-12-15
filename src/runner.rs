@@ -28,15 +28,33 @@ pub struct Runner {
     battle: Battle,
     last: Option<String>,
     last_id: Option<u64>,
-    repeat: bool,
+    pub(crate) repeat: bool,
+    scroll_from: Option<u32>,
+    correcting: Option<u32>,
+    scroll_retries: u8,
+    adjusting_from: Option<u32>,
 }
 impl Runner {
+    // step marks the page before the independent pre-send checks. If the
+    // overlay changed before delivery, allow a fresh decision on that page.
+    pub(crate) fn bond_not_sent(&mut self) {
+        if self.phase == Phase::Results && matches!(self.last.as_deref(), Some("win" | "bond_up")) {
+            self.last = None;
+        }
+    }
     pub fn new(q: Quest, run: Run, ce: Option<u32>) -> Self {
+        // Older journals only recorded the terminal stop reason.
+        let refreshes = if run.reason == "サポート更新上限" {
+            q.support.max_refreshes
+        } else {
+            run.support_refreshes
+        };
         Self {
             q,
             run,
             phase: Phase::Search,
             search: Search {
+                refreshes,
                 ce,
                 ..Default::default()
             },
@@ -44,7 +62,159 @@ impl Runner {
             last: None,
             last_id: None,
             repeat: false,
+            scroll_from: None,
+            correcting: None,
+            scroll_retries: 0,
+            adjusting_from: None,
         }
+    }
+    pub(crate) fn enter_refill(&mut self) -> Result<()> {
+        anyhow::ensure!(
+            !self.run.active
+                && !self.run.finished
+                && self.run.usage.pending.is_none()
+                && self.run.usage.selection.is_none()
+                && (self.run.departure == 0 || self.run.just_won()),
+            "回復前の履歴が未確定です"
+        );
+        self.phase = Phase::Repeating;
+        self.repeat = true;
+        Ok(())
+    }
+    pub fn resume_repeat_support(&mut self, o: &Observation) -> Result<()> {
+        let r = &self.run;
+        anyhow::ensure!(
+            self.phase == Phase::Search
+                && self.q.mirrored
+                && (self.q.confirm_departure || matches!(self.q.runs, Runs::Unlimited))
+                && !r.active
+                && !r.finished
+                && (r.wins > 0
+                    || (!self.q.confirm_departure
+                        && r.usage.before_ap.is_some()
+                        && !r.usage.counts.is_empty()))
+                && (r.departure == 0 || r.just_won())
+                && r.usage.pending.is_none()
+                && r.usage.selection.is_none()
+                && o.capture_origins.is_some()
+                && o.screen == "support",
+            "連続出撃のサポート選択を確認できません"
+        );
+        self.repeat = true;
+        self.phase = Phase::Repeating;
+        Ok(())
+    }
+    // Called only after two matching captures and an explicit results resume.
+    pub fn recover_results(&mut self, j: &mut Journal, o: &Observation) -> Result<()> {
+        if self.run.active {
+            anyhow::ensure!(
+                self.phase == Phase::Search
+                    && self.q.mirrored
+                    && (self.q.confirm_departure || matches!(self.q.runs, Runs::Unlimited))
+                    && o.capture_origins.is_some()
+                    && matches!(
+                        o.screen.as_str(),
+                        "win" | "bond_up" | "exp" | "loot" | "repeat"
+                    ),
+                "勝敗未確定。勝利後の絆・経験値・報酬・連続出撃確認で再開してください"
+            );
+            self.run = j.resolve_battle(&self.run.id, self.run.departure, true)?;
+        }
+        self.resume_results(o)
+    }
+    pub fn resume_results(&mut self, o: &Observation) -> Result<()> {
+        let r = &self.run;
+        anyhow::ensure!(
+            self.phase == Phase::Search
+                && self.q.mirrored
+                && (self.q.confirm_departure || matches!(self.q.runs, Runs::Unlimited))
+                && !r.active
+                && !r.finished
+                && r.just_won()
+                && r.usage.pending.is_none()
+                && r.usage.selection.is_none()
+                && o.capture_origins.is_some()
+                && matches!(
+                    o.screen.as_str(),
+                    "win" | "bond_up" | "exp" | "loot" | "repeat"
+                ),
+            "勝利記録とリザルト画面を確認できません"
+        );
+        self.phase = Phase::Results;
+        Ok(())
+    }
+    fn select_route(&mut self, index: usize) -> Result<()> {
+        let route = self
+            .q
+            .support
+            .routes
+            .get(index)
+            .ok_or_else(|| anyhow::anyhow!("分岐が見つかりません"))?;
+        if let (Some(actions), Some(party)) = (&route.actions, &route.party) {
+            self.q.turns[0].actions = actions.clone();
+            self.q.party = party.clone();
+        }
+        Ok(())
+    }
+    pub fn resume_turn_one(&mut self, o: &Observation) -> Result<()> {
+        use crate::config::Action;
+        let r = &self.run;
+        anyhow::ensure!(
+            r.active
+                && !r.finished
+                && r.usage.pending.is_none()
+                && r.usage.selection.is_none()
+                && self.phase == Phase::Search
+                && self.q.mirrored
+                && (self.q.confirm_departure || matches!(self.q.runs, Runs::Unlimited))
+                && o.capture_origins.is_some()
+                && o.screen == "battle"
+                && o.wave == Some(1)
+                && o.turn == Some(1)
+                && o.master_open == Some(false),
+            "出撃済みの1ターン目を確認できません"
+        );
+        if self.q.support.routes.iter().any(|r| r.party.is_some()) {
+            self.select_route(
+                self.run
+                    .battle_route
+                    .ok_or_else(|| anyhow::anyhow!("出撃時の分岐記録がありません"))?,
+            )?;
+        }
+        let actions = &self
+            .q
+            .turns
+            .first()
+            .ok_or_else(|| anyhow::anyhow!("戦闘手順なし"))?
+            .actions;
+        if o.spent.is_empty() && o.master_spent.is_empty() {
+            anyhow::ensure!(
+                !o.ready.is_empty()
+                    && actions.iter().all(|a| match a {
+                        Action::Skill { skill } =>
+                            o.ready.contains(&((skill.servant - 1) * 3 + skill.slot)),
+                        Action::EnemyTarget { enemy_target } => o.visible_enemy(*enemy_target),
+                        _ => true,
+                    }),
+                "未使用スキルの確認失敗"
+            );
+        } else {
+            self.battle = Battle::after_buffs(actions, o)
+                .or_else(|_| Battle::after_partial_skills(actions, o))?;
+        }
+        self.phase = Phase::Playing;
+        Ok(())
+    }
+    // A repeated quest may enter battle directly on choosing support.
+    // Gate it before entering the repeat flow, not on the next party screen.
+    pub fn ce(&self) -> Option<u32> {
+        self.search.ce
+    }
+    pub fn needs_confirmation(&self, o: &Observation) -> bool {
+        self.q.confirm_departure
+            && !self.run.finished
+            && ((self.phase == Phase::Picked && o.screen == "party" && o.party_ok)
+                || (self.phase == Phase::Results && o.screen == "repeat"))
     }
     pub fn record(&mut self, j: &mut Journal, e: Event) -> Result<()> {
         self.run = j.apply(&self.run.id, e)?;
@@ -70,7 +240,7 @@ impl Runner {
             Wait
         } else {
             self.last_id = Some(o.id);
-            self.decide(o, j)?
+            self.decide(o, j, elapsed)?
         };
         match &d {
             Done => self.record(j, Event::Finish)?,
@@ -78,20 +248,75 @@ impl Runner {
                 self.phase = Phase::Stopped;
                 self.record(j, Event::Stop((*why).into()))?;
             }
+            Act(IncreaseFruit(_)) => self.adjusting_from = o.quantity,
             Act(_) => self.last = Some(o.screen.clone()),
             Wait => {}
         }
         Ok(d)
     }
-    fn decide(&mut self, o: &Observation, j: &mut Journal) -> Result<Decision> {
-        if o.screen == "loading" {
+    fn decide(&mut self, o: &Observation, j: &mut Journal, elapsed: Duration) -> Result<Decision> {
+        if self.run.active
+            && o.screen == "battle"
+            && o.turn.is_some_and(|n| n > 1)
+            && self.q.mirrored
+            && self.q.turns.len() == 1
+            && self.q.turns[0].if_enemies_remain.is_none()
+        {
+            return Ok(Stop(
+                "撃ち漏らし。追撃指定なし。手動勝利後に報酬画面から再開してください",
+            ));
+        }
+        if self.run.active
+            && matches!(
+                o.screen.as_str(),
+                "refill_top" | "refill" | "confirm" | "support"
+            )
+        {
+            return Ok(Stop("勝敗未確定。AP回復・次の出撃を保留しました"));
+        }
+        if o.screen == "loading"
+            || (self.q.mirrored && matches!(o.screen.as_str(), "unknown" | "skill_animation"))
+        {
+            return Ok(Wait);
+        }
+        // During the opening animation the HUD appears before the target marker.
+        if self.q.mirrored
+            && o.screen == "battle"
+            && o.turn == Some(1)
+            && o.enemy_target.is_none()
+            && self
+                .q
+                .turns
+                .iter()
+                .flat_map(|t| &t.actions)
+                .any(|a| matches!(a, config::Action::EnemyTarget { .. }))
+        {
             return Ok(Wait);
         }
         let u = &self.run.usage;
+        if self.phase == Phase::Repeating
+            && o.screen == "refill_top"
+            && self.q.mirrored
+            && !self.q.apples.is_empty()
+        {
+            return Ok(if self.last.as_deref() == Some("refill_top") {
+                Wait
+            } else {
+                Act(RefillBottom)
+            });
+        }
         if let Some(f) = u.pending {
             let changed = matches!((u.before_ap,o.ap),(Some(a),Some(b)) if b>a)
-                || matches!((u.before_stock,o.stock.get(&f)),(Some(a),Some(b)) if a.checked_sub(1)==Some(*b));
-            if !changed {
+                || matches!((u.before_stock,o.stock.get(&f)),(Some(a),Some(b)) if a.checked_sub(u.pending_quantity.unwrap_or(1))==Some(*b));
+            // A repeat cannot open the support list while AP is insufficient.
+            // Retain the full debit even if natural recovery occurred meanwhile.
+            let advanced = self.q.mirrored
+                && self.phase == Phase::Repeating
+                && self.last.as_deref() == Some("confirm")
+                && o.screen == "support"
+                && o.capture_origins.is_some()
+                && o.scroll_position.is_some();
+            if !changed && !advanced {
                 return Ok(
                     if matches!(o.screen.as_str(), "confirm" | "refill" | "support") {
                         Wait
@@ -102,10 +327,26 @@ impl Runner {
             }
             self.record(j, Event::Confirmed)?;
         }
+        if let Some(previous) = self.adjusting_from {
+            if o.screen != "confirm" || o.selected != self.run.usage.selection {
+                return Ok(Stop("りんごの数量変更中に画面が変わりました"));
+            }
+            if o.quantity == Some(previous) {
+                return Ok(if elapsed >= Duration::from_secs(5) {
+                    Stop("りんごの数量変更を確認できません")
+                } else {
+                    Wait
+                });
+            }
+            if o.quantity.is_none_or(|n| n < previous) {
+                return Ok(Stop("りんごの数量が逆行しました"));
+            }
+            self.adjusting_from = None;
+        }
         if self.last.as_deref() == Some(&o.screen)
             && !matches!(
                 o.screen.as_str(),
-                "support" | "battle" | "cards" | "target" | "refill"
+                "support" | "battle" | "cards" | "target" | "refill" | "bond_up"
             )
         {
             return Ok(Wait);
@@ -116,14 +357,67 @@ impl Runner {
                     return Ok(Stop("未確定の選択"));
                 }
                 self.phase = Phase::Search;
+                // A verified candidate needs no search of the skipped interval.
+                // Wait for a cycling skill panel before navigating away.
+                let visible = support::visible(&o.rows, &self.q, self.search.ce, self.repeat);
+                if visible.is_none()
+                    && let Some(previous) = self.scroll_from
+                {
+                    let Some(y) = o.scroll_position else {
+                        return Ok(Wait);
+                    };
+                    if self.correcting.unwrap_or(previous) == y {
+                        // Only reissue a guarded list gesture, never a selection or purchase.
+                        if self.q.mirrored
+                            && elapsed >= Duration::from_secs(5)
+                            && self.scroll_retries < 2
+                        {
+                            self.scroll_retries += 1;
+                            return Ok(Act(if self.correcting.is_some() {
+                                ScrollBack(previous)
+                            } else {
+                                Scroll
+                            }));
+                        }
+                        return Ok(Wait);
+                    }
+                    self.scroll_retries = 0;
+                    if y <= previous {
+                        return Ok(Stop("一覧の位置が逆行しました"));
+                    }
+                    // The scrollbar jumps by more than two rows. Back up
+                    // before applying the level cutoff or refreshing.
+                    if y - previous > 12 {
+                        if self.correcting.is_some() {
+                            return Ok(Stop("サポートの行が飛びました"));
+                        }
+                        self.correcting = Some(y);
+                        return Ok(Act(ScrollBack(previous)));
+                    }
+                    self.correcting = None;
+                    self.scroll_from = None;
+                }
                 self.search.end = o.end;
                 self.search.ready = o.refresh_ready;
-                match support::choose(&o.rows, &self.q, &mut self.search) {
+                match visible.unwrap_or_else(|| support::choose(&[], &self.q, &mut self.search)) {
                     Choice::Pick(index) => {
+                        if let Some(rank) = support::route(&o.rows[index], &self.q, self.search.ce)
+                            && self.q.support.routes[rank].party.is_some()
+                        {
+                            self.select_route(rank)?;
+                            self.record(j, Event::ChooseRoute(rank))?;
+                        }
                         self.phase = Phase::Picked;
+
+                        self.scroll_from = None;
+                        self.correcting = None;
+                        self.scroll_retries = 0;
                         Act(Pick(index))
                     }
-                    Choice::Scroll => Act(Scroll),
+                    Choice::Scroll => {
+                        self.scroll_from = o.scroll_position;
+                        Act(Scroll)
+                    }
                     Choice::Refresh => {
                         self.phase = Phase::Refresh;
                         Act(Refresh)
@@ -134,9 +428,12 @@ impl Runner {
             }
             "support" if matches!(self.phase, Phase::Picked | Phase::Refresh) => Wait,
             "refresh_confirm" if self.phase == Phase::Refresh => {
+                // Reserve before dispatch so a crash cannot reset the budget.
+                self.record(j, Event::RefreshSupport)?;
                 self.phase = Phase::Search;
                 Act(RefreshConfirm)
             }
+            "party" if self.phase == Phase::Picked && self.q.mirrored && !o.party_ok => Wait,
             "party" if self.phase == Phase::Picked && o.party_ok => {
                 self.record(j, Event::Depart)?;
                 self.phase = Phase::Playing;
@@ -149,6 +446,9 @@ impl Runner {
             }
             "battle" | "cards" | "target" if self.phase == Phase::Playing => {
                 battle::next(&self.q, &mut self.battle, o)
+            }
+            "exp" | "loot" | "repeat" if self.phase == Phase::Playing => {
+                Stop("勝利判定を通過。勝利後の画面から再開してください")
             }
             "win" | "bond_up" if self.phase == Phase::Playing => {
                 self.record(j, Event::Victory)?;

@@ -4,7 +4,7 @@ use crate::{
     catalog::{self, Catalog},
     config::{self, Quest},
     journal::{Event, Journal, Run},
-    mirror::{CheckedIntent, Mirror, guard},
+    mirror::{CheckedIntent, Mirror, guard, guard_animation_skip},
     runner::Runner,
     support,
     vision::{Frame, Observation, Vision},
@@ -25,6 +25,8 @@ use std::{
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Save one read-only window capture under .local/calibration (no taps)
+    Capture,
     /// Validate YAML, registered assets and pinned dependencies without opening a device
     Check { yaml: PathBuf },
     /// Read one frame, or classify a saved PNG offline
@@ -34,16 +36,43 @@ pub enum Command {
         image: Option<PathBuf>,
     },
     /// Start at the support selection screen
-    Run { yaml: PathBuf },
+    Run {
+        yaml: PathBuf,
+        /// Begin on a verified AP shortage after choosing repeat.
+        #[arg(long)]
+        repeat_refill: bool,
+    },
+    /// Record a manually verified result, without connecting to the device
+    Resolve {
+        id: String,
+        #[arg(long)]
+        departure: u64,
+        #[arg(long, value_parser = ["victory", "abort"])]
+        outcome: String,
+    },
     /// Resume a stopped run with the same settings and remaining limits
     Resume {
         id: String,
         #[arg(long)]
         close: bool,
+        /// Continue a debited first turn before skills or after all buffs
+        #[arg(long, conflicts_with = "close")]
+        turn_one: bool,
+        /// Verify results twice and reconcile an outstanding victory before continuing
+        #[arg(long, conflicts_with_all = ["close","turn_one"])]
+        results: bool,
+        /// Resume on support selection after accepting the repeat dialog
+        #[arg(long, conflicts_with_all = ["close","turn_one","results"])]
+        repeat_support: bool,
+        #[arg(long, conflicts_with_all = ["close","turn_one","results","repeat_support"])]
+        repeat_refill: bool,
     },
 }
 
 pub trait Device {
+    fn select_battle(&mut self, _party: &str) -> Result<()> {
+        Ok(())
+    }
     fn observe(&mut self) -> Result<Observation>;
     fn send(&mut self, input: CheckedIntent) -> Result<()>;
 }
@@ -57,9 +86,11 @@ struct Live {
     cancel: Arc<AtomicBool>,
 }
 impl Device for Live {
+    fn select_battle(&mut self, party: &str) -> Result<()> {
+        self.catalog.select_battle(party)
+    }
     fn observe(&mut self) -> Result<Observation> {
-        let frame = self.mirror.capture()?;
-        self.vision.observe(&frame, &self.catalog)
+        self.mirror.observe_live(&mut self.vision, &self.catalog)
     }
     fn send(&mut self, input: CheckedIntent) -> Result<()> {
         unchanged(&self.path, &self.root, &self.digest)?;
@@ -67,19 +98,91 @@ impl Device for Live {
             .send(input, &mut self.vision, &self.catalog, &self.cancel)
     }
 }
+
 fn report(o: &Observation, q: &Quest, ce: Option<u32>) {
     println!("画面 {} / Wave {:?} / AP {:?}", o.screen, o.wave, o.ap);
-    for (i, r) in o.rows.iter().enumerate() {
+    if o.screen == "party" {
         println!(
-            "候補 {} {:?} Lv.{:?} {:?} 礼装 {:?} 凸 {:?} フレンド {:?} → {}",
+            "編成と開始ボタンの照合 {}",
+            if o.party_ok { "一致" } else { "未確認" }
+        );
+    }
+    if let Some(position) = o.scroll_position {
+        println!(
+            "一覧の位置 {position} / 下端Lv {:?} / 探索範囲の末尾 {}",
+            o.last_level, o.end
+        );
+    }
+    if o.screen == "support" && o.rows.is_empty() {
+        println!("この画面で条件に合うサーヴァント・宝具を読み取れませんでした");
+    }
+    let number = |n: Option<u32>| n.map_or_else(|| "?".to_string(), |v| v.to_string());
+    if o.screen == "cards" {
+        println!(
+            "宝具 {:?} / 選択済み {}枚 / 通常カード {:?}",
+            o.nps, o.picks, o.cards
+        );
+    }
+    if o.screen == "battle" {
+        println!(
+            "サーヴァントスキル　使用可 {:?} / 使用済み {:?}",
+            o.ready, o.spent
+        );
+        let panel = match o.master_open {
+            Some(true) => "開",
+            Some(false) => "閉",
+            None => "不明",
+        };
+        println!(
+            "ターン {} / 敵の枠 {:?} / 選択中 {} / マスタースキル {}",
+            number(o.turn),
+            o.enemies,
+            number(o.enemy_target.map(u32::from)),
+            panel
+        );
+        if o.master_open == Some(true) {
+            println!(
+                "マスタースキルの手本一致　使用可 {:?} / 使用済み {:?}",
+                o.master_ready, o.master_spent
+            );
+        }
+    }
+    let mark = |v| match v {
+        Some(true) => "○",
+        Some(false) => "×",
+        None => "?",
+    };
+    for (i, r) in o.rows.iter().enumerate() {
+        if !q.support.routes.is_empty() {
+            println!(
+                "フレンド別名 {}",
+                r.player_alias.as_deref().unwrap_or("未照合")
+            );
+        }
+        println!(
+            "候補 {} {} Lv.{} 宝具Lv.{} スキル {} → {}",
             i + 1,
-            r.name,
-            r.level,
-            r.skills,
-            r.ce,
-            r.mlb,
-            r.friend,
-            support::reason(r, q, ce).unwrap_or("一致")
+            r.name.as_deref().unwrap_or("指定なし"),
+            number(r.level),
+            number(r.np_level),
+            r.skills.map(number).join("/"),
+            support::reason(r, q, ce).unwrap_or_else(|| support::route(r, q, ce)
+                .map_or("一致", |i| q.support.routes[i].label.as_str()))
+        );
+        println!(
+            "  冠位 {} / クラススコア {} / グランドスコア {} / フレンド {}",
+            mark(r.grand),
+            number(r.class_score),
+            number(r.grand_score),
+            mark(r.friend)
+        );
+        println!(
+            "  礼装ID {} 凸 {} / 絆NP50% {} / 報酬礼装一致 {} 凸 {}",
+            number(r.ce),
+            mark(r.mlb),
+            mark(r.bond_np50),
+            mark(r.reward_ce_matched),
+            mark(r.reward_mlb)
         );
     }
 }
@@ -92,6 +195,11 @@ pub fn safe_resume(j: &mut Journal, id: &str, digest: &str, o: &Observation) -> 
     ensure!(o.screen == "support", "サポート選択画面で再開してください");
     j.resume(id, digest)
 }
+fn approve_departure(input: impl std::io::BufRead) -> Result<()> {
+    let reply = input.lines().next().transpose()?;
+    ensure!(reply.as_deref() == Some("出撃"), "出撃を中止しました");
+    Ok(())
+}
 pub fn drive(
     d: &mut impl Device,
     r: &mut Runner,
@@ -99,9 +207,109 @@ pub fn drive(
     cancel: &AtomicBool,
 ) -> Result<()> {
     let mut last = Instant::now();
+    let mut entering = false;
+    let accelerate = r.q.mirrored && std::env::var_os("FGO_NO_SKILL_SKIP").is_none();
+    let mut pending_skill: Option<Observation> = None;
     loop {
         ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
         let before = d.observe()?;
+        if let Some(skill) = pending_skill.take() {
+            let elapsed = last.elapsed();
+            eprintln!("演出確認 +{}ms {}", elapsed.as_millis(), before.screen);
+            if elapsed >= Duration::from_secs(2) {
+                eprintln!("演出タップ見送り 検出期限");
+            } else if skill.geometry != before.geometry
+                || skill.capture_origins != before.capture_origins
+            {
+                eprintln!("演出タップ見送り 表示変更");
+            } else {
+                match before.screen.as_str() {
+                    // The target pulse and cooldown icons change before the
+                    // banner. Only keep watching here, never tap this HUD.
+                    "battle" if before.wave == skill.wave && before.turn == skill.turn => {
+                        pending_skill = Some(skill);
+                        continue;
+                    }
+                    "unknown" | "loading" => {
+                        pending_skill = Some(skill);
+                        continue;
+                    }
+                    "skill_animation" => {
+                        match guard_animation_skip(&skill, &before) {
+                            Ok(skip) => {
+                                d.send(skip)?;
+                                eprintln!(
+                                    "演出確認処理完了 スキル送信後 {}ms",
+                                    last.elapsed().as_millis()
+                                );
+                            }
+                            Err(e) => eprintln!("演出タップ見送り {e}"),
+                        }
+                        continue;
+                    }
+                    screen => eprintln!("演出タップ見送り 画面 {screen}"),
+                }
+            }
+        }
+        let opening = entering && before.screen == "battle";
+        let support_list = before.screen == "support" && before.scroll_position.is_some();
+        // Refreshing the list can change a row even when the scrollbar is still.
+        // Verify before step() commits a pick, scroll or refresh to the runner.
+        let verified_list = if (opening || support_list)
+            && r.q.mirrored
+            && last.elapsed() < Duration::from_secs(120)
+        {
+            if opening {
+                std::thread::sleep(Duration::from_millis(450));
+            }
+            let check = d.observe()?;
+            ensure!(
+                before.geometry == check.geometry && check.id > before.id,
+                "表示待機中の画面変更"
+            );
+            let stable_pick = support_list
+                && matches!(
+                    support::visible(&before.rows,&r.q,r.ce(),r.repeat),
+                    Some(support::Choice::Pick(i)) if crate::mirror::matching_pick(&before,&check,i).is_some()
+                );
+            if !stable_pick && let Err(e) = crate::mirror::same_target(&before, &check) {
+                if support_list {
+                    ensure!(
+                        check.screen == "support"
+                            && check.capture_origins == before.capture_origins,
+                        "一覧から画面が変わりました"
+                    );
+                    eprintln!("一覧を再判定 {e}");
+                }
+                continue;
+            }
+            entering = false;
+            support_list.then_some(check)
+        } else {
+            None
+        };
+        let started = Instant::now();
+        if r.needs_confirmation(&before) {
+            println!(
+                "出撃確認待ち　{} / {} / {}周目。実機の条件を確認し「出撃」と入力。空欄で中止",
+                r.q.quest,
+                r.q.party,
+                r.run.wins + 1
+            );
+            approve_departure(std::io::stdin().lock())?;
+            ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
+            let fresh = d.observe()?;
+            guard(
+                &before,
+                &fresh,
+                if before.screen == "party" {
+                    Intent::Start
+                } else {
+                    Intent::Repeat
+                },
+            )?;
+            last = Instant::now();
+        }
         let action = match r.step(&before, last.elapsed(), j)? {
             Decision::Stop(why) => bail!("{why}"),
             Decision::Done => {
@@ -114,13 +322,52 @@ pub fn drive(
             }
             Decision::Act(intent) => intent,
         };
-        let now = d.observe()?;
-        let checked = guard(&before, &now, action.clone())?;
+        if let Intent::Pick(index) = action
+            && let Some(rank) = support::route(&before.rows[index], &r.q, r.ce())
+        {
+            d.select_battle(&r.q.party)?;
+            println!(
+                "選択候補 {} / {}",
+                index + 1,
+                r.q.support.routes[rank].label
+            );
+        }
+        if matches!(action, Intent::Pick(_) | Intent::Scroll | Intent::Refresh) {
+            report(&before, &r.q, r.ce());
+        }
+        let card = r.q.mirrored
+            && before.capture_origins.is_some()
+            && matches!(action, Intent::Card(_) | Intent::Np(_));
+        let now = match verified_list {
+            None if card => before.clone(),
+            Some(check) => check,
+            None => d.observe()?,
+        };
+        // A level-up overlay may arrive between the victory and verification frames.
+        // Re-observe instead of tapping through the transition.
+        if action == Intent::Bond && crate::mirror::bond_transition(&before, &now) {
+            r.bond_not_sent();
+            eprintln!("絆画面の切り替わりを再確認（未送信）");
+            continue;
+        }
+        let checked = if card {
+            crate::mirror::prepare_card(&now, action.clone())?
+        } else {
+            guard(&before, &now, action.clone())?
+        };
         ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
         match action {
             Intent::Apple(f) => r.record(
                 j,
                 Event::Select(f, now.ap, *now.stock.get(&f).context("在庫不明")?),
+            )?,
+            Intent::Confirm(f) if r.q.mirrored => r.record(
+                j,
+                Event::ReserveBatch(
+                    f,
+                    now.quantity.context("回復数不明")?,
+                    now.ap.context("AP不明")?,
+                ),
             )?,
             Intent::Confirm(f) => r.record(j, Event::Reserve(f))?,
             _ => {}
@@ -130,14 +377,65 @@ pub fn drive(
             r.run.id, r.run.wins, now.wave, action, r.run.usage.counts
         );
         ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
-        d.send(checked)?;
+        entering = matches!(
+            action,
+            Intent::Start | Intent::Pick(_) | Intent::MasterSkill(_)
+        );
+        if let Err(err) = d.send(checked) {
+            if action == Intent::Bond && err.is::<crate::mirror::BondTransition>() {
+                r.bond_not_sent();
+                eprintln!("{err}（未送信）");
+                continue;
+            }
+            return Err(err);
+        }
+        if action == Intent::Bond && now.screen == "bond_up" {
+            eprintln!("絆レベルアップ確認済み");
+        }
+        eprintln!(
+            "確認と送信 {}ms / 前回送信完了から {}ms",
+            started.elapsed().as_millis(),
+            last.elapsed().as_millis()
+        );
         last = Instant::now();
-        std::thread::sleep(Duration::from_millis(450));
+        if accelerate
+            && matches!(action, Intent::Skill(..) | Intent::MasterSkill(_))
+            && now.capture_origins.is_some()
+        {
+            pending_skill = Some(now);
+        }
+        let settle = match action {
+            Intent::RefreshConfirm => 2300,
+            Intent::Skill(..) | Intent::MasterSkill(_) if pending_skill.is_some() => 0,
+            Intent::MasterSkill(_) => 2300,
+            Intent::Scroll | Intent::ScrollBack(_) => 1200,
+            // The back button appears before the NP portraits finish sliding in.
+            Intent::Attack if r.q.mirrored => 1600,
+            // The battle state machine waits for the target, cooldown, menu
+            // or pick count before advancing. Start looking for it sooner.
+            Intent::Skill(..)
+            | Intent::EnemyTarget(_)
+            | Intent::MasterMenu(_)
+            | Intent::Np(_)
+            | Intent::Card(_)
+                if r.q.mirrored =>
+            {
+                100
+            }
+            _ => 450,
+        };
+        if settle > 0 {
+            std::thread::sleep(Duration::from_millis(settle));
+        }
     }
 }
-fn load(path: &Path, root: &Path) -> Result<(Quest, Catalog, String)> {
+fn load(path: &Path, root: &Path, inspect_only: bool) -> Result<(Quest, Catalog, String)> {
     let text = fs::read_to_string(path).with_context(|| path.display().to_string())?;
-    let q = config::parse(&text)?;
+    let q = if inspect_only {
+        config::parse_for_inspect(&text)?
+    } else {
+        config::parse(&text)?
+    };
     let cat = catalog::resolve(&q, root)?;
     let mut hash = Sha256::new();
     hash.update(text);
@@ -146,7 +444,7 @@ fn load(path: &Path, root: &Path) -> Result<(Quest, Catalog, String)> {
 }
 fn unchanged(path: &Path, root: &Path, expected: &str) -> Result<()> {
     ensure!(
-        load(path, root)?.2 == expected,
+        load(path, root, false)?.2 == expected,
         "設定・手本が変更されています"
     );
     Ok(())
@@ -180,10 +478,42 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         None
     };
     let path = match &cmd {
-        Command::Check { yaml } | Command::Inspect { yaml, .. } | Command::Run { yaml } => {
+        Command::Resolve {
+            id,
+            departure,
+            outcome,
+        } => {
+            ensure!(matches!(outcome.as_str(), "victory" | "abort"), "勝敗不明");
+            let mut j = Journal::open(root)?;
+            let run = j.resolve_battle(id, *departure, outcome == "victory")?;
+            println!(
+                "手動照合 {} 出撃 {} 勝利 {} 使用 {:?}",
+                run.id, run.departure, run.wins, run.usage.counts
+            );
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::Capture => {
+            let frame = Mirror::open(false)?.capture()?;
+            let dir = root.join("calibration");
+            fs::create_dir_all(&dir)?;
+            let mut image = tempfile::Builder::new()
+                .prefix("mirror-")
+                .suffix(".png")
+                .tempfile_in(dir)?;
+            std::io::Write::write_all(&mut image, &frame.png)?;
+            let (_, saved) = image.keep()?;
+            println!(
+                "{} {:?} px / {:?} pt",
+                saved.display(),
+                frame.geometry.pixels,
+                frame.geometry.points_size
+            );
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::Check { yaml } | Command::Inspect { yaml, .. } | Command::Run { yaml, .. } => {
             yaml.clone()
         }
-        Command::Resume { id, close } => {
+        Command::Resume { id, close, .. } => {
             let j = journal.as_mut().unwrap();
             let previous = j.get(id)?;
             ensure!(!previous.finished, "終了済みです");
@@ -196,7 +526,7 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
             previous.path
         }
     };
-    let (q, cat, digest) = load(&path, root)?;
+    let (q, cat, digest) = load(&path, root, matches!(cmd, Command::Inspect { .. }))?;
     println!("{}", cat.summary(&q));
     let offline = matches!(cmd, Command::Inspect { image: Some(_), .. });
     if !matches!(cmd, Command::Inspect { .. }) {
@@ -213,6 +543,7 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
     }
     let ce = cat.ce;
     if matches!(cmd, Command::Check { .. }) {
+        println!("設定・手本 SHA256 {digest}");
         return Ok(ExitCode::SUCCESS);
     }
     let cancel = Arc::new(AtomicBool::new(false));
@@ -247,21 +578,77 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         catalog: cat,
         cancel: cancel.clone(),
     };
+    live.mirror.cancel = cancel.clone();
     let Some(mut j) = journal else {
         inspect(&mut live, &q, ce)?;
         return Ok(ExitCode::SUCCESS);
     };
+    if let Command::Resume {
+        ref id,
+        turn_one: true,
+        ..
+    } = cmd
+        && !live.catalog.variants.is_empty()
+    {
+        let prev = j.get(id)?;
+        ensure!(
+            prev.digest == digest && prev.active,
+            "出撃と設定が一致しません"
+        );
+        let route = prev
+            .battle_route
+            .and_then(|i| q.support.routes.get(i))
+            .context("出撃時の分岐が不明")?;
+        live.select_battle(route.party.as_deref().context("分岐の手本が不明")?)?;
+    }
     let first = live.observe()?;
+    let repeat_support = matches!(
+        &cmd,
+        Command::Resume {
+            repeat_support: true,
+            ..
+        }
+    );
+    let refill = matches!(
+        &cmd,
+        Command::Run {
+            repeat_refill: true,
+            ..
+        } | Command::Resume {
+            repeat_refill: true,
+            ..
+        }
+    );
+    if refill {
+        ensure!(
+            q.mirrored
+                && !q.confirm_departure
+                && !q.apples.is_empty()
+                && matches!(q.runs, config::Runs::Unlimited)
+                && first.capture_origins.is_some()
+                && matches!(first.screen.as_str(), "refill_top" | "refill"),
+            "連続出撃のAP不足画面が必要です"
+        );
+        crate::mirror::same_target(&first, &live.observe()?)?;
+    }
+    let in_battle = matches!(&cmd, Command::Resume { turn_one: true, .. });
+    let results = matches!(&cmd, Command::Resume { results: true, .. });
     ensure!(
-        first.screen == "support",
+        refill || in_battle || results || first.screen == "support",
         "同じクエストのサポート選択画面を開いてください"
     );
     let run = if let Command::Resume { id, .. } = cmd {
         let previous = j.get(&id)?;
         ensure!(previous.digest == digest, "設定・手本が変更されています");
-        reconcile(&mut j, &previous)?;
-        unchanged(&path, root, &digest)?;
-        safe_resume(&mut j, &id, &digest, &live.observe()?)?
+        if refill || in_battle || results {
+            unchanged(&path, root, &digest)?;
+            crate::mirror::same_target(&first, &live.observe()?)?;
+            previous
+        } else {
+            reconcile(&mut j, &previous)?;
+            unchanged(&path, root, &digest)?;
+            safe_resume(&mut j, &id, &digest, &live.observe()?)?
+        }
     } else {
         j.start(&path.canonicalize()?, &digest)?
     };
@@ -270,6 +657,24 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         run.id, run.wins, run.usage.counts
     );
     let mut runner = Runner::new(q, run, ce);
+    if refill {
+        runner.enter_refill()?;
+    }
+    if in_battle {
+        runner.resume_turn_one(&first)?;
+    }
+    if repeat_support {
+        runner.resume_repeat_support(&first)?;
+        if runner.q.confirm_departure {
+            println!(
+                "連続出撃のサポート選択を再開します。選択すると直接出撃します。「出撃」と入力。"
+            );
+            approve_departure(std::io::stdin().lock())?;
+        }
+    }
+    if results {
+        runner.recover_results(&mut j, &first)?;
+    }
     if let Err(e) = drive(&mut live, &mut runner, &mut j, &cancel) {
         if !runner.run.finished {
             runner.record(&mut j, Event::Stop(e.to_string()))?;
@@ -282,6 +687,13 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn departure_is_opt_in_and_fails_closed() {
+        for reply in ["", "\n", "yes\n", "出撃する\n"] {
+            assert!(approve_departure(reply.as_bytes()).is_err());
+        }
+        assert!(approve_departure("出撃\n".as_bytes()).is_ok());
+    }
     #[test]
     fn revalidate_after_prompt() {
         let temp = tempfile::tempdir().unwrap();
@@ -297,7 +709,7 @@ mod tests {
         let text =
             "version: 1\nparty: p\nquest: q\nsupport: {}\nruns: 1\nturns: [{wave: 1, actions: []}]";
         fs::write(&yaml, text).unwrap();
-        let (_, _, digest) = load(&yaml, root).unwrap();
+        let (_, _, digest) = load(&yaml, root, false).unwrap();
         fs::write(&party, "after").unwrap();
         assert!(unchanged(&yaml, root, &digest).is_err());
         fs::write(&party, "before").unwrap();

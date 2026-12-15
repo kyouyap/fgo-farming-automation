@@ -10,29 +10,57 @@ use std::{
 #[derive(Deserialize)]
 struct Index {
     #[serde(default)]
+    player_aliases: HashMap<String, String>,
+    friend_template_height: Option<std::num::NonZeroU32>,
+    #[serde(default)]
     servants: HashMap<String, Vec<String>>,
     #[serde(default)]
     ces: HashMap<String, u32>,
     parties: HashMap<String, String>,
+    #[serde(default)]
+    party_templates: HashMap<String, String>,
 }
 #[derive(Serialize, Debug, Default)]
 pub struct Catalog {
+    pub player_aliases: HashMap<String, String>,
+    pub friend_template_height: Option<std::num::NonZeroU32>,
     pub name: Option<String>,
+    pub candidates: std::collections::BTreeMap<String, Vec<String>>,
+    #[serde(skip)]
+    pub variants: std::collections::BTreeMap<String, Catalog>,
+    #[serde(skip)]
+    pub planned_skills: std::collections::BTreeSet<u8>,
+    pub battle_party: Option<PathBuf>,
+    pub battle_templates: Option<PathBuf>,
     pub nps: Vec<String>,
     pub ce: Option<u32>,
+    pub reward_ce: Option<u32>,
+    pub read_details: bool,
+    pub mirrored: bool,
+    pub min_level: Option<u32>,
     pub party: PathBuf,
     pub templates: PathBuf,
     pub digest: String,
 }
 pub fn resolve(q: &Quest, root: &Path) -> Result<Catalog> {
-    resolve_in(q, root, None)
+    resolve_in(q, root, None, false)
 }
-fn resolve_in(q: &Quest, root: &Path, copy_to: Option<&Path>) -> Result<Catalog> {
+fn resolve_in(
+    q: &Quest,
+    root: &Path,
+    copy_to: Option<&Path>,
+    repeat_only: bool,
+) -> Result<Catalog> {
     let index = root.join("catalog.json");
     let raw =
         fs::read(&index).with_context(|| format!("登録情報が必要です {}", index.display()))?;
     let idx: Index = serde_json::from_slice(&raw)?;
-    let party = root.join(idx.parties.get(&q.party).context("未登録の編成 parties")?);
+    // A repeat-only branch never passes through the party screen.
+    let party = if q.turns.is_empty() || repeat_only {
+        PathBuf::new()
+    } else {
+        root.join(idx.parties.get(&q.party).context("未登録の編成 parties")?)
+    };
     let nps = match &q.support.servant {
         None => vec![],
         Some(n) => idx
@@ -42,16 +70,48 @@ fn resolve_in(q: &Quest, root: &Path, copy_to: Option<&Path>) -> Result<Catalog>
             .context("未登録のサーヴァント・宝具 servants")?
             .clone(),
     };
+    let lookup_ce = |n: &String| {
+        idx.ces
+            .get(n)
+            .copied()
+            .with_context(|| format!("未登録の礼装 ces {n}"))
+    };
     let ce = q
         .support
         .ce
         .as_ref()
-        .map(|n| idx.ces.get(n).copied().context("未登録の礼装 ces"))
+        .or_else(|| q.support.routes.iter().find_map(|r| r.mlb_ce.as_ref()))
+        .map(lookup_ce)
         .transpose()?;
-    let templates = root.join("templates");
+    for alias in q
+        .support
+        .routes
+        .iter()
+        .filter_map(|r| r.player_alias.as_ref())
+    {
+        ensure!(
+            idx.player_aliases.values().any(|a| a == alias),
+            "未登録のフレンド別名 {alias}"
+        );
+    }
+    let reward_ce = q.support.reward_ce.as_ref().map(lookup_ce).transpose()?;
+    let templates = if let Some(folder) = idx.party_templates.get(&q.party) {
+        ensure!(
+            Path::new(folder)
+                .file_name()
+                .is_some_and(|n| n == folder.as_str()),
+            "編成手本は直下のディレクトリ名を指定してください"
+        );
+        root.join(folder)
+    } else {
+        root.join("templates")
+    };
     let mut hash = Sha256::new();
     hash.update(raw);
-    let mut files = vec![party.clone()];
+    let mut files = Vec::new();
+    if !party.as_os_str().is_empty() {
+        files.push(party.clone());
+    }
     if templates.is_dir() {
         for item in fs::read_dir(&templates)? {
             let p = item?.path();
@@ -80,22 +140,99 @@ fn resolve_in(q: &Quest, root: &Path, copy_to: Option<&Path>) -> Result<Catalog>
         }
         hash.update(Sha256::digest(bytes));
     }
+    let mut candidates = std::collections::BTreeMap::new();
+    let mut variants = std::collections::BTreeMap::new();
+    for i in 0..q.support.routes.len() {
+        if let Some(variant) = q.battle_variant(i) {
+            if variants.contains_key(&variant.party) {
+                let prev: &Catalog = &variants[&variant.party];
+                ensure!(
+                    prev.name == variant.support.servant
+                        && prev.party.as_os_str().is_empty() == q.support.routes[i].repeat_only,
+                    "同じ編成のサーヴァントが一致しません"
+                );
+                continue;
+            }
+            let subdir = copy_to.map(|parent| parent.join(format!("variant-{i}")));
+            if let Some(dir) = &subdir {
+                fs::create_dir_all(dir.join("templates"))?;
+            }
+            let mut sub = resolve_in(
+                &variant,
+                root,
+                subdir.as_deref(),
+                q.support.routes[i].repeat_only,
+            )?;
+            let name = sub.name.clone().context("分岐サーヴァント未指定")?;
+            candidates.insert(name, sub.nps.clone());
+            hash.update(&sub.digest);
+            if let Some(dir) = subdir {
+                sub.templates = dir.join("templates");
+                if !q.support.routes[i].repeat_only {
+                    sub.party = dir.join("party.png");
+                }
+            }
+            // A party may serve several routes with different skill sequences.
+            sub.planned_skills = q
+                .support
+                .routes
+                .iter()
+                .filter(|r| r.party.as_ref() == Some(&variant.party))
+                .filter_map(|r| r.actions.as_ref())
+                .flatten()
+                .filter_map(|a| match a {
+                    crate::config::Action::Skill { skill } => {
+                        Some((skill.servant - 1) * 3 + skill.slot)
+                    }
+                    _ => None,
+                })
+                .collect();
+            variants.insert(variant.party, sub);
+        }
+    }
     Ok(Catalog {
+        candidates,
+        variants,
+        planned_skills: Default::default(),
+        battle_party: None,
+        battle_templates: None,
+        player_aliases: if q.support.routes.is_empty() {
+            HashMap::new()
+        } else {
+            idx.player_aliases
+        },
+        friend_template_height: idx.friend_template_height,
         name: q.support.servant.clone(),
         nps,
         ce,
+        reward_ce,
+        mirrored: q.mirrored,
+        min_level: q.support.min_level,
+        read_details: q.support.grand
+            || q.support.min_level.is_some()
+            || q.support.min_np_level.is_some()
+            || q.support.min_class_score.is_some(),
         party,
         templates,
         digest: format!("{:x}", hash.finalize()),
     })
 }
 impl Catalog {
+    pub fn select_battle(&mut self, party: &str) -> Result<()> {
+        if !self.variants.is_empty() {
+            let sub = self.variants.get(party).context("戦闘手本が未登録です")?;
+            self.planned_skills = sub.planned_skills.clone();
+            self.battle_party = Some(sub.party.clone());
+            self.battle_templates = Some(sub.templates.clone());
+        }
+        Ok(())
+    }
     pub fn pin(&self, q: &Quest, root: &Path) -> Result<(Self, tempfile::TempDir)> {
         let dir = tempfile::Builder::new()
             .prefix("session-")
             .tempdir_in(root)?;
         fs::create_dir(dir.path().join("templates"))?;
-        let mut frozen = resolve_in(q, root, Some(dir.path()))?;
+        let mut frozen = resolve_in(q, root, Some(dir.path()), false)?;
         ensure!(frozen.digest == self.digest, "手本が変更されています");
         frozen.templates = dir.path().join("templates");
         frozen.party = dir.path().join("party.png");
@@ -118,15 +255,58 @@ impl Catalog {
 impl Catalog {
     /// Check only the assets required for this particular quest.
     pub fn preflight(&self, q: &Quest) -> Result<()> {
+        for i in 0..q.support.routes.len() {
+            if let Some(variant) = q.battle_variant(i) {
+                let sub = self
+                    .variants
+                    .get(&variant.party)
+                    .context("分岐の編成が未登録です")?;
+                ensure!(
+                    fs::read(self.templates.join("preview.json"))?
+                        == fs::read(sub.templates.join("preview.json"))?,
+                    "分岐の画面補正が異なります"
+                );
+                sub.preflight(&variant)?;
+            }
+        }
         use crate::config::Action;
-        let mut files = std::collections::BTreeSet::from([self.party.clone()]);
+        let mut files = std::collections::BTreeSet::new();
+        if !self.party.as_os_str().is_empty() {
+            files.insert(self.party.clone());
+        }
         let mut add = |name: &str| {
             files.insert(self.templates.join(format!("{name}.png")));
         };
+        if q.mirrored {
+            ensure!(
+                self.templates.join("preview.json").is_file(),
+                "ミラーリングの位置設定がありません"
+            );
+            for icon in [
+                "support",
+                "party",
+                "start",
+                "cards",
+                "hud",
+                "turn-1",
+                "wave-1",
+                "attack",
+                "master",
+                "menu",
+                "master-cooldown",
+            ] {
+                add(&format!("preview-{icon}"));
+            }
+            if q.support.max_refreshes > 0 {
+                for icon in ["refresh", "refresh-dialog", "refresh-yes"] {
+                    add(&format!("preview-{icon}"));
+                }
+            }
+        }
         if q.support.friends_only {
             add("friend");
         }
-        if let Some(id) = self.ce {
+        for id in [self.ce, self.reward_ce].into_iter().flatten() {
             ensure!(id > 0, "礼装IDは正の整数です");
             add(&format!("ce-{id}"));
         }
@@ -142,12 +322,47 @@ impl Catalog {
                         add("target");
                     }
                 }
+                Action::MasterSkill { master_skill: m } => {
+                    add(&format!("master-ready-{}", m.slot));
+                    add(&format!("master-spent-{}", m.slot));
+                    if m.target.is_some() {
+                        add("target");
+                    }
+                }
+                Action::EnemyTarget { enemy_target } if q.mirrored => {
+                    for n in 1..=3 {
+                        add(&format!("preview-enemy-{n}"));
+                    }
+                    add("preview-right-label");
+                    if *enemy_target != 3 {
+                        add(&format!("preview-target-{enemy_target}"));
+                    }
+                }
+                Action::EnemyTarget { .. } => {}
                 Action::Np { np } => add(&format!("np-{np}")),
+            }
+        }
+        if q.mirrored && q.apples.iter().any(|a| a.limit > 0) {
+            ensure!(
+                q.ap_cost.is_some_and(|cost| cost > 0),
+                "AP消費量の指定が必要です"
+            );
+            for icon in [
+                "refill-top",
+                "refill-list",
+                "refill-bottom",
+                "fruit-dialog",
+                "fruit-amount",
+            ] {
+                add(&format!("preview-{icon}"));
             }
         }
         let mut keys = vec![];
         for apple in q.apples.iter().filter(|a| a.limit > 0) {
             let key = format!("{:?}", apple.kind).to_lowercase();
+            if q.mirrored {
+                add(&format!("preview-kind-{key}"));
+            }
             add(&format!("item-{key}"));
             add(&format!("confirm-{key}-one"));
             add("confirm-ok");

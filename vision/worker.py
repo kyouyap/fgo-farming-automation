@@ -5,6 +5,7 @@ import cv2
 import numpy as np
 from vision.support import Recognizer
 from vision.scenes import scene
+from vision.preview import preview
 
 
 def recognize(reader, png: bytes, catalog: dict, pixels) -> dict:
@@ -12,8 +13,27 @@ def recognize(reader, png: bytes, catalog: dict, pixels) -> dict:
     if image is None:
         raise ValueError("invalid PNG")
     h,w=image.shape[:2]
-    if pixels != [0,0] and (pixels != [w,h] or w<=h or image.std()<3):
+    mirrored = catalog.get("mirrored") is True
+    if pixels != [0,0] and (pixels != [w,h] or w<=h or (not mirrored and image.std()<3)):
         raise ValueError("inactive or mismatched window")
+    if pixels == [0, 0] or mirrored:
+        # The same 868 x 440 pt window can move between 1x and 2x displays.
+        saved = preview(reader, image, catalog)
+        # Normalize only a proportionally resized landscape window. Keep
+        # native pixel coordinates for input and for the final frame guard.
+        if (mirrored and saved is None and (w,h) != (868,440)
+                and 330 <= h <= 1320 and abs(w*440 - h*868) <= 868):
+            saved = preview(reader, cv2.resize(image, (868,440), interpolation=cv2.INTER_AREA), catalog)
+            if saved is not None:
+                scale = (w/868, h/440)
+                saved["geometry"]["rect"] = [
+                    round(v * scale[i%2]) for i,v in enumerate(saved["geometry"]["rect"])]
+                saved["capture_origins"] = {
+                    k:round(v * scale[0]) for k,v in saved["capture_origins"].items()}
+        if saved is not None:
+            return saved
+        if mirrored:
+            raise ValueError(f"missing or mismatched mirroring calibration ({w}x{h}px)")
     # Remove symmetric black side bars only when they bound a 16:9 game.
     x=0
     if w/h>1.81:

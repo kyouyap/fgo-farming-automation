@@ -28,12 +28,23 @@ fn pair(s: &str) -> Result<[u32; 2]> {
     ensure!(w > h && h > 0, "横向きで接続してください");
     Ok([w, h])
 }
+
+fn transient_calibration_error(error: &anyhow::Error) -> bool {
+    let message = error.to_string();
+    message == "寸法変更" || message.contains("mirroring calibration")
+}
+
+const CALIBRATION_RETRIES: [u64; 7] = [200, 400, 800, 1_600, 2_600, 3_600, 4_800];
+
 impl Geometry {
     fn window(status: &str, window: u32) -> Result<([u32; 2], [i32; 2])> {
         ensure!(
             window > 0 && !status.contains("Paused by the owner"),
             "ミラーリングが一時停止中です"
         );
+        if status.starts_with("Paused") && status.contains("iPhoneが使用され") {
+            bail!("iPhone本体の使用によりミラーリングが終了しました");
+        }
         let line = status
             .lines()
             .next()
@@ -62,6 +73,16 @@ impl Geometry {
             rect: [0, 0, pixels[0], pixels[1]],
         })
     }
+    fn calibrated_viewport(&self) -> bool {
+        let [w, h] = self.pixels.map(u64::from);
+        let [x, y, rw, rh] = self.rect.map(u64::from);
+        (330..=1320).contains(&h)
+            && (w * 440).abs_diff(h * 868) <= 868
+            && (x * 868).abs_diff(w * 98) <= 434
+            && (y * 440).abs_diff(h * 39) <= 220
+            && (rw * 868).abs_diff(w * 697) <= 434
+            && (rh * 440).abs_diff(h * 392) <= 220
+    }
     pub fn points(&self, xy: [f64; 2]) -> Result<[u32; 2]> {
         let mut out = [0; 2];
         for i in 0..2 {
@@ -83,17 +104,74 @@ impl Geometry {
         Ok(out)
     }
 }
+// Only raised before delivery. A transport error is never safe to replay.
+#[derive(Debug)]
+pub(crate) struct BondTransition;
+impl std::fmt::Display for BondTransition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("絆画面の切り替わりを再確認")
+    }
+}
+pub(crate) fn bond_transition(old: &Observation, new: &Observation) -> bool {
+    matches!(old.screen.as_str(), "win" | "bond_up")
+        && matches!(
+            new.screen.as_str(),
+            "unknown" | "loading" | "win" | "bond_up" | "exp"
+        )
+        && old.screen != new.screen
+        && old.geometry.window != 0
+        && old.geometry == new.geometry
+        && old.capture_origins == new.capture_origins
+        && new.id > old.id
+}
 pub struct CheckedIntent {
     method: &'static str,
     args: Value,
     snapshot: Box<Observation>,
+    optional_report: bool,
+    list_action: Option<Intent>,
 }
 impl CheckedIntent {
+    fn missing_cutoff_only(&self, live: &Observation) -> bool {
+        let old = &self.snapshot;
+        if self.list_action != Some(Intent::Refresh)
+            || old.screen != "support"
+            || old.capture_origins.is_none()
+            || old.scroll_position.is_none()
+            || old.last_level.is_none()
+            || !old.end
+            || !old.refresh_ready
+            || live.last_level.is_some()
+            || live.end
+            || live.refresh_ready
+            || live.id <= old.id
+        {
+            return false;
+        }
+        let mut expected = (**old).clone();
+        expected.id = live.id;
+        expected.last_level = None;
+        expected.end = false;
+        expected.refresh_ready = false;
+        expected == *live
+    }
     pub fn verify_latest(&self, live: &Observation) -> Result<()> {
-        same_target(&self.snapshot, live)
+        if let Some(Intent::Pick(i)) = self.list_action.as_ref()
+            && matching_pick(&self.snapshot, live, *i).is_some()
+        {
+            return Ok(());
+        }
+        check_target(&self.snapshot, live, self.list_action.as_ref())
     }
     pub fn deliver(self, once: impl FnOnce(&str, Value) -> Result<()>) -> Result<()> {
         once(self.method, self.args)
+    }
+
+    fn report_mode(mut self, fast: bool) -> Self {
+        if fast && self.optional_report {
+            self.args["fgo_skip_report"] = json!(true);
+        }
+        self
     }
 
     pub fn method(&self) -> &str {
@@ -103,43 +181,245 @@ impl CheckedIntent {
         &self.args
     }
 }
-fn same_target(before: &Observation, now: &Observation) -> Result<()> {
+pub(crate) fn same_target(before: &Observation, now: &Observation) -> Result<()> {
+    check_target(before, now, None)
+}
+
+fn check_target(before: &Observation, now: &Observation, action: Option<&Intent>) -> Result<()> {
     ensure!(now.id > before.id, "stale frame");
     let mut prev = before.clone();
     prev.id = now.id;
+    // A cooldown expiring does not move the scrollbar. Never allow the
+    // reverse transition (a refresh starting), or apply this to selection.
+    if matches!(action, Some(Intent::Scroll | Intent::ScrollBack(_)))
+        && prev.screen == "support"
+        && prev.capture_origins.is_some()
+        && now.refresh_ready
+    {
+        prev.refresh_ready = true;
+    }
+    // The animated track can change the first bright pixel by one.
+    // Refresh and ScrollBack use fixed targets independent of this pixel.
+    if prev.screen == "support"
+        && prev.capture_origins.is_some()
+        && (prev.rows.is_empty() || matches!(action, Some(Intent::Refresh | Intent::ScrollBack(_))))
+        && matches!((prev.scroll_position, now.scroll_position), (Some(a),Some(b)) if a.abs_diff(b) == 1)
+    {
+        prev.scroll_position = now.scroll_position;
+    }
     ensure!(
         prev == *now && now.geometry.window != 0,
-        "直前の画面・候補・寸法が変わりました"
+        "直前の画面・候補・寸法が変わりました [{}] ({}/{:?}/{:?}/{} → {}/{:?}/{:?}/{})",
+        changed_fields(&prev, now).join(","),
+        prev.screen,
+        prev.scroll_position,
+        prev.last_level,
+        prev.end,
+        now.screen,
+        now.scroll_position,
+        now.last_level,
+        now.end
     );
     Ok(())
 }
+
+fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> {
+    let mut changed = Vec::new();
+    macro_rules! changed_if {
+        ($($field:ident),*) => {$(if before.$field != now.$field {
+            changed.push(stringify!($field));
+        })*};
+    }
+    changed_if!(
+        capture_origins,
+        geometry,
+        screen,
+        rows,
+        wave,
+        turn,
+        ready,
+        spent,
+        master_open,
+        master_ready,
+        master_spent,
+        enemies,
+        enemy_target,
+        nps,
+        picks,
+        cards,
+        party_ok,
+        caster_tab,
+        end,
+        scroll_position,
+        last_level,
+        refresh_ready,
+        ap,
+        stock,
+        items,
+        selected,
+        quantity,
+        quantity_max,
+        after_ap,
+        bronze_required,
+        confirm_at
+    );
+    changed
+}
+// Row indices can shift when OCR loses an unrelated row. Require one
+// identical, fingerprinted row at exactly the same physical location.
+pub(crate) fn matching_pick(
+    before: &Observation,
+    now: &Observation,
+    index: usize,
+) -> Option<usize> {
+    let row = before.rows.get(index)?;
+    if before.screen != "support"
+        || before.capture_origins.is_none()
+        || before.scroll_position.is_none()
+        || before.geometry.window == 0
+        || now.id <= before.id
+        || row.fingerprint.as_ref()?.is_empty()
+    {
+        return None;
+    }
+    let mut matched = None;
+    for (i, r) in now.rows.iter().enumerate() {
+        if (r.y - row.y).abs() < 0.06 {
+            if r != row || matched.is_some() {
+                return None;
+            }
+            matched = Some(i);
+        }
+    }
+    let mut prev = before.clone();
+    prev.id = now.id;
+    prev.rows = now.rows.clone();
+    prev.end = now.end;
+    prev.last_level = now.last_level;
+    prev.refresh_ready = now.refresh_ready;
+    if prev == *now { matched } else { None }
+}
+
 pub fn guard(before: &Observation, now: &Observation, intent: Intent) -> Result<CheckedIntent> {
-    same_target(before, now)?;
+    if let Intent::Pick(index) = intent
+        && let Some(i) = matching_pick(before, now, index)
+    {
+        return prepare(now, Intent::Pick(i));
+    }
+    check_target(before, now, Some(&intent))?;
+    prepare(now, intent)
+}
+
+// Card selection has no journal mutation. Mirror::send performs the second
+// observation immediately before tapping, including the number already picked.
+pub(crate) fn prepare_card(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
+    ensure!(
+        matches!(intent, Intent::Card(_) | Intent::Np(_))
+            && now.capture_origins.is_some()
+            && now.screen == "cards"
+            && now.picks < 3
+            && now.geometry.window != 0,
+        "カード選択画面が不明"
+    );
+    prepare(now, intent)
+}
+
+fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
     use Intent::*;
-    let g = now.geometry.clone();
+    let mut g = now.geometry.clone();
+    if let Some(layout) = &now.capture_origins {
+        g.rect[0] = match intent {
+            Skill(..) => layout.skills,
+            MasterMenu(_) | MasterSkill(_) | Attack => layout.master,
+            Card(_) | Np(_) | Bond | Exp | Loot | Repeat | SkipFriend => layout.cards,
+            _ => g.rect[0],
+        };
+    }
+    let calibrated = now.capture_origins.is_some();
+    // Only actions with independent feedback in the next game frame.
+    // Selecting support may depart immediately, so never include Pick.
+    let optional_report = calibrated
+        && matches!(
+            intent,
+            Skill(..)
+                | MasterMenu(_)
+                | MasterSkill(_)
+                | EnemyTarget(_)
+                | Target(_)
+                | Attack
+                | Np(_)
+                | Card(_)
+                | Scroll
+                | ScrollBack(_)
+                | Bond
+                | Exp
+                | Loot
+        );
+    let list_action =
+        matches!(intent, Scroll | ScrollBack(_) | Refresh | Pick(_)).then(|| intent.clone());
     let pt = match (now.screen.as_str(), intent) {
         ("support", Pick(i)) => Point(0.4, now.rows.get(i).context("support")?.y),
         ("support", CasterTab) if now.caster_tab == Some(false) => SUPPORT_TAB_CASTER,
+        ("support", intent @ (Scroll | ScrollBack(_))) if calibrated => {
+            let y = now.scroll_position.context("一覧位置不明")?;
+            ensure!(
+                g.calibrated_viewport() && (91..=360).contains(&y),
+                "一覧の寸法不一致"
+            );
+            let target = if let ScrollBack(previous) = intent {
+                // The thumb length varies with the list. Aim inside the
+                // original overlap window, independent of the overshoot.
+                ensure!(
+                    (91..=360).contains(&previous) && y > previous + 12,
+                    "一覧の補正範囲外"
+                );
+                previous + 10
+            } else {
+                ensure!(!now.end, "一覧末尾");
+                (y + 40).min(384)
+            };
+            Point(0.989, target as f64 / 392.)
+        }
         ("support", Scroll) => {
             let [x, y] = g.points([0.48, 0.81])?;
             let [tx, ty] = g.points([0.48, 0.39])?;
             return Ok(CheckedIntent {
                 method: "swipe",
+                optional_report: false,
+                list_action: None,
                 snapshot: Box::new(now.clone()),
                 args: json!({"from_x":x,"from_y":y,"to_x":tx,"to_y":ty,"duration_ms":470,"expect_change":true}),
             });
         }
+        ("support", Refresh) if now.refresh_ready && calibrated => Point(0.683, 0.177),
         ("support", Refresh) if now.refresh_ready => SUPPORT_REFRESH_BUTTON,
         ("refresh_confirm", RefreshConfirm) => SUPPORT_REFRESH_CONFIRM_BUTTON,
+        ("party", Start) if now.party_ok && calibrated => Point(0.95, 0.894),
         ("party", Start) if now.party_ok => Point(0.91, 0.93),
-        ("battle", Skill(s, k)) => {
-            skill_position(Some(&format!("servant_{s}")), Some(&format!("skill_{k}")))
-                .context("skill")?
+        ("battle", MasterMenu(open)) if now.master_open == Some(!open) => EQUIPMENT_BUTTON,
+        ("battle", MasterSkill(k)) if now.can_cast_master(k) => {
+            equipment_skill_position(Some(&format!("skill_{k}"))).context("master skill")?
+        }
+        ("battle", EnemyTarget(n))
+            if now.master_open == Some(false)
+                && now.visible_enemy(n)
+                && now.enemy_target != Some(n) =>
+        {
+            enemy_target_position(Some(&format!("enemy_{n}"))).context("enemy target")?
+        }
+        ("battle", Skill(s, k)) if now.master_open != Some(true) => {
+            let point = skill_position(Some(&format!("servant_{s}")), Some(&format!("skill_{k}")))
+                .context("skill")?;
+            if calibrated {
+                Point(point.0, 0.776)
+            } else {
+                point
+            }
         }
         ("target", Target(s)) => {
             skill_target_position(Some(&format!("servant_{s}"))).context("target")?
         }
-        ("battle", Attack) => ATTACK_BUTTON,
+        ("battle", Attack) if now.master_open != Some(true) => ATTACK_BUTTON,
         ("cards", Card(n @ 1..=5)) => COMMAND_CARDS[n as usize - 1],
         ("cards", Np(n @ 1..=3)) if now.nps.contains(&n) => NOBLE_PHANTASMS[n as usize - 1],
         ("win" | "bond_up", Bond) => BATTLE_RESULT_BOND_NEXT,
@@ -147,11 +427,31 @@ pub fn guard(before: &Observation, now: &Observation, intent: Intent) -> Result<
         ("loot", Loot) => BATTLE_RESULT_LOOT_NEXT,
         ("friend_request", SkipFriend) => BATTLE_RESULT_FRIEND_SKIP,
         ("repeat", Repeat) => BATTLE_RESULT_CONTINUE_REPEAT,
+        ("refill_top", RefillBottom) if calibrated && g.calibrated_viewport() => {
+            Point(541. / 697., 278. / 392.)
+        }
         ("refill", Apple(kind)) => {
             let [x, y] = now.items[&kind];
             Point(x, y)
         }
-        ("confirm", Confirm(kind)) if now.quantity == Some(1) && now.selected == Some(kind) => {
+        ("confirm", IncreaseFruit(target)) if calibrated && g.calibrated_viewport() => {
+            let (n, max) = crate::recovery::batch_range(now).context("りんごの数量不明")?;
+            ensure!(n < target && target <= max, "りんごの調整範囲外");
+            // Slider end for a full refill, +1 for a limited remaining budget.
+            let x = if target == max && n + 1 < target {
+                448.
+            } else {
+                482.
+            };
+            Point(x / 697., 164. / 392.)
+        }
+        ("confirm", Confirm(kind))
+            if now.selected == Some(kind)
+                && (now.quantity == Some(1)
+                    || (calibrated
+                        && (crate::recovery::verified_amount(now, kind, 40).is_some()
+                            || crate::recovery::batch_range(now).is_some()))) =>
+        {
             let [x, y] = now.confirm_at.context("確認ボタン不明")?;
             Point(x, y)
         }
@@ -160,16 +460,76 @@ pub fn guard(before: &Observation, now: &Observation, intent: Intent) -> Result<
     let [x, y] = g.points([pt.0, pt.1])?;
     Ok(CheckedIntent {
         method: "tap",
+        optional_report,
+        list_action,
         snapshot: Box::new(now.clone()),
         args: json!({"x":x,"y":y}),
     })
 }
 
+/// Approve one acceleration touch after a previously verified tactical skill.
+/// This is deliberately separate from `guard`: the animation must replace the
+/// battle HUD between the two frames, while every gameplay action requires an
+/// identical latest frame.
+pub fn guard_animation_skip(before: &Observation, now: &Observation) -> Result<CheckedIntent> {
+    ensure!(before.screen == "battle", "スキル前の戦闘画面が必要です");
+    ensure!(now.id > before.id, "stale frame");
+    ensure!(
+        now.screen == "skill_animation"
+            && now.geometry == before.geometry
+            && now.capture_origins == before.capture_origins
+            && now.capture_origins.is_some()
+            && now.wave == Some(1)
+            && now.turn == Some(1),
+        "スキル演出を確認できません"
+    );
+    let [x, y] = now.geometry.points([0.20, 0.56])?;
+    Ok(CheckedIntent {
+        method: "tap",
+        args: json!({"x":x,"y":y}),
+        snapshot: Box::new(now.clone()),
+        optional_report: true,
+        list_action: None,
+    })
+}
+
+// Exit 75 is reserved for the Dock overlay detected by scripts/window.swift.
+// Never retry a transport failure or a dispatched input.
+fn wait_for_window<T>(
+    mut sample: impl FnMut() -> Result<Option<T>>,
+    mut pause: impl FnMut() -> Result<()>,
+) -> Result<(T, bool)> {
+    let mut settling = false;
+    for n in 0..=120 {
+        let reading = sample()?;
+        // MCP status is sampled before the Dock probe. The first clear
+        // probe can still carry thumbnail coordinates from the exit animation.
+        if reading.is_some() && n > 0 && !settling {
+            settling = true;
+        } else if let Some(value) = reading {
+            if n > 0 {
+                eprintln!("Mission Control終了 画面を再確認");
+            }
+            return Ok((value, n > 0));
+        } else {
+            settling = false;
+        }
+        ensure!(n < 120, "Mission Controlの終了待ちがタイムアウトしました");
+        if n % 10 == 0 {
+            eprintln!("Mission Control待機中 入力を保留");
+        }
+        pause()?;
+    }
+    unreachable!()
+}
+
 pub struct Mirror {
+    pub(crate) cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     child: Child,
     rx: Receiver<String>,
     seq: u64,
     allow_input: bool,
+    fast: bool,
 }
 impl Mirror {
     pub fn open(allow_input: bool) -> Result<Self> {
@@ -182,7 +542,19 @@ impl Mirror {
                 "カスタム接続先は対象外です"
             );
         }
-        let mut child = Command::new(".local/upstream/mirror/.build/release/mirroir-mcp")
+        let optimized = ".local/mirroir-mcp-fast";
+        let fast = allow_input
+            && std::env::var_os("FGO_STOCK_MIRROR").is_none()
+            && std::path::Path::new(optimized).is_file();
+        let binary = if fast {
+            optimized
+        } else {
+            ".local/upstream/mirror/.build/release/mirroir-mcp"
+        };
+        if allow_input {
+            eprintln!("座標タップ {}", if fast { "高速版" } else { "標準版" });
+        }
+        let mut child = Command::new(binary)
             .env("MIRROIR_UPDATE_CHECK", "false")
             .env("MIRROIR_BUNDLE_ID", "com.apple.ScreenContinuity")
             .stdin(Stdio::piped())
@@ -198,10 +570,12 @@ impl Mirror {
             }
         });
         let mut m = Self {
+            cancel: Default::default(),
             child,
             rx,
             seq: 0,
             allow_input,
+            fast,
         };
         m.request("initialize",json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fgo","version":"0.1.0"}}))?;
         writeln!(
@@ -225,7 +599,12 @@ impl Mirror {
             }
             ensure!(
                 v["id"] == self.seq && v["result"].is_object() && v["result"]["isError"] != true,
-                "MCP {method} 失敗。接続または権限を確認してください"
+                "MCP {} 失敗。{}",
+                params["name"].as_str().unwrap_or(method),
+                v["error"]["message"]
+                    .as_str()
+                    .or_else(|| v["result"]["content"][0]["text"].as_str())
+                    .unwrap_or("接続または権限を確認してください")
             );
             return Ok(v["result"].clone());
         }
@@ -239,21 +618,49 @@ impl Mirror {
         let r = self.request("tools/call", json!({"name":name,"arguments":args}))?;
         Ok(r["content"].clone())
     }
-    fn status(&mut self) -> Result<(String, u32)> {
+    fn status(&mut self) -> Result<((String, u32), bool)> {
+        let cancel = self.cancel.clone();
+        wait_for_window(
+            || self.sample_window(),
+            || {
+                ensure!(
+                    !cancel.load(std::sync::atomic::Ordering::SeqCst),
+                    "手動停止"
+                );
+                std::thread::sleep(Duration::from_millis(400));
+                Ok(())
+            },
+        )
+    }
+    fn sample_window(&mut self) -> Result<Option<(String, u32)>> {
         let status = self.tool("status", json!({}))?;
         let id = Command::new(".local/window-id").output()?;
+        if id.status.code() == Some(75) {
+            return Ok(None);
+        }
         ensure!(
             id.status.success(),
             "ミラーリングウインドウを特定できません"
         );
-        Ok((
+        Ok(Some((
             status[0]["text"].as_str().context("status")?.into(),
             std::str::from_utf8(&id.stdout)?.trim().parse()?,
-        ))
+        )))
     }
     pub fn capture(&mut self) -> Result<Frame> {
-        let (status, window) = self.status()?;
-        let content = self.tool("screenshot", json!({}))?;
+        self.capture_for(false)
+    }
+    pub(crate) fn capture_for(&mut self, mirrored: bool) -> Result<Frame> {
+        let ((status, window), _) = self.status()?;
+        Geometry::window(&status, window)?;
+        // Animated scenes rarely settle. Keep the independent frame and
+        // window checks, but avoid waiting for static pixels on every read.
+        let args = if mirrored {
+            json!({"settle_ms": 0})
+        } else {
+            json!({})
+        };
+        let content = self.tool("screenshot", args)?;
         let geometry = Geometry::parse(
             &status,
             content[0]["text"].as_str().context("geometry")?,
@@ -266,6 +673,50 @@ impl Mirror {
             geometry,
         })
     }
+    pub fn observe_live(
+        &mut self,
+        vision: &mut crate::vision::Vision,
+        catalog: &crate::catalog::Catalog,
+    ) -> Result<Observation> {
+        // The mirroring service can publish a reduced temporary surface while
+        // it returns from an AP dialog. Capture again before any input is
+        // prepared. A retry never replays a sent action.
+        let mut calibration_retry = 0;
+        let mut target_retry = 0;
+        loop {
+            let result = self
+                .capture_for(catalog.mirrored)
+                .and_then(|frame| vision.observe(&frame, catalog));
+            let o = match result {
+                Err(err)
+                    if catalog.mirrored
+                        && calibration_retry < CALIBRATION_RETRIES.len()
+                        && transient_calibration_error(&err) =>
+                {
+                    let delay = CALIBRATION_RETRIES[calibration_retry];
+                    calibration_retry += 1;
+                    eprintln!(
+                        "画面サイズを再確認 {calibration_retry}/{} {err}",
+                        CALIBRATION_RETRIES.len()
+                    );
+                    std::thread::sleep(Duration::from_millis(delay));
+                    continue;
+                }
+                other => other?,
+            };
+            calibration_retry = 0;
+            // TARGET pulses. Read another entire frame, never merge detections.
+            if target_retry == 5
+                || !catalog.mirrored
+                || o.screen != "battle"
+                || o.enemies.is_empty()
+                || o.enemy_target.is_some()
+            {
+                return Ok(o);
+            }
+            target_retry += 1;
+        }
+    }
     pub fn send(
         &mut self,
         approved: CheckedIntent,
@@ -275,25 +726,192 @@ impl Mirror {
     ) -> Result<()> {
         // Re-read after any journal commit. Status alone cannot describe
         // a changed viewport, pixel scale, or app inside the same window.
-        let frame = self.capture()?;
-        let live = vision.observe(&frame, catalog)?;
-        approved.verify_latest(&live)?;
-        let (status, id) = self.status()?;
-        let g = &live.geometry;
-        ensure!(
-            id == g.window && Geometry::window(&status, id)? == (g.points_size, g.origin),
-            "window changed"
-        );
+        let animation = approved.snapshot.screen == "skill_animation";
+        let mut rechecked = false;
+        loop {
+            let mut live = self.observe_live(vision, catalog)?;
+            // A clipped level at the bottom can disappear for a frame. Read
+            // again only on the same stationary list, before sending any input.
+            for _ in 0..2 {
+                if !approved.missing_cutoff_only(&live) {
+                    break;
+                }
+                ensure!(
+                    !cancel.load(std::sync::atomic::Ordering::SeqCst),
+                    "手動停止"
+                );
+                live = self.observe_live(vision, catalog)?;
+            }
+
+            if let Err(error) = approved.verify_latest(&live) {
+                if bond_transition(&approved.snapshot, &live) {
+                    return Err(anyhow::Error::msg(BondTransition));
+                }
+                // The animation can end between observations. Never retry the skill.
+                if animation {
+                    eprintln!("演出タップ見送り 送信直前に変化 {error}");
+                    return Ok(());
+                }
+                return Err(error);
+            }
+            let ((status, id), waited) = self.status()?;
+            if waited {
+                // The previous verification frame predates Mission Control.
+                ensure!(!rechecked, "Mission Controlが再度開きました");
+                rechecked = true;
+                continue;
+            }
+            let g = &live.geometry;
+            ensure!(
+                id == g.window && Geometry::window(&status, id)? == (g.points_size, g.origin),
+                "window changed"
+            );
+            break;
+        }
         ensure!(
             !cancel.load(std::sync::atomic::Ordering::SeqCst),
             "手動停止"
         );
-        approved.deliver(|method, args| self.tool(method, args).map(|_| ()))
+        approved
+            .report_mode(self.fast)
+            .deliver(|method, args| self.tool(method, args).map(|_| ()))?;
+        if animation {
+            eprintln!("演出タップ送信済み");
+        }
+        Ok(())
     }
 }
 impl Drop for Mirror {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod report_tests {
+    use super::*;
+    use crate::config::Fruit;
+    use crate::vision::Row;
+
+    #[test]
+    fn dock_overlay_waits_only_before_input() {
+        let mut reads = [None, Some(269), None, Some(717), Some(42)].into_iter();
+        let mut pauses = 0;
+        let result = wait_for_window(
+            || Ok(reads.next().unwrap()),
+            || {
+                pauses += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(result, (42, true));
+        assert_eq!(pauses, 4);
+        assert_eq!(
+            wait_for_window(|| Ok(Some(1)), || panic!()).unwrap(),
+            (1, false)
+        );
+        assert!(wait_for_window::<()>(|| bail!("modal"), || panic!()).is_err());
+        assert!(wait_for_window::<()>(|| Ok(None), || bail!("cancel")).is_err());
+        assert!(wait_for_window::<()>(|| Ok(None), || Ok(())).is_err());
+    }
+
+    #[test]
+    fn calibration_recovery_is_bounded_and_specific() {
+        assert!(transient_calibration_error(&anyhow::anyhow!("寸法変更")));
+        assert!(transient_calibration_error(&anyhow::anyhow!(
+            "vision: \"missing or mismatched mirroring calibration (536x272px)\""
+        )));
+        assert!(!transient_calibration_error(&anyhow::anyhow!(
+            "MCP tap failed"
+        )));
+        assert!(!transient_calibration_error(&anyhow::anyhow!(
+            "screen unknown"
+        )));
+        assert_eq!(CALIBRATION_RETRIES.iter().sum::<u64>(), 14_000);
+    }
+
+    #[test]
+    fn card_tap_requires_the_same_picks_and_visible_nps_at_dispatch() {
+        let mut frame: Observation = serde_json::from_str(r#"{"id":1,"screen":"cards","picks":1,"nps":[1],"capture_origins":{"skills":43,"master":117,"cards":86},"geometry":{"rect":[98,39,697,392],"window":1,"points_size":[868,440],"pixels":[868,440]}}"#).unwrap();
+        assert!(prepare_card(&frame, Intent::Np(3)).is_err());
+        assert!(prepare_card(&frame, Intent::Repeat).is_err());
+        let tap = prepare_card(&frame, Intent::Np(1)).unwrap();
+        assert!(tap.verify_latest(&frame).is_err());
+        frame.id += 1;
+        assert!(tap.verify_latest(&frame).is_ok());
+        frame.picks += 1;
+        assert!(tap.verify_latest(&frame).is_err());
+        let last = prepare_card(&frame, Intent::Card(1)).unwrap();
+        frame.id += 1;
+        frame.picks = 3;
+        assert!(last.verify_latest(&frame).is_err());
+        assert!(prepare_card(&frame, Intent::Card(1)).is_err());
+    }
+
+    #[test]
+    fn refresh_rechecks_only_a_missing_level_on_a_stationary_list() {
+        let a:Observation=serde_json::from_str(r#"{"id":1,"screen":"support","scroll_position":96,"last_level":100,"end":true,"refresh_ready":true,"capture_origins":{"skills":43,"master":117,"cards":86},"geometry":{"rect":[98,39,697,392],"window":1,"points_size":[868,440],"pixels":[868,440]}}"#).unwrap();
+        let mut b = a.clone();
+        b.id = 2;
+        let refresh = guard(&a, &b, Intent::Refresh).unwrap();
+        b.id += 1;
+        b.last_level = None;
+        b.end = false;
+        b.refresh_ready = false;
+        assert!(refresh.missing_cutoff_only(&b));
+        assert!(refresh.verify_latest(&b).is_err());
+        b.rows.push(Row::default());
+        assert!(!refresh.missing_cutoff_only(&b));
+        b.rows.clear();
+        b.scroll_position = Some(98);
+        assert!(!refresh.missing_cutoff_only(&b));
+    }
+
+    #[test]
+    fn fast_mode_only_changes_verified_routine_taps() {
+        let mut frame: Observation = serde_json::from_str(r#"{"id":1,"capture_origins":{"skills":43,"master":117,"cards":86},"geometry":{"rect":[98,39,697,392],"window":1,"points_size":[868,440],"pixels":[868,440]}}"#).unwrap();
+        frame.rows.push(Row {
+            y: 0.4,
+            ..Default::default()
+        });
+        frame.scroll_position = Some(96);
+        frame.nps = vec![3];
+        frame.party_ok = true;
+        frame.quantity = Some(1);
+        frame.selected = Some(Fruit::Bronze);
+        frame.confirm_at = Some([0.6, 0.8]);
+        frame.items.insert(Fruit::Bronze, [0.3, 0.7]);
+        for (screen, action, skip) in [
+            ("battle", Intent::Attack, true),
+            ("cards", Intent::Np(3), true),
+            ("support", Intent::Scroll, true),
+            ("support", Intent::Pick(0), false),
+            ("win", Intent::Bond, true),
+            ("exp", Intent::Exp, true),
+            ("loot", Intent::Loot, true),
+            ("party", Intent::Start, false),
+            ("repeat", Intent::Repeat, false),
+            ("refill", Intent::Apple(Fruit::Bronze), false),
+            ("confirm", Intent::Confirm(Fruit::Bronze), false),
+        ] {
+            frame.screen = screen.into();
+            let mut next = frame.clone();
+            next.id += 1;
+            let normal = guard(&frame, &next, action.clone())
+                .unwrap()
+                .report_mode(false);
+            let fast = guard(&frame, &next, action).unwrap().report_mode(true);
+            let mut expected = normal.args;
+            assert!(expected.get("fgo_skip_report").is_none());
+            if skip {
+                expected["fgo_skip_report"] = json!(true);
+            }
+            assert_eq!(fast.args, expected);
+            next.id += 1;
+            next.geometry.window += 1;
+            assert!(fast.verify_latest(&next).is_err());
+        }
     }
 }

@@ -19,17 +19,47 @@ pub enum Fruit {
     Silver,
     Gold,
 }
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Apple {
     #[serde(rename = "type")]
     pub kind: Fruit,
     pub limit: u32,
 }
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SupportRoute {
+    pub label: String,
+    #[serde(default)]
+    pub repeat_only: bool,
+    pub servant: Option<String>,
+    pub party: Option<String>,
+    pub actions: Option<Vec<Action>>,
+    pub min_class_score: Option<u32>,
+    pub min_grand_score: Option<u32>,
+    #[serde(default)]
+    pub require_bond_np50: bool,
+    pub min_np_level: u32,
+    pub min_level: u32,
+    pub player_alias: Option<String>,
+    pub mlb_ce: Option<String>,
+}
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Support {
+    #[serde(default)]
+    pub routes: Vec<SupportRoute>,
     pub servant: Option<String>,
+    pub min_level: Option<u32>,
+    pub min_np_level: Option<u32>,
+    pub min_class_score: Option<u32>,
+    #[serde(default)]
+    pub grand: bool,
+    pub min_grand_score: Option<u32>,
+    #[serde(default)]
+    pub require_bond_np50: bool,
+    pub reward_ce: Option<String>,
+    pub reward_mlb: Option<bool>,
     pub ce: Option<String>,
     pub mlb: Option<bool>,
     #[serde(default)]
@@ -42,7 +72,7 @@ pub struct Support {
 fn refreshes() -> u32 {
     3
 }
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Follow {
     pub max_turns: u32,
@@ -56,12 +86,20 @@ pub struct Skill {
     pub target: Option<u8>,
 }
 #[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MasterSkill {
+    pub slot: u8,
+    pub target: Option<u8>,
+}
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum Action {
     Skill { skill: Skill },
+    MasterSkill { master_skill: MasterSkill },
+    EnemyTarget { enemy_target: u8 },
     Np { np: u8 },
 }
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Turn {
     pub wave: u8,
@@ -85,7 +123,7 @@ impl<'de> Deserialize<'de> for Runs {
         }
     }
 }
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Quest {
     pub version: u8,
@@ -93,7 +131,15 @@ pub struct Quest {
     pub party: String,
     pub runs: Runs,
     #[serde(default)]
+    pub mirrored: bool,
+    #[serde(default)]
+    pub confirm_departure: bool,
+    #[serde(default)]
     pub apples: Vec<Apple>,
+    #[serde(default)]
+    pub ap_cost: Option<u32>,
+    #[serde(default)]
+    pub batch_refill: bool,
     pub support: Support,
     #[serde(default = "priority")]
     pub card_priority: Priority,
@@ -103,6 +149,12 @@ fn colors(p: Priority) -> bool {
     p.into_iter().collect::<HashSet<_>>().len() == 3
 }
 pub fn parse(text: &str) -> Result<Quest> {
+    let q = parse_for_inspect(text)?;
+    ensure!(!q.turns.is_empty(), "turns: [] は inspect 専用です");
+    Ok(q)
+}
+
+pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
     // Reject duplicate mapping keys before untagged actions can discard them.
     let _: serde_yaml_ng::Value = serde_yaml_ng::from_str(text)?;
     let q: Quest = serde_yaml_ng::from_str(text).context("quest YAML")?;
@@ -119,6 +171,15 @@ pub fn parse(text: &str) -> Result<Quest> {
             == q.apples.len(),
         "duplicate apples"
     );
+    ensure!(
+        !q.batch_refill
+            || (q.mirrored
+                && q.ap_cost == Some(40)
+                && q.apples
+                    .iter()
+                    .any(|a| matches!(a.kind, Fruit::Bronze | Fruit::Silver))),
+        "batch_refill requires mirrored AP40 and bronze or silver"
+    );
     ensure!(colors(q.card_priority), "card_priority");
     ensure!(
         q.support
@@ -132,7 +193,94 @@ pub fn parse(text: &str) -> Result<Quest> {
         q.support.mlb.is_none() || q.support.ce.is_some(),
         "mlb requires ce"
     );
-    ensure!(!q.turns.is_empty(), "empty turns");
+    let s = &q.support;
+    ensure!(
+        s.min_level.is_none_or(|v| (1..=120).contains(&v)),
+        "support.min_level"
+    );
+    ensure!(
+        s.min_np_level.is_none_or(|v| (1..=5).contains(&v)),
+        "support.min_np_level"
+    );
+    ensure!(
+        s.min_class_score.is_none_or(|v| v <= 62),
+        "support.min_class_score"
+    );
+    ensure!(
+        s.min_grand_score.is_none_or(|v| v <= 16),
+        "support.min_grand_score"
+    );
+    ensure!(
+        s.grand || (s.min_grand_score.is_none() && !s.require_bond_np50 && s.reward_ce.is_none()),
+        "min_grand_score / require_bond_np50 / reward_ce requires grand: true"
+    );
+    ensure!(
+        s.reward_mlb.is_none() || s.reward_ce.is_some(),
+        "reward_mlb requires reward_ce"
+    );
+    if !s.routes.is_empty() {
+        let multi = s.servant.is_none()
+            && s.routes
+                .iter()
+                .all(|r| r.servant.as_ref().is_some_and(|v| !v.trim().is_empty()));
+        ensure!(
+            s.friends_only
+                && q.mirrored
+                && ((q.confirm_departure && matches!(q.runs, Runs::Count(_)))
+                    || (multi
+                        && s.grand
+                        && !q.confirm_departure
+                        && matches!(q.runs, Runs::Unlimited))),
+            "自動分岐は冠位フレンド限定で全分岐にサーヴァントを指定してください"
+        );
+        ensure!(
+            multi || (s.servant.is_some() && s.routes.iter().all(|r| r.servant.is_none())),
+            "共通のサーヴァントと分岐別のサーヴァントは混在できません"
+        );
+        ensure!(
+            s.ce.is_none() && s.mlb.is_none(),
+            "routes と共通礼装条件は併用できません"
+        );
+        let mut ces = HashSet::new();
+        for route in &s.routes {
+            ensure!(
+                !route.label.trim().is_empty()
+                    && (1..=5).contains(&route.min_np_level)
+                    && (1..=120).contains(&route.min_level)
+                    && route
+                        .player_alias
+                        .as_ref()
+                        .is_none_or(|a| !a.trim().is_empty()),
+                "support.routes"
+            );
+            ensure!(
+                route.min_class_score.is_none_or(|n| n <= 62)
+                    && route.min_grand_score.is_none_or(|n| s.grand && n <= 16)
+                    && (!route.require_bond_np50 || s.grand),
+                "分岐のスコア・絆NP条件が不正です"
+            );
+            if multi {
+                ensure!(
+                    q.turns.len() == 1
+                        && route.party.as_ref().is_some_and(|p| !p.trim().is_empty())
+                        && route.actions.as_ref().is_some_and(|a| !a.is_empty()),
+                    "分岐ごとの編成・戦闘手順が必要です"
+                );
+            } else {
+                ensure!(
+                    route.party.is_none() && route.actions.is_none() && !route.repeat_only,
+                    "分岐の戦闘手順にはサーヴァント指定が必要です"
+                );
+            }
+            if let Some(ce) = &route.mlb_ce {
+                ces.insert(ce);
+                ensure!(
+                    !ce.trim().is_empty() && ces.len() == 1,
+                    "分岐で照合できる礼装は1種です"
+                );
+            }
+        }
+    }
     let mut wave = 0;
     for (i, t) in q.turns.iter().enumerate() {
         ensure!(
@@ -148,21 +296,50 @@ pub fn parse(text: &str) -> Result<Quest> {
                 "turns[{i}].if_enemies_remain"
             );
         }
-        let mut nps = HashSet::new();
-        for (j, act) in t.actions.iter().enumerate() {
-            let valid = |n: u8| (1..=3).contains(&n);
-            ensure!(
-                match act {
-                    Action::Skill { skill: s } =>
-                        nps.is_empty()
-                            && valid(s.servant)
-                            && valid(s.slot)
-                            && s.target.is_none_or(valid),
-                    Action::Np { np } => valid(*np) && nps.insert(*np),
-                },
-                "turns[{i}].actions[{j}]"
-            );
+        validate_actions(&t.actions, i)?;
+    }
+    for (i, route) in s.routes.iter().enumerate() {
+        if let Some(actions) = &route.actions {
+            validate_actions(actions, i)?;
         }
     }
     Ok(q)
+}
+
+fn validate_actions(actions: &[Action], i: usize) -> Result<()> {
+    let mut nps = HashSet::new();
+    for (j, act) in actions.iter().enumerate() {
+        let valid = |n: u8| (1..=3).contains(&n);
+        ensure!(
+            match act {
+                Action::Skill { skill: s } =>
+                    nps.is_empty()
+                        && valid(s.servant)
+                        && valid(s.slot)
+                        && s.target.is_none_or(valid),
+                Action::MasterSkill { master_skill: m } =>
+                    nps.is_empty() && valid(m.slot) && m.target.is_none_or(valid),
+                Action::EnemyTarget { enemy_target } =>
+                    nps.is_empty() && (1..=6).contains(enemy_target),
+                Action::Np { np } => valid(*np) && nps.insert(*np),
+            },
+            "turns[{i}].actions[{j}]"
+        );
+    }
+    Ok(())
+}
+
+impl Quest {
+    pub fn battle_variant(&self, index: usize) -> Option<Self> {
+        let route = self.support.routes.get(index)?;
+        let mut q = self.clone();
+        q.party = route.party.clone()?;
+        q.turns.first_mut()?.actions = route.actions.clone()?;
+        q.support.servant = route.servant.clone();
+        q.support.routes.clear();
+        // AP and support recognition always use the parent catalog.
+        q.apples.clear();
+        q.batch_refill = false;
+        Some(q)
+    }
 }

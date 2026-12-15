@@ -19,3 +19,60 @@ fn observe_saved() {
     assert_eq!(obs.screen, "support");
     assert_eq!(obs.rows[0].skills, [Some(10); 3]);
 }
+
+#[test]
+fn grand_saved_rows_reach_the_rust_selector() {
+    use fgo::{
+        config::parse,
+        support::{Choice, Search, choose},
+    };
+    let mut q = parse(
+        "version: 1
+quest: saved
+party: test
+runs: 1
+support:
+  servant: 謎の代行者C.I.E.L
+  ce: 黒の聖杯
+  mlb: true
+  grand: true
+  min_np_level: 5
+  min_grand_score: 16
+  min_skills: [10,10,10]
+  reward_ce: ティータイム
+  reward_mlb: true
+turns: [{wave: 1, actions: []}]",
+    )
+    .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let base = std::path::Path::new(".local/upstream/mash/sidecar/cv-code/tests/test_data");
+    let templates = root.path().join("templates");
+    std::fs::create_dir(&templates).unwrap();
+    for id in [48, 910] {
+        std::fs::copy(
+            base.join(format!("support/ce_{id}_card.png")),
+            templates.join(format!("ce-{id}.png")),
+        )
+        .unwrap();
+    }
+    std::fs::write(root.path().join("catalog.json"),r#"{"servants":{"謎の代行者C.I.E.L":["第七聖典・断罪死"]},"ces":{"黒の聖杯":48,"ティータイム":910},"parties":{"test":"party.png"}}"#).unwrap();
+    let png = base.join("screenshots/support/jp_score_grand_31_16_0_16.png");
+    std::fs::copy(&png, root.path().join("party.png")).unwrap();
+    let c = fgo::catalog::resolve(&q, root.path()).unwrap();
+    let (pinned, _keep) = c.pin(&q, root.path()).unwrap();
+    let frame = Frame {
+        id: 1,
+        png: std::fs::read(png).unwrap(),
+        ..Default::default()
+    };
+    let obs = Vision::open().unwrap().observe(&frame, &pinned).unwrap();
+    assert_eq!(obs.screen, "support");
+    assert_eq!(obs.rows.len(), 2);
+    let mut search = Search {
+        ce: c.ce,
+        ..Default::default()
+    };
+    assert_eq!(choose(&obs.rows, &q, &mut search), Choice::Pick(1));
+    q.support.min_class_score = Some(1);
+    assert_eq!(choose(&obs.rows, &q, &mut search), Choice::Scroll);
+}

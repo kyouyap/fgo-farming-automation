@@ -8,6 +8,9 @@ fn main() {
             "coords.rs",
             &[
                 "SERVANT_SKILLS",
+                "EQUIPMENT_BUTTON",
+                "EQUIPMENT_SKILLS",
+                "ENEMY_TARGETS",
                 "ATTACK_BUTTON",
                 "SKILL_TARGETS",
                 "COMMAND_CARDS",
@@ -30,7 +33,12 @@ fn main() {
         ),
         (
             "actions/helpers.rs",
-            &["skill_position", "skill_target_position"],
+            &[
+                "skill_position",
+                "skill_target_position",
+                "equipment_skill_position",
+                "enemy_target_position",
+            ],
         ),
         (
             "support/class_filter.rs",

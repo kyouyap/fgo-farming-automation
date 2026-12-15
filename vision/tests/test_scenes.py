@@ -73,3 +73,35 @@ def test_level_up_overlays():
             assert scene(reader, img, {})['screen'] == expected
     finally:
         reader.close()
+
+
+def test_alternate_np_stays_in_its_own_slot(tmp_path, monkeypatch):
+    from vision.scenes import command_cards
+    monkeypatch.setattr("vision.scenes.card_colors", lambda *_: [])
+    ref = np.random.default_rng(2).integers(0, 255, (25, 25, 3), dtype=np.uint8)
+    assert cv2.imwrite(str(tmp_path / "np-3-alt.png"), ref)
+    for x, expected in [(319, []), (680, [3])]:
+        frame = np.zeros((600, 1000, 3), dtype=np.uint8)
+        frame[130:155, x:x+25] = ref
+        assert command_cards(None, frame, tmp_path, mirrored=True)["nps"] == expected
+        assert command_cards(None, frame, tmp_path)["nps"] == []
+
+
+def test_mirrored_bond_overlay_at_both_display_scales(tmp_path):
+    import json
+    from vision.worker import recognize
+    (tmp_path / "preview.json").write_text(json.dumps({
+        "size": [868, 440], "viewport": [98, 39, 697, 392],
+        "battle": {"skills": 43, "master": 117, "cards": 86}}))
+    src = cv2.imread(str(ROOT / "battle_result/jp_bond_level_up_2_spartacus.png"))
+    reader = Recognizer()
+    try:
+        for scale in (1, 2):
+            frame = np.zeros((440*scale, 868*scale, 3), np.uint8)
+            frame[39*scale:431*scale, 86*scale:783*scale] = cv2.resize(
+                src, (697*scale, 392*scale), interpolation=cv2.INTER_AREA)
+            obs = recognize(reader, cv2.imencode(".png", frame)[1],
+                            dict(templates=str(tmp_path), mirrored=True), [868*scale, 440*scale])
+            assert obs["screen"] == "bond_up"
+    finally:
+        reader.close()

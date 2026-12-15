@@ -68,3 +68,71 @@ fn pinned_templates_do_not_follow_replacements() {
     );
     assert!(cat.pin(&q, root).is_err());
 }
+
+#[test]
+fn friend_scale_is_forwarded_only_with_valid_height() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let q = parse("version: 1\nquest: q\nparty: p\nsupport: {friends_only: true}\nruns: 1\nturns: [{wave: 1, actions: []}]").unwrap();
+    std::fs::write(root.join("p.png"), b"image").unwrap();
+    let index = root.join("catalog.json");
+    std::fs::write(
+        &index,
+        r#"{"parties":{"p":"p.png"},"friend_template_height":1440}"#,
+    )
+    .unwrap();
+    let catalog = serde_json::to_value(resolve(&q, root).unwrap()).unwrap();
+    assert_eq!(catalog["friend_template_height"], 1440);
+    std::fs::write(
+        index,
+        r#"{"parties":{"p":"p.png"},"friend_template_height":0}"#,
+    )
+    .unwrap();
+    assert!(resolve(&q, root).is_err());
+}
+
+#[test]
+fn preflight_requires_only_used_master_slots_and_ally_picker() {
+    let tmp = tempfile::tempdir().unwrap();
+    let q = parse("version: 1\nquest: q\nparty: p\nsupport: {}\nruns: 1\nturns: [{wave: 1, actions: [{enemy_target: 2}, {master_skill: {slot: 2, target: 1}}]}]").unwrap();
+    let cat = fgo::catalog::Catalog {
+        templates: tmp.path().into(),
+        ..Default::default()
+    };
+    let error = cat.preflight(&q).unwrap_err().to_string();
+    for name in ["master-ready-2.png", "master-spent-2.png", "target.png"] {
+        assert!(error.contains(name), "{error}");
+    }
+    assert!(!error.contains("master-ready-1.png"));
+}
+
+#[test]
+fn party_specific_templates_are_pinned_separately() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let q = parse(
+        "version: 1\nquest: q\nparty: p\nsupport: {}\nruns: 1\nturns: [{wave: 1, actions: []}]",
+    )
+    .unwrap();
+    std::fs::write(root.join("party.png"), b"team").unwrap();
+    std::fs::create_dir(root.join("alternate")).unwrap();
+    std::fs::write(root.join("alternate/np-3.png"), b"other").unwrap();
+    for folder in ["../alternate", "/tmp", "alternate"] {
+        std::fs::write(
+            root.join("catalog.json"),
+            serde_json::json!({"parties":{"p":"party.png"},"party_templates":{"p":folder}})
+                .to_string(),
+        )
+        .unwrap();
+        let result = resolve(&q, root);
+        if folder != "alternate" {
+            assert!(result.is_err());
+            continue;
+        }
+        let (pinned, _dir) = result.unwrap().pin(&q, root).unwrap();
+        assert_eq!(
+            std::fs::read(pinned.templates.join("np-3.png")).unwrap(),
+            b"other"
+        );
+    }
+}

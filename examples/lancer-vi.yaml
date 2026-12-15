@@ -1,0 +1,91 @@
+# 同じ画面で複数の候補が一致した場合は routes の上から優先。
+version: 1
+quest: ランサー冠位研鑽戦Ⅵ
+party: 槍研鑽戦メリュジーヌ
+runs: unlimited
+mirrored: true
+confirm_departure: false
+ap_cost: 40
+batch_refill: true
+apples: [{type: bronze, limit: 200}, {type: silver, limit: 10}]
+card_priority: [Buster, Arts, Quick]
+turns:
+  - wave: 1
+    actions: &melu
+      - enemy_target: 2
+      - skill: {servant: 2, slot: 2}
+      - skill: {servant: 1, slot: 1}
+      - skill: {servant: 1, slot: 3}
+      - skill: {servant: 3, slot: 1}
+      - skill: {servant: 3, slot: 3}
+      - master_skill: {slot: 1}
+      - np: 3
+      - np: 1
+    if_enemies_remain:
+      max_turns: 1
+support:
+  grand: true
+  min_level: 120
+  min_np_level: 2
+  min_skills: [10, 10, 10]
+  min_class_score: 52
+  min_grand_score: 16
+  require_bond_np50: false
+  friends_only: true
+  max_refreshes: 60
+  routes:
+    - label: メリュジーヌ・凸黒聖杯
+      servant: 妖精騎士ランスロット
+      party: 槍研鑽戦メリュジーヌ
+      min_class_score: 62
+      min_level: 120
+      min_np_level: 5
+      mlb_ce: 黒の聖杯
+      actions: *melu
+    - label: インドラ・凸黒聖杯
+      servant: インドラ
+      party: 槍研鑽戦前衛
+      min_class_score: 62
+      min_level: 120
+      min_np_level: 2
+      mlb_ce: 黒の聖杯
+      require_bond_np50: true
+      actions: &indra
+        - enemy_target: 2
+        - skill: {servant: 2, slot: 2}
+        - skill: {servant: 1, slot: 1}
+        - skill: {servant: 1, slot: 3}
+        - skill: {servant: 3, slot: 1}
+        - skill: {servant: 3, slot: 2}
+        - skill: {servant: 3, slot: 3}
+        - master_skill: {slot: 1}
+        - np: 3
+        - np: 1
+    - label: インドラ・宝具5・礼装不問
+      servant: インドラ
+      party: 槍研鑽戦前衛
+      min_class_score: 62
+      min_level: 120
+      min_np_level: 5
+      require_bond_np50: true
+      actions: *indra
+    - label: カルナ・凸黒聖杯
+      servant: カルナ
+      player_alias: K
+      party: 槍研鑽戦カルナ
+      repeat_only: true
+      min_class_score: 52
+      min_level: 120
+      min_np_level: 2
+      mlb_ce: 黒の聖杯
+      require_bond_np50: true
+      actions:
+        - enemy_target: 2
+        - skill: {servant: 2, slot: 2}
+        - skill: {servant: 1, slot: 1}
+        - skill: {servant: 1, slot: 3}
+        - skill: {servant: 3, slot: 2}
+        - skill: {servant: 3, slot: 3}
+        - master_skill: {slot: 1}
+        - np: 3
+        - np: 1

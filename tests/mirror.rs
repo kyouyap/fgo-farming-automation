@@ -108,3 +108,154 @@ fn final_frame_must_match_before_send() {
         assert!(checked.verify_latest(&changed).is_err());
     }
 }
+
+#[test]
+fn animation_skip_only_accepts_the_verified_skill_animation() {
+    let battle = Observation {
+        id: 10,
+        screen: "battle".into(),
+        geometry: geometry(),
+        capture_origins: Some(CaptureOrigins {
+            skills: 43,
+            master: 117,
+            cards: 86,
+        }),
+        wave: Some(1),
+        turn: Some(1),
+        ..Default::default()
+    };
+    let mut animation = battle.clone();
+    animation.id += 1;
+    animation.screen = "skill_animation".into();
+    let skip = guard_animation_skip(&battle, &animation).unwrap();
+    assert_eq!(skip.method(), "tap");
+    assert_eq!(skip.arguments(), &serde_json::json!({"x":276,"y":336}));
+
+    animation.id += 1;
+    assert!(skip.verify_latest(&animation).is_ok());
+    for change in [
+        |o: &mut Observation| o.screen = "battle".into(),
+        |o: &mut Observation| o.geometry.rect[0] += 1,
+        |o: &mut Observation| o.turn = Some(2),
+    ] {
+        let mut changed = animation.clone();
+        changed.id += 1;
+        change(&mut changed);
+        assert!(skip.verify_latest(&changed).is_err());
+    }
+    assert!(guard_animation_skip(&animation, &animation).is_err());
+}
+
+#[test]
+fn mismatch_reports_field_names_without_row_contents() {
+    let before = Observation {
+        id: 1,
+        screen: "support".into(),
+        geometry: geometry(),
+        rows: vec![Row {
+            player_alias: Some("private".into()),
+            fingerprint: Some("private-hash".into()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut after = before.clone();
+    after.id += 1;
+    after.rows[0].fingerprint = Some("changed-hash".into());
+    let error = match guard(&before, &after, Intent::Scroll) {
+        Ok(_) => panic!("the changed support row must reject the gesture"),
+        Err(error) => error.to_string(),
+    };
+    assert!(error.contains("[rows]"));
+    assert!(!error.contains("private"));
+    assert!(!error.contains("changed-hash"));
+}
+
+#[test]
+fn battle_controls_follow_hud_and_window_geometry() {
+    let mut o = Observation {
+        screen: "battle".into(),
+        wave: Some(1),
+        turn: Some(1),
+        geometry: geometry(),
+        master_open: Some(false),
+        enemies: vec![1, 2, 3],
+        enemy_target: Some(3),
+        ..Default::default()
+    };
+    let check = |a: &Observation, intent| {
+        let mut b = a.clone();
+        b.id += 1;
+        guard(a, &b, intent)
+    };
+    let point = |a: &Observation, intent| {
+        let tap = check(a, intent).unwrap();
+        [
+            tap.arguments()["x"].as_u64().unwrap(),
+            tap.arguments()["y"].as_u64().unwrap(),
+        ]
+    };
+    assert!(matches!(point(&o, Intent::EnemyTarget(2)), [348, 27 | 28]));
+    assert!(check(&o, Intent::EnemyTarget(3)).is_err());
+    assert!(check(&o, Intent::EnemyTarget(4)).is_err());
+    assert_eq!(point(&o, Intent::MasterMenu(true)), [1068, 260]);
+    assert!(check(&o, Intent::MasterSkill(1)).is_err());
+    o.master_open = Some(true);
+    o.master_ready = vec![1, 2, 3];
+    assert!(check(&o, Intent::MasterMenu(true)).is_err());
+    assert!(check(&o, Intent::EnemyTarget(2)).is_err());
+    assert!(check(&o, Intent::Attack).is_err());
+    assert_eq!(point(&o, Intent::MasterSkill(1)), [825, 262]);
+    assert_eq!(point(&o, Intent::MasterSkill(3)), [976, 262]);
+    let tap = check(&o, Intent::MasterSkill(1)).unwrap();
+    o.id = 3;
+    o.master_spent = vec![1];
+    assert!(tap.verify_latest(&o).is_err());
+    assert!(check(&o, Intent::MasterSkill(1)).is_err());
+    o.master_open = None;
+    assert!(check(&o, Intent::MasterMenu(false)).is_err());
+}
+
+#[test]
+fn empty_scrollbar_jitter_does_not_relax_candidate_checks() {
+    let mut a = Observation {
+        id: 1,
+        screen: "support".into(),
+        geometry: geometry(),
+        capture_origins: Some(CaptureOrigins {
+            skills: 43,
+            master: 117,
+            cards: 86,
+        }),
+        scroll_position: Some(105),
+        refresh_ready: true,
+        end: true,
+        ..Default::default()
+    };
+    let mut b = a.clone();
+    b.id = 2;
+    b.scroll_position = Some(106);
+    assert!(guard(&a, &b, Intent::Refresh).is_ok());
+    b.scroll_position = Some(107);
+    assert!(guard(&a, &b, Intent::Refresh).is_err());
+    b.scroll_position = Some(106);
+    a.rows.push(Row {
+        y: 0.4,
+        ..Default::default()
+    });
+    b.rows = a.rows.clone();
+    assert!(guard(&a, &b, Intent::Pick(0)).is_err());
+    let refresh = guard(&a, &b, Intent::Refresh).unwrap();
+    b.id += 1;
+    b.scroll_position = Some(105);
+    refresh.verify_latest(&b).unwrap();
+    b.rows[0].y += 0.1;
+    assert!(refresh.verify_latest(&b).is_err());
+}
+
+#[test]
+fn phone_use_reports_a_disconnect_before_image_parsing() {
+    let status = "Paused — the window says “iPhoneが使用されました” “iPhoneが使用されたためiPhoneミラーリングが終了しました。";
+    let err = Geometry::parse(status, "", 42).unwrap_err().to_string();
+    assert!(err.contains("iPhone本体の使用"), "{err}");
+}

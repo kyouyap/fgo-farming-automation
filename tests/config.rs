@@ -37,3 +37,60 @@ fn reject_invalid() {
         assert!(parse(&EX.replace(a, b)).is_err(), "{b}");
     }
 }
+
+#[test]
+fn grand_support_ranges_and_dependencies() {
+    let with = |opts: &str| {
+        parse(&EX.replace(
+            "support:",
+            &format!("support:\n  {}", opts.replace('\n', "\n  ")),
+        ))
+    };
+    assert!(with("grand: true\nmin_class_score: 62\nmin_grand_score: 16\nmin_np_level: 5\nmin_level: 120\nrequire_bond_np50: true").is_ok());
+    assert!(with("min_np_level: 1\nmin_class_score: 0").is_ok());
+    for bad in [
+        "min_np_level: 0",
+        "min_np_level: 6",
+        "min_level: 0",
+        "min_level: 121",
+        "min_class_score: 63",
+        "grand: true\nmin_grand_score: 17",
+        "min_grand_score: 1",
+        "require_bond_np50: true",
+        "reward_ce: reward",
+        "grand: true\nreward_mlb: true",
+    ] {
+        assert!(with(bad).is_err(), "{bad}");
+    }
+    for option in ["min_level: 100", "min_np_level: 5"] {
+        assert!(parse(&EX.replace("servant: アルトリア・キャスター", option)).is_ok());
+    }
+}
+
+#[test]
+fn battle_actions_validate_slots_and_order() {
+    let parse_actions = |a: &str| {
+        parse(&format!(
+            "version: 1\nquest: q\nparty: p\nruns: 1\nsupport: {{}}\nturns: [{{wave: 1, actions: [{a}]}}]"
+        ))
+    };
+    for valid in [
+        "{enemy_target: 2}, {master_skill: {slot: 1}}, {np: 3}, {np: 1}",
+        "{master_skill: {slot: 3, target: 1}}, {enemy_target: 6}",
+    ] {
+        assert!(parse_actions(valid).is_ok(), "{valid}");
+    }
+    for bad in [
+        "{enemy_target: 0}",
+        "{enemy_target: 7}",
+        "{master_skill: {slot: 0}}",
+        "{master_skill: {slot: 4}}",
+        "{master_skill: {slot: 2, target: 4}}",
+        "{master_skill: {slot: 2, servant: 1}}",
+        "{np: 1}, {enemy_target: 2}",
+        "{np: 1}, {master_skill: {slot: 2}}",
+        "{master_skill: {slot: 1}, enemy_target: 2}",
+    ] {
+        assert!(parse_actions(bad).is_err(), "{bad}");
+    }
+}

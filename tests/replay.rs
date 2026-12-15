@@ -95,9 +95,10 @@ fn bond_overlay_counts_once() {
         (1, "support", Intent::Pick(0)),
         (2, "party", Intent::Start),
         (3, "bond_up", Intent::Bond),
-        (4, "win", Intent::Bond),
-        (5, "exp", Intent::Exp),
-        (6, "master_up", Intent::Exp),
+        (4, "bond_up", Intent::Bond),
+        (5, "win", Intent::Bond),
+        (6, "exp", Intent::Exp),
+        (7, "master_up", Intent::Exp),
     ] {
         let o = Observation {
             id,
@@ -115,4 +116,210 @@ fn bond_overlay_counts_once() {
         );
     }
     assert_eq!(r.run.wins, 1);
+}
+
+#[test]
+fn confirmation_precedes_departure_and_repeat() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut r, mut j) = setup(tmp.path());
+    r.q.confirm_departure = true;
+    for (id, screen) in ["support", "party", "win", "exp", "loot", "repeat"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut o = Observation {
+            id: id as u64 + 1,
+            screen: screen.into(),
+            rows: vec![Row {
+                y: 0.4,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        if screen == "party" {
+            assert!(!r.needs_confirmation(&o));
+            assert_eq!(j.get(&r.run.id).unwrap().departure, 0);
+            o.party_ok = true;
+        }
+        assert_eq!(
+            r.needs_confirmation(&o),
+            matches!(screen, "party" | "repeat")
+        );
+        assert!(matches!(
+            r.step(&o, Duration::ZERO, &mut j).unwrap(),
+            Decision::Act(_)
+        ));
+    }
+}
+
+#[test]
+fn mirrored_transition_is_bounded_and_never_sends() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut r, mut j) = setup(tmp.path());
+    r.q.mirrored = true;
+    let mut o = Observation {
+        id: 1,
+        screen: "unknown".into(),
+        ..Default::default()
+    };
+    assert_eq!(r.step(&o, Duration::ZERO, &mut j).unwrap(), Decision::Wait);
+    o.id += 1;
+    assert!(matches!(
+        r.step(&o, Duration::from_secs(120), &mut j).unwrap(),
+        Decision::Stop(_)
+    ));
+    assert_eq!(j.get(&r.run.id).unwrap().departure, 0);
+}
+
+#[test]
+fn scroll_back_to_cover_skipped_rows_before_refreshing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut r, mut j) = setup(tmp.path());
+    r.q.mirrored = true;
+    for (id, pos, end, expect) in [
+        (1, 96, false, Decision::Act(Intent::Scroll)),
+        (2, 96, false, Decision::Wait),
+        (3, 121, true, Decision::Act(Intent::ScrollBack(96))),
+        (4, 121, true, Decision::Wait),
+        (5, 106, true, Decision::Act(Intent::Refresh)),
+    ] {
+        let o = Observation {
+            id,
+            screen: "support".into(),
+            scroll_position: Some(pos),
+            end,
+            refresh_ready: true,
+            ..Default::default()
+        };
+        assert_eq!(r.step(&o, Duration::ZERO, &mut j).unwrap(), expect);
+    }
+}
+
+#[test]
+fn resumed_repeat_support_enters_battle_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut r, mut j) = setup(tmp.path());
+    r.q.mirrored = true;
+    r.q.confirm_departure = true;
+    let mut o:Observation=serde_json::from_str(r#"{"screen":"support","id":1,"capture_origins":{"skills":43,"master":117,"cards":86},"rows":[{"y":0.4}]}"#).unwrap();
+    assert!(r.resume_repeat_support(&o).is_err());
+    r.record(&mut j, fgo::journal::Event::Depart).unwrap();
+    r.record(&mut j, fgo::journal::Event::Victory).unwrap();
+    r.resume_repeat_support(&o).unwrap();
+    assert_eq!(
+        r.step(&o, Duration::ZERO, &mut j).unwrap(),
+        Decision::Act(Intent::Pick(0))
+    );
+    o.screen = "battle".into();
+    o.wave = Some(1);
+    o.turn = Some(1);
+    o.id = 2;
+    assert_eq!(
+        r.step(&o, Duration::ZERO, &mut j).unwrap(),
+        Decision::Act(Intent::Attack)
+    );
+    assert_eq!((r.run.departure, r.run.wins), (2, 1));
+    o.id = 3;
+    o.screen = "win".into();
+    assert_eq!(r.step(&o, Duration::ZERO, &mut j).unwrap(), Decision::Done);
+    assert!(r.run.finished);
+}
+
+#[test]
+fn refresh_budget_survives_resume_until_departure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut r, mut j) = setup(tmp.path());
+    r.q.support.max_refreshes = 1;
+    let mut o = Observation {
+        id: 1,
+        screen: "support".into(),
+        end: true,
+        refresh_ready: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        r.step(&o, Duration::ZERO, &mut j).unwrap(),
+        Decision::Act(Intent::Refresh)
+    );
+    o.id = 2;
+    o.screen = "refresh_confirm".into();
+    assert_eq!(
+        r.step(&o, Duration::ZERO, &mut j).unwrap(),
+        Decision::Act(Intent::RefreshConfirm)
+    );
+    let run = j.resume(&r.run.id, "q").unwrap();
+    assert_eq!(run.support_refreshes, 1);
+    let mut resumed = Runner::new(r.q, run, None);
+    o.id = 3;
+    o.screen = "support".into();
+    assert_eq!(
+        resumed.step(&o, Duration::ZERO, &mut j).unwrap(),
+        Decision::Stop("サポート更新上限")
+    );
+    assert_eq!(
+        j.apply(&resumed.run.id, fgo::journal::Event::Depart)
+            .unwrap()
+            .support_refreshes,
+        0
+    );
+}
+
+#[test]
+fn unchanged_list_retries_only_the_last_gesture_twice() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut r, mut j) = setup(tmp.path());
+    r.q.mirrored = true;
+    for (id, pos, seconds, expect) in [
+        (1, 96, 0, Decision::Act(Intent::Scroll)),
+        (2, 96, 4, Decision::Wait),
+        (3, 96, 5, Decision::Act(Intent::Scroll)),
+        (4, 96, 7, Decision::Act(Intent::Scroll)),
+        (5, 96, 9, Decision::Wait),
+        (6, 121, 10, Decision::Act(Intent::ScrollBack(96))),
+        (7, 121, 5, Decision::Act(Intent::ScrollBack(96))),
+        (8, 106, 5, Decision::Act(Intent::Refresh)),
+    ] {
+        let o = Observation {
+            id,
+            screen: "support".into(),
+            scroll_position: Some(pos),
+            end: pos > 96,
+            refresh_ready: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            r.step(&o, Duration::from_secs(seconds), &mut j).unwrap(),
+            expect
+        );
+    }
+    assert_eq!(r.run.departure, 0);
+}
+
+#[test]
+fn oversized_jump_cannot_refresh_until_overlap_is_verified() {
+    for (corrected, expected) in [
+        (103, Decision::Act(Intent::Refresh)),
+        (109, Decision::Stop("サポートの行が飛びました")),
+        (95, Decision::Stop("一覧の位置が逆行しました")),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut runner, mut j) = setup(tmp.path());
+        runner.q.mirrored = true;
+        for (id, pos, expect) in [
+            (1, 96, Decision::Act(Intent::Scroll)),
+            (2, 127, Decision::Act(Intent::ScrollBack(96))),
+            (3, corrected, expected),
+        ] {
+            let o = Observation {
+                id,
+                screen: "support".into(),
+                scroll_position: Some(pos),
+                end: id > 1,
+                refresh_ready: true,
+                ..Default::default()
+            };
+            assert_eq!(runner.step(&o, Duration::ZERO, &mut j).unwrap(), expect);
+        }
+        assert_eq!(runner.run.departure, 0);
+    }
 }

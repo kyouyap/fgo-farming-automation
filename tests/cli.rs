@@ -113,3 +113,198 @@ fn inspect_over_stdio_is_readonly() {
 fn cancel_during_recognition() {
     offline_bridge("interrupt")
 }
+
+#[test]
+fn inspect_empty_turns_without_party_never_enables_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let yaml = root.join("inspect.yaml");
+    std::fs::write(&yaml, "version: 1\nquest: support\nparty: pending\nruns: 1\nsupport: {grand: true, min_grand_score: 16, require_bond_np50: true}\nturns: []").unwrap();
+    std::fs::write(root.join("catalog.json"), r#"{"parties":{}}"#).unwrap();
+    let image = ".local/upstream/mash/sidecar/cv-code/tests/test_data/screenshots/support/jp_score_grand_14_16_62_16.png";
+    assert_eq!(
+        execute(
+            Command::Inspect {
+                yaml: yaml.clone(),
+                image: Some(image.into())
+            },
+            root
+        )
+        .unwrap(),
+        std::process::ExitCode::SUCCESS
+    );
+    // The normal parser rejects this file before any input-capable flow.
+    assert!(parse(&std::fs::read_to_string(&yaml).unwrap()).is_err());
+}
+
+#[test]
+fn changed_support_before_input_rechecks_list_without_sending_stale_pick() {
+    struct List {
+        frame: u64,
+        taps: Vec<u64>,
+    }
+    impl Device for List {
+        fn observe(&mut self) -> anyhow::Result<Observation> {
+            self.frame += 1;
+            anyhow::ensure!(self.frame <= 4, "end of frames");
+            let mut o: Observation = serde_json::from_str(
+                r#"{"screen":"support","scroll_position":125,"last_level":100,"end":true,"capture_origins":{"skills":43,"master":117,"cards":86},"geometry":{"rect":[98,39,697,392],"window":1,"points_size":[868,440],"pixels":[868,440]}}"#,
+            )?;
+            o.id = self.frame;
+            o.rows.push(Row {
+                y: if self.frame == 1 { 0.4 } else { 0.7 },
+                ..Default::default()
+            });
+            Ok(o)
+        }
+        fn send(&mut self, input: CheckedIntent) -> anyhow::Result<()> {
+            self.taps.push(input.arguments()["y"].as_u64().unwrap());
+            anyhow::bail!("end of input")
+        }
+    }
+    let t = tempfile::tempdir().unwrap();
+    let mut j = Journal::open(t.path()).unwrap();
+    let run = j.start(Path::new("q"), "h").unwrap();
+    let mut quest = q();
+    quest.mirrored = true;
+    let mut r = fgo::runner::Runner::new(quest, run, None);
+    let mut d = List {
+        frame: 0,
+        taps: vec![],
+    };
+    assert!(drive(&mut d, &mut r, &mut j, &AtomicBool::new(false)).is_err());
+    assert_eq!(d.taps, vec![313]);
+}
+
+#[test]
+fn one_skill_only_accelerates_once_even_with_repeated_animation_frames() {
+    struct Replay {
+        step: usize,
+        taps: Vec<serde_json::Value>,
+    }
+    impl Device for Replay {
+        fn observe(&mut self) -> anyhow::Result<Observation> {
+            let screens = [
+                "battle",
+                "battle",
+                "battle",
+                "unknown",
+                "skill_animation",
+                "skill_animation",
+                "skill_animation",
+                "defeat",
+            ];
+            let screen = screens
+                .get(self.step)
+                .ok_or_else(|| anyhow::anyhow!("end"))?;
+            self.step += 1;
+            let mut o: Observation = serde_json::from_str(
+                r#"{
+                "wave":1,"turn":1,"master_open":false,"ready":[1],
+                "capture_origins":{"skills":43,"master":117,"cards":86}
+            }"#,
+            )?;
+            o.id = self.step as u64;
+            o.screen = screen.to_string();
+            if self.step == 3 {
+                o.enemy_target = Some(2);
+                o.ready.clear();
+                o.spent = vec![1];
+            }
+            o.geometry.window = 1;
+            o.geometry.points_size = [868, 440];
+            o.geometry.pixels = [868, 440];
+            o.geometry.rect = [98, 39, 697, 392];
+            Ok(o)
+        }
+        fn send(&mut self, input: CheckedIntent) -> anyhow::Result<()> {
+            self.taps.push(input.arguments().clone());
+            Ok(())
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let mut journal = Journal::open(tmp.path()).unwrap();
+    let run = journal.start(Path::new("q"), "h").unwrap();
+    let mut quest = q();
+    quest.mirrored = true;
+    quest.confirm_departure = true;
+    quest.turns[0].actions.push(Action::Skill {
+        skill: Skill {
+            servant: 1,
+            slot: 1,
+            target: None,
+        },
+    });
+    let mut runner = fgo::runner::Runner::new(quest, run, None);
+    runner.record(&mut journal, Event::Depart).unwrap();
+    let mut device = Replay {
+        step: 0,
+        taps: vec![],
+    };
+    runner.resume_turn_one(&device.observe().unwrap()).unwrap();
+    device.step = 0;
+    assert!(
+        drive(
+            &mut device,
+            &mut runner,
+            &mut journal,
+            &AtomicBool::new(false)
+        )
+        .is_err()
+    );
+    assert_eq!(device.step, 8);
+    assert_eq!(device.taps[0], serde_json::json!({"x":83,"y":343}));
+    if std::env::var_os("FGO_NO_SKILL_SKIP").is_none() {
+        assert_eq!(device.taps[1], serde_json::json!({"x":237,"y":259}));
+        assert_eq!(device.taps.len(), 2);
+    } else {
+        assert_eq!(device.taps.len(), 1);
+    }
+}
+
+#[test]
+fn bond_fade_and_consecutive_overlays_do_not_duplicate_victory() {
+    struct Results {
+        frames: std::vec::IntoIter<&'static str>,
+        id: u64,
+        taps: Vec<u64>,
+    }
+    impl Device for Results {
+        fn observe(&mut self) -> anyhow::Result<Observation> {
+            let name = self.frames.next().ok_or_else(|| anyhow::anyhow!("end"))?;
+            self.id += 1;
+            let mut o: Observation = serde_json::from_str(
+                r#"{"capture_origins":{"skills":43,"master":117,"cards":86},"geometry":{"window":1,"points_size":[868,440],"pixels":[868,440],"rect":[98,39,697,392]}}"#,
+            )?;
+            o.id = self.id;
+            o.screen = name.into();
+            Ok(o)
+        }
+        fn send(&mut self, _: CheckedIntent) -> anyhow::Result<()> {
+            self.taps.push(self.id);
+            Ok(())
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let mut j = Journal::open(tmp.path()).unwrap();
+    let run = j.start(Path::new("q"), "h").unwrap();
+    let mut quest = q();
+    quest.mirrored = true;
+    quest.confirm_departure = true;
+    let mut r = fgo::runner::Runner::new(quest, run, None);
+    r.record(&mut j, Event::Depart).unwrap();
+    let mut d = Results {
+        frames: vec![
+            "win", "win", "unknown", "win", "bond_up", "bond_up", "bond_up", "bond_up", "bond_up",
+            "win", "win", "exp", "exp",
+        ]
+        .into_iter(),
+        id: 0,
+        taps: vec![],
+    };
+    r.recover_results(&mut j, &d.observe().unwrap()).unwrap();
+    let err = drive(&mut d, &mut r, &mut j, &AtomicBool::new(false)).unwrap_err();
+    assert_eq!(err.to_string(), "end");
+    assert_eq!(d.taps, vec![7, 9, 11, 13]);
+    assert_eq!(j.get(&r.run.id).unwrap().wins, 1);
+}

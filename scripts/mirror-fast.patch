@@ -1,0 +1,84 @@
+--- a/Sources/mirroir-mcp/TapTools.swift
++++ b/Sources/mirroir-mcp/TapTools.swift
+@@ -78,6 +78,10 @@
+                             + "that screenshot was taken with. Omit for a full-frame screenshot."),
+                     ]),
+                     "cursor_mode": cursorModeSchema,
++                    "fgo_skip_report": .object([
++                        "type": .string("boolean"),
++                        "description": .string("Omit the point tap OCR report when the caller verifies its own frames."),
++                    ]),
+                 ]) { $1 }),
+             ],
+             handler: { args in
+@@ -125,14 +129,16 @@
+                     return .error(resized)
+                 }
+                 // The viewer's next frame is its report: a click reads nothing.
+-                let viewerCall = ViewerCallScope.current != nil
++                // Local FGO change: omit only the report. Keep input, policy and expectation checks.
++                let skipReport = ViewerCallScope.current != nil ||
++                    (expectation == nil && args["fgo_skip_report"]?.asBool() == true)
+                 let outcome = PointTapReport.run(
+                     described: "Tapped at (\(ScreenshotGeometry.whole(point.x)), "
+                         + "\(ScreenshotGeometry.whole(point.y)))\(origin)",
+                     tapped: InlineStepRunner.pointName((Double(point.x), Double(point.y))),
+-                    read: { viewerCall ? nil : ctx.ocrDescriber.describe(settleTimeoutUs: 0) },
++                    read: { skipReport ? nil : ctx.ocrDescriber.describe(settleTimeoutUs: 0) },
+                     tap: { input.tap(x: point.x, y: point.y, cursorMode: cursorMode) },
+-                    wait: { if !viewerCall { usleep(EnvConfig.stepSettlingDelayMs * 1000) } })
++                    wait: { if !skipReport { usleep(EnvConfig.stepSettlingDelayMs * 1000) } })
+                 switch outcome {
+                 case .success(let reply):
+                     guard let expectation else { return .text(reply) }
+--- a/Tests/MCPServerTests/ExpectChangeTests.swift
++++ b/Tests/MCPServerTests/ExpectChangeTests.swift
+@@ -84,6 +84,37 @@
+     }
+ 
+     // MARK: - The tools
++
++    // Local FGO change. Only stubs are involved, including for the failure case.
++    func testFgoReportIsOptionalForPointTaps() {
++        let normal: [String: JSONValue] = ["x": .number(100), "y": .number(200)]
++        var fast = normal
++        fast["fgo_skip_report"] = .bool(true)
++        for round in 0..<5 {
++            for skip in (round.isMultiple(of: 2) ? [false, true] : [true, false]) {
++                let reads = describer.describeCallCount
++                let taps = input.tapCalls.count
++                let start = Date()
++                let result = call("tap", skip ? fast : normal)
++                print("report-test skip=\(skip) time=\(Date().timeIntervalSince(start))")
++                XCTAssertFalse(result.isError, result.text)
++                XCTAssertEqual(input.tapCalls.count - taps, 1)
++                XCTAssertEqual(describer.describeCallCount - reads, skip ? 0 : 2)
++            }
++        }
++        input.tapResult = "failed"
++        XCTAssertTrue(call("tap", fast).isError)
++        XCTAssertEqual(input.tapCalls.count, 11)
++    }
++
++    func testFgoKeepsExplicitExpectations() {
++        describer.describeResults = [screen("Timers"), screen("Timers"), screen("Start", "Cancel")]
++        let reply = call("tap", ["x": .number(100), "y": .number(200),
++                                 "expect_change": .bool(true), "fgo_skip_report": .bool(true)])
++        XCTAssertFalse(reply.isError, reply.text)
++        XCTAssertTrue(reply.text.hasSuffix("Screen now: Start Cancel"), reply.text)
++        XCTAssertEqual(input.tapCalls.count, 1)
++    }
+ 
+     func testAPointTapThatChangesTheScreenPasses() {
+         describer.describeResults = [screen("Timers"), screen("Timers"), screen("Start", "Cancel")]
+--- a/Sources/mirroir-mcp/VisionModelCacheIsolation.swift
++++ b/Sources/mirroir-mcp/VisionModelCacheIsolation.swift
+@@ -173,6 +173,8 @@
+         let manager = FileManager.default
+         guard let names = try? manager.contentsOfDirectory(atPath: caches.path) else { return }
+         let entries = names.compactMap { name -> (name: String, modified: Date)? in
++            // Only inspect our own builds, never unrelated apps' cache metadata.
++            guard name != keep, name.hasPrefix(executableName + "-") else { return nil }
+             let path = caches.appendingPathComponent(name).path
+             guard let modified = (try? manager.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+             else { return nil }
