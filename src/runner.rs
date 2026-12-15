@@ -118,6 +118,7 @@ impl Runner {
     pub(crate) fn enter_refill(&mut self) -> Result<()> {
         anyhow::ensure!(
             !self.run.active
+                && !self.run.flow_reserved.contains(&FlowScreen::QuestMenu)
                 && !self.awaiting_loot()
                 && !self.run.party_switch_reserved
                 && !self.run.finished
@@ -339,6 +340,17 @@ impl Runner {
         self.search.ce
     }
     pub fn needs_confirmation(&self, o: &Observation) -> bool {
+        if self.entering_quest {
+            // A generic start dialog need not lead to a party screen.
+            return !o.screen_overlap
+                && o.flow_button.is_some()
+                && ((o.screen == "quest_open"
+                    && self.last.as_deref() == Some("quest_menu")
+                    && self.q.flow.contains_key(&FlowScreen::QuestOpen))
+                    || (o.screen == "quest_menu"
+                        && self.last.is_none()
+                        && self.q.confirm_departure));
+        }
         self.q.confirm_departure
             && !self.run.finished
             && !self.awaiting_loot()
@@ -666,29 +678,36 @@ impl Runner {
         }
         if self.entering_quest {
             use FlowScreen::*;
+            let last = self.last.as_deref();
+            let opened = last
+                == Some(
+                    if self.q.flow.contains_key(&QuestOpen) {
+                        QuestOpen
+                    } else {
+                        QuestMenu
+                    }
+                    .label(),
+                );
             match o.screen.as_str() {
                 "inventory_full" | "out_of_pods" | "pod_confirm" => {}
                 "unknown" | "loading" => return Ok(Wait),
-                "quest_menu"
-                    if self.last.is_none() || self.last.as_deref() == Some(QuestMenu.label()) => {}
-                "quest_open" if self.last.is_some() && self.q.flow.contains_key(&QuestOpen) => {}
+                "quest_menu" if last.is_none() || last == Some("quest_menu") => {}
+                "quest_open"
+                    if matches!(last, Some("quest_menu" | "quest_open"))
+                        && self.q.flow.contains_key(&QuestOpen) => {}
+                "story_skip"
+                    if (opened || last == Some("story_skip"))
+                        && self.q.flow.contains_key(&StorySkip) => {}
+                "story_confirm"
+                    if matches!(last, Some("story_skip" | "story_confirm"))
+                        && self.q.flow.contains_key(&StoryConfirm) => {}
                 "refill_top" | "refill" => {
                     return Ok(Stop(
                         "初回のクエスト選択でAPが不足しています。回復操作は行いません",
                     ));
                 }
-                "support"
-                    if self.last.as_deref()
-                        == Some(
-                            if self.q.flow.contains_key(&QuestOpen) {
-                                QuestOpen
-                            } else {
-                                QuestMenu
-                            }
-                            .label(),
-                        ) =>
-                {
-                    self.entering_quest = false
+                "support" if (opened || last == Some("story_confirm")) && !o.screen_overlap => {
+                    self.entering_quest = false;
                 }
                 _ => return Ok(Stop("クエスト選択の遷移を確認できません")),
             }
@@ -1099,6 +1118,7 @@ impl Runner {
                     .get(&StoryConfirm)
                     .is_some_and(|p| p.button.is_some())
                     && (results
+                        || self.entering_quest
                         || (self.phase == Phase::Playing
                             && self.run.active
                             && last == Some("party")))

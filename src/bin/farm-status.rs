@@ -65,6 +65,8 @@ struct Run {
     #[serde(default)]
     repeat_support_pending: bool,
     #[serde(default)]
+    flow_reserved: Vec<String>,
+    #[serde(default)]
     support_refreshes: u32,
     #[serde(default)]
     battle_route: serde_json::Value,
@@ -622,6 +624,9 @@ fn read_snapshot(
         || run.usage.pending.is_some()
         || run.usage.selection.is_some()
     {
+        Vec::new()
+    } else if run.flow_reserved.iter().any(|key| key == "quest_menu") {
+        detail = "クエスト選択が未確定です。画面と消費状況を確認し、実行を閉じてください".into();
         Vec::new()
     } else if run.active {
         if !live {

@@ -750,3 +750,14 @@ def test_repeat_reservation_abort_retains_repeat_resume_modes(repo, profiles):
     ))
     add_run('aborted-first-pick', wins=0, departure=1, repeat_support_pending=True)
     assert invoke('resume-options')['modes'] == ['repeat', 'refill']
+
+
+def test_unconfirmed_quest_entry_blocks_refill_and_support(repo, profiles):
+    invoke, add_run, profile, _, _, launches, _ = profiles
+    update_run(repo, finished=True)
+    profile.write_text(profile.read_text().replace('runs: 2', 'runs: unlimited\nmirrored: true\nap_cost: 40'))
+    add_run('menu', wins=0, departure=0, flow_reserved=['quest_menu', 'quest_open'], usage={'counts': {}})
+    assert invoke('resume-options')['modes'] == []
+    for mode in ['support', 'refill']:
+        invoke('control', 'menu', '0', mode, ok=False)
+    assert not launches.exists()

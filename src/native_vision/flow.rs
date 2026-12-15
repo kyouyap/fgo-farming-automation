@@ -99,6 +99,18 @@ impl Reader {
             }
             return;
         };
+        if panel.screen == FlowScreen::QuestMenu
+            && self.0.iter().any(|item| {
+                item.screen == FlowScreen::QuestOpen
+                    && item
+                        .proof
+                        .as_ref()
+                        .is_some_and(|proof| proof.hit(image).is_some())
+            })
+        {
+            out.screen = "flow_uncertain".into();
+            return;
+        }
         let defeat = panel.screen == FlowScreen::Defeat;
         if let Some(overlap) = panels.next() {
             out.screen = if built_in_defeat
@@ -263,7 +275,7 @@ mod tests {
                 FlowScreen::QuestOpen,
                 "jp_start_confirm",
                 [150, 122, 389, 55],
-                [611, 65, 49, 32],
+                [221, 184, 252, 32],
                 [399, 291, 114, 30],
             ),
         ] {

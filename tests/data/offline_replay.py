@@ -69,6 +69,26 @@ def exercise(binary):
         result, truncated = replay([frame(support)] * 2)
         assert result.returncode != 0 and "確認画像が不足" in result.stderr and not truncated, result.stderr
 
+        # A live menu start reads two admission frames before planning a tap.
+        menu = root / "menu.png"
+        original = cv2.imread(str(fixtures / "quests/interlude/jp_list_scrolled.jpg"))
+        sample = cv2.resize(original, (1280, 720), interpolation=cv2.INTER_AREA)
+        assert cv2.imwrite(str(menu), sample)
+        game = cv2.resize(cv2.cvtColor(sample, cv2.COLOR_BGR2GRAY), (697, 392),
+                          interpolation=cv2.INTER_AREA)
+        areas = dict(anchor=[421, 72, 151, 22], proof=[421, 110, 46, 24], button=[602, 93, 42, 43])
+        for role, (x, y, w, h) in areas.items():
+            assert cv2.imwrite(str(templates / f"flow-quest_menu-{role}.png"), game[y:y+h, x:x+w])
+        with (root / "q.yaml").open("a") as yaml:
+            yaml.write("flow:\n  quest_menu: " + json.dumps(areas) + "\n")
+        for copies in [1, 3, 4]:
+            result, changed = replay([frame(menu)] * copies + [frame(support)])
+            assert result.returncode and not changed, (copies, changed, result.stderr)
+        result, planned = replay([frame(menu)] * 5 + [frame(support)] * 3)
+        assert not result.returncode and len(planned) == 3, (planned, result.stderr)
+        assert planned[0]["frame"] == 5 and "QuestMenu" in planned[0]["intent"], planned
+        configure("{}")
+
         route = [
             support, party, fixtures / "battle/scene/wave_1_of_3.png",
             fixtures / "battle_result/bond.png", fixtures / "battle_result/exp.png",

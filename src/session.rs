@@ -426,6 +426,10 @@ pub fn safe_resume(j: &mut Journal, id: &str, digest: &str, o: &Observation) -> 
     ensure!(o.screen == "support", "サポート選択画面で再開してください");
     let run = j.resume(id, digest)?;
     ensure!(
+        !run.flow_reserved.contains(&config::FlowScreen::QuestMenu),
+        "クエスト選択が未確定です"
+    );
+    ensure!(
         !run.must_resume_repeat(),
         "連続出撃のサポート選択では --repeat-support で再開してください"
     );
@@ -625,10 +629,11 @@ pub fn drive(
             guard(
                 &before,
                 &fresh,
-                if before.screen == "party" {
-                    Intent::Start
-                } else {
-                    Intent::Repeat
+                match before.screen.as_str() {
+                    "quest_open" => Intent::Flow(config::FlowScreen::QuestOpen),
+                    "quest_menu" => Intent::Flow(config::FlowScreen::QuestMenu),
+                    "party" => Intent::Start,
+                    _ => Intent::Repeat,
                 },
             )?;
             last = d.now();
@@ -1210,6 +1215,12 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
     let run = if let Command::Resume { id, .. } = cmd {
         let previous = j.get(&id)?;
         ensure!(previous.digest == digest, "設定・手本が変更されています");
+        ensure!(
+            !previous
+                .flow_reserved
+                .contains(&config::FlowScreen::QuestMenu),
+            "クエスト選択が未確定です。画面と消費状況を確認し、実行を閉じてください"
+        );
         if refill || in_battle || results || repeat_support {
             unchanged(&path, root, &digest)?;
             crate::mirror::same_target(&first, &live.observe()?)?;

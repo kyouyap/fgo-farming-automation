@@ -89,7 +89,16 @@ impl Device for Replay {
     }
 
     fn send(&mut self, input: CheckedIntent) -> Result<()> {
+        self.send_guarded(input, |_| Ok(()))
+    }
+
+    fn send_guarded(
+        &mut self,
+        input: CheckedIntent,
+        admit: impl FnOnce(Option<super::Request>) -> Result<()>,
+    ) -> Result<()> {
         if let Some(verified) = input.verify_for_send(|| self.observe())? {
+            admit(None)?;
             self.planned += 1;
             println!(
                 "{}",
@@ -189,6 +198,8 @@ pub(super) fn execute(
             .clone()
             .read(&device.base, 0)?;
         if device.vision.observe(&first, &device.catalog)?.screen == "quest_menu" {
+            let menu = device.observe()?;
+            crate::mirror::same_target(&menu, &device.observe()?)?;
             runner.enter_quest_menu()?;
         }
     }

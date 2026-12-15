@@ -249,6 +249,7 @@ struct Mock {
     frames: VecDeque<Observation>,
     next_id: u64,
     taps: Vec<Value>,
+    confirmations: usize,
     bond_saves: RefCell<Vec<(u64, String, u64)>>,
     time: Instant,
 }
@@ -259,6 +260,7 @@ impl Mock {
             frames: VecDeque::new(),
             next_id: 0,
             taps: vec![],
+            confirmations: 0,
             bond_saves: RefCell::default(),
             time: Instant::now(),
         }
@@ -270,6 +272,10 @@ impl Mock {
 }
 
 impl Device for Mock {
+    fn accept_departure(&mut self, _: &Quest, _: u64) -> Result<()> {
+        self.confirmations += 1;
+        Ok(())
+    }
     fn observe(&mut self) -> Result<Observation> {
         let mut frame = self.frames.pop_front().expect("unexpected frame read");
         self.next_id += 1;
@@ -958,6 +964,19 @@ fn menu_requires_two_unique_quest_marks_before_open_and_never_spends_pods() {
         "flow_uncertain"
     );
     let cancel = AtomicBool::new(false);
+    for end in ["refill", "refill_top", "story_confirm"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut j, mut r) = runner(dir.path(), q.clone());
+        r.enter_quest_menu().unwrap();
+        let mut m = Mock::new();
+        m.push(&menu, 3);
+        m.push(&open, 4);
+        m.push(&ordinary(end), 1);
+        drive(&mut m, &mut r, &mut j, &cancel).unwrap_err();
+        assert_eq!((m.taps.len(), m.confirmations), (2, 1));
+        assert!(fgo::session::safe_resume(&mut j, &r.run.id, "q", &ordinary("support")).is_err());
+        assert!(j.get(&r.run.id).unwrap().usage.counts.is_empty());
+    }
     for (source, reason) in [
         (BondReward, "不足"),
         (CeDetails, "所持枠"),
@@ -975,13 +994,26 @@ fn menu_requires_two_unique_quest_marks_before_open_and_never_spends_pods() {
         assert!(stored.reason.contains(reason), "{}", stored.reason);
         assert_eq!(stored.departure, 0);
         assert!(stored.flow_reserved.contains(&QuestMenu));
+        assert!(fgo::session::safe_resume(&mut j, &stored.id, "q", &ordinary("support")).is_err());
+        assert!(stored.usage.counts.is_empty());
         assert!(
             Runner::new(q.clone(), stored, None)
                 .enter_quest_menu()
                 .is_err()
         );
     }
-    for (armed, confirm) in [(false, false), (true, false), (true, true)] {
+    for (armed, confirm, story) in [
+        (false, false, false),
+        (true, false, false),
+        (true, true, false),
+        (true, true, true),
+    ] {
+        let mut q = q.clone();
+        if story {
+            for screen in [StorySkip, StoryConfirm] {
+                q.flow.insert(screen, q.flow[&QuestMenu].clone());
+            }
+        }
         let dir = tempfile::tempdir().unwrap();
         let (mut j, mut r) = runner(dir.path(), q.clone());
         let mut m = Mock::new();
@@ -990,14 +1022,31 @@ fn menu_requires_two_unique_quest_marks_before_open_and_never_spends_pods() {
         }
         m.push(&menu, 3);
         if confirm {
-            m.push(&open, 3);
+            m.push(&open, 4);
+            if story {
+                for screen in [StorySkip, StoryConfirm] {
+                    let mut modal = ordinary(screen.label());
+                    modal.flow_button = Some([0.6, 0.5]);
+                    m.push(&modal, 3);
+                }
+            }
         }
         m.push(&ordinary("support"), 3);
         m.push(&ordinary("party"), 3);
         m.push(&ordinary("win"), 1);
         let result = drive(&mut m, &mut r, &mut j, &cancel);
         assert_eq!(result.is_ok(), confirm, "{result:?}");
-        assert_eq!(m.taps.len(), if confirm { 4 } else { usize::from(armed) });
+        assert_eq!(m.confirmations, usize::from(confirm));
+        assert_eq!(
+            m.taps.len(),
+            if story {
+                6
+            } else if confirm {
+                4
+            } else {
+                usize::from(armed)
+            }
+        );
         assert_eq!(j.get(&r.run.id).unwrap().wins, u64::from(confirm));
     }
 }
