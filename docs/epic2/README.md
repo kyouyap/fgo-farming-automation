@@ -1,0 +1,28 @@
+# FGA の Rust 移植
+
+[比較元の FGA](https://github.com/Fate-Grand-Automata/FGA/tree/972ff4c3469a2122da49054bb7210c29f15aa994) と [Epic #2](https://github.com/kyouyap/fgo-farming-automation/issues/2) を基準にする。
+
+[機能対応表](features.tsv) は利用者が検証できる単位で操作を34組にまとめた。上流の8モードを含む。source は比較元からの相対パス、existing は移植前の部分実装、gap は残作業、check は確認する挙動を示す。issue は子 Issue 番号。各行で正常系と拒否条件を確認し、rust、frames、device にそれぞれ Rust 実装、保存画面、実機の証跡ファイルを記入する。未達は `-` とする。部分実装、合成した観測値、移植前の実機ログだけでは行全体を完了にしない。
+
+[設定一覧](settings.tsv) は prefs の各 Core が公開する設定と担当 Issue を列挙する。端末固有の root、Shizuku は Mac の画面取得と権限に、画面上の実行ボタンはモニターの操作に置き換える。石などの消費設定は既定で許可しない。
+
+## 照合方法
+
+リポジトリ直下で実行する。開発用の集計に Python 標準ライブラリを使う。引数なしでも段階別の件数と未割当を表示できる。
+
+```sh
+mkdir -p .local/fga-ref
+gh api repos/Fate-Grand-Automata/FGA/tarball/972ff4c3469a2122da49054bb7210c29f15aa994 |
+  tar -xz -C .local/fga-ref --strip-components 1 --include='*.kt' --include='*/LICENSE'
+python3 scripts/fga_audit.py --upstream .local/fga-ref
+cargo test --test replay --test fallback --test journal
+python3 scripts/fga_audit.py --log .local/verify2/vi.log --run 49 | diff - docs/epic2/baseline.txt
+```
+
+[変更前の記録](baseline.txt) は既存の研鑽戦Ⅵログの「49周」表示中に確認と送信が完了した22操作を順に示す。ミリ秒単位で中央値752、範囲554から2685。途中で画面位置とマスタースキル状態の不一致で2回停止した。停止や演出待ちの時間は中央値に含めない。これは複数回の起動にまたがる履歴で、速度改善の判定には使わない。元ログを持たない環境では最後のコマンドを省き、保存済みの記録を参照する。replay テストは戦闘の観測値と Mash のリザルト画像を組み合わせて2周分の分岐を確認する。
+
+## 配布条件
+
+[MIT 表示](../../THIRD_PARTY_NOTICES.md) を保持する。Mash の THIRD_PARTY_NOTICES は PaddleOCR v4 由来の認識資源に Apache-2.0 を記載している。現行ログの PP-OCRv6 は別途出所と配布条件を確認するまで同梱しない。上流のゲーム画像、個人の保存画面、フレンド情報、学習済みモデルもコミットしない。
+
+[判断と証跡](decisions.tsv)

@@ -1,0 +1,27 @@
+Repeat 1824
+RefillBottom 1768
+Apple(Bronze) 2082
+IncreaseFruit(11) 2587
+Confirm(Bronze) 2523
+Pick(0) 2685
+EnemyTarget(2) 781
+Skill(2, 2) 763
+Skill(1, 1) 743
+Skill(1, 3) 735
+Skill(3, 1) 737
+Skill(3, 3) 750
+MasterMenu(true) 754
+MasterSkill(1) 832
+stop
+reason geometry
+stop
+reason master_spent
+Attack 718
+Np(3) 598
+Np(1) 692
+Card(4) 554
+Attack 885
+Card(4) 646
+Card(1) 662
+Card(5) 579
+count 22 median_ms 752.0 range_ms 554 2685 errors 2
