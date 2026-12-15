@@ -7,6 +7,7 @@ pub mod flow;
 mod layout;
 mod live;
 mod loot;
+pub(crate) use loot::material::candidates as material_candidates;
 pub mod mode_detect;
 mod order_change;
 pub mod panel;

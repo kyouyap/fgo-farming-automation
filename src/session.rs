@@ -46,6 +46,8 @@ pub enum Command {
         #[arg(long, conflicts_with = "yaml_only")]
         print_digest: bool,
     },
+    /// Preview material icon crops from a saved loot PNG and pinned FGA drawable directory
+    MaterialCandidates { image: PathBuf, drawable: PathBuf },
     /// Convert an FGA skillCommand string to a quest turns YAML fragment offline
     ImportTurns { skill_command: String },
     /// Print the quest notes exactly as parsed from the YAML
@@ -1236,6 +1238,11 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
                 frame.geometry.pixels,
                 frame.geometry.points_size
             );
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::MaterialCandidates { image, drawable } => {
+            let result = crate::native_vision::material_candidates(image, drawable)?;
+            println!("{result}");
             return Ok(ExitCode::SUCCESS);
         }
         Command::ImportTurns { skill_command } => {

@@ -7,7 +7,7 @@
 | 対象 | 用途と確認結果 |
 | --- | --- |
 | Mash | `build.rs` が固定版から Rust の定数と関数を抜き出してコンパイルする。Mash 独自コードの MIT 全文を第三者通知に保持した。日本版・共通のテンプレートや保存画像の利用には、同じ固定版の第三者通知にあるゲーム素材の記載を参照する。 [LICENSE][mash-license] · [THIRD_PARTY_NOTICES][mash-notices] |
-| FGA | Rust の操作や設定の比較元。比較対象の固定コミットから MIT 全文を確認した。FGA の画像テンプレート、利用者提供の画面、Tesseract のデータは比較元リポジトリの素材。現行 Rust の実行ではそのデータを読み込まない。 [LICENSE][fga-license] · [画像と OCR の配置][fga-assets] |
+| FGA | Rust の操作や設定の比較元。比較対象の固定コミットから MIT 全文を確認した。FGA の画像テンプレート、利用者提供の画面、Tesseract のデータは比較元リポジトリの素材。任意の素材候補検索は、利用者が指定した固定版 drawable の素材画像97件をローカルで照合する。対応表と SHA-256 のみ同梱し、画像は同梱しない。登録候補にはユーザーの戦利品画面を使う。周回中の認識に FGA の画像や Tesseract は不要。 [LICENSE][fga-license] · [画像と OCR の配置][fga-assets] |
 | mirroir-mcp | Swift の別プロセス。固定版 `Package.swift` は外部 Swift パッケージを宣言せず、準備スクリプトは `MIRROIR_DISABLE_EMBACLE=1` を指定する。高速版を扱う場合は実際に適用した差分も照合する。 [LICENSE][mirror-license] · [Package.swift][mirror-package] · [高速版の差分](../../scripts/mirror-fast.patch) |
 | Rust 依存関係 | `Cargo.lock` と対象プラットフォームから、直接・推移依存を解決した。表のライセンス欄は Cargo マニフェストの宣言で、ビルド時にだけ使う crate も一覧に含む。付属の通知はキャッシュ内のファイル名で確認した。 [Cargo.lock](../../Cargo.lock) |
 | SQLite | `rusqlite` の `bundled` が `libsqlite3-sys` 同梱の SQLite をコンパイルする。キャッシュ内 `sqlite3/sqlite3.c` のヘッダは 3.53.2。Rust バインディングの MIT と、SQLite が公開する public domain の表明を参照する。 [libsqlite3-sys 0.38.2 のソース][sqlite-source] · [SQLite の著作権表示][sqlite-license] |

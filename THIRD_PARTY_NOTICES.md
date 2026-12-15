@@ -33,7 +33,7 @@ SOFTWARE.
 
 ## Fate/Grand Automata
 
-The MIT notice below is for the upstream code used as a behavioral reference. [Pinned FGA license](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/LICENSE).
+The MIT notice below covers the FGA code used as a behavioral reference and the material identifier mapping derived from ImageLoader.kt. The optional offline material preview reads user-supplied icons from the pinned FGA drawable directory. It ships only identifier names and SHA-256 hashes. No FGO image rights are granted by the code license. [Pinned FGA license](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/LICENSE).
 
 MIT License
 

@@ -1,3 +1,5 @@
+pub(super) mod material;
+mod pins;
 use super::{Pixels, Rect, Template};
 use crate::{catalog::Catalog, config::FIVE_STAR_CE};
 use anyhow::{Context, Result};
@@ -572,6 +574,55 @@ mod tests {
             let mut out = crate::vision::Observation::default();
             observe(&split, &c, &mut out).unwrap();
             assert!(out.loot_page.is_none() && out.loot.is_none());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires FGA_DRAWABLE with pinned material assets"]
+    fn registered_candidates_return_through_the_same_loot_reader() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let folder = PathBuf::from(std::env::var_os("FGA_DRAWABLE").unwrap());
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let original =
+            Pixels::read(File::open(Path::new(FIXTURES).join("jp_loot_event.png")).unwrap())
+                .unwrap();
+        let config = catalog(
+            root.into(),
+            "  templates: {ghost_lantern: [1]}\n  stop_at_materials: {items: [ghost_lantern], total: 1}",
+        );
+        for [w, h] in [[2560, 1440], [1394, 784], [697, 392]] {
+            let frame = original.resize_area(w, h);
+            let path = root.join("saved.png");
+            std::fs::write(&path, encode(w, h, frame.bytes())).unwrap();
+            let report = material::candidates(&path, &folder).unwrap();
+            let hits = report["candidates"].as_array().unwrap();
+            let hit = hits
+                .iter()
+                .find(|c| c["key"] == "ghost_lantern")
+                .unwrap_or_else(|| panic!("no lantern at {w}"));
+            let data = STANDARD.decode(hit["icon_png"].as_str().unwrap()).unwrap();
+            std::fs::write(root.join("loot-ghost_lantern-icon.png"), data).unwrap();
+            let scaled = frame.resize_area(1920, 1080);
+            // The JP fixture is an event reward page, not a regular loot
+            // receipt. Only use its icon in a synthetic regular second slot.
+            let normal = jp_loot();
+            anchors(root, &normal);
+            template(
+                root,
+                "loot-ghost_lantern-quantity-1",
+                &normal,
+                Rect(513, 281, 86, 35),
+            );
+            assert!(read(&scaled, &config).unwrap().is_none());
+            let mut data = normal.bytes().to_vec();
+            for y in 131..261 {
+                let range = (y * 1920 + 438)..(y * 1920 + 615);
+                data[range.clone()].copy_from_slice(&scaled.bytes()[range]);
+            }
+            let composite = Pixels::read(Cursor::new(encode(1920, 1080, &data))).unwrap();
+            let row = read(&composite, &config).unwrap().unwrap();
+            assert_eq!(row.get("ghost_lantern"), Some(&1), "{w}");
         }
     }
 
