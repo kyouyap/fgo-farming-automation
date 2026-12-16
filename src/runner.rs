@@ -78,8 +78,8 @@ pub struct Runner {
     adjusting_from: Option<u32>,
     debit_view: Option<CaptureView>,
     saw_expected_stock: bool,
-    gold_page: Option<Geometry>,
-    gold_empty: bool,
+    upper_page: Option<(Geometry, config::Fruit)>,
+    empty_upper: Vec<config::Fruit>,
     natural_wait: recovery::NaturalWait,
 }
 impl Runner {
@@ -129,8 +129,8 @@ impl Runner {
             adjusting_from: None,
             debit_view: None,
             saw_expected_stock: false,
-            gold_page: None,
-            gold_empty: false,
+            upper_page: None,
+            empty_upper: vec![],
             natural_wait: Default::default(),
         }
     }
@@ -504,6 +504,9 @@ impl Runner {
         action: &Intent,
     ) -> Option<crate::session::confirmation::Kind> {
         use crate::session::confirmation::Kind;
+        if matches!(action, Confirm(config::Fruit::Quartz)) {
+            return Some(Kind::Quartz);
+        }
         if let CommandSpell(crate::command_spell::Stage::Confirm, slot) = action {
             return Some(match slot {
                 1 => Kind::CommandSpell1,
@@ -1134,25 +1137,24 @@ impl Runner {
             if u.selection.is_some() {
                 return Ok(Wait);
             }
-            if let Some(previous) = self.gold_page.take() {
+            if let Some((previous, kind)) = self.upper_page.take() {
                 if previous != o.geometry || o.screen_overlap {
-                    return Ok(Stop("黄金の果実の画面が変化しました"));
+                    return Ok(Stop("回復一覧の上段が変化しました"));
                 }
-                use config::Fruit::Gold;
-                // Only a requested top-page transition may expose the gold row.
+                // Preserve the priority chosen on the lower page, including between upper rows.
                 if !self
                     .q
                     .apples
                     .iter()
-                    .any(|a| a.kind == Gold && recovery::remaining(a, u) > 0)
-                    || self.gold_empty
+                    .any(|a| a.kind == kind && recovery::remaining(a, u) > 0)
+                    || self.empty_upper.contains(&kind)
                 {
-                    return Ok(Stop("黄金の果実は対象外"));
+                    return Ok(Stop("回復一覧の上段は対象外"));
                 }
-                match o.stock.get(&Gold) {
-                    Some(0) => self.gold_empty = true,
-                    Some(_) if o.items.contains_key(&Gold) => return Ok(Act(Apple(Gold))),
-                    _ => return Ok(Stop("黄金の果実の在庫・対象不明")),
+                match o.stock.get(&kind) {
+                    Some(0) => self.empty_upper.push(kind),
+                    Some(_) if o.items.contains_key(&kind) => return Ok(Act(Apple(kind))),
+                    _ => return Ok(Stop("回復一覧の上段の在庫・対象不明")),
                 }
             }
             return Ok(if self.last.as_deref() == Some("refill_top") {
@@ -1162,7 +1164,7 @@ impl Runner {
             });
         }
         if let Some(f) = u.pending {
-            let page = if self.q.mirrored && f == config::Fruit::Gold {
+            let page = if self.q.mirrored && f.upper() {
                 "refill_top"
             } else {
                 "refill"
@@ -1453,9 +1455,9 @@ impl Runner {
                     return Ok(Stop("連続出撃の編成枠が未確認です"));
                 }
                 self.phase = Phase::Repeating;
-                self.gold_page = None;
+                self.upper_page = None;
                 self.manual_party = None;
-                self.gold_empty = false;
+                self.empty_upper.clear();
                 self.natural_wait = Default::default();
                 self.repeat = true;
                 self.battle = Battle::default();
@@ -1467,10 +1469,10 @@ impl Runner {
                 Act(Repeat)
             }
             "refill" | "confirm" if self.phase == Phase::Repeating => {
-                if self.gold_page.is_some() && o.screen == "refill" {
+                if self.upper_page.is_some() && o.screen == "refill" {
                     return Ok(Wait);
                 }
-                let action = recovery::choose(&self.q, &self.run.usage, o, self.gold_empty);
+                let action = recovery::choose(&self.q, &self.run.usage, o, &self.empty_upper);
                 if self.q.mirrored
                     && matches!(action, Act(Confirm(_)))
                     && CaptureView::capture(o).is_none()
@@ -1478,7 +1480,14 @@ impl Runner {
                     return Ok(Stop("回復の確定前に表示領域を照合できません"));
                 }
                 if action == Act(RefillTop) {
-                    self.gold_page = Some(o.geometry.clone());
+                    let Some(item) = self.q.apples.iter().find(|a| {
+                        a.kind.upper()
+                            && !self.empty_upper.contains(&a.kind)
+                            && recovery::remaining(a, &self.run.usage) > 0
+                    }) else {
+                        return Ok(Stop("上段の対象がありません"));
+                    };
+                    self.upper_page = Some((o.geometry.clone(), item.kind));
                 }
                 action
             }
@@ -1651,6 +1660,55 @@ mod incomplete_loot {
 mod recovery_pages {
     use super::*;
     use crate::config::Fruit::{Blue, Gold};
+    #[test]
+    fn quartz_is_distinct_from_gold_and_budget_is_not_approval() {
+        use crate::config::Fruit::Quartz;
+        let q=config::parse("version: 1\nquest: pages\nmirrored: true\nconfirm_departure: true\nallow_quartz: true\nparty: p\nruns: 1\nsupport: {}\nturns: [{wave: 1, actions: []}]\nap_cost: 40\napples: [{type: gold, limit: 1},{type: quartz, limit: 2}]").unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut j = Journal::open(tmp.path()).unwrap();
+        let run = j.start(std::path::Path::new("quest"), "hash").unwrap();
+        let mut r = Runner::new(q, run, None);
+        assert_eq!(
+            r.confirmation_for(&Confirm(Quartz)),
+            Some(crate::session::confirmation::Kind::Quartz)
+        );
+        assert_eq!(r.confirmation_for(&Confirm(Gold)), None);
+        r.enter_refill().unwrap();
+        let top = Observation {
+            screen: "refill_top".into(),
+            items: [(Quartz, [0.274, 0.247])].into(),
+            stock: [(Gold, 0), (Quartz, 15)].into(),
+            ..Default::default()
+        };
+        let bottom = Observation {
+            screen: "refill".into(),
+            bronze_required: Some(3),
+            ..Default::default()
+        };
+        for (index, (o, action)) in [
+            (&top, RefillBottom),
+            (&bottom, RefillTop),
+            (&top, RefillBottom),
+            (&bottom, RefillTop),
+            (&top, Apple(Quartz)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                r.step(
+                    &Observation {
+                        id: index as u64 + 1,
+                        ..o.clone()
+                    },
+                    Duration::ZERO,
+                    &mut j
+                )
+                .unwrap(),
+                Act(action)
+            );
+        }
+    }
     #[test]
     fn gold_needs_a_lower_page_shortage_and_a_fresh_top_row() {
         for (stock, changed) in [

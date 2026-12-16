@@ -536,18 +536,21 @@ fn disabled_budget_keeps_batch_preferences_inert() {
 }
 
 #[test]
-fn gold_receipt_uses_the_upper_list_once_and_never_reselects_on_return() -> anyhow::Result<()> {
+fn upper_row_receipt_uses_the_upper_list_once_and_never_reselects_on_return() -> anyhow::Result<()>
+{
     use fgo::{
         journal::{Event, Journal},
         runner::Runner,
         vision::CaptureOrigins,
     };
     use std::{path::Path, time::Duration};
-    for changed in [false, true] {
+    for (kind, changed) in [(Gold, false), (Gold, true), (Quartz, false), (Quartz, true)] {
         let dir = tempfile::tempdir()?;
-        let q = parse(
-            "version: 1\nquest: receipt\nmirrored: true\nparty: p\nruns: unlimited\nsupport: {}\nturns: [{wave: 1, actions: []}]\nap_cost: 40\napples: [{type: gold, limit: 1}, {type: bronze, limit: 20}]",
-        )?;
+        let resource = if kind == Quartz { "quartz" } else { "gold" };
+        let q = parse(&format!(
+            "version: 1\nquest: receipt\nmirrored: true\nparty: p\nruns: unlimited\nsupport: {{}}\nturns: [{{wave: 1, actions: []}}]\nap_cost: 40\nconfirm_departure: true\nallow_quartz: {}\napples: [{{type: {resource}, limit: 1}}, {{type: bronze, limit: 20}}]",
+            kind == Quartz
+        ))?;
         let mut journal = Journal::open(dir.path())?;
         let id = journal.start(Path::new("q"), "digest")?.id;
         journal.apply(&id, Event::Depart)?;
@@ -564,24 +567,24 @@ fn gold_receipt_uses_the_upper_list_once_and_never_reselects_on_return() -> anyh
         };
         o.geometry.window = 12;
         r.resume_repeat_support(&o)?;
-        r.record(&mut journal, Event::Select(Gold, None, 8))?;
+        r.record(&mut journal, Event::Select(kind, None, 8))?;
         o.screen = "confirm".into();
-        o.selected = Some(Gold);
+        o.selected = Some(kind);
         o.ap = Some(5);
         o.ap_cap = Some(142);
         o.after_ap = Some(147);
         o.quantity = Some(1);
         o.quantity_max = Some(1);
         o.confirm_at = Some([0.64, 0.81]);
-        o.stock.insert(Gold, 8);
+        o.stock.insert(kind, 8);
         assert_eq!(
             r.step(&o, Duration::ZERO, &mut journal)?,
-            Decision::Act(Intent::Confirm(Gold))
+            Decision::Act(Intent::Confirm(kind))
         );
         r.record(
             &mut journal,
             Event::ReserveBatch(
-                Gold,
+                kind,
                 1,
                 RefillAp {
                     current: 5,
@@ -598,13 +601,13 @@ fn gold_receipt_uses_the_upper_list_once_and_never_reselects_on_return() -> anyh
         };
         for (id, n) in [(2, 8), (3, 6)] {
             top.id = id;
-            top.stock.insert(Gold, n);
+            top.stock.insert(kind, n);
             assert_eq!(r.step(&top, Duration::ZERO, &mut journal)?, Decision::Wait);
         }
         top.id = 4;
-        top.stock.insert(Gold, 7);
+        top.stock.insert(kind, 7);
         assert_eq!(r.step(&top, Duration::ZERO, &mut journal)?, Decision::Wait);
-        assert_eq!(journal.get(&id)?.usage.pending, Some(Gold));
+        assert_eq!(journal.get(&id)?.usage.pending, Some(kind));
         // Duplicate IDs never corroborate a previous reading.
         assert_eq!(r.step(&top, Duration::ZERO, &mut journal)?, Decision::Wait);
         top.id += 1;
@@ -616,8 +619,8 @@ fn gold_receipt_uses_the_upper_list_once_and_never_reselects_on_return() -> anyh
             Decision::Stop(_)
         ));
         let usage = journal.get(&id)?.usage;
-        assert_eq!(usage.pending, changed.then_some(Gold));
-        assert_eq!(usage.counts[&Gold], 1);
+        assert_eq!(usage.pending, changed.then_some(kind));
+        assert_eq!(usage.counts[&kind], 1);
         assert!(!usage.counts.contains_key(&Bronze));
     }
     Ok(())
@@ -649,4 +652,136 @@ fn rounded_shortage_prefers_a_sufficient_budget_until_exact_ap_is_known() {
     assert_eq!(choose(&q, &o), Decision::Act(Intent::Apple(Bronze)));
     q.apples.truncate(1);
     assert_eq!(choose(&q, &o), Decision::Act(Intent::Apple(Silver)));
+}
+
+#[test]
+fn quartz_requires_specific_opt_in_and_only_one_per_confirmation() {
+    let yaml = "version: 1\nquest: pages\nmirrored: true\nconfirm_departure: true\nallow_quartz: true\nparty: p\nruns: 1\nsupport: {}\nturns: [{wave: 1, actions: []}]\nap_cost: 40\napples: [{type: quartz, limit: 2}]";
+    for key in ["mirrored", "confirm_departure", "allow_quartz"] {
+        assert!(parse(&yaml.replace(&format!("{key}: true"), "")).is_err());
+    }
+    assert!(parse(&yaml.replace("limit: 2", "limit: 2, batch_max: 2")).is_err());
+    let mut q = parse(yaml).unwrap();
+    let mut u = Usage {
+        selection: Some(Quartz),
+        before_stock: Some(8),
+        ..Default::default()
+    };
+    let mut o = Observation {
+        screen: "confirm".into(),
+        ap: Some(5),
+        ap_cap: Some(140),
+        after_ap: Some(145),
+        selected: Some(Quartz),
+        quantity: Some(1),
+        quantity_max: Some(1),
+        confirm_at: Some([0.6, 0.8]),
+        stock: [(Quartz, 8)].into(),
+        ..Default::default()
+    };
+    assert_eq!(next(&q, &u, &o), Decision::Act(Intent::Confirm(Quartz)));
+    o.quantity = Some(2);
+    assert!(matches!(next(&q, &u, &o), Decision::Stop(_)));
+    o.quantity = Some(1);
+    u.counts.insert(Quartz, 2);
+    assert!(matches!(next(&q, &u, &o), Decision::Stop(_)));
+    u.counts.clear();
+    q.allow_quartz = false;
+    assert!(matches!(next(&q, &u, &o), Decision::Stop(_)));
+}
+
+#[test]
+fn quartz_drive_binds_one_approval_to_the_rechecked_dialog() -> anyhow::Result<()> {
+    use fgo::{
+        journal::{Event, Journal, Run},
+        mirror::CheckedIntent,
+        runner::Runner,
+        session::{
+            Device,
+            confirmation::{Kind, Outcome},
+            drive,
+            monitor_stop::Request,
+        },
+    };
+    use std::{path::Path, sync::atomic::AtomicBool};
+    struct Sim {
+        o: Observation,
+        mode: &'static str,
+        approved: bool,
+        sent: u32,
+    }
+    impl Device for Sim {
+        fn observe(&mut self) -> anyhow::Result<Observation> {
+            self.o.id += 1;
+            anyhow::ensure!(self.o.id < 16);
+            if self.approved && self.mode == "changed" {
+                self.o.stock.insert(Quartz, 7);
+            }
+            Ok(self.o.clone())
+        }
+        fn confirm_input(
+            &mut self,
+            _: &Quest,
+            run: &Run,
+            kind: Kind,
+            before: &Observation,
+        ) -> anyhow::Result<Outcome> {
+            assert!(!self.approved);
+            assert_eq!(kind, Kind::Quartz);
+            assert_eq!(before.quantity, Some(1));
+            assert!(run.usage.counts.is_empty());
+            self.approved = true;
+            anyhow::ensure!(self.mode != "reject", "denied");
+            Ok(Outcome::Approved)
+        }
+        fn send(&mut self, action: CheckedIntent) -> anyhow::Result<()> {
+            assert!(self.approved);
+            assert_eq!(action.method(), "tap");
+            self.sent += 1;
+            anyhow::bail!("lost response")
+        }
+        fn stop_request(&self) -> anyhow::Result<Option<Request>> {
+            Ok((self.approved && self.mode == "stop").then_some(Request::AfterRun))
+        }
+    }
+    for mode in ["reject", "changed", "stop", "lost"] {
+        let dir = tempfile::tempdir()?;
+        let mut journal = Journal::open(dir.path())?;
+        let id = journal.start(Path::new("q"), "digest")?.id;
+        journal.apply(&id, Event::Depart)?;
+        let q = parse(
+            "version: 1\nquest: q\nmirrored: true\nparty: p\nconfirm_departure: true\nallow_quartz: true\nruns: 2\nsupport: {}\nturns: [{wave: 1, actions: []}]\nap_cost: 40\napples: [{type: quartz, limit: 2}]",
+        )?;
+        let mut runner = Runner::new(q, journal.apply(&id, Event::Victory)?, None);
+        let mut o: Observation = serde_json::from_str(
+            r#"{"id":1,"screen":"support","capture_origins":{"skills":43,"master":117,"cards":86},"geometry":{"rect":[98,39,697,392],"window":1,"points_size":[868,440],"pixels":[868,440]}}"#,
+        )?;
+        runner.resume_repeat_support(&o)?;
+        runner.record(&mut journal, Event::Select(Quartz, None, 8))?;
+        o.screen = "confirm".into();
+        o.confirm_at = Some([445. / 697., 317. / 392.]);
+        o.ap = Some(5);
+        o.ap_cap = Some(142);
+        o.after_ap = Some(147);
+        o.quantity = Some(1);
+        o.quantity_max = Some(1);
+        o.selected = Some(Quartz);
+        o.stock.insert(Quartz, 8);
+        let mut sim = Sim {
+            o,
+            mode,
+            approved: false,
+            sent: 0,
+        };
+        let result = drive(&mut sim, &mut runner, &mut journal, &AtomicBool::new(false));
+        assert!(sim.approved, "{mode} {result:?}");
+        assert_eq!(sim.sent, u32::from(mode == "lost"), "{mode} {result:?}");
+        let usage = journal.get(&id)?.usage;
+        assert_eq!(usage.pending, (mode == "lost").then_some(Quartz));
+        assert_eq!(
+            usage.counts.get(&Quartz).copied().unwrap_or_default(),
+            sim.sent
+        );
+    }
+    Ok(())
 }

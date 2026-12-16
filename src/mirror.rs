@@ -803,17 +803,24 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
         ("refill", RefillTop) if calibrated && g.calibrated_viewport(now.mirror_canvas) => {
             Point(541. / 697., 70. / 392.)
         }
-        ("refill_top", Apple(kind @ crate::config::Fruit::Gold))
-            if calibrated && g.calibrated_viewport(now.mirror_canvas) =>
+        ("refill_top", Apple(kind))
+            if calibrated && kind.upper() && g.calibrated_viewport(now.mirror_canvas) =>
         {
-            let [x, y] = *now.items.get(&kind).context("黄金の果実不明")?;
+            let [x, y] = *now.items.get(&kind).context("回復上段の対象不明")?;
+            let band = if kind == crate::config::Fruit::Quartz {
+                0.23..=0.26
+            } else {
+                0.43..=0.47
+            };
             ensure!(
-                (0.26..=0.29).contains(&x) && (0.43..=0.47).contains(&y),
-                "黄金の果実の位置不一致"
+                (0.26..=0.29).contains(&x) && band.contains(&y),
+                "上段の回復対象の位置不一致"
             );
             Point(x, y)
         }
-        ("refill", Apple(kind)) if !calibrated || kind != crate::config::Fruit::Gold => {
+        ("refill", Apple(kind))
+            if kind != crate::config::Fruit::Quartz && (!calibrated || !kind.upper()) =>
+        {
             let [x, y] = *now.items.get(&kind).context("回復対象不明")?;
             Point(x, y)
         }
@@ -834,6 +841,8 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
         }
         ("confirm", Confirm(kind))
             if now.selected == Some(kind)
+                && (kind != crate::config::Fruit::Quartz
+                    || (calibrated && now.quantity == Some(1)))
                 && if calibrated {
                     now.ap
                         .and_then(|ap| ap.checked_add(1))

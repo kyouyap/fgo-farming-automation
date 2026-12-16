@@ -144,6 +144,7 @@ pub fn item_key(kind: Fruit) -> &'static str {
         Fruit::Blue => ApRecoveryItem::Bronze,
         Fruit::Silver => ApRecoveryItem::Silver,
         Fruit::Gold => ApRecoveryItem::Gold,
+        Fruit::Quartz => ApRecoveryItem::Rainbow,
     })
     .template_key
 }
@@ -158,7 +159,7 @@ pub(crate) fn gain(kind: Fruit, cap: u32) -> u32 {
         Fruit::Bronze => 10,
         Fruit::Blue => 40,
         Fruit::Silver => cap / 2,
-        Fruit::Gold => cap,
+        Fruit::Gold | Fruit::Quartz => cap,
     }
 }
 impl RefillAp {
@@ -195,9 +196,15 @@ pub(crate) fn confirm_amounts(o: &Observation, cost: u32) -> Option<(u32, u32, u
 }
 
 pub fn next(q: &Quest, used: &Usage, o: &Observation) -> Decision {
-    choose(q, used, o, false)
+    choose(q, used, o, &[])
 }
-pub(crate) fn choose(q: &Quest, used: &Usage, o: &Observation, gold_empty: bool) -> Decision {
+pub(crate) fn choose(q: &Quest, used: &Usage, o: &Observation, empty: &[Fruit]) -> Decision {
+    if q.apples.iter().any(|a| {
+        a.kind == Fruit::Quartz
+            && (!q.allow_quartz || !q.mirrored || !q.confirm_departure || a.batch_max.is_some())
+    }) {
+        return Stop("聖晶石の個別承認設定がありません");
+    }
     if used.pending.is_some() {
         return Wait;
     }
@@ -283,8 +290,8 @@ pub(crate) fn choose(q: &Quest, used: &Usage, o: &Observation, gold_empty: bool)
                     None => 1,
                 },
                 Fruit::Blue => shortage.div_ceil(40),
-                Fruit::Gold => {
-                    if gold_empty {
+                Fruit::Gold | Fruit::Quartz => {
+                    if empty.contains(&a.kind) {
                         continue;
                     }
                     return tentative.unwrap_or(Act(Intent::RefillTop));

@@ -20,6 +20,7 @@ pub enum Kind {
     CommandSpell1,
     CommandSpell2,
     CommandSpell3,
+    Quartz,
 }
 
 impl Kind {
@@ -47,12 +48,14 @@ pub enum Answer {
     Approve,
     Reject,
     CommandSpell(u8),
+    Quartz,
 }
 
 impl Answer {
     fn matches(self, kind: Kind) -> bool {
         match self {
-            Self::Approve => kind.command_spell_slot().is_none(),
+            Self::Approve => kind.command_spell_slot().is_none() && kind != Kind::Quartz,
+            Self::Quartz => kind == Kind::Quartz,
             Self::Reject => true,
             Self::CommandSpell(slot) => kind.command_spell_slot() == Some(slot),
         }
@@ -189,6 +192,25 @@ fn publish(path: &Path, value: &impl Serialize) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn quartz_rejects_other_prompt_answers_and_replay() -> Result<()> {
+        let workspace = tempfile::tempdir()?;
+        let stop = workspace.path().join("stop-fixture");
+        let channel = Channel::create(&stop)?;
+        let first = channel.publish("run", Kind::Quartz)?;
+        let prompt = pending(&stop, "run")?.unwrap();
+        for answer in [Answer::Approve, Answer::CommandSpell(1)] {
+            assert!(respond(&stop, "run", &prompt.challenge, answer).is_err());
+        }
+        respond(&stop, "run", &prompt.challenge, Answer::Quartz)?;
+        assert_eq!(first.answer()?, Some(Answer::Quartz));
+        drop(first);
+        let _second = channel.publish("run", Kind::Quartz)?;
+        assert!(respond(&stop, "run", &prompt.challenge, Answer::Quartz).is_err());
+        assert!(!Answer::Quartz.matches(Kind::Start));
+        assert!(!Answer::Quartz.matches(Kind::CommandSpell1));
+        Ok(())
+    }
     #[test]
     fn a_reply_cannot_approve_the_next_action() -> Result<()> {
         let workspace = tempfile::tempdir()?;

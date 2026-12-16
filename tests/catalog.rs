@@ -484,6 +484,33 @@ apples: [{type: gold, limit: 1}, {type: blue, limit: 1}]",
     }
     cat.preflight(&q).unwrap();
 
+    let mut quartz = q.clone();
+    quartz.allow_quartz = true;
+    quartz.confirm_departure = true;
+    quartz.apples.push(fgo::config::Apple {
+        kind: fgo::config::Fruit::Quartz,
+        limit: 1,
+        batch_max: None,
+    });
+    let error = cat.preflight(&quartz).unwrap_err().to_string();
+    for name in ["item-quartz", "confirm-quartz-one", "preview-kind-quartz"] {
+        assert!(error.contains(name), "{error}");
+        pattern(&root.join(format!("{name}.png")), 16, 16, 0, 255);
+    }
+    let mut counts: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("counts.json")).unwrap()).unwrap();
+    counts["quartz"] = counts["gold"].clone();
+    fs::write(root.join("counts.json"), counts.to_string()).unwrap();
+    assert!(
+        cat.preflight(&quartz)
+            .unwrap_err()
+            .to_string()
+            .contains("counts.json (quartz)")
+    );
+    counts["quartz"] = serde_json::json!([0.61, 0.17, 0.07, 0.055]);
+    fs::write(root.join("counts.json"), counts.to_string()).unwrap();
+    cat.preflight(&quartz).unwrap();
+
     for (key, width, height, low, high) in [
         ("item-blue", 185, 69, 0, 255),
         ("preview-kind-gold", 193, 80, 0, 255),

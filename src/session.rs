@@ -184,7 +184,7 @@ pub trait Device {
         _before: &Observation,
     ) -> Result<confirmation::Outcome> {
         ensure!(
-            kind.command_spell_slot().is_none(),
+            kind.command_spell_slot().is_none() && kind != confirmation::Kind::Quartz,
             "令呪には専用の手動承認が必要です"
         );
         self.accept_departure(quest, run.wins)
@@ -304,6 +304,17 @@ impl Device for Live {
         before: &Observation,
     ) -> Result<confirmation::Outcome> {
         let spell = kind.command_spell_slot();
+        let quartz = kind == confirmation::Kind::Quartz;
+        if quartz {
+            ensure!(
+                quest.allow_quartz
+                    && quest.confirm_departure
+                    && quest.mirrored
+                    && before.selected == Some(config::Fruit::Quartz)
+                    && before.quantity == Some(1),
+                "聖晶石の使用条件を満たしていません"
+            );
+        }
         if spell.is_some() {
             ensure!(
                 quest.mirrored && quest.confirm_departure,
@@ -311,11 +322,18 @@ impl Device for Live {
             );
         }
         let Some(channel) = &self.confirmations else {
-            if let Some(slot) = spell {
-                println!(
-                    "令呪の使用確認　{} / {} / 前衛 {}。令呪を1画使いNPをチャージします。「令呪{}」で承認。空欄で中止",
-                    quest.quest, quest.party, slot, slot
-                );
+            if spell.is_some() || quartz {
+                if let Some(slot) = spell {
+                    println!(
+                        "令呪の使用確認　{} / {} / 前衛 {}。令呪を1画使いNPをチャージします。「令呪{}」で承認。空欄で中止",
+                        quest.quest, quest.party, slot, slot
+                    );
+                } else {
+                    println!(
+                        "{} / {}　AP回復に聖晶石を1個使います。「聖晶石1」で今回だけ承認。空欄で中止",
+                        quest.quest, quest.party
+                    );
+                }
                 let (sender, receiver) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
                     let _ = sender.send(approve_confirmation(std::io::stdin().lock(), kind));
@@ -327,12 +345,12 @@ impl Device for Live {
                         Ok(reply) => return reply.map(|()| confirmation::Outcome::Approved),
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                            bail!("令呪の承認を受け取れません")
+                            bail!("個別承認を受け取れません")
                         }
                     }
                     if check.elapsed() >= Duration::from_millis(500) {
                         crate::mirror::same_target(before, &self.observe()?)
-                            .context("令呪の承認中に画面が変わりました")?;
+                            .context("個別承認中に画面が変わりました")?;
                         check = Instant::now();
                     }
                 }
@@ -348,6 +366,7 @@ impl Device for Live {
             ensure!(!self.cancel.load(Ordering::SeqCst), "手動停止");
             match self.stop_request()? {
                 Some(Request::Immediate) => bail!("手動停止"),
+                Some(Request::AfterRun) if quartz => bail!("聖晶石の使用前に停止しました"),
                 Some(Request::AfterRun) if spell.is_some() => bail!("令呪の使用前に停止しました"),
                 Some(Request::AfterRun) => return Ok(confirmation::Outcome::StoppedAfterRun),
                 None => {}
@@ -368,9 +387,16 @@ impl Device for Live {
                 continue;
             }
             match pending.answer()? {
-                Some(confirmation::Answer::Approve | confirmation::Answer::CommandSpell(_)) => {
+                Some(
+                    confirmation::Answer::Approve
+                    | confirmation::Answer::CommandSpell(_)
+                    | confirmation::Answer::Quartz,
+                ) => {
                     self.approved_epoch = Some(epoch);
                     return Ok(confirmation::Outcome::Approved);
+                }
+                Some(confirmation::Answer::Reject) if quartz => {
+                    bail!("聖晶石の使用を取り消しました")
                 }
                 Some(confirmation::Answer::Reject) if spell.is_some() => {
                     bail!("令呪の承認を取り消しました")
@@ -379,13 +405,13 @@ impl Device for Live {
                 None => {}
             }
             if check.elapsed() >= Duration::from_millis(500) {
-                crate::mirror::same_target(&witness, &self.observe()?).context(
-                    if spell.is_some() {
-                        "令呪の承認中に画面が変わりました"
-                    } else {
-                        "出撃確認中に画面が変わりました"
-                    },
-                )?;
+                crate::mirror::same_target(&witness, &self.observe()?).context(if quartz {
+                    "聖晶石の承認中に画面が変わりました"
+                } else if spell.is_some() {
+                    "令呪の承認中に画面が変わりました"
+                } else {
+                    "出撃確認中に画面が変わりました"
+                })?;
                 check = Instant::now();
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -591,7 +617,14 @@ pub fn safe_resume(j: &mut Journal, id: &str, digest: &str, o: &Observation) -> 
     Ok(run)
 }
 fn approve_confirmation(mut input: impl std::io::BufRead, kind: confirmation::Kind) -> Result<()> {
-    if let Some(slot) = kind.command_spell_slot() {
+    if kind == confirmation::Kind::Quartz {
+        let mut reply = String::new();
+        input.read_line(&mut reply)?;
+        ensure!(
+            matches!(reply.as_str(), "聖晶石1\n" | "聖晶石1\r\n"),
+            "聖晶石の使用を中止しました"
+        );
+    } else if let Some(slot) = kind.command_spell_slot() {
         let mut reply = String::new();
         input.read_line(&mut reply)?;
         let line = reply
@@ -911,12 +944,15 @@ pub fn drive(
             guard(&before, &now, action.clone())?
         };
         let confirm = r.confirmation_for(&action);
-        let uses_spell = matches!(action, Intent::CommandSpell(..));
+        let guarded_cost = matches!(
+            action,
+            Intent::CommandSpell(..) | Intent::Confirm(config::Fruit::Quartz)
+        );
         if let Some(kind) = confirm {
             let answer = d.confirm_input(&r.q, &r.run, kind, &now)?;
             ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
             if answer == confirmation::Outcome::StoppedAfterRun {
-                ensure!(!uses_spell, "令呪の使用前に停止しました");
+                ensure!(!guarded_cost, "消費前に停止しました");
                 let reason = stop_reason.unwrap_or(monitor_stop::BEFORE_DEPARTURE);
                 if reason == monitor_stop::AFTER_RESULTS {
                     checked.verify_latest(&d.observe()?)?;
@@ -939,14 +975,14 @@ pub fn drive(
             );
         }
         let pause = gesture_wait(&checked);
-        let sent = d.send_guarded(checked, stop_reason.is_some() || uses_spell, |request| {
+        let sent = d.send_guarded(checked, stop_reason.is_some() || guarded_cost, |request| {
             ensure!(
                 !cancel.load(Ordering::SeqCst) && request != Some(Request::Immediate),
                 "手動停止"
             );
             ensure!(
-                !uses_spell || request != Some(Request::AfterRun),
-                "令呪の使用前に停止しました"
+                !guarded_cost || request != Some(Request::AfterRun),
+                "消費前に停止しました"
             );
             if let Some(reason) = stop_reason
                 && request == Some(Request::AfterRun)
@@ -1745,6 +1781,14 @@ turns: [{wave: 1, actions: []}]
         assert!(cancel.load(Ordering::SeqCst));
     }
 
+    #[test]
+    fn quartz_requires_one_exact_reply() {
+        let kind = confirmation::Kind::Quartz;
+        for reply in ["", "出撃\n", "令呪1\n", "聖晶石1", "聖晶石2\n", "はい\n"] {
+            assert!(approve_confirmation(reply.as_bytes(), kind).is_err());
+        }
+        assert!(approve_confirmation("聖晶石1\n".as_bytes(), kind).is_ok());
+    }
     #[test]
     fn departure_is_opt_in_and_fails_closed() {
         for reply in ["", "\n", "yes\n", "出撃する\n"] {

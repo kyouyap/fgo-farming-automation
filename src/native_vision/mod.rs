@@ -119,7 +119,7 @@ const WIN: Anchor = Anchor {
     ..anchor("upstream-jp-bond", 38, 82, 175, 40)
 };
 const CONFIRM_BUTTON: Anchor = anchor("confirm-ok", 370, 294, 148, 43);
-const CONFIRM_KINDS: [(Anchor, Fruit, &str); 4] = [
+const CONFIRM_KINDS: [(Anchor, Fruit, &str); 5] = [
     (
         anchor("preview-kind-bronze", 145, 53, 192, 80),
         Fruit::Bronze,
@@ -140,6 +140,11 @@ const CONFIRM_KINDS: [(Anchor, Fruit, &str); 4] = [
         Fruit::Gold,
         "黄金",
     ),
+    (
+        anchor("preview-kind-quartz", 145, 53, 192, 80),
+        Fruit::Quartz,
+        "聖晶石",
+    ),
 ];
 const FRUIT_DIALOG: Anchor = anchor("preview-fruit-dialog", 233, 15, 212, 40);
 const REFILL_TOP: Anchor = anchor("preview-refill-top", 525, 53, 30, 177);
@@ -149,6 +154,7 @@ const REFILL_CLOSE: Anchor = anchor("preview-refill-close", 267, 314, 138, 45);
 const SILVER: Anchor = anchor("item-silver", 148, 76, 184, 69);
 const BRONZE: Anchor = anchor("item-bronze", 148, 237, 184, 69);
 const BLUE: Anchor = anchor("item-blue", 148, BLUE_Y - 34, 184, 69);
+const QUARTZ: Anchor = anchor("item-quartz", 148, QUARTZ_Y - 34, 184, 69);
 const GOLD: Anchor = anchor("item-gold", 148, GOLD_Y - 34, 184, 69);
 
 pub(crate) fn validate_mirrored_template(path: &Path) -> Result<()> {
@@ -163,6 +169,7 @@ pub(crate) fn validate_mirrored_template(path: &Path) -> Result<()> {
         BRONZE,
         BLUE,
         GOLD,
+        QUARTZ,
         REPEAT,
         REPEAT_BUTTON,
     ];
@@ -212,14 +219,17 @@ struct CountRegions {
     bronze: [f64; 4],
     blue: Option<[f64; 4]>,
     gold: Option<[f64; 4]>,
+    quartz: Option<[f64; 4]>,
 }
 
+const QUARTZ_Y: usize = 97;
 const GOLD_Y: usize = 178;
 const BLUE_Y: usize = 191;
 
 pub(crate) fn valid_refill_region(key: &str, region: [f64; 4]) -> bool {
     let y = match key {
         "gold" => GOLD_Y,
+        "quartz" => QUARTZ_Y,
         "blue" => BLUE_Y,
         _ => return true,
     };
@@ -448,6 +458,9 @@ impl Recognizer {
             screen: "refill_top",
             ..Default::default()
         };
+        if let Some(region) = self.count_regions.as_ref().and_then(|r| r.quartz) {
+            self.read_extra_row(frame, &mut result, Fruit::Quartz, region);
+        }
         if let Some(region) = self.count_regions.as_ref().and_then(|r| r.gold) {
             self.read_extra_row(frame, &mut result, Fruit::Gold, region);
         }
@@ -465,6 +478,7 @@ impl Recognizer {
     ) {
         let (key, band, y) = match kind {
             Fruit::Gold => ("gold", GOLD, GOLD_Y),
+            Fruit::Quartz => ("quartz", QUARTZ, QUARTZ_Y),
             Fruit::Blue => ("blue", BLUE, BLUE_Y),
             _ => return,
         };
@@ -530,7 +544,11 @@ impl Recognizer {
         }
         let (ap, cap) = self.read_current_ap(frame)?;
         let (after_ap, after_cap) = ocr::ap(&frame.patch(Rect(330, 244, 107, 20))?)?;
-        let prefix = format!("{name}の果実の消費数:");
+        let prefix = if kind == Fruit::Quartz {
+            "聖晶石の消費数:".to_owned()
+        } else {
+            format!("{name}の果実の消費数:")
+        };
         let quantity = ocr::japanese_at_scales(
             &frame.patch(Rect(226, 191, 220, 19))?,
             &[2, 3, 4, 5, 7],

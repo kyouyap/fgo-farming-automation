@@ -265,6 +265,12 @@ pub enum Fruit {
     Blue,
     Silver,
     Gold,
+    Quartz,
+}
+impl Fruit {
+    pub(crate) fn upper(self) -> bool {
+        matches!(self, Self::Gold | Self::Quartz)
+    }
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -1281,6 +1287,8 @@ pub struct Quest {
     #[serde(default)]
     pub apples: Vec<Apple>,
     #[serde(default)]
+    pub allow_quartz: bool,
+    #[serde(default)]
     pub initial_refill: bool,
     #[serde(default)]
     pub ap_cost: Option<u32>,
@@ -1513,6 +1521,19 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
     ensure!(
         q.mirrored || q.treat_support_like_own_servant,
         "treat_support_like_own_servant: false はミラーリングのみ"
+    );
+    let quartz = q.apples.iter().find(|a| a.kind == Fruit::Quartz);
+    ensure!(
+        match quartz {
+            None => !q.allow_quartz,
+            Some(item) =>
+                q.allow_quartz
+                    && q.mirrored
+                    && q.confirm_departure
+                    && item.limit > 0
+                    && item.batch_max.is_none(),
+        },
+        "聖晶石には allow_quartz: true、ミラーリング、出撃確認、正の上限が必要です。まとめて使用できません"
     );
     let mirrored_recovery = q.mirrored && q.apples.iter().any(|a| a.limit > 0);
     ensure!(
@@ -2323,6 +2344,7 @@ impl Quest {
         q.support.preferred_ces.clear();
         q.support.require_both_normal_and_reward_match = false;
         q.apples.clear();
+        q.allow_quartz = false;
         q.initial_refill = false;
         q.loot = None;
         q.flow.clear();

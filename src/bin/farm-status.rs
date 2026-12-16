@@ -64,6 +64,16 @@ enum Action {
         #[arg(value_parser = ["approve", "reject"])]
         answer: String,
     },
+    Quartz {
+        run_id: String,
+        pid: i32,
+        #[arg(long)]
+        process_token: String,
+        #[arg(long)]
+        challenge: String,
+        #[arg(value_parser = ["approve", "reject"])]
+        answer: String,
+    },
     CommandSpell {
         run_id: String,
         pid: i32,
@@ -1193,13 +1203,20 @@ fn control(
     bail!("この環境ではモニターから操作できません")
 }
 
+#[derive(Clone, Copy)]
+enum Approval {
+    Departure,
+    Spell(u8),
+    Quartz,
+}
+
 fn answer_confirmation(
     selection: &Selection,
     run_id: &str,
     expected_pid: i32,
     process_token: &str,
     challenge: &str,
-    spell_slot: Option<u8>,
+    approval: Approval,
     approve: bool,
 ) -> Result<()> {
     ensure!(
@@ -1214,12 +1231,7 @@ fn answer_confirmation(
             && snapshot.run_id == run_id,
         "実行プロセスまたは台帳が変わりました。再確認してください"
     );
-    let answer = checked_answer(
-        snapshot.confirmation.as_ref(),
-        challenge,
-        spell_slot,
-        approve,
-    )?;
+    let answer = checked_answer(snapshot.confirmation.as_ref(), challenge, approval, approve)?;
     let request = snapshot
         .stop_request
         .filter(|request| request.token == process_token)
@@ -1230,17 +1242,24 @@ fn answer_confirmation(
 fn checked_answer(
     prompt: Option<&Prompt>,
     challenge: &str,
-    spell_slot: Option<u8>,
+    approval: Approval,
     approve: bool,
 ) -> Result<Answer> {
+    use fgo::session::confirmation::Kind;
     ensure!(
         prompt.is_some_and(|prompt| prompt.challenge == challenge
-            && prompt.kind.command_spell_slot() == spell_slot),
+            && match approval {
+                Approval::Departure =>
+                    prompt.kind.command_spell_slot().is_none() && prompt.kind != Kind::Quartz,
+                Approval::Spell(slot) => prompt.kind.command_spell_slot() == Some(slot),
+                Approval::Quartz => prompt.kind == Kind::Quartz,
+            }),
         "操作確認または対象枠が変わりました。画面を再確認してください"
     );
-    Ok(match (approve, spell_slot) {
-        (true, Some(slot)) => Answer::CommandSpell(slot),
-        (true, None) => Answer::Approve,
+    Ok(match (approve, approval) {
+        (true, Approval::Spell(slot)) => Answer::CommandSpell(slot),
+        (true, Approval::Quartz) => Answer::Quartz,
+        (true, Approval::Departure) => Answer::Approve,
         (false, _) => Answer::Reject,
     })
 }
@@ -1265,6 +1284,21 @@ fn main() -> Result<()> {
             process_token.as_deref(),
             pause_epoch,
         ),
+        Some(Action::Quartz {
+            run_id,
+            pid,
+            process_token,
+            challenge,
+            answer,
+        }) => answer_confirmation(
+            &selection,
+            &run_id,
+            pid,
+            &process_token,
+            &challenge,
+            Approval::Quartz,
+            answer == "approve",
+        ),
         Some(Action::Departure {
             run_id,
             pid,
@@ -1277,7 +1311,7 @@ fn main() -> Result<()> {
             pid,
             &process_token,
             &challenge,
-            None,
+            Approval::Departure,
             answer == "approve",
         ),
         Some(Action::CommandSpell {
@@ -1293,7 +1327,7 @@ fn main() -> Result<()> {
             pid,
             &process_token,
             &challenge,
-            Some(slot),
+            Approval::Spell(slot),
             answer == "approve",
         ),
         Some(Action::Preflight) => {
@@ -1317,6 +1351,23 @@ mod tests {
     use super::*;
     use fgo::session::confirmation::Kind;
 
+    #[test]
+    fn quartz_requires_a_separate_command() {
+        let prompt = Prompt {
+            run_id: "run".into(),
+            challenge: "one".into(),
+            kind: Kind::Quartz,
+        };
+        let check = |a| checked_answer(Some(&prompt), "one", a, true);
+        assert!(check(Approval::Departure).is_err());
+        assert!(check(Approval::Spell(1)).is_err());
+        assert_eq!(check(Approval::Quartz).unwrap(), Answer::Quartz);
+        assert!(checked_answer(Some(&prompt), "old", Approval::Quartz, true).is_err());
+        assert_eq!(
+            checked_answer(Some(&prompt), "one", Approval::Quartz, false).unwrap(),
+            Answer::Reject
+        );
+    }
     #[test]
     fn reservations_disable_replay_and_distinguish_spent_from_pending() {
         let mut r = Run::default();
@@ -1380,17 +1431,24 @@ mod tests {
             else {
                 panic!("令呪確認引数を読み取れません");
             };
-            let result = checked_answer(Some(&prompt), &challenge, Some(slot), answer == "approve");
+            let result = checked_answer(
+                Some(&prompt),
+                &challenge,
+                Approval::Spell(slot),
+                answer == "approve",
+            );
             if requested == "2" {
                 assert_eq!(result?, Answer::CommandSpell(2));
             } else {
                 assert!(result.is_err());
             }
         }
-        assert!(checked_answer(Some(&prompt), &prompt.challenge, None, true).is_err());
-        assert!(checked_answer(Some(&prompt), "ask-expired", Some(2), true).is_err());
+        assert!(
+            checked_answer(Some(&prompt), &prompt.challenge, Approval::Departure, true).is_err()
+        );
+        assert!(checked_answer(Some(&prompt), "ask-expired", Approval::Spell(2), true).is_err());
         assert_eq!(
-            checked_answer(Some(&prompt), &prompt.challenge, Some(2), false)?,
+            checked_answer(Some(&prompt), &prompt.challenge, Approval::Spell(2), false)?,
             Answer::Reject
         );
         Ok(())
