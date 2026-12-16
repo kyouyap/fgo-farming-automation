@@ -110,6 +110,7 @@ fn offline_bridge(case: &str) {
 fn monitor_confirms_each_departure_and_rejects_stale_or_cancelled_prompts() {
     for case in [
         "gui-approve",
+        "gui-pause",
         "gui-reject",
         "gui-stop",
         "gui-display",

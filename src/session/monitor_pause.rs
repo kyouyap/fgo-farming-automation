@@ -305,6 +305,42 @@ mod tests {
     }
 
     #[test]
+    fn quartz_approval_before_pause_cannot_dispatch_after_resume() -> Result<()> {
+        // This is the live pre-dispatch sequence in miniature: the Quartz
+        // dialog was approved at `approved_epoch`, then the monitor paused and
+        // resumed before the final mirrored-frame send.
+        let file = tempfile::NamedTempFile::new()?;
+        let mut gate = Gate::new(file.reopen()?)?;
+        let cancel = AtomicBool::new(false);
+        let approved_epoch = gate.sample_with_display(&cancel, false)?.epoch;
+
+        State::request_with_display(file.as_file(), approved_epoch, true, || false)?;
+        let paused = gate.sample_with_display(&cancel, false)?;
+        State::request_with_display(file.as_file(), paused.epoch, false, || false)?;
+        let resumed = gate.sample_with_display(&cancel, false)?;
+
+        assert_ne!(approved_epoch, resumed.epoch);
+        assert!(
+            crate::mirror::require_approval_epoch(Some(approved_epoch), resumed.epoch).is_err()
+        );
+
+        // Even if the caller accidentally reached the actual dispatch gate
+        // with the stale revision, it refuses the write before a tap occurs.
+        let sent = Cell::new(false);
+        assert!(!gate.dispatch_with_display(
+            approved_epoch,
+            true,
+            || false,
+            || {
+                sent.set(true);
+                Ok(())
+            }
+        )?);
+        assert!(!sent.get());
+        Ok(())
+    }
+
+    #[test]
     fn sleep_invalidates_the_capture_and_stays_paused_on_wake() -> Result<()> {
         let file = tempfile::NamedTempFile::new()?;
         let mut gate = Gate::new(file.reopen()?)?;

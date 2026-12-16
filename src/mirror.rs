@@ -38,6 +38,17 @@ fn transient_calibration_error(error: &anyhow::Error) -> bool {
     ) || message.contains("mirroring calibration")
 }
 
+// A cost approval is valid only for the pause revision on which it was shown.
+// Keeping this check separate makes the pre-dispatch boundary testable without
+// a live mirroring transport.
+pub(crate) fn require_approval_epoch(approved: Option<u64>, epoch: u64) -> Result<()> {
+    ensure!(
+        approved.is_none_or(|approved| approved == epoch),
+        "一時停止後に承認を取り直してください"
+    );
+    Ok(())
+}
+
 const CALIBRATION_RETRIES: [u64; 7] = [200, 400, 800, 1_600, 2_600, 3_600, 4_800];
 
 impl Geometry {
@@ -1247,10 +1258,7 @@ impl Mirror {
             if animation && epoch != approved.snapshot.pause_epoch {
                 return Ok(None);
             }
-            ensure!(
-                approved_epoch.is_none_or(|approved| approved == epoch),
-                "一時停止後に承認を取り直してください"
-            );
+            require_approval_epoch(approved_epoch, epoch)?;
             let mut interrupted = false;
             let Some(live) = approved.verify_for_send(|| {
                 ensure!(
@@ -1365,7 +1373,6 @@ mod report_tests {
         );
         assert!(arm_unless_stopped(&cancel, || panic!("stopped before arming")).is_err());
     }
-
     #[test]
     fn calibrated_crop_maps_back_to_window_points_and_rejects_drift() {
         let canvas = crate::config::MirrorCanvas {

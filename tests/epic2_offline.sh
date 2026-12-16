@@ -38,6 +38,8 @@ archived() {
     printf '%s\n' "$log"
     grep -Fq "test result: ok. $count passed;" <<<"$log"
 }
+# The runner pauses while the display sleeps, which stalls the monitor fixtures.
+caffeinate -du -w $$ &
 revision="$(git rev-parse HEAD)"
 echo "Offline tests starting at $revision"
 cargo fmt --check

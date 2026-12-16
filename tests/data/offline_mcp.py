@@ -44,6 +44,12 @@ def server(case):
                 import signal
                 os.kill(os.getppid(), signal.SIGINT)
             captures += 1
+            # The prompt disappears once the runner accepts the answer, so this
+            # pause lands between the approval and the final tap.
+            if (Path("pause.json").exists() and not list(Path(".local").rglob("pending.json"))):
+                for command in json.loads(Path("pause.json").read_text()):
+                    subprocess.run(command, check=True, timeout=10, stdout=subprocess.DEVNULL)
+                Path("pause.json").rename("paused")
             if case == "crops-changed" and captures == 2:
                 image[:, image.shape[1] // 4:image.shape[1] // 3] = 0
             if not testing_recovery and captures == 3:
@@ -294,6 +300,16 @@ def exercise_monitor(root, binary, monitor, case):
                        and not state.get("confirmation") and taps() == 2)
         respond(ok=False)
         assert settled["wins"] == 0 and taps() == 2
+    elif case == "gui-pause":
+        base = [monitor, "--root", str(root), "--profile", "q.yaml", "control", run, pid]
+        (root / "pause.json").write_text(json.dumps([
+            [*base, mode, "--process-token", token, "--pause-epoch", str(epoch)]
+            for epoch, mode in enumerate(["pause", "continue"])]))
+        respond()
+        settled = wait(lambda state: state["state"] == "停止"
+                       and "承認を取り直してください" in state["detail"])
+        assert (root / "paused").exists()
+        assert settled["departures"] == 0 and taps() == 1
     elif case == "gui-reject":
         respond(answer="reject")
         settled = wait(lambda state: state["state"] == "停止" and "取り消しました" in state["detail"])
