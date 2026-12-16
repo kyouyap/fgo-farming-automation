@@ -1,18 +1,25 @@
 //! A clip of sampled observations, with no capture or input path of its own.
 use super::{check_directory, create_private_directory};
 use crate::{
+    config::{RecordScope, RecordWindow},
+    mirror::Geometry,
     native_vision::recording_rgb,
     vision::{Frame, MAX_DIAGNOSTIC_FRAME_BYTES, Observation},
 };
 use anyhow::{Context, Result};
 use std::{
+    collections::VecDeque,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    thread::JoinHandle,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const SIZE: [usize; 2] = [320, 180];
 const FRAME_MS: u16 = 250;
 const MAX_FRAMES: usize = 240;
+// A full-run recording is written as one file a minute, so memory stays at
+// the same bound as a battle clip. It ends after an hour.
+const RUN_FILES: usize = 60;
 const PROOF_AGE: Duration = Duration::from_secs(2);
 
 #[derive(PartialEq, Eq)]
@@ -20,6 +27,7 @@ enum Screen {
     Battle(u8, u32),
     Cards,
     SkillAnimation(u8, u32),
+    Run(String),
 }
 
 #[derive(PartialEq, Eq)]
@@ -31,57 +39,82 @@ struct View {
 }
 
 impl View {
-    fn read(o: &Observation) -> Option<Self> {
-        if !o.safe_capture_surface()
-            || o.skill_choice.is_some()
-            || o.skill_target.is_some()
-            || o.order_change.is_some()
-        {
-            return None;
-        }
+    fn read(o: &Observation, scope: RecordScope) -> Option<Self> {
         let counts = || {
             o.wave
                 .zip(o.turn)
                 .filter(|&(w, t)| w > 0 && t >= u32::from(w))
         };
-        let screen = match o.screen.as_str() {
-            "battle" => {
-                let (wave, turn) = counts()?;
-                Screen::Battle(wave, turn)
-            }
-            "cards" if o.picks <= 2 && o.cards.iter().any(Option::is_some) => Screen::Cards,
-            "skill_animation" if o.capture_origins.is_some() => {
-                let (wave, turn) = counts()?;
-                Screen::SkillAnimation(wave, turn)
-            }
-            _ => return None,
-        };
         let mut crop = o.geometry.rect;
-        if let Some(origins) = &o.capture_origins {
-            crop[0] = match screen {
-                Screen::Cards => origins.cards,
-                _ => origins.skills,
+        let screen = if scope == RecordScope::Run {
+            if o.screen_overlap || !identified(&o.screen) {
+                return None;
+            }
+            Screen::Run(o.screen.clone())
+        } else {
+            if !o.safe_capture_surface()
+                || o.skill_choice.is_some()
+                || o.skill_target.is_some()
+                || o.order_change.is_some()
+            {
+                return None;
+            }
+            let screen = match o.screen.as_str() {
+                "battle" => {
+                    let (wave, turn) = counts()?;
+                    Screen::Battle(wave, turn)
+                }
+                "cards" if o.picks <= 2 && o.cards.iter().any(Option::is_some) => Screen::Cards,
+                "skill_animation" if o.capture_origins.is_some() => {
+                    let (wave, turn) = counts()?;
+                    Screen::SkillAnimation(wave, turn)
+                }
+                _ => return None,
             };
-        }
+            if let Some(origins) = &o.capture_origins {
+                crop[0] = match screen {
+                    Screen::Cards => origins.cards,
+                    _ => origins.skills,
+                };
+            }
+            screen
+        };
+        let [_, _, w, h] = crop.map(u64::from);
+        ((w * 9).abs_diff(h * 16) <= 16)
+            .then(|| Self::bounded(screen, &o.geometry, crop, o.mirror_canvas))
+            .flatten()
+    }
+
+    fn bounded(
+        screen: Screen,
+        geometry: &Geometry,
+        crop: [u32; 4],
+        canvas: Option<[u32; 4]>,
+    ) -> Option<Self> {
         let [x, y, w, h] = crop.map(u64::from);
-        let [outer_x, outer_y, outer_w, outer_h] = o
-            .mirror_canvas
-            .unwrap_or([0, 0, o.geometry.pixels[0], o.geometry.pixels[1]])
+        let [outer_x, outer_y, outer_w, outer_h] = canvas
+            .unwrap_or([0, 0, geometry.pixels[0], geometry.pixels[1]])
             .map(u64::from);
-        (w > h
+        (geometry.window != 0
+            && w > h
             && h > 0
-            && (w * 9).abs_diff(h * 16) <= 16
             && x >= outer_x
             && y >= outer_y
             && x + w <= outer_x + outer_w
             && y + h <= outer_y + outer_h)
             .then_some(Self {
                 screen,
-                window: o.geometry.window,
-                pixels: o.geometry.pixels,
+                window: geometry.window,
+                pixels: geometry.pixels,
                 crop,
             })
     }
+}
+
+/// A full run covers every screen the recognizer names. Screens it could not
+/// name, including another app in the mirror, are recorded as black.
+fn identified(screen: &str) -> bool {
+    !matches!(screen, "" | "unknown" | "loading") && !screen.ends_with("_uncertain")
 }
 
 struct Witness {
@@ -95,29 +128,78 @@ struct Sample {
     rgb: Vec<u8>,
 }
 
+/// Finished minutes of a full-run recording, written away from the input loop.
+struct Files {
+    root: PathBuf,
+    stamp: u64,
+    writer: Option<JoinHandle<Result<PathBuf>>>,
+    saved: Vec<PathBuf>,
+    failure: Option<anyhow::Error>,
+}
+
+impl Files {
+    fn collect(&mut self) {
+        if let Some(writer) = self.writer.take() {
+            match writer.join() {
+                Ok(Ok(path)) => self.saved.push(path),
+                Ok(Err(error)) => self.failure = Some(error),
+                Err(_) => self.failure = Some(anyhow::anyhow!("録画の書き出しが中断しました")),
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct ScreenMovie {
     first: Option<Instant>,
     last_slot: usize,
     previous: Option<Witness>,
-    samples: std::collections::VecDeque<Sample>,
+    samples: VecDeque<Sample>,
     latest: bool,
     first_slot: usize,
+    run: Option<Files>,
 }
 
 impl ScreenMovie {
-    pub(crate) fn new(window: crate::config::RecordWindow) -> Self {
+    pub(crate) fn new(window: RecordWindow, scope: RecordScope, root: &Path) -> Self {
+        if scope == RecordScope::Run {
+            return Self::full_run(root);
+        }
         Self {
-            latest: window == crate::config::RecordWindow::Latest,
+            latest: window == RecordWindow::Latest,
             ..Self::default()
         }
     }
+
+    pub(crate) fn full_run(root: &Path) -> Self {
+        Self {
+            run: Some(Files {
+                root: root.into(),
+                stamp: SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |age| age.as_secs()),
+                writer: None,
+                saved: Vec::new(),
+                failure: None,
+            }),
+            ..Self::default()
+        }
+    }
+
     fn slot(&mut self, now: Instant) -> usize {
         let slot = self.first.map_or(0, |start| {
             (now.saturating_duration_since(start).as_millis() / u128::from(FRAME_MS))
                 .min((usize::MAX - 1) as u128) as usize
         });
-        if self.latest {
+        if self.run.is_some() {
+            if slot >= self.first_slot + MAX_FRAMES {
+                self.last_slot = self.first_slot + MAX_FRAMES - 1;
+                self.rotate();
+                self.first_slot = slot - slot % MAX_FRAMES;
+            }
+            // Clamping at the end makes every later frame fall outside the window.
+            self.last_slot = slot.min(RUN_FILES * MAX_FRAMES - 1);
+        } else if self.latest {
             self.last_slot = slot.max(self.last_slot);
             self.first_slot = (self.last_slot + 1).saturating_sub(MAX_FRAMES);
             while self
@@ -133,6 +215,21 @@ impl ScreenMovie {
         slot
     }
 
+    fn rotate(&mut self) {
+        let samples = std::mem::take(&mut self.samples);
+        let (first, last) = (self.first_slot, self.last_slot);
+        let Some(files) = &mut self.run else { return };
+        files.collect();
+        if samples.is_empty() || files.failure.is_some() {
+            return;
+        }
+        let root = files.root.clone();
+        let prefix = format!(".screen-{}-{:02}-", files.stamp, first / MAX_FRAMES + 1);
+        files.writer = Some(std::thread::spawn(move || {
+            write_movie(&root, &prefix, samples, first, last)
+        }));
+    }
+
     pub(crate) fn gap(&mut self, now: Instant) {
         self.slot(now);
         self.previous = None;
@@ -145,13 +242,39 @@ impl ScreenMovie {
         now: Instant,
         collect: bool,
     ) {
+        let scope = if self.run.is_some() {
+            RecordScope::Run
+        } else {
+            RecordScope::Battle
+        };
+        let view = View::read(observation, scope).filter(|_| frame.id == observation.id);
+        self.witness(frame, view, now, collect);
+    }
+
+    /// A registered panel outside farming, such as a summon or enhancement.
+    /// Only full-run recordings accept these screens.
+    pub(crate) fn observe_panel(
+        &mut self,
+        frame: &Frame,
+        screen: &str,
+        crop: [u32; 4],
+        now: Instant,
+        collect: bool,
+    ) {
+        let view = self
+            .run
+            .as_ref()
+            .and_then(|_| View::bounded(Screen::Run(screen.into()), &frame.geometry, crop, None));
+        self.witness(frame, view, now, collect);
+    }
+
+    fn witness(&mut self, frame: &Frame, view: Option<View>, now: Instant, collect: bool) {
         let slot = self.slot(now);
         if slot < self.first_slot || slot > self.last_slot {
             return;
         }
-        let current = View::read(observation).filter(|view| {
-            frame.id == observation.id
-                && frame.geometry.window == view.window
+        let current = view.filter(|view| {
+            frame.geometry.window == view.window
                 && frame.geometry.pixels == view.pixels
                 && !frame.png.is_empty()
                 && frame.png.len() <= MAX_DIAGNOSTIC_FRAME_BYTES
@@ -178,8 +301,7 @@ impl ScreenMovie {
         {
             return;
         }
-        let Ok(rgb) = recording_rgb(&frame.png, current.view.pixels, current.view.crop, SIZE)
-        else {
+        let Ok(rgb) = fitted(&frame.png, &current.view) else {
             self.previous = None;
             return;
         };
@@ -187,60 +309,111 @@ impl ScreenMovie {
         self.samples.push_back(Sample { slot, rgb });
     }
 
-    pub(crate) fn finish(self, root: &Path) -> Result<Option<PathBuf>> {
+    pub(crate) fn finish(self, root: &Path) -> Result<Vec<PathBuf>> {
         self.finish_at(root, Instant::now())
     }
 
-    fn finish_at(mut self, root: &Path, stopped: Instant) -> Result<Option<PathBuf>> {
+    fn finish_at(mut self, root: &Path, stopped: Instant) -> Result<Vec<PathBuf>> {
         if self.latest {
             self.slot(stopped);
         }
-        if self.samples.is_empty() {
-            return Ok(None);
-        }
-        check_directory(root, false)?;
-        let directory = root.join("recordings");
-        create_private_directory(&directory)?;
-        let mut scratch = tempfile::Builder::new()
-            .prefix(".screen-")
-            .tempfile_in(&directory)?;
-        {
-            let [width, height] = SIZE.map(|n| n as u32);
-            let mut encoder = png::Encoder::new(scratch.as_file_mut(), width, height);
-            encoder.set_color(png::ColorType::Rgb);
-            encoder.set_animated((self.last_slot + 1 - self.first_slot) as u32, 1)?;
-            encoder.set_frame_delay(FRAME_MS, 1000)?;
-            let mut writer = encoder.write_header()?;
-            let black = vec![0; SIZE[0] * SIZE[1] * 3];
-            let mut samples = self.samples.into_iter().peekable();
-            for slot in self.first_slot..=self.last_slot {
-                if samples.peek().is_some_and(|sample| sample.slot == slot) {
-                    writer.write_image_data(&samples.next().unwrap().rgb)?;
-                } else {
-                    writer.write_image_data(&black)?;
+        if self.run.is_some() {
+            self.rotate();
+            let mut files = self.run.take().unwrap();
+            files.collect();
+            return match files.failure {
+                Some(error) => {
+                    Err(error.context(format!("保存できた録画 {}件", files.saved.len())))
                 }
-            }
-            writer.finish()?;
+                None => Ok(files.saved),
+            };
         }
-        check_directory(&directory, true)?;
-        let name = scratch
-            .path()
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(|name| name.strip_prefix('.'))
-            .context("録画ファイル名が不正です")?;
-        let path = directory.join(format!("{name}.apng"));
-        scratch
-            .persist_noclobber(&path)
-            .context("録画を保存できません")?;
-        Ok(Some(path))
+        if self.samples.is_empty() {
+            return Ok(Vec::new());
+        }
+        write_movie(
+            root,
+            ".screen-",
+            self.samples,
+            self.first_slot,
+            self.last_slot,
+        )
+        .map(|path| vec![path])
     }
+}
+
+/// Scale the game area into the clip without distorting a wider phone window.
+fn fitted(png: &[u8], view: &View) -> Result<Vec<u8>> {
+    let [w, h] = [view.crop[2], view.crop[3]].map(|n| n as usize);
+    let size = if (w * 9).abs_diff(h * 16) <= 16 {
+        SIZE
+    } else if w * SIZE[1] > h * SIZE[0] {
+        [SIZE[0], (h * SIZE[0] / w).max(1)]
+    } else {
+        [(w * SIZE[1] / h).max(1), SIZE[1]]
+    };
+    let rgb = recording_rgb(png, view.pixels, view.crop, size)?;
+    if size == SIZE {
+        return Ok(rgb);
+    }
+    let mut canvas = vec![0; SIZE[0] * SIZE[1] * 3];
+    let [left, top] = [(SIZE[0] - size[0]) / 2, (SIZE[1] - size[1]) / 2];
+    for (y, row) in rgb.chunks_exact(size[0] * 3).enumerate() {
+        let start = ((top + y) * SIZE[0] + left) * 3;
+        canvas[start..start + row.len()].copy_from_slice(row);
+    }
+    Ok(canvas)
+}
+
+fn write_movie(
+    root: &Path,
+    prefix: &str,
+    samples: VecDeque<Sample>,
+    first: usize,
+    last: usize,
+) -> Result<PathBuf> {
+    check_directory(root, false)?;
+    let directory = root.join("recordings");
+    create_private_directory(&directory)?;
+    let mut scratch = tempfile::Builder::new()
+        .prefix(prefix)
+        .tempfile_in(&directory)?;
+    {
+        let [width, height] = SIZE.map(|n| n as u32);
+        let mut encoder = png::Encoder::new(scratch.as_file_mut(), width, height);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_animated((last + 1 - first) as u32, 1)?;
+        encoder.set_frame_delay(FRAME_MS, 1000)?;
+        let mut writer = encoder.write_header()?;
+        let black = vec![0; SIZE[0] * SIZE[1] * 3];
+        let mut samples = samples.into_iter().peekable();
+        for slot in first..=last {
+            if samples.peek().is_some_and(|sample| sample.slot == slot) {
+                writer.write_image_data(&samples.next().unwrap().rgb)?;
+            } else {
+                writer.write_image_data(&black)?;
+            }
+        }
+        writer.finish()?;
+    }
+    check_directory(&directory, true)?;
+    let name = scratch
+        .path()
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix('.'))
+        .context("録画ファイル名が不正です")?;
+    let path = directory.join(format!("{name}.apng"));
+    scratch
+        .persist_noclobber(&path)
+        .context("録画を保存できません")?;
+    Ok(path)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{config::Color, mirror::Geometry};
+    use crate::config::Color;
     use std::{
         fs,
         io::BufReader,
@@ -313,7 +486,7 @@ mod tests {
         sample(770, 6, "cards", [0, 51, 200, 127]);
         sample(1_020, 7, "loot", [1, 205, 205, 255]);
 
-        let path = movie.finish(temp.path()).unwrap().unwrap();
+        let path = movie.finish(temp.path()).unwrap().remove(0);
         assert_eq!(path.extension().unwrap(), "apng");
         for p in [&path, path.parent().unwrap()] {
             assert_eq!(fs::metadata(p).unwrap().permissions().mode() & 0o077, 0);
@@ -334,6 +507,148 @@ mod tests {
             );
             let timing = reader.info().frame_control.unwrap();
             assert_eq!((timing.delay_num, timing.delay_den), (250, 1000));
+        }
+    }
+
+    #[test]
+    fn run_scope_records_verified_game_screens_but_blanks_unreliable_frames() {
+        let temp = tempfile::tempdir().unwrap();
+        let now = Instant::now();
+        let mut movie = ScreenMovie::new(RecordWindow::First, RecordScope::Run, temp.path());
+        // Support rows are deliberately permitted only by the opt-in run
+        // scope.  They prove that the recording follows the run beyond battle.
+        for (ms, id, screen, color) in [
+            (0, 1, "support", [10, 140, 30, 255]),
+            (10, 2, "support", [10, 140, 30, 255]),
+            (270, 3, "unknown", [240, 20, 20, 255]),
+            (280, 4, "unknown", [240, 20, 20, 255]),
+            (520, 5, "refill", [25, 45, 220, 255]),
+            (770, 6, "refill", [25, 45, 220, 255]),
+        ] {
+            feed(
+                &mut movie,
+                now + Duration::from_millis(ms),
+                id,
+                screen,
+                color,
+                |_| {},
+            );
+        }
+        let path = movie.finish(temp.path()).unwrap().remove(0);
+        let mut reader = png::Decoder::new(BufReader::new(fs::File::open(path).unwrap()))
+            .read_info()
+            .unwrap();
+        assert_eq!(reader.info().animation_control.unwrap().num_frames, 4);
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        for expected in [[10, 140, 30], [0; 3], [0; 3], [25, 45, 220]] {
+            let info = reader.next_frame(&mut pixels).unwrap();
+            assert!(
+                pixels[..info.buffer_size()]
+                    .chunks_exact(3)
+                    .all(|rgb| rgb == expected)
+            );
+        }
+    }
+
+    #[test]
+    fn full_run_writes_a_file_a_minute_and_stops_after_an_hour() {
+        let temp = tempfile::tempdir().unwrap();
+        let now = Instant::now();
+        let mut movie = ScreenMovie::full_run(temp.path());
+        // Minute 1, then minute 3 after a disconnect, then beyond the hour.
+        for (id, ms) in [
+            (1, 0),
+            (2, 0),
+            (3, 59_750),
+            (4, 59_750),
+            (5, 130_000),
+            (6, 130_000),
+            (7, 3_600_000),
+            (8, 3_600_000),
+            (9, 3_700_000),
+            (10, 3_700_000),
+        ] {
+            feed(
+                &mut movie,
+                now + Duration::from_millis(ms),
+                id,
+                "support",
+                [0, 123, 0, 255],
+                |_| {},
+            );
+        }
+        let paths = movie.finish(temp.path()).unwrap();
+        let frames: Vec<_> = paths
+            .iter()
+            .map(|path| {
+                let file = BufReader::new(fs::File::open(path).unwrap());
+                let reader = png::Decoder::new(file).read_info().unwrap();
+                reader.info().animation_control.unwrap().num_frames
+            })
+            .collect();
+        assert_eq!(frames, [240, 240]);
+        for (path, part) in paths.iter().zip(["-01-", "-03-"]) {
+            assert!(path.file_name().unwrap().to_str().unwrap().contains(part));
+            assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
+        }
+    }
+
+    #[test]
+    fn full_run_reports_a_failed_file_instead_of_losing_it_silently() {
+        let temp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        symlink(outside.path(), temp.path().join("recordings")).unwrap();
+        let now = Instant::now();
+        let mut movie = ScreenMovie::full_run(temp.path());
+        for id in [1, 2] {
+            feed(&mut movie, now, id, "party", [0, 123, 0, 255], |_| {});
+        }
+        movie.gap(now + Duration::from_secs(61));
+        assert!(movie.finish(temp.path()).is_err());
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn wide_panels_are_letterboxed_and_rejected_by_battle_clips() {
+        let temp = tempfile::tempdir().unwrap();
+        let now = Instant::now();
+        let geometry = Geometry {
+            window: 7,
+            points_size: [64, 32],
+            pixels: [64, 32],
+            rect: [0, 0, 64, 32],
+            ..Default::default()
+        };
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, 64, 32);
+        encoder.set_color(png::ColorType::Rgb);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[90; 64 * 32 * 3]).unwrap();
+        writer.finish().unwrap();
+        for (mut movie, expected) in [
+            (ScreenMovie::full_run(temp.path()), 1),
+            (ScreenMovie::default(), 0),
+        ] {
+            for id in [1, 2] {
+                let frame = Frame {
+                    id,
+                    geometry: geometry.clone(),
+                    png: png.clone(),
+                };
+                movie.observe_panel(&frame, "summon", [0, 0, 64, 32], now, true);
+            }
+            let paths = movie.finish(temp.path()).unwrap();
+            assert_eq!(paths.len(), expected);
+            let Some(path) = paths.first() else { continue };
+            let file = BufReader::new(fs::File::open(path).unwrap());
+            let mut reader = png::Decoder::new(file).read_info().unwrap();
+            let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+            reader.next_frame(&mut pixels).unwrap();
+            let at = |x: usize, y: usize| pixels[(y * SIZE[0] + x) * 3];
+            assert_eq!(
+                [at(160, 9), at(160, 10), at(160, 169), at(160, 170)],
+                [0, 90, 90, 0]
+            );
         }
     }
 
@@ -367,7 +682,7 @@ mod tests {
         for id in [7, 8] {
             feed(&mut movie, now, id, "unknown", color, |_| {});
         }
-        assert!(movie.finish(temp.path()).unwrap().is_none());
+        assert!(movie.finish(temp.path()).unwrap().is_empty());
         assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
     }
 
@@ -400,8 +715,8 @@ mod tests {
         assert_eq!(fs::read_dir(target.path()).unwrap().count(), 0);
 
         fs::remove_file(link).unwrap();
-        let path = clips().finish(temp.path()).unwrap().unwrap();
-        let second = clips().finish(temp.path()).unwrap().unwrap();
+        let path = clips().finish(temp.path()).unwrap().remove(0);
+        let second = clips().finish(temp.path()).unwrap().remove(0);
         assert_ne!(path, second);
         let reader = png::Decoder::new(BufReader::new(fs::File::open(path).unwrap()))
             .read_info()
@@ -412,7 +727,7 @@ mod tests {
     fn latest_window_forgets_old_frames_and_preserves_gaps() {
         let temp = tempfile::tempdir().unwrap();
         let now = Instant::now();
-        let mut movie = ScreenMovie::new(crate::config::RecordWindow::Latest);
+        let mut movie = ScreenMovie::new(RecordWindow::Latest, RecordScope::Battle, temp.path());
         for (ms, id) in [(0, 1), (10, 2), (510, 3), (60000, 4), (60260, 5)] {
             let color = if id < 4 {
                 [212, 0, 0, 255]
@@ -433,7 +748,7 @@ mod tests {
             movie.samples.iter().map(|s| s.slot).collect::<Vec<_>>(),
             [2, 241]
         );
-        let path = movie.finish(temp.path()).unwrap().unwrap();
+        let path = movie.finish(temp.path()).unwrap().remove(0);
         let mut reader = png::Decoder::new(BufReader::new(fs::File::open(path).unwrap()))
             .read_info()
             .unwrap();
@@ -454,7 +769,8 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let now = Instant::now();
         for seconds in [2, 62] {
-            let mut movie = ScreenMovie::new(crate::config::RecordWindow::Latest);
+            let mut movie =
+                ScreenMovie::new(RecordWindow::Latest, RecordScope::Battle, temp.path());
             for id in [1, 2] {
                 feed(&mut movie, now, id, "battle", [0, 123, 0, 255], |_| {});
             }
@@ -462,10 +778,10 @@ mod tests {
                 .finish_at(temp.path(), now + Duration::from_secs(seconds))
                 .unwrap();
             if seconds == 62 {
-                assert!(saved.is_none());
+                assert!(saved.is_empty());
             } else {
                 let mut reader =
-                    png::Decoder::new(BufReader::new(fs::File::open(saved.unwrap()).unwrap()))
+                    png::Decoder::new(BufReader::new(fs::File::open(&saved[0]).unwrap()))
                         .read_info()
                         .unwrap();
                 assert_eq!(reader.info().animation_control.unwrap().num_frames, 9);
@@ -479,8 +795,9 @@ mod tests {
     }
     #[test]
     fn latest_window_can_expire_during_disconnect_without_allocating_the_gap() {
+        let temp = tempfile::tempdir().unwrap();
         let now = Instant::now();
-        let mut movie = ScreenMovie::new(crate::config::RecordWindow::Latest);
+        let mut movie = ScreenMovie::new(RecordWindow::Latest, RecordScope::Battle, temp.path());
         for id in [1, 2] {
             feed(&mut movie, now, id, "battle", [0, 123, 0, 255], |_| {});
         }
@@ -491,7 +808,7 @@ mod tests {
             movie
                 .finish(tempfile::tempdir().unwrap().path())
                 .unwrap()
-                .is_none()
+                .is_empty()
         );
     }
 }

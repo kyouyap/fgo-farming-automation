@@ -2312,11 +2312,13 @@ def exercise_live_suggestion(env):
 
 def exercise_daily_home(run):
     free = dict(pool="regular", draws=10, free_slots=20, free=True)
-    def configure(name, dialog):
+    def clips():
+        return sorted(Path(".local/recordings").glob("*"))
+    def configure(name, dialog, record=False):
         Path("screen").write_text("before")
         Path("touches").write_text("")
         Path("task.yaml").write_text(
-            f"job: {name}\npolicy: {{mode: friend_points, pool: regular, max_draws: 20, "
+            f"job: {name}\n{'record_screen: true' if record else ''}\npolicy: {{mode: friend_points, pool: regular, max_draws: 20, "
             "max_points: 0, allow_daily_free: true}\nprofile:\n  size: [320,180]\n  panels:\n"
             + panel("daily_free_home", "before", free)
             + dialog
@@ -2334,8 +2336,20 @@ def exercise_daily_home(run):
         run("dialog-change", offer["approve_once"], ok=False, error="消費条件")
         assert len(Path("touches").read_text().splitlines()) == 1
         assert run("ledger")["settled_count"] == 0
-    configure("free-ok", same)
+    assert not clips()  # Off by default, including operations that reached the dialog.
+    # A stopped operation keeps its clip. Previews never record.
+    configure("free-record-stop", same + panel("daily_free", "last", dict(free, free_slots=19)), record=True)
+    offer = run("preview")
+    assert not clips()
+    run("dialog-change", offer["approve_once"], ok=False, error="消費条件")
+    assert len(clips()) == 1
+    configure("free-ok", same, record=True)
     result = run("dialog-ok", run("preview")["approve_once"])
+    assert len(clips()) == 2
+    for clip in clips():
+        data = clip.read_bytes()
+        assert clip.suffix == ".apng" and b"acTL" in data and clip.stat().st_mode & 0o077 == 0
+        assert struct.unpack(">II", data[16:24]) == (320, 180)
     usage = result["usage"]
     assert usage["daily_free"] and usage["count"] == 10 and usage["spent"] == 0
     Path("screen").write_text("before")

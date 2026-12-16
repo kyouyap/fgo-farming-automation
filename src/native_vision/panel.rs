@@ -87,6 +87,10 @@ pub(crate) struct PanelTarget {
     swipe_end2: Option<usize>,
 }
 impl PanelTarget {
+    pub(crate) fn crop(&self) -> [u32; 4] {
+        self.viewport.map(|n| n as u32)
+    }
+
     pub(crate) fn pixels(&self) -> ([f64; 2], Option<f64>) {
         let [left, top, width, height] = self.viewport;
         let [w, h] = self.reference;
@@ -134,6 +138,7 @@ pub struct Reader<'a> {
     material_plan: Option<(crate::actions::Policy, crate::actions::Usage)>,
     ember_selection: bool,
     samples: BTreeMap<PathBuf, Pixels>,
+    pub(crate) movie: Option<crate::session::recording::ScreenMovie>,
 }
 
 impl Mark {
@@ -399,6 +404,7 @@ impl Profile {
             gifts: None,
             material_plan: None,
             ember_selection: false,
+            movie: None,
         }
     }
 }

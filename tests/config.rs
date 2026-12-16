@@ -241,4 +241,18 @@ fn recording_window_requires_opt_in_and_rejects_unsupported_values() {
         ))
         .is_err()
     );
+    assert!(parse(&format!("{yaml}record_screen: true\nrecord_scope: run")).is_ok());
+    assert!(parse(&format!("{yaml}record_scope: run")).is_err());
+    assert!(
+        parse(&format!(
+            "{yaml}record_screen: true\nrecord_window: latest\nrecord_scope: run"
+        ))
+        .is_err()
+    );
+    assert!(
+        parse(&format!(
+            "{yaml}record_screen: true\nrecord_scope: everywhere"
+        ))
+        .is_err()
+    );
 }

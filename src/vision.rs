@@ -681,7 +681,7 @@ mod tests {
             .take()
             .unwrap()
             .finish(root.path())?
-            .unwrap();
+            .remove(0);
         let file = std::io::BufReader::new(std::fs::File::open(path)?);
         assert!(png::Decoder::new(file).read_info()?.info().is_animated());
         assert!(!root.path().join("diagnostics").exists());

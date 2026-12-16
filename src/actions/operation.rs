@@ -17,6 +17,9 @@ struct Task {
     job: String,
     policy: Policy,
     profile: Profile,
+    /// Record the panels of an approved operation. Off by default.
+    #[serde(default)]
+    record_screen: bool,
 }
 
 impl Task {
@@ -76,7 +79,26 @@ struct Sample {
 }
 impl Sample {
     fn read(frame: Frame, reader: &mut Reader<'_>) -> Result<Self> {
-        let (panel, proof) = reader.read_evidence(&frame.png)?;
+        Self::witness(frame, reader, true)
+    }
+
+    // The check right before a tap must not spend time converting a clip frame.
+    fn witness(frame: Frame, reader: &mut Reader<'_>, collect: bool) -> Result<Self> {
+        let evidence = reader.read_evidence(&frame.png);
+        if let Some(movie) = &mut reader.movie {
+            let now = std::time::Instant::now();
+            match &evidence {
+                Ok((panel, _)) => movie.observe_panel(
+                    &frame,
+                    panel.fields["screen"].as_str().unwrap_or_default(),
+                    panel.target.crop(),
+                    now,
+                    collect,
+                ),
+                Err(_) => movie.gap(now),
+            }
+        }
+        let (panel, proof) = evidence?;
         ensure!(
             frame.geometry.pixels.map(|p| p as usize) == panel.size,
             "画像とウィンドウの寸法が不一致"
@@ -146,7 +168,7 @@ impl Input for Mirror {
         let mut delay = reader.gesture_delay(intent.to_y.is_some());
         self.send_panel(
             intent,
-            |frame| sample.recheck(&Sample::read(frame, reader)?),
+            |frame| sample.recheck(&Sample::witness(frame, reader, false)?),
             arm,
         )?;
         while !delay.is_zero() {
@@ -742,7 +764,10 @@ pub fn run(
         );
     }
     let start = journal.sequence()?;
-    let mut response = step(
+    if task.record_screen && token.is_some() {
+        reader.movie = Some(crate::session::recording::ScreenMovie::full_run(root));
+    }
+    let outcome = step(
         &mut mirror,
         &mut reader,
         &mut journal,
@@ -750,8 +775,19 @@ pub fn run(
         token,
         limit,
         create,
-    )
-    .map_err(|err| {
+    );
+    // Keep the clip of a stopped operation too. It explains the stop.
+    if let Some(movie) = reader.movie.take() {
+        match movie.finish(root) {
+            Ok(paths) => {
+                for path in paths {
+                    eprintln!("ゲーム画面の録画 {}", path.display());
+                }
+            }
+            Err(error) => eprintln!("ゲーム画面の録画を保存できません {error:#}"),
+        }
+    }
+    let mut response = outcome.map_err(|err| {
         if token.is_some()
             && limit > 1
             && let (Ok(total), Ok(pending)) = (journal.sequence(), journal.pending())

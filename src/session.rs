@@ -1587,6 +1587,8 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
                 .q
                 .record_window
                 .unwrap_or(config::RecordWindow::First),
+            runner.q.record_scope,
+            root,
         ));
     }
     let outcome = drive(&mut live, &mut runner, &mut j, &cancel);
@@ -1595,8 +1597,11 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
     }
     if let Some(movie) = live.vision.screen_movie.take() {
         match movie.finish(root) {
-            Ok(Some(path)) => eprintln!("ゲーム画面の録画 {}", path.display()),
-            Ok(None) => {}
+            Ok(paths) => {
+                for path in paths {
+                    eprintln!("ゲーム画面の録画 {}", path.display());
+                }
+            }
             Err(error) => eprintln!("ゲーム画面の録画を保存できません {error:#}"),
         }
     }
