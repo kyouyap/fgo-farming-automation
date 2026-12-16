@@ -87,7 +87,7 @@ enum QuestFileTest {
         let quartz = QuestAppleBudget(apple: .quartz, limit: 3)
         let silver = QuestAppleBudget(apple: .silver, limit: 5)
         let gold = QuestAppleBudget(apple: .gold, limit: 8)
-        let base = QuestFile.newDraft(server: .jp) + "mirrored: true\nconfirm_departure: true\nap_cost: 40\n"
+        let base = QuestFile.newDraft(server: .jp) + "mirrored: true\nap_cost: 40\n"
         precondition(!quartzPreferences.visible(for: .jp) && quartzPreferences.rememberedLimit(for: .jp) == nil)
         precondition(!QuestApple.apples.contains(.quartz))
         quartzPreferences.setVisible(true, for: .jp)

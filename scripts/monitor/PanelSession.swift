@@ -238,6 +238,24 @@ final class PanelSession: ObservableObject {
             where summary.job == preview.offer.summary.job && summary.policy.mode == preview.offer.summary.policy.mode:
             if let count = preview.offer.run.confirmedCount(completed) {
                 let prior = preview.offer.summary
+                if let choice = preview.offer.confirmation.emberChoice {
+                    guard count == 1, summary.policy.emberPlan == prior.policy.emberPlan,
+                          let stage = summary.usage.emberStage, choice.matches(stage),
+                          summary.usage.matchesEmberStage(stage, from: prior.usage) else {
+                        phase = .failed("種火選択の結果が承認内容と一致しませんでした。", requiresResult: true)
+                        return
+                    }
+                    phase = .completed(stage.status, summary)
+                    return
+                }
+                if prior.policy.emberPlan != nil, preview.offer.confirmation.isEnhancement {
+                    guard count == 1, summary.policy.emberPlan == prior.policy.emberPlan, summary.usage.emberStage == nil,
+                          summary.usage.spent == preview.offer.projected.spent,
+                          summary.usage.materials == preview.offer.projected.materials else {
+                        phase = .failed("強化の消費記録が承認内容と一致しませんでした。", requiresResult: true)
+                        return
+                    }
+                }
                 if let plan = prior.policy.skillPlan {
                     let action = preview.offer.confirmation
                     guard preview.offer.matchesSkillOutcome(summary, rounds: count),

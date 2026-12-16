@@ -23,8 +23,12 @@ enum MonitorStartTest {
         precondition(menu.startDirections.contains("クエスト一覧") && menu.startDirections.contains("初回のAP不足では停止"))
         let refill = try read(fields("initial_refill"))
         precondition(refill.startDirections.contains("クエスト一覧"))
-        precondition(refill.startDirections.contains("サポート選択と編成確認の前") && refill.startDirections.contains("りんごを消費"))
+        precondition(refill.startDirections.contains("サポート選択と編成確認の前") && refill.startDirections.contains("設定した回復予算"))
         precondition(refill.budgets.first?.limit == 2)
+        precondition(!refill.startDirections.contains("聖晶石"))
+        let quartz = try read(fields("initial_refill", ["budgets": [["kind": "quartz", "limit": 1, "left": 1]]]))
+        precondition(quartz.startDirections.contains("聖晶石は1個ごと"))
+        precondition(quartz.budgets.first?.label == "聖晶石")
 
         for invalid in [base, fields(NSNull()), fields("unchecked"), fields(true), fields("initial_refill", ["budgets": []])] {
             do {

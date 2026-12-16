@@ -6,6 +6,7 @@ enum PanelSessionTest {
     static func main() async throws {
         try lotteryResetResponses()
         try cePageResponses()
+        try emberResponses()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let executable = root.appendingPathComponent("target/debug/panel-action")
         try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -1025,6 +1026,44 @@ enum PanelSessionTest {
     private static func calls(_ root: URL) throws -> [[String]] {
         let lines = try String(contentsOf: root.appendingPathComponent("calls.jsonl"), encoding: .utf8)
         return try lines.split(separator: "\n").map { try JSONDecoder().decode([String].self, from: Data($0.utf8)) }
+    }
+
+    private static func emberResponses() throws {
+        let target = ["kind": "servant", "id": "base"]
+        let policy: [String: Any] = [
+            "mode": "enhance", "target": target, "goal": 65, "max_qp": 100,
+            "materials": ["ember": 5], "ember_selection": ["max_embers": 2, "allow_minimum": true],
+        ]
+        let choice: [String: Any] = ["target": target, "mode": "auto_fill", "current": 40, "level_cap": 70, "qp": 90]
+        let counters: [String: Any] = ["count": 0, "spent": 0, "resets": 0, "materials": [:]]
+        let awaiting = counters.merging(["ember_stage": ["stage": "awaiting_selection", "choice": choice]]) { _, new in new }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        func offer(_ confirmation: [String: Any], _ usage: [String: Any], _ projected: [String: Any],
+                   policy: [String: Any] = policy) throws -> PanelResponse {
+            try decoder.decode(PanelResponse.self, from: JSONSerialization.data(withJSONObject: [
+                "job": "ember", "policy": policy, "usage": usage, "confirmation": confirmation,
+                "projected": projected, "sent": false, "approve_once": token,
+            ]))
+        }
+        let choose: [String: Any] = ["screen": "choose_embers", "choice": choice]
+        guard case .offer = try offer(choose, counters, awaiting) else { fatalError("Missing ember choice offer") }
+        let projectedDebit = awaiting.merging(["spent": 1]) { _, new in new }
+        let disabled = policy.filter { $0.key != "ember_selection" }
+        precondition((try? offer(choose, counters, projectedDebit)) == nil)
+        precondition((try? offer(choose, counters, awaiting, policy: disabled)) == nil)
+
+        var enhancement = choice.filter { $0.key != "mode" }
+        enhancement.merge(["screen": "enhance", "after": 41, "cost": 10, "selected_total": 1, "selected": [
+            ["item": "ember", "quantity": 1, "stock": 3, "protected": false, "equipped": false]
+        ]]) { _, new in new }
+        let selected = counters.merging(["ember_stage": ["stage": "selected", "confirmation": enhancement]]) { _, new in new }
+        let debited = counters.merging(["spent": 10, "materials": ["ember": 1], "level": 41]) { _, new in new }
+        guard case .offer = try offer(enhancement, selected, debited) else { fatalError("Missing bound enhancement offer") }
+        precondition((try? offer(enhancement, counters, debited)) == nil)
+        precondition((try? offer(enhancement, selected, counters)) == nil)
+        let changed = enhancement.merging(["qp": 89]) { _, new in new }
+        precondition((try? offer(changed, selected, debited)) == nil)
     }
 
     private static func cePageResponses() throws {

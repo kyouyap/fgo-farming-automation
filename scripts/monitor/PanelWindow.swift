@@ -349,6 +349,9 @@ private struct PanelOfferDetails: View {
             if offer.confirmation.skillSkip != nil {
                 Text("素材不足の画面を閉じ、一覧に戻ると停止します。QPと素材の消費はありません。次の枠は改めて承認します。")
             }
+            if offer.confirmation.emberChoice != nil {
+                Text("今回は種火の選択またはQP不足の確認までです。強化には別の承認が必要です。")
+            }
             if offer.opensDialog {
                 Text("確認画面を開き、対象と消費条件を再照合してから決定します。1回の処理につき2回タップします。").foregroundStyle(.orange)
             }

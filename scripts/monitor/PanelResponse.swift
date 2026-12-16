@@ -16,7 +16,7 @@ private enum PanelKey: String, CodingKey {
     case ceBomb, rarity, maxBases, baseRarity, duplicateRarity, duplicateLevel, duplicateId
     case base, baseSlot, selectBase, baseIds, level, projection, servant, skillGoals
     case skipMaterialShortages, shortage, skipLockedSkills
-    case emberSelection, choice, requiredQp, confirmation
+    case emberSelection, maxEmbers, allowMinimum, choice, requiredQp, confirmation
 }
 
 private typealias PanelValues = KeyedDecodingContainer<PanelKey>
@@ -1047,6 +1047,22 @@ struct PanelPolicy: Decodable {
         }
     }
 
+    struct EmberPlan: Equatable {
+        let target: PanelTarget
+        let maxEmbers, goal: UInt32
+        let allowMinimum: Bool
+
+        func accepts(_ choice: PanelEmberChoice) -> Bool {
+            choice.valid && choice.target == target && choice.current < goal
+        }
+
+        func accepts(_ projection: PanelEmberProjection) -> Bool {
+            projection.valid && projection.target == target && projection.selectedTotal <= maxEmbers
+                && projection.current < goal && projection.after <= goal
+        }
+    }
+
+    let emberPlan: EmberPlan?
     let mode: Mode
     let skillPlan: SkillPlan?
     let pickMaterials: Bool
@@ -1186,6 +1202,20 @@ struct PanelPolicy: Decodable {
     }
 
     func acceptsPreview(_ action: PanelConfirmation, usage: PanelUsage) -> Bool {
+        if let choice = action.emberChoice {
+            guard let plan = emberPlan, plan.accepts(choice) else { return false }
+            switch choice.mode {
+            case .autoFill: return usage.emberStage == nil
+            case .checkLowQP: return plan.allowMinimum && usage.emberStage == .lowQpCheck(choice)
+            case .minimum: return plan.allowMinimum && usage.emberStage == .lowQp(choice)
+            }
+        }
+        if let plan = emberPlan, action.isEnhancement {
+            guard let projection = action.emberProjection else { return false }
+            return plan.accepts(projection) && usage.emberStage == .selected(projection)
+        }
+        if usage.emberStage != nil { return false }
+
         if let skillPlan { return skillPlan.accepts(action, usage: usage, reserved: false) }
         if let base = action.ceBase { return acceptsCEBase(base, usage: usage) && usage.ceBase == nil }
         if action.opensCEMaterials {
@@ -1235,6 +1265,13 @@ struct PanelPolicy: Decodable {
     }
 
     func acceptsRelocation(_ action: PanelConfirmation, usage: PanelUsage) -> Bool {
+        if let choice = action.emberChoice {
+            return emberPlan?.accepts(choice) == true && usage.emberStage == .awaitingSelection(choice)
+        }
+        if let plan = emberPlan, action.isEnhancement {
+            return action.emberProjection.map(plan.accepts) == true && usage.emberStage == nil
+        }
+
         if let skillPlan { return skillPlan.accepts(action, usage: usage, reserved: true) }
         if let base = action.ceBase { return acceptsCEBase(base, usage: usage) && usage.ceBase == PanelCEBaseStage(base: base, materialsOpen: false) }
         if action.opensCEMaterials {
@@ -1298,6 +1335,21 @@ struct PanelPolicy: Decodable {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: PanelKey.self)
         mode = try values.decode(Mode.self, forKey: .mode)
+        if values.contains(.emberSelection) {
+            let config = try values.nestedContainer(keyedBy: PanelKey.self, forKey: .emberSelection)
+            let target = try values.decode(PanelTarget.self, forKey: .target)
+            let maximum = try config.decode(UInt32.self, forKey: .maxEmbers)
+            guard mode == .enhance, target.isServant, (1...20).contains(maximum),
+                  try values.decodeIfPresent(Bool.self, forKey: .pickMaterials) != true,
+                  !values.contains(.ceBomb) else {
+                throw DecodingError.dataCorruptedError(forKey: .emberSelection, in: values, debugDescription: "種火設定が不正")
+            }
+            emberPlan = EmberPlan(target: target, maxEmbers: maximum,
+                                  goal: try values.decode(UInt32.self, forKey: .goal),
+                                  allowMinimum: try config.decodeIfPresent(Bool.self, forKey: .allowMinimum) ?? false)
+        } else {
+            emberPlan = nil
+        }
         ascendTo = try values.decodeIfPresent(UInt32.self, forKey: .ascendTo)
         if let ascendTo {
             guard mode == .enhance, (1...4).contains(ascendTo),
@@ -1680,6 +1732,17 @@ enum PanelResponse: Decodable {
         let opensDialog = try values.decodeIfPresent(Bool.self, forKey: .opensDialog) ?? false
         guard policy.acceptsUsage(projected) else {
             throw DecodingError.dataCorruptedError(forKey: .projected, in: values, debugDescription: "操作後の見込みと設定が不一致")
+        }
+        if let choice = confirmation.emberChoice {
+            guard !opensDialog, projected.matchesEmberStage(.awaitingSelection(choice), from: usage) else {
+                throw DecodingError.dataCorruptedError(forKey: .projected, in: values, debugDescription: "種火選択で予算が変化")
+            }
+        } else if policy.emberPlan != nil, confirmation.isEnhancement {
+            guard let projection = confirmation.emberProjection, let debits = usage.debitingEmbers(projection),
+                  projected.spent == debits.spent, projected.materials == debits.materials, projected.emberStage == nil,
+                  projected.level == projection.after else {
+                throw DecodingError.dataCorruptedError(forKey: .projected, in: values, debugDescription: "種火強化の見込みが不一致")
+            }
         }
         if confirmation.resetsLottery {
             guard let draw = confirmation.nextLotteryDraw, draw.fitsStockAndBalance,
