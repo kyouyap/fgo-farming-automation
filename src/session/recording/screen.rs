@@ -12,7 +12,11 @@ use std::{
 
 const SIZE: [usize; 2] = [320, 180];
 const FRAME_MS: u16 = 250;
-const MAX_FRAMES: usize = 240;
+const BATTLE_MAX_FRAMES: usize = 240;
+// A full-run capture is deliberately finite.  At four samples a second this
+// is two minutes, which bounds the in-memory uncompressed samples to about
+// 80 MiB before the APNG is written.
+const RUN_MAX_FRAMES: usize = 480;
 const PROOF_AGE: Duration = Duration::from_secs(2);
 
 #[derive(PartialEq, Eq)]
@@ -20,6 +24,7 @@ enum Screen {
     Battle(u8, u32),
     Cards,
     SkillAnimation(u8, u32),
+    Run(String),
 }
 
 #[derive(PartialEq, Eq)]
@@ -31,12 +36,9 @@ struct View {
 }
 
 impl View {
-    fn read(o: &Observation) -> Option<Self> {
-        if !o.safe_capture_surface()
-            || o.skill_choice.is_some()
-            || o.skill_target.is_some()
-            || o.order_change.is_some()
-        {
+    fn read(o: &Observation, scope: crate::config::RecordScope) -> Option<Self> {
+        let is_battle = scope == crate::config::RecordScope::Battle;
+        if (is_battle && !o.safe_capture_surface()) || (!is_battle && !Self::run_surface(o)) {
             return None;
         }
         let counts = || {
@@ -44,20 +46,27 @@ impl View {
                 .zip(o.turn)
                 .filter(|&(w, t)| w > 0 && t >= u32::from(w))
         };
-        let screen = match o.screen.as_str() {
-            "battle" => {
-                let (wave, turn) = counts()?;
-                Screen::Battle(wave, turn)
+        let screen = if is_battle {
+            if o.skill_choice.is_some() || o.skill_target.is_some() || o.order_change.is_some() {
+                return None;
             }
-            "cards" if o.picks <= 2 && o.cards.iter().any(Option::is_some) => Screen::Cards,
-            "skill_animation" if o.capture_origins.is_some() => {
-                let (wave, turn) = counts()?;
-                Screen::SkillAnimation(wave, turn)
+            match o.screen.as_str() {
+                "battle" => {
+                    let (wave, turn) = counts()?;
+                    Screen::Battle(wave, turn)
+                }
+                "cards" if o.picks <= 2 && o.cards.iter().any(Option::is_some) => Screen::Cards,
+                "skill_animation" if o.capture_origins.is_some() => {
+                    let (wave, turn) = counts()?;
+                    Screen::SkillAnimation(wave, turn)
+                }
+                _ => return None,
             }
-            _ => return None,
+        } else {
+            Screen::Run(o.screen.clone())
         };
         let mut crop = o.geometry.rect;
-        if let Some(origins) = &o.capture_origins {
+        if is_battle && let Some(origins) = &o.capture_origins {
             crop[0] = match screen {
                 Screen::Cards => origins.cards,
                 _ => origins.skills,
@@ -82,6 +91,39 @@ impl View {
                 crop,
             })
     }
+
+    /// Full-run recording never trusts an arbitrary desktop frame.  The
+    /// recognizer must have identified one of the game states we drive, and
+    /// the frame must still be a non-overlapped 16:9 mirror canvas.  This is
+    /// intentionally less restrictive than `safe_capture_surface`: support
+    /// and result screens have rows/buttons, but remain part of the game run.
+    fn run_surface(o: &Observation) -> bool {
+        if o.screen_overlap || o.geometry.window == 0 || !matches!(
+            o.screen.as_str(),
+            "support" | "party" | "quest_menu" | "quest_open" | "confirm" | "loading"
+                | "battle" | "cards" | "skill_animation" | "skill_choice" | "target"
+                | "order_change" | "enemy_clear" | "win" | "loot" | "bond_up"
+                | "bond_reward" | "results" | "repeat" | "refill_top" | "refill"
+                | "pod_confirm" | "continue" | "defeat" | "withdraw_end"
+        ) {
+            return false;
+        }
+        let [w, h] = o.geometry.pixels.map(u64::from);
+        let [x, y, cw, ch] = o.geometry.rect.map(u64::from);
+        let [outer_x, outer_y, outer_w, outer_h] = o
+            .mirror_canvas
+            .unwrap_or([0, 0, o.geometry.pixels[0], o.geometry.pixels[1]])
+            .map(u64::from);
+        w > h
+            && h > 0
+            && cw > ch
+            && ch > 0
+            && (cw * 9).abs_diff(ch * 16) <= 16
+            && x >= outer_x
+            && y >= outer_y
+            && x + cw <= outer_x + outer_w
+            && y + ch <= outer_y + outer_h
+    }
 }
 
 struct Witness {
@@ -95,7 +137,6 @@ struct Sample {
     rgb: Vec<u8>,
 }
 
-#[derive(Default)]
 pub(crate) struct ScreenMovie {
     first: Option<Instant>,
     last_slot: usize,
@@ -103,12 +144,38 @@ pub(crate) struct ScreenMovie {
     samples: std::collections::VecDeque<Sample>,
     latest: bool,
     first_slot: usize,
+    scope: crate::config::RecordScope,
+    max_frames: usize,
+}
+
+impl Default for ScreenMovie {
+    fn default() -> Self {
+        Self {
+            first: None,
+            last_slot: 0,
+            previous: None,
+            samples: std::collections::VecDeque::new(),
+            latest: false,
+            first_slot: 0,
+            scope: crate::config::RecordScope::Battle,
+            max_frames: BATTLE_MAX_FRAMES,
+        }
+    }
 }
 
 impl ScreenMovie {
-    pub(crate) fn new(window: crate::config::RecordWindow) -> Self {
+    pub(crate) fn new(
+        window: crate::config::RecordWindow,
+        scope: crate::config::RecordScope,
+    ) -> Self {
         Self {
             latest: window == crate::config::RecordWindow::Latest,
+            scope,
+            max_frames: if scope == crate::config::RecordScope::Run {
+                RUN_MAX_FRAMES
+            } else {
+                BATTLE_MAX_FRAMES
+            },
             ..Self::default()
         }
     }
@@ -119,7 +186,7 @@ impl ScreenMovie {
         });
         if self.latest {
             self.last_slot = slot.max(self.last_slot);
-            self.first_slot = (self.last_slot + 1).saturating_sub(MAX_FRAMES);
+            self.first_slot = (self.last_slot + 1).saturating_sub(self.max_frames);
             while self
                 .samples
                 .front()
@@ -128,7 +195,7 @@ impl ScreenMovie {
                 self.samples.pop_front();
             }
         } else {
-            self.last_slot = slot.min(MAX_FRAMES - 1);
+            self.last_slot = slot.min(self.max_frames - 1);
         }
         slot
     }
@@ -149,7 +216,7 @@ impl ScreenMovie {
         if slot < self.first_slot || slot > self.last_slot {
             return;
         }
-        let current = View::read(observation).filter(|view| {
+        let current = View::read(observation, self.scope).filter(|view| {
             frame.id == observation.id
                 && frame.geometry.window == view.window
                 && frame.geometry.pixels == view.pixels
@@ -338,6 +405,65 @@ mod tests {
     }
 
     #[test]
+    fn run_scope_records_verified_game_screens_but_blanks_unreliable_frames() {
+        let temp = tempfile::tempdir().unwrap();
+        let now = Instant::now();
+        let mut movie = ScreenMovie::new(
+            crate::config::RecordWindow::First,
+            crate::config::RecordScope::Run,
+        );
+        // Support rows are deliberately permitted only by the opt-in run
+        // scope.  They prove that the recording follows the run beyond battle.
+        for (ms, id, screen, color) in [
+            (0, 1, "support", [10, 140, 30, 255]),
+            (10, 2, "support", [10, 140, 30, 255]),
+            (270, 3, "unknown", [240, 20, 20, 255]),
+            (280, 4, "unknown", [240, 20, 20, 255]),
+            (520, 5, "refill", [25, 45, 220, 255]),
+            (770, 6, "refill", [25, 45, 220, 255]),
+        ] {
+            feed(&mut movie, now + Duration::from_millis(ms), id, screen, color, |_| {});
+        }
+        let path = movie.finish(temp.path()).unwrap().unwrap();
+        let mut reader = png::Decoder::new(BufReader::new(fs::File::open(path).unwrap()))
+            .read_info()
+            .unwrap();
+        assert_eq!(reader.info().animation_control.unwrap().num_frames, 4);
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        for expected in [[10, 140, 30], [0; 3], [0; 3], [25, 45, 220]] {
+            let info = reader.next_frame(&mut pixels).unwrap();
+            assert!(pixels[..info.buffer_size()]
+                .chunks_exact(3)
+                .all(|rgb| rgb == expected));
+        }
+    }
+
+    #[test]
+    fn run_scope_is_bounded_to_two_minutes() {
+        let temp = tempfile::tempdir().unwrap();
+        let now = Instant::now();
+        let mut movie = ScreenMovie::new(
+            crate::config::RecordWindow::First,
+            crate::config::RecordScope::Run,
+        );
+        for (id, seconds) in [(1, 0), (2, 0), (3, 121), (4, 121)] {
+            feed(
+                &mut movie,
+                now + Duration::from_secs(seconds),
+                id,
+                "support",
+                [0, 123, 0, 255],
+                |_| {},
+            );
+        }
+        let path = movie.finish(temp.path()).unwrap().unwrap();
+        let reader = png::Decoder::new(BufReader::new(fs::File::open(path).unwrap()))
+            .read_info()
+            .unwrap();
+        assert_eq!(reader.info().animation_control.unwrap().num_frames, RUN_MAX_FRAMES as u32);
+    }
+
+    #[test]
     fn unconfirmed_stale_ambiguous_or_outside_crop_proofs_create_no_files() {
         let temp = tempfile::tempdir().unwrap();
         let mut movie = ScreenMovie::default();
@@ -412,7 +538,10 @@ mod tests {
     fn latest_window_forgets_old_frames_and_preserves_gaps() {
         let temp = tempfile::tempdir().unwrap();
         let now = Instant::now();
-        let mut movie = ScreenMovie::new(crate::config::RecordWindow::Latest);
+        let mut movie = ScreenMovie::new(
+            crate::config::RecordWindow::Latest,
+            crate::config::RecordScope::Battle,
+        );
         for (ms, id) in [(0, 1), (10, 2), (510, 3), (60000, 4), (60260, 5)] {
             let color = if id < 4 {
                 [212, 0, 0, 255]
@@ -454,7 +583,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let now = Instant::now();
         for seconds in [2, 62] {
-            let mut movie = ScreenMovie::new(crate::config::RecordWindow::Latest);
+            let mut movie = ScreenMovie::new(
+                crate::config::RecordWindow::Latest,
+                crate::config::RecordScope::Battle,
+            );
             for id in [1, 2] {
                 feed(&mut movie, now, id, "battle", [0, 123, 0, 255], |_| {});
             }
@@ -480,7 +612,10 @@ mod tests {
     #[test]
     fn latest_window_can_expire_during_disconnect_without_allocating_the_gap() {
         let now = Instant::now();
-        let mut movie = ScreenMovie::new(crate::config::RecordWindow::Latest);
+        let mut movie = ScreenMovie::new(
+            crate::config::RecordWindow::Latest,
+            crate::config::RecordScope::Battle,
+        );
         for id in [1, 2] {
             feed(&mut movie, now, id, "battle", [0, 123, 0, 255], |_| {});
         }

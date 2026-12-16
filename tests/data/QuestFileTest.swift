@@ -493,6 +493,12 @@ enum QuestFileTest {
         let explicitFirst = try QuestFile.settingRecordingMode(.first, in: latest, root: root)
         precondition(explicitFirst == first + "record_window: first\n")
         try read(explicitFirst, expecting: .first)
+        let full = try QuestFile.settingRecordingMode(.fullRun, in: latest, root: root)
+        precondition(full == first + "record_scope: run\n")
+        try read(full, expecting: .fullRun)
+        let battle = try QuestFile.settingRecordingMode(.first, in: full, root: root)
+        precondition(battle == first)
+        try read(battle, expecting: .first)
         let off = try QuestFile.settingRecordingMode(.off, in: latest, root: root)
         precondition(off == existing + "record_screen: false\n")
         try read(off, expecting: .off)
@@ -534,6 +540,7 @@ enum QuestFileTest {
             "record_window: latest\n" + existing,
             "record_screen: false\nrecord_window: first\n" + existing,
             "record_screen: true\nrecord_window: others\n" + existing,
+            "record_screen: true\nrecord_scope: everywhere\n" + existing,
             "record_screen: true\nrecord_screen: false\n" + existing,
         ] {
             do {

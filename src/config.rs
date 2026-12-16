@@ -1257,6 +1257,18 @@ pub enum RecordWindow {
     Latest,
 }
 
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordScope {
+    /// The privacy-preserving default: only the battle surfaces needed to
+    /// diagnose a turn are eligible for capture.
+    #[default]
+    Battle,
+    /// An explicitly requested, bounded capture of the verified game canvas
+    /// while a run progresses through its known screens.
+    Run,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Quest {
@@ -1303,6 +1315,8 @@ pub struct Quest {
     #[serde(default)]
     pub record_screen: bool,
     pub record_window: Option<RecordWindow>,
+    #[serde(default)]
+    pub record_scope: RecordScope,
     #[serde(default)]
     pub flow: BTreeMap<FlowScreen, FlowPanel>,
     pub command_spell: Option<crate::command_spell::Profile>,
@@ -1482,6 +1496,10 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
     ensure!(
         q.record_screen || q.record_window.is_none(),
         "record_window には record_screen: true が必要です"
+    );
+    ensure!(
+        q.record_screen || q.record_scope == RecordScope::Battle,
+        "record_scope: run には record_screen: true が必要です"
     );
     ensure!(q.diagnostic_frames <= 100, "diagnostic_frames: 0〜100");
     ensure!(

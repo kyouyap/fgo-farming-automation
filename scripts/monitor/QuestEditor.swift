@@ -56,7 +56,7 @@ enum QuestSimilarityField: String, CaseIterable, Identifiable {
 }
 
 enum QuestRecordingMode: String, CaseIterable, Identifiable {
-    case off, first, latest
+    case off, first, latest, fullRun
 
     var id: Self { self }
     var title: String {
@@ -64,6 +64,7 @@ enum QuestRecordingMode: String, CaseIterable, Identifiable {
         case .off: return "録画しない"
         case .first: return "最初の60秒"
         case .latest: return "最後の60秒"
+        case .fullRun: return "全行程（最大2分・機密注意）"
         }
     }
 }
@@ -508,6 +509,7 @@ private struct RecordingFields {
     private enum Key: String, CaseIterable {
         case screen = "record_screen"
         case window = "record_window"
+        case scope = "record_scope"
     }
 
     private struct Entry {
@@ -517,10 +519,10 @@ private struct RecordingFields {
     }
 
     private static let pattern = try! NSRegularExpression(
-        pattern: #"^(record_screen|record_window)[ \t]*:[ \t]+(true|false|first|latest)(?:[ \t]+#[^\r\n]*)?[ \t]*$"#
+        pattern: #"^(record_screen|record_window|record_scope)[ \t]*:[ \t]+(true|false|first|latest|battle|run)(?:[ \t]+#[^\r\n]*)?[ \t]*$"#
     )
     static let unsupported = CocoaError(.fileReadCorruptFile, userInfo: [
-        NSLocalizedDescriptionKey: "録画欄を自動で編集できません。YAMLの record_screen と record_window を直接編集し、設定を検証してください。"
+        NSLocalizedDescriptionKey: "録画欄を自動で編集できません。YAMLの record_screen、record_window、record_scope を直接編集し、設定を検証してください。"
     ])
 
     private let text: String
@@ -545,10 +547,12 @@ private struct RecordingFields {
 
         let enabled = entries[.screen].map { text[$0.value] } ?? "false"
         let window = entries[.window].map { text[$0.value] }
-        switch (enabled, window) {
-        case ("false", nil): mode = .off
-        case ("true", nil), ("true", "first"?): mode = .first
-        case ("true", "latest"?): mode = .latest
+        let scope = entries[.scope].map { text[$0.value] } ?? "battle"
+        switch (enabled, window, scope) {
+        case ("false", nil, "battle"): mode = .off
+        case ("true", nil, "battle"), ("true", "first"?, "battle"): mode = .first
+        case ("true", "latest"?, "battle"): mode = .latest
+        case ("true", nil, "run"), ("true", "first"?, "run"): mode = .fullRun
         default: throw Self.unsupported
         }
     }
@@ -565,9 +569,9 @@ private struct RecordingFields {
             }
             throw Self.unsupported
         }
-        // Exercise both keys so Rust can detect a duplicate or a document that cannot accept a new field.
+        // Exercise the full-run choice so Rust can detect a duplicate or a document that cannot accept a new field.
         do {
-            _ = try QuestFile.validate(editing(.latest), root: root)
+            _ = try QuestFile.validate(editing(.fullRun), root: root)
         } catch {
             throw Self.unsupported
         }
@@ -579,6 +583,7 @@ private struct RecordingFields {
         case .off: [.screen: "false"]
         case .first: entries[.window] == nil ? [.screen: "true"] : [.screen: "true", .window: "first"]
         case .latest: [.screen: "true", .window: "latest"]
+        case .fullRun: [.screen: "true", .scope: "run"]
         }
         var edits: [(range: Range<String.Index>, replacement: String)] = []
         var added: [String] = []
@@ -1016,7 +1021,9 @@ struct QuestEditor: View {
                     }
                 }
                 .pickerStyle(.radioGroup)
-                Text("確認できた戦闘画面だけをローカルにAPNGで保存します。画面を確認できない時間は黒で記録します。")
+                Text(recordingMode == .fullRun
+                    ? "既知のゲーム画面を最大2分、ローカルにAPNGで保存します。サポート名など画面上の個人情報も含まれ得ます。未確認・別ウィンドウ・画面欠落は黒で記録し、他のアプリ画面は保存しません。"
+                    : "確認できた戦闘画面だけをローカルにAPNGで保存します。画面を確認できない時間は黒で記録します。")
                     .fixedSize(horizontal: false, vertical: true)
                 if !recordingError.isEmpty {
                     Text(recordingError).foregroundStyle(.red).textSelection(.enabled)

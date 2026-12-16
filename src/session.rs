@@ -1587,6 +1587,7 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
                 .q
                 .record_window
                 .unwrap_or(config::RecordWindow::First),
+            runner.q.record_scope,
         ));
     }
     let outcome = drive(&mut live, &mut runner, &mut j, &cancel);
