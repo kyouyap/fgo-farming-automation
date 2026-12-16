@@ -158,7 +158,7 @@ pub(crate) fn gain(kind: Fruit, cap: u32) -> u32 {
     match kind {
         Fruit::Bronze => 10,
         Fruit::Blue => 40,
-        Fruit::Silver => cap / 2,
+        Fruit::Silver => cap.div_ceil(2),
         Fruit::Gold | Fruit::Quartz => cap,
     }
 }
@@ -284,7 +284,7 @@ pub(crate) fn choose(q: &Quest, used: &Usage, o: &Observation, empty: &[Fruit]) 
         if let Some((bronze, shortage, cap, cost)) = refill_need {
             let required = match a.kind {
                 Fruit::Bronze => bronze,
-                Fruit::Silver => match cap.map(|cap| cap / 2) {
+                Fruit::Silver => match cap.map(|cap| gain(Fruit::Silver, cap)) {
                     Some(0) => continue,
                     Some(gain) => shortage.div_ceil(gain),
                     None => 1,
@@ -312,7 +312,11 @@ pub(crate) fn choose(q: &Quest, used: &Usage, o: &Observation, empty: &[Fruit]) 
             if a.kind == Fruit::Silver
                 && cap.is_none_or(|cap| {
                     o.ap.is_none()
-                        && bronze.saturating_mul(10).min(cost).div_ceil(cap / 2) > available
+                        && bronze
+                            .saturating_mul(10)
+                            .min(cost)
+                            .div_ceil(gain(Fruit::Silver, cap))
+                            > available
                 })
                 && o.items.contains_key(&a.kind)
             {

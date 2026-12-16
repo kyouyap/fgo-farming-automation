@@ -788,3 +788,45 @@ fn quartz_drive_binds_one_approval_to_the_rechecked_dialog() -> anyhow::Result<(
     }
     Ok(())
 }
+
+#[test]
+fn silver_rounds_half_ap_up_and_requires_matching_preview() {
+    let mut q = parse(
+        "version: 1\nquest: q\nparty: p\nruns: 1\nmirrored: true\nap_cost: 84\nap_cap: 167\n\
+         apples: [{type: silver, limit: 1}]\n\
+         support: {}\nturns: [{wave: 1, actions: []}]",
+    )
+    .unwrap();
+    let mut o = Observation {
+        screen: "refill".into(),
+        ap: Some(0),
+        ap_cap: Some(167),
+        bronze_required: Some(9),
+        stock: [(Silver, 4)].into(),
+        items: [(Silver, [0.27, 0.28])].into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        next(&q, &Usage::default(), &o),
+        Decision::Act(Intent::Apple(Silver))
+    );
+    let u = Usage {
+        selection: Some(Silver),
+        before_stock: Some(4),
+        ..Default::default()
+    };
+    o.screen = "confirm".into();
+    o.selected = Some(Silver);
+    o.confirm_at = Some([0.64, 0.8]);
+    o.quantity = Some(1);
+    o.quantity_max = Some(2);
+    o.after_ap = Some(84);
+    assert_eq!(next(&q, &u, &o), Decision::Act(Intent::Confirm(Silver)));
+    o.after_ap = Some(83);
+    assert!(matches!(next(&q, &u, &o), Decision::Stop(_)));
+    q.ap_cap = None;
+    q.ap_cost = Some(63);
+    o.ap_cap = Some(125);
+    o.after_ap = Some(63);
+    assert_eq!(next(&q, &u, &o), Decision::Act(Intent::Confirm(Silver)));
+}
