@@ -10,6 +10,7 @@ use anyhow::{Context, Result};
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
+    sync::mpsc::{SyncSender, sync_channel},
     thread::JoinHandle,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -17,8 +18,8 @@ use std::{
 const SIZE: [usize; 2] = [320, 180];
 const FRAME_MS: u16 = 250;
 const MAX_FRAMES: usize = 240;
-// A full-run recording is written as one file a minute, so memory stays at
-// the same bound as a battle clip. It ends after an hour.
+// A full-run recording is written as one file a minute and ends after an hour.
+// Besides the current minute, at most one waits and one is being written.
 const RUN_FILES: usize = 60;
 const PROOF_AGE: Duration = Duration::from_secs(2);
 
@@ -128,24 +129,61 @@ struct Sample {
     rgb: Vec<u8>,
 }
 
-/// Finished minutes of a full-run recording, written away from the input loop.
+/// Finished minutes of a full-run recording. The input loop only hands them
+/// over. It never waits for the disk, even when the writer falls behind.
 struct Files {
-    root: PathBuf,
     stamp: u64,
-    writer: Option<JoinHandle<Result<PathBuf>>>,
-    saved: Vec<PathBuf>,
-    failure: Option<anyhow::Error>,
+    queue: SyncSender<Minute>,
+    writer: JoinHandle<Vec<Result<PathBuf>>>,
+    skipped: usize,
+}
+
+struct Minute {
+    prefix: String,
+    samples: VecDeque<Sample>,
+    first: usize,
+    last: usize,
 }
 
 impl Files {
-    fn collect(&mut self) {
-        if let Some(writer) = self.writer.take() {
-            match writer.join() {
-                Ok(Ok(path)) => self.saved.push(path),
-                Ok(Err(error)) => self.failure = Some(error),
-                Err(_) => self.failure = Some(anyhow::anyhow!("録画の書き出しが中断しました")),
-            }
+    fn open(root: &Path) -> std::io::Result<Self> {
+        let root = root.to_path_buf();
+        let (queue, minutes) = sync_channel::<Minute>(1);
+        let writer = std::thread::Builder::new()
+            .name("recording".into())
+            .spawn(move || {
+                minutes
+                    .into_iter()
+                    .map(|m| write_movie(&root, &m.prefix, m.samples, m.first, m.last))
+                    .collect()
+            })?;
+        Ok(Self {
+            stamp: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |age| age.as_secs()),
+            queue,
+            writer,
+            skipped: 0,
+        })
+    }
+
+    fn close(self, last: Option<Minute>) -> Vec<Result<PathBuf>> {
+        if let Some(minute) = last {
+            // A failed send means the writer ended early, which join reports.
+            let _ = self.queue.send(minute);
         }
+        drop(self.queue);
+        let mut files = self
+            .writer
+            .join()
+            .unwrap_or_else(|_| vec![Err(anyhow::anyhow!("録画の書き出しが中断しました"))]);
+        if self.skipped > 0 {
+            files.push(Err(anyhow::anyhow!(
+                "書き出しが間に合わず {}分を保存できませんでした",
+                self.skipped
+            )));
+        }
+        files
     }
 }
 
@@ -158,6 +196,7 @@ pub(crate) struct ScreenMovie {
     latest: bool,
     first_slot: usize,
     run: Option<Files>,
+    ended: bool,
 }
 
 impl ScreenMovie {
@@ -172,16 +211,12 @@ impl ScreenMovie {
     }
 
     pub(crate) fn full_run(root: &Path) -> Self {
+        let run = Files::open(root)
+            .inspect_err(|error| eprintln!("ゲーム画面の録画を開始できません {error}"))
+            .ok();
         Self {
-            run: Some(Files {
-                root: root.into(),
-                stamp: SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0, |age| age.as_secs()),
-                writer: None,
-                saved: Vec::new(),
-                failure: None,
-            }),
+            ended: run.is_none(),
+            run,
             ..Self::default()
         }
     }
@@ -215,19 +250,24 @@ impl ScreenMovie {
         slot
     }
 
-    fn rotate(&mut self) {
+    fn minute(&mut self) -> Option<Minute> {
+        let stamp = self.run.as_ref()?.stamp;
         let samples = std::mem::take(&mut self.samples);
-        let (first, last) = (self.first_slot, self.last_slot);
-        let Some(files) = &mut self.run else { return };
-        files.collect();
-        if samples.is_empty() || files.failure.is_some() {
-            return;
+        (!samples.is_empty()).then(|| Minute {
+            prefix: format!(".screen-{stamp}-{:02}-", self.first_slot / MAX_FRAMES + 1),
+            samples,
+            first: self.first_slot,
+            last: self.last_slot,
+        })
+    }
+
+    fn rotate(&mut self) {
+        let Some(minute) = self.minute() else { return };
+        if let Some(files) = &mut self.run
+            && files.queue.try_send(minute).is_err()
+        {
+            files.skipped += 1;
         }
-        let root = files.root.clone();
-        let prefix = format!(".screen-{}-{:02}-", files.stamp, first / MAX_FRAMES + 1);
-        files.writer = Some(std::thread::spawn(move || {
-            write_movie(&root, &prefix, samples, first, last)
-        }));
     }
 
     pub(crate) fn gap(&mut self, now: Instant) {
@@ -270,7 +310,7 @@ impl ScreenMovie {
 
     fn witness(&mut self, frame: &Frame, view: Option<View>, now: Instant, collect: bool) {
         let slot = self.slot(now);
-        if slot < self.first_slot || slot > self.last_slot {
+        if self.ended || slot < self.first_slot || slot > self.last_slot {
             return;
         }
         let current = view.filter(|view| {
@@ -309,36 +349,39 @@ impl ScreenMovie {
         self.samples.push_back(Sample { slot, rgb });
     }
 
-    pub(crate) fn finish(self, root: &Path) -> Result<Vec<PathBuf>> {
-        self.finish_at(root, Instant::now())
+    /// Write what remains and tell the operator where every clip went.
+    pub(crate) fn report(self, root: &Path) {
+        for file in self.clips(root, Instant::now()) {
+            match file {
+                Ok(path) => eprintln!("ゲーム画面の録画 {}", path.display()),
+                Err(error) => eprintln!("ゲーム画面の録画を保存できません {error:#}"),
+            }
+        }
     }
 
-    fn finish_at(mut self, root: &Path, stopped: Instant) -> Result<Vec<PathBuf>> {
+    #[cfg(test)]
+    pub(crate) fn finish(self, root: &Path) -> Result<Vec<PathBuf>> {
+        self.clips(root, Instant::now()).into_iter().collect()
+    }
+
+    fn clips(mut self, root: &Path, stopped: Instant) -> Vec<Result<PathBuf>> {
         if self.latest {
             self.slot(stopped);
         }
-        if self.run.is_some() {
-            self.rotate();
-            let mut files = self.run.take().unwrap();
-            files.collect();
-            return match files.failure {
-                Some(error) => {
-                    Err(error.context(format!("保存できた録画 {}件", files.saved.len())))
-                }
-                None => Ok(files.saved),
-            };
+        let last = self.minute();
+        if let Some(files) = self.run.take() {
+            return files.close(last);
         }
         if self.samples.is_empty() {
-            return Ok(Vec::new());
+            return Vec::new();
         }
-        write_movie(
+        vec![write_movie(
             root,
             ".screen-",
             self.samples,
             self.first_slot,
             self.last_slot,
-        )
-        .map(|path| vec![path])
+        )]
     }
 }
 
@@ -568,6 +611,17 @@ mod tests {
             (9, 3_700_000),
             (10, 3_700_000),
         ] {
+            // Minute 1 is on disk before the run ends.
+            if id == 7 {
+                let saved = temp.path().join("recordings");
+                let waited = Instant::now();
+                while !fs::read_dir(&saved).is_ok_and(|mut dir| {
+                    dir.any(|f| f.unwrap().path().extension().is_some_and(|e| e == "apng"))
+                }) {
+                    assert!(waited.elapsed() < Duration::from_secs(20));
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
             feed(
                 &mut movie,
                 now + Duration::from_millis(ms),
@@ -594,17 +648,77 @@ mod tests {
     }
 
     #[test]
-    fn full_run_reports_a_failed_file_instead_of_losing_it_silently() {
+    fn a_stalled_writer_costs_a_minute_but_never_blocks_the_input_loop() {
+        let temp = tempfile::tempdir().unwrap();
+        let now = Instant::now();
+        let mut movie = ScreenMovie::full_run(temp.path());
+        // Nobody reads this queue, so a blocking hand-over would hang here.
+        let (queue, _stalled) = sync_channel(1);
+        movie.run.as_mut().unwrap().queue = queue;
+        for minute in 0..3 {
+            for id in [1, 2] {
+                feed(
+                    &mut movie,
+                    now + Duration::from_secs(minute * 60),
+                    minute * 2 + id,
+                    "party",
+                    [0, 123, 0, 255],
+                    |_| {},
+                );
+            }
+        }
+        // The check right before a tap may cross the boundary too.
+        movie.gap(now + Duration::from_secs(180));
+        assert_eq!(movie.run.as_ref().unwrap().skipped, 2);
+        let files = movie.clips(temp.path(), now);
+        assert_eq!(files.len(), 1);
+        assert!(files[0].as_ref().unwrap_err().to_string().contains("2分"));
+    }
+
+    #[test]
+    fn a_failed_minute_is_reported_and_later_minutes_are_still_saved() {
         let temp = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
-        symlink(outside.path(), temp.path().join("recordings")).unwrap();
+        let link = temp.path().join("recordings");
+        symlink(outside.path(), &link).unwrap();
         let now = Instant::now();
         let mut movie = ScreenMovie::full_run(temp.path());
         for id in [1, 2] {
             feed(&mut movie, now, id, "party", [0, 123, 0, 255], |_| {});
         }
-        movie.gap(now + Duration::from_secs(61));
-        assert!(movie.finish(temp.path()).is_err());
+        let mut minute = movie.minute().unwrap();
+        minute.last = minute.first;
+        let retry = Minute {
+            prefix: minute.prefix.clone(),
+            samples: minute
+                .samples
+                .iter()
+                .map(|s| Sample {
+                    slot: s.slot,
+                    rgb: s.rgb.clone(),
+                })
+                .collect(),
+            ..minute
+        };
+        let files = movie.run.take().unwrap();
+        files.queue.send(minute).unwrap();
+        // The queue holds one minute, so accepting both of these proves that
+        // the first one was attempted while the link was still there.
+        for _ in 0..2 {
+            files
+                .queue
+                .send(Minute {
+                    prefix: ".screen-filler-".into(),
+                    samples: VecDeque::new(),
+                    first: 0,
+                    last: 0,
+                })
+                .unwrap();
+        }
+        fs::remove_file(&link).unwrap();
+        let saved = files.close(Some(retry));
+        assert!(saved.first().unwrap().is_err());
+        assert!(saved.last().unwrap().is_ok());
         assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
     }
 
@@ -775,7 +889,9 @@ mod tests {
                 feed(&mut movie, now, id, "battle", [0, 123, 0, 255], |_| {});
             }
             let saved = movie
-                .finish_at(temp.path(), now + Duration::from_secs(seconds))
+                .clips(temp.path(), now + Duration::from_secs(seconds))
+                .into_iter()
+                .collect::<Result<Vec<_>>>()
                 .unwrap();
             if seconds == 62 {
                 assert!(saved.is_empty());

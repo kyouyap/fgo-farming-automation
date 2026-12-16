@@ -1596,14 +1596,7 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         area.clear();
     }
     if let Some(movie) = live.vision.screen_movie.take() {
-        match movie.finish(root) {
-            Ok(paths) => {
-                for path in paths {
-                    eprintln!("ゲーム画面の録画 {}", path.display());
-                }
-            }
-            Err(error) => eprintln!("ゲーム画面の録画を保存できません {error:#}"),
-        }
+        movie.report(root);
     }
     if let Some(recording) = live.diagnostics.take() {
         match recording.finish() {

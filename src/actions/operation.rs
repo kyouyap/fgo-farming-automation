@@ -778,14 +778,7 @@ pub fn run(
     );
     // Keep the clip of a stopped operation too. It explains the stop.
     if let Some(movie) = reader.movie.take() {
-        match movie.finish(root) {
-            Ok(paths) => {
-                for path in paths {
-                    eprintln!("ゲーム画面の録画 {}", path.display());
-                }
-            }
-            Err(error) => eprintln!("ゲーム画面の録画を保存できません {error:#}"),
-        }
+        movie.report(root);
     }
     let mut response = outcome.map_err(|err| {
         if token.is_some()

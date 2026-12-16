@@ -98,6 +98,8 @@ echo 1
         yaml = "version: 1\nquest: q\nparty: p\nsupport: {}\nruns: 1\nturns: [{wave: 1, actions: []}]\n"
         if case.startswith("gui-"):
             yaml += "confirm_departure: true\n"
+        if case == "gui-pause":
+            yaml += "record_screen: true\nrecord_scope: run\n"
         (root / "q.yaml").write_text(yaml)
         fixture = base / ".local/upstream/mash/sidecar/cv-code/tests/test_data/screenshots/support/jp_select.png"
         (prefix / "templates").mkdir()
@@ -309,6 +311,9 @@ def exercise_monitor(root, binary, monitor, case):
         settled = wait(lambda state: state["state"] == "停止"
                        and "承認を取り直してください" in state["detail"])
         assert (root / "paused").exists()
+        # Only the support list was reached, which a battle clip would leave out.
+        wait(lambda state: not state.get("processToken"))
+        assert list((root / ".local/recordings").glob("screen-*-01-*.apng"))
         assert settled["departures"] == 0 and taps() == 1
     elif case == "gui-reject":
         respond(answer="reject")
