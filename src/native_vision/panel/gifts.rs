@@ -13,6 +13,10 @@ pub(super) struct Page {
     pub rows: Vec<GiftRow>,
     pub plan: Vec<GiftRow>,
     pub to_y2: Option<usize>,
+    /// Rows holding an item that is not registered. Never chosen or counted.
+    pub unidentified: usize,
+    /// Registered positions below the last entry of a short list.
+    pub empty: usize,
 }
 
 use std::collections::BTreeSet;
@@ -316,12 +320,31 @@ impl Reader<'_> {
         let mut budget = plan.budget(capacity, limits.received, &limits.received_items)?;
         for row in &panel.gift_rows {
             let unchecked = row.button.matches(self, image)?;
+            let checked_mark = match &row.checked_button {
+                Some(mark) => mark.matches(self, image)?,
+                None => false,
+            };
+            let mut identified = false;
+            if let Some(Field::Choices(items)) = row.fields.get("item") {
+                for item in items {
+                    identified |= item.mark.matches(self, image)?;
+                }
+            }
+            if !identified && !unchecked && !checked_mark {
+                page.empty += 1;
+                continue;
+            }
+            ensure!(page.empty == 0, "受取行の間に読み取れない行があります");
+            if !identified {
+                ensure!(
+                    unchecked && !checked_mark,
+                    "登録していない品の行が選択されているか、状態が曖昧です"
+                );
+                page.unidentified += 1;
+                continue;
+            }
             let selected = if select_gifts {
-                let selected = row
-                    .checked_button
-                    .as_ref()
-                    .context("選択済みのチェック欄が未登録です")?
-                    .matches(self, image)?;
+                let selected = checked_mark;
                 ensure!(
                     selected != unchecked,
                     "チェック欄の状態が不明または曖昧です"
@@ -409,7 +432,16 @@ impl Reader<'_> {
             .map(|s| s.thumb.matches(self, image))
             .transpose()?
             .unwrap_or(false);
-        ensure!(!(scroll && end), "一覧の末尾と移動位置が重複しています");
+        ensure!(
+            !(scroll && (end || page.empty > 0)),
+            "一覧の末尾と移動位置が重複しています"
+        );
+        // Moving on needs the identity of every row, or the overlap between
+        // two pages could not prove that nothing was skipped.
+        ensure!(
+            page.unidentified == 0 || capacity == 0,
+            "受け取れる行がなく、登録していない品の行があります。item に登録すると一覧を移動できます"
+        );
         // All visible rows and the selection total were verified above.
         // A zero capacity is terminal even when there are more pages.
         if end || capacity == 0 {

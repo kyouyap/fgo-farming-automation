@@ -219,7 +219,16 @@ fn result(
     let mapping = journal.dispatched_to(&receipt)?;
     let reserved = journal.usage()?;
     reader.material_budget(&journal.policy, &reserved);
-    for i in 0..attempts {
+    let started = std::time::Instant::now();
+    let patience = if attempts > 1 {
+        reader.result_wait()
+    } else {
+        Duration::ZERO
+    };
+    for i in 0.. {
+        if i >= attempts && started.elapsed() >= patience {
+            break;
+        }
         if i > 0 {
             std::thread::sleep(Duration::from_millis(350));
         }
@@ -366,6 +375,32 @@ pub(super) fn reached(policy: &Policy, usage: &Usage) -> bool {
     }
 }
 
+// Closing a result plays a transition. Only read until a registered panel
+// appears. Nothing is sent here.
+fn next_panel(
+    input: &mut impl Input,
+    reader: &mut Reader<'_>,
+    mapping: &Option<Geometry>,
+) -> Result<Sample> {
+    let mut attempt = 0;
+    loop {
+        let frame = input.next()?;
+        ensure!(
+            mapping
+                .as_ref()
+                .is_none_or(|known| *known == frame.geometry),
+            "連続処理中に表示位置が変わりました"
+        );
+        match Sample::read(frame, reader) {
+            Err(error) if error.is::<NoPanel>() && attempt < 16 => {
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(350));
+            }
+            other => return other,
+        }
+    }
+}
+
 fn returned_ce_base(
     input: &mut impl Input,
     reader: &mut Reader<'_>,
@@ -477,7 +512,11 @@ fn step(
         progress("checking", &projected);
         reader.remaining_gifts(&journal.policy, &projected);
         reader.material_budget(&journal.policy, &projected);
-        let first = Sample::read(input.next()?, reader)?;
+        let first = if round > 1 && landing.is_none() {
+            next_panel(input, reader, &mapping)?
+        } else {
+            Sample::read(input.next()?, reader)?
+        };
         if let Some(last) = landing.take() {
             last.recheck(&first)?;
         }

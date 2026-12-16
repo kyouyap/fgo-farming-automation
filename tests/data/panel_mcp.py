@@ -18,7 +18,7 @@ FRAMES = ("before", "success", "other", "last")
 
 
 def server():
-    captures = statuses = 0
+    captures = statuses = since_tap = taps = 0
     for line in sys.stdin:
         msg = json.loads(line)
         if "id" not in msg:
@@ -44,7 +44,13 @@ def server():
             data = {"content": [{"text": status}]}
         elif name == "screenshot":
             captures += 1
+            since_tap += 1
             file = Path("screen").read_text()
+            # A result behind a long animation, and the transition after closing one.
+            if case == "slow-result" and file == "success" and since_tap <= 22:
+                file = "other"
+            if case == "batch-slow" and file == "before" and taps == 2 and since_tap <= 5:
+                file = "other"
             if case.startswith("mode-"):
                 with open("reads","a") as log:
                     print("read", file=log)
@@ -72,6 +78,8 @@ def server():
                 return
             data={"content":[]}
         elif name == "tap":
+            since_tap = 0
+            taps += 1
             with open("touches", "a") as f:
                 print(json.dumps(msg["params"]["arguments"]), file=f)
             if Path("next-screen").is_file():
@@ -2621,7 +2629,14 @@ def exercise(binary, root, *, only=None):
     run("lost", token, ok=False, limit=3)
     run("normal", token, ok=False, limit=3, error="今回の確定 0回、未確定 1回")
     assert run("reconcile")["confirmed"]
-    for case, count in [("batch", 3), ("batch-change", 2), ("batch-no-advance", 1)]:
+    for name, wait, ok in [("slow-default", "", False), ("slow-patient", "  result_wait_secs: 25\n", True)]:
+        Path("task.yaml").write_text(f"job: {name}\n" + profile.replace("profile:\n", "profile:\n" + wait))
+        Path("screen").write_text("before")
+        res = run("slow-result", run("preview")["approve_once"], ok=ok, error=None if ok else "結果未確認")
+        if not ok:
+            res = run("reconcile")
+        assert res["confirmed"] and res["usage"]["count"] == 5
+    for case, count in [("batch", 3), ("batch-slow", 3), ("batch-change", 2), ("batch-no-advance", 1)]:
         text = profile if case == "batch-no-advance" else profile.replace(
             "screen: gift_result", "screen: gift_result\n      advance: true")
         Path("task.yaml").write_text(f"job: {case}\n" + text)
@@ -2640,7 +2655,7 @@ def exercise(binary, root, *, only=None):
         assert query["settled_count"] == (count+1)//2 and not query["sent"]
         assert query["usage"]["count"] == 5 * query["settled_count"]
         if res:
-            assert res["completed"] == (2 if case == "batch" else 1)
+            assert res["completed"] == (2 if case in {"batch", "batch-slow"} else 1)
             assert res["usage"]["count"] == res["completed"] * 5
         assert len(Path("touches").read_text().splitlines()) == count
         with sqlite3.connect(local / f"actions/{case}.sqlite3") as db:
@@ -2704,6 +2719,28 @@ def exercise(binary, root, *, only=None):
                 listing.replace("value: 7", "value: 4")]:
         Path("task.yaml").write_text(bad)
         run("preview", ok=False)
+    # Items that are not registered are left alone. The lower ember is still found.
+    item = "{image: before, rect: [90,48,40,30], value: ember}"
+    assert item in listing
+    Path("task.yaml").write_text(listing.replace(item, item.replace("image: before", "image: last")))
+    assert run("preview")["confirmation"]["row"] == "r1"
+    # Without a candidate, an unknown row must not pass for the end of the list.
+    end_mark = "      end_mark: {image: before, rect: [300,120,14,30]}\n      gift_rows:"
+    unknown = listing.replace(item, item.replace("image: before", "image: last")).replace("max_stack: 5", "max_stack: 4")
+    Path("task.yaml").write_text(unknown.replace("      gift_rows:", end_mark))
+    run("preview", ok=False, error="登録していない品")
+    # A short list leaves the lower position empty.
+    tail = listing.index("        - band: [100,160]")
+    cut = listing.index("    - screen: gift_result")
+    first = listing[:tail].replace("value: 6", "value: 5").replace("value: r2", "value: r1")
+    second = listing[tail:cut].replace("image: before", "image: last").replace("value: r1", "value: r3")
+    Path("task.yaml").write_text(first + second + listing[cut:])
+    assert run("preview")["confirmation"]["row"] == "r1"
+    # A gap above a readable row is not a short list.
+    head = listing.index("        - band: [40,90]")
+    Path("task.yaml").write_text(listing[:head] + listing[head:tail].replace("image: before", "image: last") + listing[tail:])
+    run("preview", ok=False, error="間に読み取れない行")
+    assert not Path("touches").read_text()
     other = listing[listing.index("    - screen: gift_list"):listing.index("    - screen: gift_result")]
     other = other.replace("image: before", "image: other")
     for a, b in [("r1", "r2"), ("value: 5", "value: 6")]:

@@ -18,11 +18,22 @@ use std::{
     path::{Path, PathBuf},
 };
 
+fn wait_secs<'de, D: serde::Deserializer<'de>>(source: D) -> std::result::Result<u8, D::Error> {
+    let secs = u8::deserialize(source)?;
+    if secs > 120 {
+        return Err(serde::de::Error::custom("result_wait_secs: 0〜120"));
+    }
+    Ok(secs)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
     #[serde(default)]
     gestures: crate::config::GestureWait,
+    /// Keep reading for a result this long after the usual attempts (0-120).
+    #[serde(default, deserialize_with = "wait_secs")]
+    result_wait_secs: u8,
     size: [usize; 2],
     mirror_canvas: Option<crate::config::MirrorCanvas>,
     panels: Vec<Panel>,
@@ -444,6 +455,11 @@ impl Panel {
 }
 
 impl Reader<'_> {
+    /// How long a result may stay hidden behind an animation.
+    pub(crate) fn result_wait(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.profile.result_wait_secs.into())
+    }
+
     pub(crate) fn gesture_delay(&self, swipe: bool) -> std::time::Duration {
         std::time::Duration::from_millis(self.profile.gestures.milliseconds(swipe).into())
     }
@@ -1565,6 +1581,20 @@ mod tests {
         assert_eq!(reader.gesture_delay(false).as_millis(), 80);
         assert_eq!(reader.gesture_delay(true).as_millis(), 5000);
         assert!(serde_yaml_ng::from_str::<Profile>(&yaml.replace("5000", "5001")).is_err());
+        let waits = |secs| {
+            serde_yaml_ng::from_str::<Profile>(&format!(
+                "size: [100,50]\npanels: []\nresult_wait_secs: {secs}"
+            ))
+        };
+        assert_eq!(
+            waits(120)
+                .unwrap()
+                .reader(Path::new("."))
+                .result_wait()
+                .as_secs(),
+            120
+        );
+        assert!(waits(121).is_err());
         let default: Profile = serde_yaml_ng::from_str("size: [100,50]\npanels: []").unwrap();
         assert!(
             default
