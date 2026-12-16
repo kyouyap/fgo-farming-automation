@@ -703,6 +703,30 @@ fn step(
     bail!("実行回数の指定が不正です")
 }
 
+/// Show the open record, or close it after the operator checked the game.
+/// Neither connects to the device.
+pub fn pending(yaml: &Path, close: Option<&str>) -> Result<serde_json::Value> {
+    use serde_json::json;
+    let task = Task::parse(&std::fs::read(yaml)?)?;
+    let root = Path::new(".local");
+    let _lock = crate::journal::lock_device(root)?;
+    let path = root.join("actions").join(format!("{}.sqlite3", task.job));
+    let mut journal = Journal::for_manual_close(&path, &task.policy)?;
+    let mut response = match (close, journal.pending()?) {
+        (Some(receipt), _) => {
+            journal.close_by_hand(receipt)?;
+            json!({"confirmed":true,"closed_by_hand":true})
+        }
+        (None, Some((receipt, action))) => json!({"pending":{"receipt":receipt,"action":action}}),
+        (None, None) => json!({"settled_count":journal.sequence()?}),
+    };
+    response["job"] = task.job.into();
+    response["policy"] = serde_json::to_value(task.policy)?;
+    response["usage"] = serde_json::to_value(journal.usage()?)?;
+    response["sent"] = false.into();
+    Ok(response)
+}
+
 pub fn run(
     yaml: &Path,
     token: Option<&str>,

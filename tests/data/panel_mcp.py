@@ -34,7 +34,7 @@ def server():
             statuses += 1
             if case == "late-status" and statuses == 5:
                 Path("screen").write_text("other")
-            if case == "ledger":
+            if case in {"ledger", "no-device"}:
                 raise AssertionError("settled query must not access the device")
             moved = case == "relocated" or (case == "move" and statuses >= 4)
             moved |= case == "mode-move" and statuses >= 2
@@ -162,8 +162,8 @@ def server():
             elif case == "full":
                 Path("screen").write_text({"other":"before","before":"success"}[Path("screen").read_text()])
             elif case.startswith("dialog-"):
-                Path("screen").write_text({"before": "success" if case in {"dialog-ok","dialog-late","dialog-stuck"} else "last",
-                                           "success": "other"}[Path("screen").read_text()])
+                Path("screen").write_text({"before": "success" if case in {"dialog-ok","dialog-late","dialog-stuck","dialog-gone"} else "last",
+                                           "success": "last" if case == "dialog-gone" else "other"}[Path("screen").read_text()])
             elif case.startswith("fp"):
                 Path("screen").write_text({"before": "success", "success": "other", "other": "last"}[Path("screen").read_text()])
             elif case.startswith("batch") and Path("screen").read_text() == "success":
@@ -2346,6 +2346,26 @@ def exercise_daily_home(run):
     assert not clips()
     run("dialog-change", offer["approve_once"], ok=False, error="消費条件")
     assert len(clips()) == 1
+    # A result that can no longer be read blocks every job until it is closed by hand.
+    configure("free-lost", same)
+    run("dialog-gone", run("preview")["approve_once"], ok=False, error="結果未確認")
+    yaml = Path("task.yaml").read_text()
+    taps = Path("touches").read_text()
+    Path("task.yaml").write_text(yaml.replace("job: free-lost", "job: free-other"))
+    run("preview", ok=False, error="free-lost")
+    Path("task.yaml").write_text(yaml)
+    shown = run("no-device", options=["--show-pending"])
+    receipt = shown["pending"]["receipt"]
+    assert shown["pending"]["action"]["screen"] == "daily_free" and shown["usage"]["count"] == 10
+    run("no-device", options=["--close-pending", "0" * 64], ok=False, error="記録が変わりました")
+    Path("success").rename("success-moved")  # The reference images are not needed.
+    closed = run("no-device", options=["--close-pending", receipt])
+    Path("success-moved").rename("success")
+    assert closed["closed_by_hand"] and closed["usage"] == shown["usage"]
+    run("no-device", options=["--close-pending", receipt], ok=False, error="記録が変わりました")
+    assert run("no-device", options=["--show-pending"])["settled_count"] == 1
+    run("preview", ok=False)  # The free draw stays used.
+    assert Path("touches").read_text() == taps
     configure("free-ok", same, record=True)
     result = run("dialog-ok", run("preview")["approve_once"])
     assert len(clips()) == 2
@@ -2434,7 +2454,7 @@ def exercise(binary, root, *, only=None):
     os.chdir(root)
     Path("touches").touch()
 
-    def run(case, token=None, ok=True, limit=None, *, cwd=root, error=None, check=False, accept=None, validate=False, edit=None):
+    def run(case, token=None, ok=True, limit=None, *, cwd=root, error=None, check=False, accept=None, validate=False, edit=None, options=()):
         (cwd / "case").write_text(case)
         args = [binary, "task.yaml"]
         if case == "ledger" or check:
@@ -2449,6 +2469,7 @@ def exercise(binary, root, *, only=None):
             args += ["--validate-stdin"]
         if edit:
             args += edit
+        args += options
         yaml_input = (cwd / "task.yaml").read_text() if validate or edit else None
         out = subprocess.run(args, cwd=cwd, env=dict(env,FGO_PANEL_PROGRESS="1"), input=yaml_input,
                              capture_output=True, text=True, timeout=20)

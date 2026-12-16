@@ -17,7 +17,16 @@ final class PanelSession: ObservableObject {
         let offer: PanelRelocation
     }
 
+    struct ManualReview: Identifiable {
+        let id = UUID()
+        let file: URL
+        let summary: PanelSummary
+        let pending: PanelPending
+    }
+
     enum Request {
+        case showPending
+        case closePending(ManualReview)
         case preview(PanelRun)
         case result
         case acceptRelocation(RelocationReview)
@@ -25,6 +34,8 @@ final class PanelSession: ObservableObject {
 
         var title: String {
             switch self {
+            case .showPending: return "未確定の記録を読み取り中"
+            case .closePending: return "未確定の記録を閉じています"
             case .preview: return "確認画面と予算を照合中"
             case .result: return "未確定の結果を照合中"
             case .acceptRelocation: return "変更後のウィンドウで結果を再照合中"
@@ -41,6 +52,8 @@ final class PanelSession: ObservableObject {
 
         var arguments: [String] {
             switch self {
+            case .showPending: return ["--show-pending"]
+            case .closePending(let review): return ["--close-pending", review.pending.receipt]
             case .preview(let run): return run.previewArguments
             case .result: return ["--check-result"]
             case .acceptRelocation(let review): return ["--check-result", "--accept-relocation", review.offer.token]
@@ -61,6 +74,7 @@ final class PanelSession: ObservableObject {
         case authorizing(Preview)
         case relocation(RelocationReview)
         case reviewingRelocation(RelocationReview)
+        case manual(ManualReview)
         case completed(String, PanelSummary)
         case failed(String, requiresResult: Bool)
     }
@@ -89,7 +103,7 @@ final class PanelSession: ObservableObject {
 
     private var requiresResult: Bool {
         switch phase {
-        case .relocation, .reviewingRelocation, .failed(_, requiresResult: true): return true
+        case .relocation, .reviewingRelocation, .manual, .failed(_, requiresResult: true): return true
         default: return false
         }
     }
@@ -133,6 +147,16 @@ final class PanelSession: ObservableObject {
         begin(.result, file: file)
     }
 
+    func showPending() {
+        guard canCheckResult, let file else { return }
+        begin(.showPending, file: file)
+    }
+
+    func closePending(_ id: UUID, attested: Bool) {
+        guard attested, case .manual(let review) = phase, review.id == id, file == review.file else { return }
+        begin(.closePending(review), file: review.file)
+    }
+
     func requestApproval(_ id: UUID) {
         guard case .preview(let preview) = phase, preview.id == id else { return }
         phase = .authorizing(preview)
@@ -145,6 +169,7 @@ final class PanelSession: ObservableObject {
     func discardPreview() {
         switch phase {
         case .preview, .authorizing: phase = .idle
+        case .manual: phase = .failed("未確定の記録を残しました。", requiresResult: true)
         case .relocation, .reviewingRelocation:
             phase = .failed("ウィンドウ変更後の照合を保留しました。", requiresResult: true)
         default: break
@@ -420,7 +445,13 @@ final class PanelSession: ObservableObject {
             phase = .failed(message, requiresResult: true)
         case (.preview(let run), .success(.offer(let offer))) where !stopping && run == offer.run:
             phase = .preview(Preview(file: file, offer: offer))
-        case (.result, .success(.settled(let summary, let count))):
+        case (.showPending, .success(.pending(let summary, let pending))) where !stopping:
+            phase = .manual(ManualReview(file: file, summary: summary, pending: pending))
+        case (.closePending(let review), .success(.closedByHand(let summary)))
+            where summary.job == review.summary.job && summary.policy.mode == review.summary.policy.mode:
+            phase = .completed("未確定の記録を閉じました。予約した予算は使用済みのままです。", summary)
+        case (.result, .success(.settled(let summary, let count))),
+             (.showPending, .success(.settled(let summary, let count))):
             phase = .completed("未確定の操作はありません。確定済み累計 " + String(count) + "回。", summary)
         case (.preview, .success(.offer)) where stopping,
              (.result, .success(.offer)) where stopping:

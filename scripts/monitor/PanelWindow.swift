@@ -105,6 +105,8 @@ private struct PanelDashboard: View {
             HStack {
                 Button("操作の条件を確認", action: session.preview).disabled(!session.canPreview)
                 Button("未確定の結果を確認", action: session.checkResult).disabled(!session.canCheckResult)
+                Button("未確定の記録を閉じる…", action: session.showPending).disabled(!session.canCheckResult)
+                    .help("結果画面が残っていない場合に、ゲーム内を確認して記録を閉じます。端末は操作しません。")
             }
             Divider()
             ScrollView {
@@ -146,13 +148,15 @@ private struct PanelDashboard: View {
                     case .relocation(let review), .reviewingRelocation(let review):
                         Label("ミラーリングウィンドウが変わりました。", systemImage: "macwindow.on.rectangle")
                         Button("変更後のウィンドウを確認…") { session.reviewRelocation(review.id) }
+                    case .manual(let review):
+                        PanelManualClose(review: review, close: session.closePending).id(review.id)
                     case .completed(let message, let summary):
                         Label(message, systemImage: "checkmark.circle").foregroundStyle(.teal)
                         PanelBudgetView(summary: summary, projected: nil)
                     case .failed(let message, let requiresResult):
                         Text(message).foregroundStyle(.red).textSelection(.enabled)
                         if requiresResult {
-                            Text("送信結果が不明です。同じYAMLで「未確定の結果を確認」を選んでください。")
+                            Text("送信結果が不明です。同じYAMLで「未確定の結果を確認」を選んでください。結果画面が残っていない場合は「未確定の記録を閉じる…」で手動で照合できます。")
                         }
                     }
                 }
@@ -168,6 +172,25 @@ private struct PanelDashboard: View {
         .sheet(item: Binding(get: { session.relocationReview }, set: { if $0 == nil { session.dismissRelocation() } })) { review in
             PanelRelocationSheet(review: review, cancel: session.dismissRelocation, accept: session.acceptRelocation)
                 .id(review.id)
+        }
+    }
+}
+
+private struct PanelManualClose: View {
+    let review: PanelSession.ManualReview
+    let close: (UUID, Bool) -> Void
+    @State private var attested = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("結果を確認できなかった操作").font(.headline)
+            PanelConfirmationDetails(confirmation: review.pending.action)
+            Divider()
+            PanelBudgetView(summary: review.summary, projected: nil, usageLabel: "予約込み")
+            Text("ゲーム内で残高と対象の状態を確認してください。閉じると、操作が反映されていなかった場合も予約した予算は使用済みのままです。結果画面を表示できる場合は「未確定の結果を確認」を使ってください。")
+                .fixedSize(horizontal: false, vertical: true)
+            Toggle("ゲーム内で残高と対象の状態を確認しました", isOn: $attested)
+            Button("記録を閉じる") { close(review.id, attested) }.disabled(!attested)
         }
     }
 }

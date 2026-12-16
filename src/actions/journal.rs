@@ -56,6 +56,48 @@ impl Journal {
     pub(super) fn live(path: &Path, policy: &Policy, profile: &str) -> Result<Self> {
         Self::initialize(Connection::open(path)?, policy, Some(profile))
     }
+    /// Open an existing live ledger only to close a record by hand. Reference
+    /// images may have changed since, because no screen is read here.
+    pub(super) fn for_manual_close(path: &Path, policy: &Policy) -> Result<Self> {
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(|error| anyhow::anyhow!("このジョブの台帳を開けません {error}"))?;
+        db.pragma_update(None, "synchronous", "FULL")?;
+        let definition: String =
+            db.query_row("SELECT definition FROM action_policy", [], |row| row.get(0))?;
+        ensure!(
+            serde_json::from_str::<Policy>(&definition)? == *policy,
+            "操作の設定が記録と一致しません"
+        );
+        Ok(Self {
+            db,
+            policy: policy.clone(),
+        })
+    }
+
+    /// The operator checked the game and no result screen is left to read.
+    /// The reserved debit stays spent, whether or not the action took effect.
+    pub(super) fn close_by_hand(&mut self, receipt: &str) -> Result<Usage> {
+        let tx = self.db.transaction_with_behavior(Immediate)?;
+        let rows = tx.execute(
+            "UPDATE action_receipts SET confirmed = 1 WHERE receipt = ? AND confirmed = 0",
+            [receipt],
+        )?;
+        ensure!(rows == 1, "未確定の記録が変わりました。再確認してください");
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS action_manual_closes (
+                receipt TEXT PRIMARY KEY NOT NULL REFERENCES action_receipts(receipt),
+                created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );",
+        )?;
+        tx.execute(
+            "INSERT INTO action_manual_closes(receipt) VALUES(?)",
+            [receipt],
+        )?;
+        let usage = read_usage(&tx)?;
+        tx.commit()?;
+        Ok(usage)
+    }
+
     pub(super) fn sequence(&self) -> Result<i64> {
         Ok(self
             .db

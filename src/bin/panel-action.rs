@@ -32,6 +32,10 @@ struct Cli {
     read_skills: bool,
     #[arg(long, conflicts_with_all=["validate_stdin","approve_once","approve_batch","batch_limit","check_result"],help="標準入力の設定のスキル目標だけをJSONで差し替え、検証して出力")]
     set_skill_goals: Option<String>,
+    #[arg(long, conflicts_with_all=["validate_stdin","approve_once","approve_batch","batch_limit","check_result","read_skills","set_skill_goals"],help="未確定の記録を表示。端末には接続しない")]
+    show_pending: bool,
+    #[arg(long, value_name="RECEIPT", conflicts_with_all=["validate_stdin","approve_once","approve_batch","batch_limit","check_result","read_skills","set_skill_goals","show_pending"],help="結果画面が残っていない未確定の記録を、ゲーム内を確認した後に閉じる。予約した予算は使用済みのまま。端末には接続しない")]
+    close_pending: Option<String>,
 }
 fn main() -> anyhow::Result<()> {
     let args = Cli::parse();
@@ -52,6 +56,13 @@ fn main() -> anyhow::Result<()> {
         }
         fgo::actions::operation::validate(&args.yaml, &data)?;
         println!("YAMLと参照画像を検証しました。");
+        return Ok(());
+    }
+    if args.show_pending || args.close_pending.is_some() {
+        println!(
+            "{}",
+            fgo::actions::operation::pending(&args.yaml, args.close_pending.as_deref())?
+        );
         return Ok(());
     }
     println!(

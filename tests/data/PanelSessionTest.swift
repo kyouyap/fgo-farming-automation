@@ -17,6 +17,7 @@ enum PanelSessionTest {
                         "batch-wrong-limit", "batch-both-tokens", "batch-no-count", "batch-over-count", "batch-mixed-result",
                         "relocation", "relocation-mixed", "relocation-bad-token", "relocation-bad-geometry",
                         "relocation-same-geometry", "relocation-stale", "relocation-wrong-job", "relocation-reissued",
+                        "manual", "manual-bad-receipt", "manual-extra", "manual-wrong-job",
                         "progress-once", "progress-batch", "progress-fail",
                         "material-once", "material-batch", "material-enhance", "material-mismatched-enhance",
                         "material-disabled", "material-protected", "material-selected", "material-bad-projected",
@@ -166,6 +167,7 @@ enum PanelSessionTest {
         print("ウィンドウ変更時の画面情報と操作の表示・明示確認・読み取り専用の結果照合を確認")
         try await verifyProgress(root)
         print("終了前の進捗・確定済みと予約込みの予算・操作エラーの表示を確認")
+        try await verifyManualClose(root)
         try await verifyMaterialSelection(root)
         print("素材選択の承認・選択後の予算・強化との分離・矛盾する応答の停止を確認")
         try await verifyAscensionReturn(root)
@@ -711,6 +713,51 @@ enum PanelSessionTest {
         }
     }
 
+    private static func verifyManualClose(_ root: URL) async throws {
+        let session = PanelSession(root: root) { _ in nil }
+        let file = root.appendingPathComponent("manual.yaml").resolvingSymlinksInPath()
+        session.choose(file)
+        func show() async throws -> PanelSession.ManualReview {
+            session.showPending()
+            try await finish(session)
+            guard case .manual(let review) = session.phase else { fatalError("Missing pending record") }
+            precondition(!review.pending.action.fields.isEmpty)
+            return review
+        }
+        let first = try await show()
+        precondition(!session.canPreview && session.canCheckResult)
+        let before = try calls(root).count
+        session.closePending(first.id, attested: false)
+        session.closePending(UUID(), attested: true)
+        session.discardPreview()
+        guard case .failed(_, requiresResult: true) = session.phase else { fatalError("Kept no pending state") }
+        session.closePending(first.id, attested: true)
+        let unsent = try calls(root).count
+        precondition(unsent == before)
+
+        let second = try await show()
+        session.closePending(second.id, attested: true)
+        try await finish(session)
+        guard case .completed(_, let summary) = session.phase else { fatalError("Record was not closed") }
+        precondition(summary.usage == second.summary.usage && session.canPreview)
+        let history = try calls(root)
+        precondition(history.suffix(2) == [[file.path, "--show-pending"],
+                                          [file.path, "--close-pending", String(repeating: "d", count: 64)]])
+
+        for name in ["manual-bad-receipt", "manual-extra"] {
+            session.choose(root.appendingPathComponent(name + ".yaml"))
+            session.showPending()
+            try await finish(session)
+            guard case .failed = session.phase else { fatalError("Accepted an invalid pending record") }
+        }
+        session.choose(root.appendingPathComponent("manual-wrong-job.yaml"))
+        let other = try await show()
+        session.closePending(other.id, attested: true)
+        try await finish(session)
+        guard case .failed(_, requiresResult: true) = session.phase else { fatalError("Accepted another job") }
+        print("結果画面のない記録の表示、確認なしの拒否、予算を戻さない手動終了を確認")
+    }
+
     private static func verifyMaterialSelection(_ root: URL) async throws {
         let session = PanelSession(root: root) { _ in nil }
         for name in ["material-once", "material-batch", "material-enhance"] {
@@ -1191,7 +1238,8 @@ enum PanelSessionTest {
         accept = check and len(token_args) > 1
         if accept:
             assert token_args == ["--check-result", "--accept-relocation", "c" * 64]
-        approved = bool(token_args) and not check
+        manual = token_args[:1] in (["--show-pending"], ["--close-pending"])
+        approved = bool(token_args) and not check and not manual
         assert os.environ.get("FGO_PANEL_PROGRESS") == ("1" if approved else None)
         if approved:
             assert token_args == ["--approve-batch" if batch else "--approve-once", token]
@@ -1203,6 +1251,20 @@ enum PanelSessionTest {
         policy = dict(mode="gifts", item="種火", max_stack=4, max_total=10)
         confirmation = dict(screen="gift", row="row1", item="種火", quantity=3, free_slots=9)
         projected = dict(usage, count=5)
+        if manual:
+            response = dict(job="fixture", policy=policy, usage=projected, sent=False)
+            if token_args == ["--show-pending"]:
+                receipt = "short" if path.stem == "manual-bad-receipt" else "d" * 64
+                response["pending"] = dict(receipt=receipt, action=confirmation)
+                if path.stem == "manual-extra":
+                    response["approve_once"] = token
+            else:
+                assert token_args == ["--close-pending", "d" * 64]
+                response.update(confirmed=True, closed_by_hand=True)
+                if path.stem == "manual-wrong-job":
+                    response["job"] = "other"
+            print(json.dumps(response))
+            sys.exit()
         if path.stem.startswith("ascension-return"):
             target = dict(kind="servant", id="fixture")
             policy = dict(mode="enhance", goal=70, target=target, ascend_to=2,

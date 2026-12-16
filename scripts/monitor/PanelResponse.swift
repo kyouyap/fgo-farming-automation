@@ -1617,17 +1617,25 @@ struct PanelRelocation: Decodable {
     let action: PanelConfirmation
 }
 
+struct PanelPending: Decodable {
+    let receipt: String
+    let action: PanelConfirmation
+}
+
 enum PanelResponse: Decodable {
     case offer(PanelOffer)
     case settled(PanelSummary, UInt64)
     case reconciled(PanelSummary)
     case reviewBlocked(PanelSummary)
     case relocation(PanelSummary, PanelRelocation)
+    case pending(PanelSummary, PanelPending)
+    case closedByHand(PanelSummary)
     case sent(PanelSummary, completed: Int?)
 
     private enum CodingKeys: String, CodingKey {
         case opensDialog, settledCount, job, policy, usage, confirmation, projected, approveOnce, approveBatch, batchLimit, sent, confirmed, completed
         case relocation, reviewBlocked, ceBaseListUnverified, ascensionReturnUnverified
+        case pending, closedByHand
     }
 
     private static func validToken(_ token: String) -> Bool {
@@ -1660,6 +1668,26 @@ enum PanelResponse: Decodable {
         }
         let summary = PanelSummary(job: job, policy: policy, usage: usage, ceBaseListUnverified: unverifiedReturn,
                                    ascensionReturnUnverified: unverifiedAscension)
+        if values.contains(.pending) || values.contains(.closedByHand) {
+            let expected: Set<CodingKeys> = values.contains(.pending)
+                ? [.job, .policy, .usage, .sent, .pending] : [.job, .policy, .usage, .sent, .confirmed, .closedByHand]
+            guard !sent, Set(values.allKeys) == expected else {
+                throw DecodingError.dataCorruptedError(forKey: .sent, in: values, debugDescription: "未確定の記録の応答が不正")
+            }
+            if values.contains(.pending) {
+                let pending = try values.decode(PanelPending.self, forKey: .pending)
+                guard Self.validToken(pending.receipt) else {
+                    throw DecodingError.dataCorruptedError(forKey: .pending, in: values, debugDescription: "記録IDが不正")
+                }
+                self = .pending(summary, pending)
+            } else {
+                guard confirmed == true, try values.decode(Bool.self, forKey: .closedByHand) else {
+                    throw DecodingError.dataCorruptedError(forKey: .closedByHand, in: values, debugDescription: "記録を閉じた応答が不正")
+                }
+                self = .closedByHand(summary)
+            }
+            return
+        }
         if values.contains(.reviewBlocked) {
             let incompatible: [CodingKeys] = [.settledCount, .relocation, .completed, .approveOnce,
                                               .approveBatch, .batchLimit, .confirmation, .projected, .opensDialog]
