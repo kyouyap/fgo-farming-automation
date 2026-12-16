@@ -205,7 +205,7 @@ loot:
 cargo run --locked -- inspect .local/quest.yaml
 ```
 
-入力を許可する場合のみ[上流の権限設定](https://github.com/jfarcand/mirroir-mcp/blob/065777deb497f4f2b2da018e0cb7ebfc30a34d47/docs/permissions.md)に従い、プロジェクトの `.mirroir-mcp/permissions.json` に `{"allow":["tap"]}` を設定します。このフォルダから起動したmirroir-mcpはミラーリング中の別アプリにもタップできます。通常設定でスクロールする場合に限り `swipe` も必要です。まず[実機の確認手順](docs/verification.md)で位置と表示を照合してください。**以下は実際に入力を送ります。**
+入力を許可する場合のみ[上流の権限設定](https://github.com/jfarcand/mirroir-mcp/blob/065777deb497f4f2b2da018e0cb7ebfc30a34d47/docs/permissions.md)に従い、プロジェクトの `.mirroir-mcp/permissions.json` に `{"allow":["tap"]}` を設定します。このフォルダから起動したmirroir-mcpはミラーリング中の別アプリにもタップできます。通常設定、戦利品の複数ページ、周回外の一覧でスクロールする場合は `swipe` も必要です。許可がない操作は、台帳に記録する前に停止して知らせます。まず[実機の確認手順](docs/verification.md)で位置と表示を照合してください。**以下は実際に入力を送ります。**
 
 ```sh
 cargo run --locked -- run .local/quest.yaml

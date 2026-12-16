@@ -944,12 +944,19 @@ fn wait_for_window<T>(
 pub struct Mirror {
     pub(crate) cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(crate) pause: Option<Gate>,
+    permitted: Vec<String>,
     child: Child,
     rx: Receiver<String>,
     seq: u64,
     allow_input: bool,
     fast: bool,
 }
+
+#[derive(serde::Deserialize)]
+struct Named {
+    name: String,
+}
+
 impl Mirror {
     pub fn open(allow_input: bool) -> Result<Self> {
         for root in [
@@ -991,6 +998,7 @@ impl Mirror {
         let mut m = Self {
             cancel: Default::default(),
             pause: None,
+            permitted: Vec::new(),
             child,
             rx,
             seq: 0,
@@ -1003,7 +1011,26 @@ impl Mirror {
             "{}",
             json!({"jsonrpc":"2.0","method":"notifications/initialized"})
         )?;
+        if allow_input {
+            m.permitted = serde_json::from_value::<Vec<Named>>(
+                m.request("tools/list", json!({}))?["tools"].take(),
+            )?
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect();
+            m.require_permission("tap")?;
+        }
         Ok(m)
+    }
+
+    /// The server lists only the inputs its permission file allows. Ask before
+    /// reserving anything, because a refused input would leave an open record.
+    fn require_permission(&self, name: &str) -> Result<()> {
+        ensure!(
+            self.permitted.iter().any(|tool| tool == name),
+            "入力 {name} が許可されていません。作業フォルダの .mirroir-mcp/permissions.json の allow に \"{name}\" を追加してください"
+        );
+        Ok(())
     }
     fn request(&mut self, method: &str, params: Value) -> Result<Value> {
         self.write_request(method, &params)?;
@@ -1208,6 +1235,7 @@ impl Mirror {
     ) -> Result<()> {
         let (geometry, [x, y], to_y) = tap.parts();
         ensure!(to_y.is_none_or(|ty| ty < y), "一覧の移動量が不足しています");
+        self.require_permission(if to_y.is_some() { "swipe" } else { "tap" })?;
         let ((status, id), waited) = self.status()?;
         ensure!(
             !waited
@@ -1246,6 +1274,7 @@ impl Mirror {
         admit: impl FnOnce() -> Result<()>,
     ) -> Result<Option<Observation>> {
         ensure!(self.allow_input, "読取専用です");
+        self.require_permission(approved.method())?;
         // Re-read before admitting the input. Status alone cannot describe
         // a changed viewport, pixel scale, or app inside the same window.
         let approved = approved.report_mode(self.fast);

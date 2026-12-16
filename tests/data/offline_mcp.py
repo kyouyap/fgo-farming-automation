@@ -26,6 +26,9 @@ def server(case):
             continue
         if name == "initialize":
             result = {"protocolVersion": "2025-11-25"}
+        elif name == "tools/list":
+            result = {"tools": [{"name": tool} for tool in
+                                ["screenshot", "status"] + ["tap"] * (case != "gui-permission")]}
         elif name == "status":
             statuses += 1
             if case == "changed-dialog" and statuses >= 7:
@@ -224,6 +227,8 @@ echo 1
                              capture_output=True, text=True)
         events = (root / "events").read_text().splitlines()
         allowed = {"initialize", "notifications/initialized", "status", "screenshot"}
+        if case != "readonly":
+            allowed.add("tools/list")
         if case in {"recovered", "moved", "changed-dialog"}:
             allowed.add("tap")
         assert set(events) <= allowed, events
@@ -270,6 +275,13 @@ def exercise_monitor(root, binary, monitor, case):
 
     digest = request("preflight")["digest"]
     request("control", "", "0", "start", "--digest", digest)
+    if case == "gui-permission":
+        stopped = wait(lambda state: "permissions.json" in state["detail"])
+        # Nothing was recorded, so the same settings can start once allowed.
+        assert stopped["runId"] == "" and not stopped["runs"], stopped
+        assert "screenshot" not in (root / "events").read_text()
+        wait(lambda state: state["canStart"])
+        return
     current = wait(lambda state: state.get("confirmation"))
     run, pid, token = current["runId"], str(current["pid"]), current["processToken"]
     initial = current["confirmation"]

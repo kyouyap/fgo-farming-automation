@@ -27,6 +27,9 @@ def server():
         case = Path("case").read_text()
         if name == "initialize":
             data = {"protocolVersion": "2025-11-25"}
+        elif name == "tools/list":
+            data = {"tools": [{"name": tool} for tool in ["screenshot", "status"]
+                              + ["tap"] * (case != "no-tap") + ["swipe"] * (case != "no-swipe")]}
         elif name == "status":
             statuses += 1
             if case == "late-status" and statuses == 5:
@@ -2722,6 +2725,10 @@ def exercise(binary, root, *, only=None):
     Path("task.yaml").write_text(scroll)
     offer=run("preview",limit=2)
     assert offer["confirmation"]["screen"]=="scroll_gifts" and offer["projected"]["scrolls"]==1
+    for case in ["no-tap", "no-swipe"]:
+        run(case,offer["approve_batch"],limit=2,ok=False,error="permissions.json")
+        assert not Path("touches").read_text() and run("ledger")["settled_count"]==0
+        offer=run("preview",limit=2)  # Nothing is pending once the input is allowed.
     res=run("scroll",offer["approve_batch"],limit=2)
     assert res["usage"]["count"]==5 and res["usage"]["scrolls"]==1 and res["completed"]==2
     gesture=dict(from_x=76,from_y=130,to_x=76,to_y=65,duration_ms=470,expect_change=True)
