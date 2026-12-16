@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
 use fgo::{
     config::{self, Apple, Fruit, Runs},
-    journal::RunProfile,
+    journal::{RunProfile, Settlement},
     recovery::Usage,
     session::{
         confirmation::{Answer, Prompt},
@@ -88,6 +88,20 @@ enum Action {
     },
     Preflight,
     ResumeOptions,
+    /// Record checked answers for a stopped run without connecting to the device.
+    Settle {
+        run_id: String,
+        #[arg(long)]
+        departures: u64,
+        #[arg(long)]
+        stock: Option<u32>,
+        #[arg(long)]
+        departed: Option<bool>,
+        #[arg(long)]
+        victory: Option<bool>,
+        #[arg(long)]
+        close: bool,
+    },
 }
 
 #[derive(Default, Deserialize)]
@@ -175,6 +189,18 @@ struct Snapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     can_start: Option<bool>,
     can_check_resume: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unresolved: Option<Unresolved>,
+}
+
+/// What the operator has to answer before a stopped run can be closed.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Unresolved {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fruit: Option<Fruit>,
+    support: bool,
+    battle: bool,
 }
 
 #[derive(Serialize)]
@@ -979,6 +1005,17 @@ fn read_snapshot(
         && !live
         && config.is_ok();
 
+    let unresolved = (selection.explicit
+        && selected.is_some()
+        && !run.finished
+        && !live
+        && !(check_runner && runner_busy(&selection.root)?))
+    .then_some(Unresolved {
+        fruit: run.usage.pending,
+        support: run.initial_support_pending,
+        battle: run.active,
+    });
+
     let updated = db.query_row("SELECT time('now','localtime')", [], |row| row.get(0))?;
     Ok(Snapshot {
         live,
@@ -1017,7 +1054,19 @@ fn read_snapshot(
         budgets: budget,
         can_start: selection.explicit.then_some(can_start),
         can_check_resume,
+        unresolved,
     })
+}
+
+fn settle(selection: &Selection, id: &str, departures: u64, answers: &Settlement) -> Result<()> {
+    let snapshot = read_snapshot(selection, true, false)?;
+    ensure!(
+        snapshot.run_id == id && snapshot.unresolved.is_some(),
+        "実行プロセスまたは台帳が変わりました。再確認してください"
+    );
+    // Opening the ledger takes the device lock, so a runner cannot start here.
+    fgo::journal::Journal::open(&selection.root.join(".local"))?.settle(id, departures, answers)?;
+    Ok(())
 }
 
 fn check_profile(selection: &Selection, path: &Path) -> Result<String> {
@@ -1382,6 +1431,24 @@ fn main() -> Result<()> {
             &challenge,
             Approval::Spell(slot),
             answer == "approve",
+        ),
+        Some(Action::Settle {
+            run_id,
+            departures,
+            stock,
+            departed,
+            victory,
+            close,
+        }) => settle(
+            &selection,
+            &run_id,
+            departures,
+            &Settlement {
+                stock,
+                departed,
+                victory,
+                close,
+            },
         ),
         Some(Action::Preflight) => {
             println!("{}", serde_json::to_string(&preflight(&selection)?)?);

@@ -17,6 +17,7 @@ struct Snapshot: Decodable {
     let runs: [RunChoice]
     let budgets: [Budget]?
     let canStart, canCheckResume: Bool
+    let unresolved: UnresolvedRun?
     let events: [String]
     var tone: Color {
         switch state {
@@ -243,6 +244,11 @@ struct Dashboard: View {
                         Label("再開条件を確認…", systemImage: "play.fill")
                     }.disabled(!capture || !input)
                 }
+                if s.unresolved != nil {
+                    Button { control("settle") } label: {
+                        Label("停止した実行を照合・終了…", systemImage: "checklist")
+                    }
+                }
                 HStack(spacing: 0) {
                     metric("勝利", s.wins)
                     metric("出撃", s.departures)
@@ -414,7 +420,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
 
     func control(_ mode: String, _ snapshot: Snapshot) {
         guard !working else { return }
-        guard Self.isStop(mode) || mode == "pause" || (Self.isConfirmation(mode) && mode.hasPrefix("reject-"))
+        guard Self.isStop(mode) || mode == "pause" || mode == "settle" || (Self.isConfirmation(mode) && mode.hasPrefix("reject-"))
             || (CGPreflightScreenCaptureAccess() && AXIsProcessTrusted()) else {
             message = "画面収録とアクセシビリティの許可を確認してください"
             render(snapshot)
@@ -437,6 +443,10 @@ final class Monitor: NSObject, NSApplicationDelegate {
         render(snapshot)
         if mode == "resume-options" {
             checkResume(snapshot, target)
+            return
+        }
+        if mode == "settle" {
+            settle(snapshot, target)
             return
         }
         guard mode == "start" else {
@@ -477,6 +487,68 @@ final class Monitor: NSObject, NSApplicationDelegate {
                     self.controlFinished(error.localizedDescription)
                 }
             }
+        }
+    }
+
+    func settle(_ snapshot: Snapshot, _ target: Selection) {
+        guard let open = snapshot.unresolved else {
+            controlFinished("台帳または実行プロセスが変わりました")
+            return
+        }
+        func menu(_ titles: [String]) -> NSPopUpButton {
+            let menu = NSPopUpButton()
+            menu.addItems(withTitles: ["選んでください"] + titles)
+            return menu
+        }
+        func answer(_ menu: NSPopUpButton?) -> Bool? {
+            menu.flatMap { $0.indexOfSelectedItem > 0 ? $0.indexOfSelectedItem == 1 : nil }
+        }
+        let stock = open.fruit.map { _ in NSTextField(string: "") }
+        let support = open.support ? menu(["出撃した", "出撃していない"]) : nil
+        let battle = open.battle || open.support ? menu(["勝利した", "中断・敗北した"]) : nil
+        let close = NSButton(checkboxWithTitle: "この実行を終了する（残りの予算は引き継ぎません）", target: nil, action: nil)
+        close.state = .on
+        var rows: [NSView] = []
+        if let stock, let label = open.fruitLabel {
+            stock.placeholderString = "個数"
+            rows += [NSTextField(labelWithString: "\(label)の現在の所持数"), stock]
+        }
+        if let support { rows += [NSTextField(labelWithString: "サポートを選んだ後の状態"), support] }
+        if let battle {
+            rows += [NSTextField(labelWithString: open.support ? "出撃した場合の結果" : "第\(snapshot.departures)戦の結果"), battle]
+        }
+        rows.append(close)
+        let stack = NSStackView(views: rows)
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.frame = NSRect(origin: .zero, size: stack.fittingSize)
+        let alert = NSAlert()
+        alert.messageText = "停止した実行を照合しますか？"
+        alert.informativeText = "対象　\(snapshot.quest)\n実行　\(snapshot.runId.prefix(8))\n\(snapshot.detail)\n\nゲーム内で確認した結果を選んでください。端末は操作しません。"
+        alert.accessoryView = stack
+        alert.addButton(withTitle: "キャンセル")
+        alert.addButton(withTitle: "記録")
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertSecondButtonReturn else {
+            controlFinished("")
+            return
+        }
+        let departed = answer(support)
+        guard let arguments = open.arguments(
+            run: snapshot.runId, departures: snapshot.departures,
+            stock: stock.flatMap { UInt32($0.stringValue.trimmingCharacters(in: .whitespaces)) },
+            departed: departed, victory: open.battle || departed == true ? answer(battle) : nil,
+            close: close.state == .on) else {
+            controlFinished("確認した結果をすべて選んでください。何も記録していません。")
+            return
+        }
+        let base = root
+        DispatchQueue.global(qos: .userInitiated).async {
+            var notice = ""
+            do { _ = try Self.request(root: base, arguments: target.arguments + arguments) }
+            catch { notice = error.localizedDescription }
+            let result = notice
+            DispatchQueue.main.async { self.controlFinished(result) }
         }
     }
 

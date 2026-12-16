@@ -998,3 +998,44 @@ def test_routed_resume_options_require_a_verified_starting_slot(repo, profiles, 
     modes = invoke('resume-options')['modes']
     assert 'support' in modes
     assert ('repeat' in modes) == repeatable
+
+
+def test_stopped_run_is_settled_without_the_runner(repo, profiles):
+    invoke, add_run, _, other, _, launches, _ = profiles
+    update_run(repo, finished=True)
+    with sqlite3.connect(repo / '.local/runs.sqlite3') as db:
+        db.execute('UPDATE runs SET finished=1')
+    add_run('cccc01', active=True, departure=3, wins=2)
+    stopped = invoke()
+    assert stopped['unresolved'] == {'support': False, 'battle': True} and not stopped['canStart']
+    assert 'unresolved' not in invoke(selected=other)
+
+    def settle(*args, id='cccc01', departures='3', ok=True, **options):
+        return invoke('settle', id, '--departures', departures, *args, ok=ok, **options)
+
+    settle('--close', ok=False)
+    settle('--victory', 'true', '--stock', '2', ok=False)
+    settle('--victory', 'true', departures='2', ok=False)
+    settle('--victory', 'true', id='cccc02', ok=False)
+    settle('--victory', 'true', selected=other, ok=False)
+    assert invoke()['wins'] == 2
+    settle('--victory', 'true', '--close')
+    finished = invoke()
+    assert finished['state'] == '終了' and finished['wins'] == 3 and finished['canStart']
+    assert 'unresolved' not in finished
+    settle('--victory', 'true', ok=False)
+    assert not launches.exists()
+
+
+def test_settlement_waits_for_the_runner_to_exit(repo, profiles, hold_runner):
+    import fcntl
+
+    invoke, add_run, *_ = profiles
+    update_run(repo, finished=True)
+    add_run('cccc01')
+    with (repo / '.local/run.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert 'unresolved' not in invoke()
+        invoke('settle', 'cccc01', '--departures', '2', '--close', ok=False)
+    invoke('control', 'cccc01', '0', 'support')
+    assert 'unresolved' not in invoke()

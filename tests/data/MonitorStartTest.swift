@@ -39,6 +39,22 @@ enum MonitorStartTest {
                 fatalError("Invalid preflight could confirm a start")
             } catch {}
         }
+        let decoder = JSONDecoder()
+        func open(_ json: String) throws -> UnresolvedRun { try decoder.decode(UnresolvedRun.self, from: Data(json.utf8)) }
+        let idle = try open(#"{"support":false,"battle":false}"#)
+        precondition(idle.arguments(run: "r", departures: 2, stock: nil, departed: nil, victory: nil, close: false) == nil)
+        precondition(idle.arguments(run: "r", departures: 2, stock: nil, departed: nil, victory: nil, close: true)
+                     == ["settle", "r", "--departures", "2", "--close"])
+        let chosen = try open(#"{"support":true,"battle":false}"#)
+        precondition(chosen.arguments(run: "r", departures: 0, stock: nil, departed: true, victory: nil, close: true) == nil)
+        precondition(chosen.arguments(run: "r", departures: 0, stock: nil, departed: false, victory: nil, close: false)
+                     == ["settle", "r", "--departures", "0", "--departed", "false"])
+        let fruit = try open(#"{"fruit":"gold","support":false,"battle":true}"#)
+        precondition(fruit.fruitLabel == "黄金")
+        precondition(fruit.arguments(run: "r", departures: 1, stock: nil, departed: nil, victory: true, close: true) == nil)
+        precondition(fruit.arguments(run: "r", departures: 1, stock: 4, departed: nil, victory: true, close: false)
+                     == ["settle", "r", "--departures", "1", "--stock", "4", "--victory", "true"])
+
         print("開始画面3種類と初回AP回復の消費案内。不明な開始条件を拒否")
     }
 }

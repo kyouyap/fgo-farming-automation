@@ -172,6 +172,17 @@ pub enum Event {
     FinishFirstClear,
     FinishCeGet,
 }
+/// Answers to the open questions of a stopped run. None means not asked.
+#[derive(Debug, Default)]
+pub struct Settlement {
+    /// Stock of the fruit whose use was never confirmed.
+    pub stock: Option<u32>,
+    /// Whether the first support selection led to a battle.
+    pub departed: Option<bool>,
+    pub victory: Option<bool>,
+    pub close: bool,
+}
+
 pub struct Journal {
     db: Connection,
     _lock: File,
@@ -286,6 +297,41 @@ impl Journal {
         );
         Ok(r)
     }
+    /// Record what the operator saw in the game for every open question of a
+    /// stopped run. A missing or unasked answer means the record changed.
+    pub fn settle(&mut self, id: &str, departures: u64, answers: &Settlement) -> Result<Run> {
+        let run = self.get(id)?;
+        ensure!(!run.finished, "終了済みです");
+        let battle = run.active || answers.departed == Some(true);
+        ensure!(
+            run.departure == departures
+                && run.usage.pending.is_some() == answers.stock.is_some()
+                && run.initial_support_pending == answers.departed.is_some()
+                && battle == answers.victory.is_some(),
+            "未確定の内容が変わりました。画面を読み直してください"
+        );
+        ensure!(
+            battle || answers.stock.is_some() || answers.departed.is_some() || answers.close,
+            "記録する内容がありません"
+        );
+        if let Some(stock) = answers.stock {
+            self.apply(id, Event::Reconcile(stock))?;
+        }
+        match answers.departed {
+            Some(true) => self.apply(id, Event::Depart)?,
+            Some(false) => self.apply(id, Event::CancelInitialSupport)?,
+            None => run,
+        };
+        if let Some(won) = answers.victory {
+            let departure = self.get(id)?.departure;
+            self.resolve_battle(id, departure, won)?;
+        }
+        if answers.close && !self.get(id)?.finished {
+            self.apply(id, Event::Finish)?;
+        }
+        self.get(id)
+    }
+
     pub fn resolve_battle(&mut self, id: &str, departure: u64, won: bool) -> Result<Run> {
         let r = self.get(id)?;
         ensure!(
@@ -678,6 +724,58 @@ fn persist(tx: &Transaction<'_>, run: &Run, event: &str) -> Result<()> {
         params![run.id, i64::try_from(run.departure)?, event],
     )?;
     Ok(())
+}
+
+#[test]
+fn settlement_answers_exactly_the_open_questions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut j = Journal::open(tmp.path()).unwrap();
+    let id = j.start(Path::new("q.yaml"), "digest").unwrap().id;
+    let answers = |stock, departed, victory, close| Settlement {
+        stock,
+        departed,
+        victory,
+        close,
+    };
+    // Nothing is open, so only closing is accepted.
+    for bad in [
+        answers(None, None, None, false),
+        answers(Some(3), None, None, true),
+        answers(None, Some(false), None, true),
+        answers(None, None, Some(true), true),
+    ] {
+        assert!(j.settle(&id, 0, &bad).is_err());
+    }
+
+    j.apply(&id, Event::Depart).unwrap();
+    assert!(j.settle(&id, 1, &answers(None, None, None, true)).is_err());
+    assert!(
+        j.settle(&id, 0, &answers(None, None, Some(true), false))
+            .is_err()
+    );
+    let run = j
+        .settle(&id, 1, &answers(None, None, Some(true), false))
+        .unwrap();
+    assert_eq!((run.wins, run.active, run.finished), (1, false, false));
+    // The same answer cannot count the victory twice.
+    assert!(
+        j.settle(&id, 1, &answers(None, None, Some(true), false))
+            .is_err()
+    );
+
+    j.apply(&id, Event::Select(Fruit::Gold, Some(1), 5))
+        .unwrap();
+    j.apply(&id, Event::Reserve(Fruit::Gold)).unwrap();
+    assert!(j.settle(&id, 1, &answers(None, None, None, true)).is_err());
+    assert!(
+        j.settle(&id, 1, &answers(Some(2), None, None, true))
+            .is_err()
+    );
+    let run = j
+        .settle(&id, 1, &answers(Some(5), None, None, true))
+        .unwrap();
+    assert!(run.finished && run.usage.pending.is_none());
+    assert_eq!(run.usage.counts[&Fruit::Gold], 1);
 }
 
 #[test]

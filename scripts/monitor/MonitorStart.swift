@@ -17,6 +17,29 @@ struct Budget: Decodable, Identifiable {
     }
 }
 
+/// Open questions of a stopped run. The answers come from the game, not the mirror.
+struct UnresolvedRun: Decodable, Equatable {
+    let fruit: String?
+    let support, battle: Bool
+
+    var fruitLabel: String? {
+        fruit.map { Budget(kind: $0, left: 0, limit: 0).label }
+    }
+
+    /// Nil until every open question has an answer.
+    func arguments(run: String, departures: Int, stock: UInt32?, departed: Bool?, victory: Bool?, close: Bool) -> [String]? {
+        guard !run.isEmpty, (fruit != nil) == (stock != nil), support == (departed != nil),
+              (battle || departed == true) == (victory != nil),
+              fruit != nil || support || battle || close else { return nil }
+        var arguments = ["settle", run, "--departures", String(departures)]
+        if let stock { arguments += ["--stock", String(stock)] }
+        if let departed { arguments += ["--departed", String(departed)] }
+        if let victory { arguments += ["--victory", String(victory)] }
+        if close { arguments.append("--close") }
+        return arguments
+    }
+}
+
 struct Preflight: Decodable {
     enum StartRoute: String, Decodable {
         case support
