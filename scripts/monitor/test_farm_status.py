@@ -444,16 +444,17 @@ def test_explicit_resume_uses_selected_digest_and_budget(repo, profiles):
     assert ledger.read_bytes() == before
 
 
-def test_confirmed_first_run_requires_preflight_and_no_history(repo, profiles):
+def test_confirmed_start_requires_preflight_and_finished_history(repo, profiles):
     invoke, add_run, profile, other, digest_file, launches, read_launch = profiles
     assert invoke()['canStart'] is False  # Another profile has an unfinished run.
     invoke('preflight', ok=False)
     update_run(repo, finished=True)
     add_run('closed', path=other, finished=True)
-    assert invoke(selected=other)['canStart'] is False
-    invoke('preflight', selected=other, ok=False)
+    assert invoke(selected=other)['canStart'] is True
+    assert invoke('preflight', selected=other)['previous_runs'] == 1
     assert invoke()['canStart'] is True
     checked = invoke('preflight')
+    assert checked['previous_runs'] == 0
     digest = checked['digest']
     assert checked['quest'] == '三波テスト' and checked['target_wins'] == 2
     assert [budget['left'] for budget in checked['budgets']] == [4, 6]
@@ -468,9 +469,31 @@ def test_confirmed_first_run_requires_preflight_and_no_history(repo, profiles):
     invoke('control', '', '0', 'start', '--digest', digest, ok=False)
     assert read_launch() == ['run', str(profile), '--expected-digest', digest]
     assert ledger.read_bytes() == before
-    add_run('started', finished=True)
-    assert invoke()['canStart'] is False
-    invoke('preflight', ok=False)
+
+    # The next run must follow the run shown in the approval.
+    add_run('aaaa01', finished=True)
+    add_run('aaaa02', finished=True)
+    assert invoke()['runId'] == 'aaaa02' and invoke()['state'] == '終了'
+    assert invoke('preflight')['previous_runs'] == 2
+    assert invoke(run='aaaa01')['canStart'] is False
+    launches.unlink()
+    for stale in ['', 'aaaa01']:
+        invoke('control', stale, '0', 'start', '--digest', digest, ok=False)
+    assert not launches.exists()
+    hold = repo / '.local/hold'
+    hold.touch()
+    try:
+        invoke('control', 'aaaa02', '0', 'start', '--digest', digest)
+        assert read_launch() == ['run', str(profile), '--expected-digest', digest,
+                                 '--previous-run', 'aaaa02']
+        # Before its run exists, the new process is shown instead of the old result.
+        starting = invoke()
+        assert starting['state'] == '実行中' and starting['runId'] == ''
+        assert starting['pid'] > 1 and starting['processToken'] and not starting['canStart']
+        assert invoke(run='aaaa02')['runId'] == ''
+        invoke('control', 'aaaa02', '0', 'start', '--digest', digest, ok=False)
+    finally:
+        hold.unlink()
 
 
 QUEST_MENU_SETTINGS = """mirrored: true

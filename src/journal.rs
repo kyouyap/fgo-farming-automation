@@ -210,25 +210,29 @@ impl Journal {
         }
         Ok(run)
     }
-    pub(crate) fn require_new_profile(&self, path: &Path) -> Result<()> {
+    /// A new run gets a fresh budget, so the approval must name the run it
+    /// follows. An approval shown before any later run is refused.
+    pub(crate) fn require_next_run(&self, path: &Path, previous: Option<&str>) -> Result<()> {
         use unicode_normalization::UnicodeNormalization;
         let path = path.to_str().context("設定パスが不正です")?;
-        let mut stmt = self.db.prepare("SELECT finished, state FROM runs")?;
+        let mut stmt = self
+            .db
+            .prepare("SELECT finished, state FROM runs ORDER BY rowid DESC")?;
         let mut rows = stmt.query([])?;
+        let mut latest = None;
         while let Some(row) = rows.next()? {
             ensure!(row.get::<_, bool>(0)?, "未完了の実行があります");
             let run: Run = serde_json::from_str(&row.get::<_, String>(1)?)?;
-            ensure!(
-                run.finished
-                    && !run
-                        .path
-                        .to_str()
-                        .context("記録パスが不正です")?
-                        .nfc()
-                        .eq(path.nfc()),
-                "実行履歴のある設定です。台帳を確認してください"
-            );
+            ensure!(run.finished, "未完了の実行があります");
+            let recorded = run.path.to_str().context("記録パスが不正です")?;
+            if latest.is_none() && recorded.nfc().eq(path.nfc()) {
+                latest = Some(run.id);
+            }
         }
+        ensure!(
+            latest.as_deref() == previous,
+            "確認後に実行履歴が変わりました。予算を確認して開始し直してください"
+        );
         Ok(())
     }
     pub fn start(&mut self, path: &Path, digest: &str) -> Result<Run> {
@@ -677,14 +681,26 @@ fn persist(tx: &Transaction<'_>, run: &Run, event: &str) -> Result<()> {
 }
 
 #[test]
-fn first_launch_cannot_replace_existing_or_finished_budget() {
+fn a_new_run_names_the_finished_run_it_follows() {
     let tmp = tempfile::tempdir().unwrap();
     let mut j = Journal::open(tmp.path()).unwrap();
     let path = Path::new("が.yaml");
-    j.require_new_profile(path).unwrap();
+    let same = Path::new("か\u{3099}.yaml");
+    let other = Path::new("other.yaml");
+    j.require_next_run(path, None).unwrap();
     let run = j.start(path, "digest").unwrap();
-    assert!(j.require_new_profile(Path::new("other.yaml")).is_err());
+    for (path, previous) in [(other, None), (same, None), (same, Some(run.id.as_str()))] {
+        assert!(j.require_next_run(path, previous).is_err());
+    }
     j.apply(&run.id, Event::Finish).unwrap();
-    assert!(j.require_new_profile(Path::new("か\u{3099}.yaml")).is_err());
-    j.require_new_profile(Path::new("other.yaml")).unwrap();
+    assert!(j.require_next_run(same, None).is_err());
+    assert!(j.require_next_run(other, Some(&run.id)).is_err());
+    j.require_next_run(other, None).unwrap();
+    j.require_next_run(same, Some(&run.id)).unwrap();
+
+    let next = j.start(path, "digest").unwrap();
+    assert!(next.usage.counts.is_empty());
+    j.apply(&next.id, Event::Finish).unwrap();
+    assert!(j.require_next_run(same, Some(&run.id)).is_err());
+    j.require_next_run(same, Some(&next.id)).unwrap();
 }

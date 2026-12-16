@@ -461,11 +461,14 @@ final class Monitor: NSObject, NSApplicationDelegate {
                     let spell = checked.spellTarget.map { "\n令呪  前衛\($0)に上限1画。使用前に個別確認します。" } ?? ""
                     alert.informativeText = target.profile.path + "\n勝利目標  " + goal + "\nりんごの回復予算  "
                         + (budgets.isEmpty ? "なし" : budgets) + quartz + spell
+                        + (checked.historyNote.isEmpty ? "" : "\n" + checked.historyNote)
                         + "\n" + checked.startDirections
                     alert.addButton(withTitle: "キャンセル")
                     alert.addButton(withTitle: "開始")
                     NSApp.activate(ignoringOtherApps: true)
                     if alert.runModal() == .alertSecondButtonReturn {
+                        // Follow the new run, not a finished one picked from the history.
+                        if self.selection?.profile == target.profile { self.selection?.run = nil }
                         self.sendControl(mode, snapshot, target, digest: checked.digest)
                     } else {
                         self.controlFinished("")

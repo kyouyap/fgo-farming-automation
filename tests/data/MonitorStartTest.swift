@@ -29,6 +29,9 @@ enum MonitorStartTest {
         let quartz = try read(fields("initial_refill", ["budgets": [["kind": "quartz", "limit": 1, "left": 1]]]))
         precondition(quartz.startDirections.contains("聖晶石は1個ごと"))
         precondition(quartz.budgets.first?.label == "聖晶石")
+        precondition(support.historyNote.isEmpty)
+        let again = try read(fields("support", ["previous_runs": 2]))
+        precondition(again.historyNote.contains("2回実行済み") && again.historyNote.contains("0から数え直し"))
 
         for invalid in [base, fields(NSNull()), fields("unchecked"), fields(true), fields("initial_refill", ["budgets": []])] {
             do {

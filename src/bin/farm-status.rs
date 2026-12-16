@@ -201,6 +201,8 @@ enum StartRoute {
 
 #[derive(Serialize)]
 struct Preflight {
+    /// Finished runs of these settings. None of their budget carries over.
+    previous_runs: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     spell_target: Option<u8>,
     digest: String,
@@ -323,9 +325,45 @@ fn command_matches(command: &str, id: Option<&str>, selection: &Selection) -> bo
         matches!(suffix, "" | " --repeat-refill")
             || suffix
                 .strip_prefix(" --expected-digest ")
-                .is_some_and(valid_digest)
+                .is_some_and(|rest| {
+                    let (digest, previous) = rest
+                        .split_once(PREVIOUS_RUN)
+                        .map_or((rest, None), |(digest, id)| (digest, Some(id)));
+                    valid_digest(digest)
+                        && previous.is_none_or(|id| id.bytes().all(|b| b.is_ascii_hexdigit()))
+                })
     });
     resume || start
+}
+
+const PREVIOUS_RUN: &str = " --previous-run ";
+
+/// The runner follows a finished run but has not recorded its own yet.
+fn starting_after(selection: &Selection, finished: &Run) -> Result<bool> {
+    let Some(pid) = read_pid(&selection.pid_file)? else {
+        return Ok(false);
+    };
+    Ok(
+        Running::inspect(pid.0, &selection.root)?.is_some_and(|running| {
+            command_matches(&running.command, None, selection)
+                && running
+                    .command
+                    .ends_with(&format!("{PREVIOUS_RUN}{}", finished.id))
+        }),
+    )
+}
+
+fn read_pid(path: &Path) -> Result<Option<(i32, SystemTime)>> {
+    let Some(mut file) = open_if_present(path)? else {
+        return Ok(None);
+    };
+    let mut content = String::new();
+    file.read_to_string(&mut content)?;
+    let pid = match content.trim() {
+        "" => 0,
+        pid => pid.parse()?,
+    };
+    Ok(Some((pid, file.metadata()?.modified()?)))
 }
 
 fn valid_digest(digest: &str) -> bool {
@@ -542,7 +580,16 @@ fn read_snapshot(
     if !selection.explicit {
         ensure!(runs.len() == 1, "対象の台帳を特定できません");
     }
+    let latest = runs.first().map(|run| run.id.clone());
+    let follows = selection.run_id.is_none() || selection.run_id == latest;
+    let starting = match runs.first() {
+        Some(run) if selection.explicit && follows && run.finished => {
+            starting_after(selection, run)?
+        }
+        _ => false,
+    };
     let selected = match &selection.run_id {
+        _ if starting => None,
         Some(id) => Some(
             runs.iter()
                 .find(|run| &run.id == id)
@@ -600,14 +647,10 @@ fn read_snapshot(
     let mut pid = 0;
     let mut start = None;
     if !(selection.explicit && run.finished)
-        && let Some(mut file) = open_if_present(&selection.pid_file)?
+        && let Some((recorded, modified)) = read_pid(&selection.pid_file)?
     {
-        let mut content = String::new();
-        file.read_to_string(&mut content)?;
-        if !content.trim().is_empty() {
-            pid = content.trim().parse()?;
-        }
-        start = Some(file.metadata()?.modified()?);
+        pid = recorded;
+        start = Some(modified);
     }
     let running = Running::inspect(pid, &selection.root)?;
     let live = running.as_ref().is_some_and(|running| {
@@ -929,7 +972,12 @@ fn read_snapshot(
     };
     let limits = legacy(|entry| entry.limit);
     let left = legacy(|entry| entry.left);
-    let can_start = selection.explicit && runs.is_empty() && !busy && !live && config.is_ok();
+    let can_start = selection.explicit
+        && follows
+        && runs.iter().all(|run| run.finished)
+        && !busy
+        && !live
+        && config.is_ok();
 
     let updated = db.query_row("SELECT time('now','localtime')", [], |row| row.get(0))?;
     Ok(Snapshot {
@@ -998,14 +1046,16 @@ fn check_yaml(selection: &Selection, yaml: &str) -> Result<String> {
 
 fn preflight(selection: &Selection) -> Result<Preflight> {
     ensure!(selection.explicit, "周回YAMLを指定してください");
+    let snapshot = read_snapshot(selection, true, false)?;
     ensure!(
-        read_snapshot(selection, true, false)?.can_start == Some(true),
+        snapshot.can_start == Some(true),
         "実行履歴・実行中の処理・周回YAMLを確認してください"
     );
     let yaml = fs::read_to_string(&selection.profile)?;
     let config = config::parse(&yaml)?;
     let digest = check_yaml(selection, &yaml)?;
     Ok(Preflight {
+        previous_runs: snapshot.runs.map_or(0, |runs| runs.len()),
         spell_target: config.command_spell.as_ref().map(|p| p.slot),
         digest,
         budgets: budgets(&config.apples, &Usage::default()),
@@ -1116,6 +1166,9 @@ fn control(
             .arg("run")
             .arg(&selection.profile)
             .args(["--expected-digest", digest]);
+        if !snapshot.run_id.is_empty() {
+            command.args(["--previous-run", &snapshot.run_id]);
+        }
     } else {
         ensure!(
             !snapshot.live && !snapshot.finished && snapshot.modes.contains(&mode),

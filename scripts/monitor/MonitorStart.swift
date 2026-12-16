@@ -29,6 +29,12 @@ struct Preflight: Decodable {
     let targetWins: UInt64?
     let budgets: [Budget]
     let startRoute: StartRoute
+    let previousRuns: Int?
+
+    var historyNote: String {
+        guard let previousRuns, previousRuns > 0 else { return "" }
+        return "この設定は\(previousRuns)回実行済みです。勝利数とAP回復の予算は0から数え直します。"
+    }
 
     static func read(_ data: Data) throws -> Self {
         let decoder = JSONDecoder()

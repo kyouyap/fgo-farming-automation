@@ -74,9 +74,12 @@ pub enum Command {
     /// Start at the support selection screen
     Run {
         yaml: PathBuf,
-        /// First launch only. Require the approved settings and assets and no prior run.
+        /// Require the approved settings and assets, and no run after the approval.
         #[arg(long, conflicts_with = "repeat_refill")]
         expected_digest: Option<String>,
+        /// The finished run of these settings that the approval followed.
+        #[arg(long, requires = "expected_digest")]
+        previous_run: Option<String>,
         /// Begin on a verified AP shortage after choosing repeat.
         #[arg(long)]
         repeat_refill: bool,
@@ -1380,6 +1383,7 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
     let (q, cat, digest) = load_yaml(&yaml, root, matches!(cmd, Command::Inspect { .. }))?;
     if let Command::Run {
         expected_digest: Some(expected),
+        previous_run,
         ..
     } = &cmd
     {
@@ -1387,7 +1391,7 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         journal
             .as_ref()
             .context("台帳がありません")?
-            .require_new_profile(&path.canonicalize()?)?;
+            .require_next_run(&path.canonicalize()?, previous_run.as_deref())?;
     }
     if !matches!(
         cmd,
