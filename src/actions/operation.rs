@@ -479,6 +479,7 @@ fn step(
             && matches!(
                 before,
                 Screen::OpenSkill { .. }
+                    | Screen::ChooseEmbers { .. }
                     | Screen::SkipSkillShortage { .. }
                     | Screen::SkillMenuArrived { .. }
                     | Screen::AdvanceMaterialPage { .. }
@@ -598,11 +599,12 @@ fn step(
             std::thread::sleep(Duration::from_millis(350));
             let moves_page = matches!(before, Screen::AdvanceMaterialPage { .. });
             let dismisses_shortage = matches!(before, Screen::SkipSkillShortage { .. });
+            let chooses_embers = matches!(before, Screen::ChooseEmbers { .. });
             let (usage, arrived) = result(
                 input,
                 reader,
                 journal,
-                if moves_page || dismisses_shortage {
+                if moves_page || dismisses_shortage || chooses_embers {
                     16
                 } else {
                     1
@@ -612,6 +614,7 @@ fn step(
             if round == limit
                 || moves_page
                 || dismisses_shortage
+                || chooses_embers
                 || matches!(
                     arrived.panel.fields["screen"].as_str(),
                     Some("gift_end" | "skip_skill_shortage")
@@ -641,6 +644,7 @@ fn step(
             && journal.policy.next_skill(&usage).is_some_and(|(next, _)| next != *slot));
         if round == limit
             || reached(&journal.policy, &usage)
+            || (journal.policy.uses_ember_selection() && matches!(before, Screen::Enhance { .. }))
             || skill_slot_changed
             || !gift_plan.is_empty()
             || !ack.panel.advance

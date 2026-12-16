@@ -280,6 +280,7 @@ pub(super) struct Limits {
 impl Reader<'_> {
     pub(crate) fn select_policy(&mut self, policy: &Policy) {
         let empty = Usage::default();
+        self.ember_selection = policy.uses_ember_selection();
         self.remaining_gifts(policy, &empty);
         self.material_budget(policy, &empty);
     }

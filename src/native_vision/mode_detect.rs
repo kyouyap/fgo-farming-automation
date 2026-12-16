@@ -79,6 +79,17 @@ fn panel_mode(reading: &Reading, policy: &Policy) -> Result<Mode> {
         return Ok(Mode::SkillEnhance);
     }
     ensure!(!unreadable(data), "登録した画面の項目を読み取れません");
+    if data["screen"] == "choose_embers" {
+        ensure!(
+            matches!(
+                (policy, reading.checked()?),
+                (Policy::Enhance { target, ember_selection: Some(_), .. }, Screen::ChooseEmbers { choice })
+                    if choice.belongs_to(target)
+            ),
+            "種火選択の対象が設定と一致しません"
+        );
+        return Ok(Mode::ServantEnhance);
+    }
     if let Some(plan) = policy.gift_plan() {
         let registered = |item: &Value| item.as_str().is_some_and(|item| plan.contains(item));
         let is_gift = match data["screen"].as_str() {
@@ -173,12 +184,17 @@ fn panel_mode(reading: &Reading, policy: &Policy) -> Result<Mode> {
                 | "review_materials"
                 | "advance_material_page"
                 | "material_page_arrived"
+                | "ember_ready"
                 | "enhance_ready"
                 | "enhance"
                 | "enhance_result",
             ),
             Policy::Enhance { target, .. },
         ) => {
+            ensure!(
+                data["screen"] != "ember_ready" || policy.uses_ember_selection(),
+                "種火の自動選択が許可されていません"
+            );
             if data["screen"] == "material_list" {
                 let current = data["current"].as_u64().context("現在レベルが不明です")?;
                 let cap = data["level_cap"].as_u64().context("レベル上限が不明です")?;

@@ -132,6 +132,7 @@ pub struct Reader<'a> {
     root: &'a Path,
     gifts: Option<gifts::Limits>,
     material_plan: Option<(crate::actions::Policy, crate::actions::Usage)>,
+    ember_selection: bool,
     samples: BTreeMap<PathBuf, Pixels>,
 }
 
@@ -397,6 +398,7 @@ impl Profile {
             samples: BTreeMap::new(),
             gifts: None,
             material_plan: None,
+            ember_selection: false,
         }
     }
 }
@@ -522,6 +524,7 @@ impl Reader<'_> {
             panel.validate_enhancement_result()?;
             panel.validate_reset_draw()?;
             panel.validate_ascension_return()?;
+            panel.validate_ember_panel(self.ember_selection)?;
             collect(&panel.fields, &mut marks, size)?;
         }
         let mut hash = Sha256::new().chain_update(Sha256::digest(yaml));
@@ -682,6 +685,38 @@ impl Reader<'_> {
     }
 
     pub(crate) fn require_result(&self, screen: &crate::actions::Screen) -> Result<()> {
+        if let crate::actions::Screen::ChooseEmbers { choice } = screen {
+            if let Some(minimum) = choice.low_qp_destination() {
+                ensure!(
+                    self.profile
+                        .panels
+                        .iter()
+                        .any(|panel| panel.screen == "choose_embers"
+                            && panel
+                                .fields
+                                .get("choice")
+                                .is_some_and(|field| field.accepts(&minimum))),
+                    "同じ対象・必要QPを読める最小選択の手本がありません"
+                );
+            }
+            let identity = choice.identity();
+            for result_screen in ["ember_ready", "enhance"] {
+                ensure!(
+                    self.profile
+                        .panels
+                        .iter()
+                        .any(|panel| panel.screen == result_screen
+                            && identity.as_object().unwrap().iter().all(|(name, value)| {
+                                panel
+                                    .fields
+                                    .get(name)
+                                    .is_some_and(|field| field.accepts(value))
+                            })),
+                    "同じ対象・Lv・上限・QPを読める種火選択後の手本がありません"
+                );
+            }
+            return Ok(());
+        }
         if let crate::actions::Screen::OpenSkill {
             servant,
             slot,
@@ -978,6 +1013,7 @@ impl Reading {
                 "friend_points_home"
                     | "daily_free_home"
                     | "enhance_ready"
+                    | "ember_ready"
                     | "ascend_ready"
                     | "reset_ready"
                     | "lottery_ready"
@@ -1037,7 +1073,7 @@ impl Reading {
             fields["screen"] = match fields["screen"].as_str() {
                 Some("daily_free_home") => "daily_free",
                 Some("friend_points_home") => "friend_points",
-                Some("enhance_ready") => "enhance",
+                Some("enhance_ready" | "ember_ready") => "enhance",
                 Some("ascend_ready") => "ascend",
                 Some("reset_ready") => "reset",
                 Some("lottery_ready") => "lottery",
@@ -1064,6 +1100,9 @@ impl Reading {
     }
 
     pub(crate) fn proves(&self, screen: &crate::actions::Screen) -> bool {
+        if let crate::actions::Screen::ChooseEmbers { choice } = screen {
+            return self.proves_ember_selection(choice);
+        }
         if self.has_enhancement_evidence() {
             return self
                 .enhancement_result(screen)
@@ -1265,6 +1304,18 @@ impl Reader<'_> {
         before: &crate::actions::Screen,
         panel: &Reading,
     ) -> Result<()> {
+        if let crate::actions::Screen::ChooseEmbers { choice } = before {
+            ensure!(
+                panel.proves_ember_selection(choice),
+                "種火選択後の強化画面を確認できません"
+            );
+            let next = panel.checked()?;
+            if matches!(next, crate::actions::Screen::Enhance { .. }) {
+                self.require_dialog(&next)?;
+                self.require_result(&next)?;
+            }
+            return policy.validate_ember_arrival(reserved, before, next);
+        }
         if policy.selects_ce_base()
             && let crate::actions::Screen::Enhance {
                 ce_bomb, selected, ..

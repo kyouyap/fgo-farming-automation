@@ -2,6 +2,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) mod embers;
 pub(crate) mod enhancement;
 mod gifts;
 mod journal;
@@ -105,6 +106,8 @@ pub enum Policy {
         target: Target,
         goal: u32,
         max_qp: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ember_selection: Option<embers::Plan>,
         #[serde(default)]
         pick_materials: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -376,6 +379,9 @@ pub enum Screen {
         rarity: u8,
         selected_total: u32,
     },
+    ChooseEmbers {
+        choice: embers::Choice,
+    },
     PickMaterial {
         target: Target,
         current: u32,
@@ -547,6 +553,8 @@ impl InventorySelection {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Usage {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub ember_stage: Option<embers::Stage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ce_base: Option<CeBaseStage>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) used_ce_slots: BTreeSet<String>,
@@ -686,6 +694,7 @@ impl Screen {
                 | Self::SelectGift { .. }
                 | Self::PickMaterial { .. }
                 | Self::SelectCeBase { .. }
+                | Self::ChooseEmbers { .. }
                 | Self::OpenCeMaterials { .. }
                 | Self::SelectMaterial { .. }
                 | Self::ReviewMaterials { .. }
@@ -827,7 +836,7 @@ impl Policy {
                 "複数素材の選択には対象の強化・自動選択・2〜20件の上限が必要です"
             );
         }
-        Ok(())
+        self.validate_ember_plan()
     }
 
     fn review_ce_base(&self, screen: &Screen, state: &mut Usage) -> Result<()> {
@@ -1122,6 +1131,10 @@ impl Policy {
                 ),
             "受取に移行した後は抽選・箱切替に戻れません"
         );
+        self.require_ember_confirmation(screen, state)?;
+        if let Screen::ChooseEmbers { choice } = screen {
+            return self.review_embers(choice, state);
+        }
         if matches!(
             screen,
             Screen::SelectCeBase { .. } | Screen::OpenCeMaterials { .. }
@@ -1710,6 +1723,7 @@ impl Policy {
                 state.staged = None;
                 state.material_inventory = None;
                 state.ce_base = None;
+                state.ember_stage = None;
                 let remaining = match exp {
                     Some(progress) => {
                         ensure!(

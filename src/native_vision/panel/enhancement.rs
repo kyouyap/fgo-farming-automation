@@ -1,5 +1,8 @@
 use super::{Field, Panel, Reader, Reading, expected_result, materials};
-use crate::actions::{Screen, Target, enhancement::EnhancementResult};
+use crate::actions::{
+    Screen, Target, embers,
+    enhancement::{EnhancementResult, SpendResult},
+};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
@@ -17,6 +20,54 @@ impl Reader<'_> {
 }
 
 impl Panel {
+    pub(super) fn validate_ember_panel(&self, enabled: bool) -> Result<()> {
+        let screen = match self.screen.as_str() {
+            "enhance_ready" | "enhance" if enabled => "ember_ready",
+            screen => screen,
+        };
+        match screen {
+            "choose_embers" => ensure!(
+                self.fields.len() == 1
+                    && matches!(self.fields.get("choice"), Some(Field::Group(choice))
+                        if ["target", "current", "level_cap", "qp", "mode"].iter().all(|key| choice.contains_key(*key))
+                            && choice.len() == 5 + usize::from(choice.contains_key("required_qp"))),
+                "種火選択の根拠を choice に登録してください"
+            ),
+            "ember_ready" => ensure!(
+                [
+                    "target",
+                    "current",
+                    "level_cap",
+                    "qp",
+                    "cost",
+                    "after",
+                    "selected_total"
+                ]
+                .iter()
+                .all(|key| self.fields.contains_key(*key))
+                    && matches!(self.fields.get("selected"), Some(Field::Rows(rows)) if
+                        (1..=20).contains(&rows.len())
+                            && rows.iter().all(|row| row.len() == 5
+                                && ["item", "quantity", "stock", "protected", "equipped"]
+                                    .iter().all(|key| row.contains_key(*key))))
+                    && self.fields.len() == 8 + usize::from(self.fields.contains_key("exp")),
+                "種火選択後の強化予定、QP、素材の各項目を登録してください"
+            ),
+            _ => return Ok(()),
+        }
+        let title = materials::rect(self.title.rect);
+        let button = materials::rect(self.button.rect);
+        ensure!(
+            !materials::overlaps(title, button),
+            "種火選択の見出しとボタンを別々に登録してください"
+        );
+        let mut occupied = vec![title, button];
+        for field in self.fields.values() {
+            occupy_ember(field, &mut occupied)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn validate_ascension_return(&self) -> Result<()> {
         if self.screen != "ascend_return" {
             return Ok(());
@@ -167,7 +218,37 @@ fn occupy(field: &Field, occupied: &mut Vec<super::Rect>) -> Result<()> {
     Ok(())
 }
 
+fn occupy_ember(field: &Field, occupied: &mut Vec<super::Rect>) -> Result<()> {
+    match field {
+        Field::Group(group) => {
+            for child in group.values() {
+                occupy_ember(child, occupied)?;
+            }
+        }
+        Field::Rows(rows) => {
+            for row in rows {
+                for child in row.values() {
+                    occupy_ember(child, occupied)?;
+                }
+            }
+        }
+        _ => occupied.extend(materials::independent_count(
+            field,
+            occupied,
+            "種火選択の各項目は別々の画面範囲に登録してください",
+        )?),
+    }
+    Ok(())
+}
+
 impl Reading {
+    pub(super) fn proves_ember_selection(&self, choice: &embers::Choice) -> bool {
+        matches!(
+            self.fields["screen"].as_str(),
+            Some("ember_ready" | "choose_embers")
+        ) && self.checked().is_ok_and(|arrival| choice.matches(&arrival))
+    }
+
     pub(crate) fn matches_ascension_return(&self, ascension: &Screen) -> bool {
         expected_result(ascension).is_some_and(|mut proof| {
             proof["screen"] = "ascend_return".into();
@@ -202,6 +283,15 @@ impl Reading {
     }
 
     pub(crate) fn enhancement_result(&self, before: &Screen) -> Result<Option<EnhancementResult>> {
+        if let Screen::ChooseEmbers { choice } = before {
+            ensure!(
+                self.proves_ember_selection(choice),
+                "種火選択後の強化画面を確認できません"
+            );
+            return Ok(Some(EnhancementResult::SelectEmbers(embers::ResultProof {
+                ember_arrival: Box::new(self.checked()?),
+            })));
+        }
         if !self.has_enhancement_evidence() {
             return Ok(None);
         }
@@ -217,8 +307,8 @@ impl Reading {
             .context("強化結果が不明です")?
             .clone();
         fields.remove("screen");
-        let result: EnhancementResult = serde_json::from_value(Value::Object(fields))?;
+        let result: SpendResult = serde_json::from_value(Value::Object(fields))?;
         result.verify(before)?;
-        Ok(Some(result))
+        Ok(Some(EnhancementResult::Spend(result)))
     }
 }

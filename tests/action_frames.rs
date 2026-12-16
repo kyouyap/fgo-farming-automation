@@ -114,6 +114,11 @@ fn panel_actions_verify_conditions_results_and_recovery_with_mock_mcp() {
 }
 
 #[test]
+fn ember_selection_requires_fresh_spend_approval_and_verified_low_qp_fallback() {
+    mock_panel_actions(Some("embers"));
+}
+
+#[test]
 fn enhancement_outcomes_keep_gross_debits_and_resume_actual_progress() {
     mock_panel_actions(Some("enhancement-outcomes"));
 }

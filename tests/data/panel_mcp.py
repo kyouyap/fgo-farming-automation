@@ -80,6 +80,19 @@ def server():
                     "slot1-lv7": "slot1-result8", "slot1-result8": "slot1-lv8",
                     "slot1-lv8": "slot1-result9", "slot1-result9": "slot2-lv8",
                 }[frame])
+            elif case.startswith("ember-"):
+                frame = Path("screen").read_text()
+                destination = {
+                    "before": ("ember-low-check" if case == "ember-fallback-opener" else
+                               "ember-low" if case.startswith("ember-fallback") else "ember-ready"),
+                    "ember-low-check": "ember-low",
+                    "ember-low": "ember-ready",
+                    "ember-ready": "ember-confirm",
+                    "ember-confirm": "success",
+                }[frame]
+                Path("screen").write_text(destination)
+                if case == "ember-lost":
+                    return
             elif case.startswith("asc-return"):
                 frame = Path("screen").read_text()
                 Path("screen").write_text({
@@ -1747,6 +1760,145 @@ def exercise_material_inventory(root, run, *, ce_base=False, pages_only=False, c
     print("Multiple material previews honor level and QP; exact blocked reviews reconcile without spending")
 
 
+def exercise_ember_choices(root, run):
+    target = dict(kind="servant", id="servant")
+    choice = dict(target=target, current=60, level_cap=70, qp=100, mode="auto_fill")
+    low = dict(choice, mode="minimum", required_qp=120)
+    check_low = dict(low, mode="check_low_qp")
+    material = dict(item="ember", quantity=1, stock=10, protected=False, equipped=False)
+    ready = dict(target=target, current=60, level_cap=70, after=61, qp=100,
+                 cost=10, selected_total=1, selected=[material])
+    result = dict(target=target, level=61, qp=90)
+    for case in ("ember-normal", "ember-lost", "ember-fallback", "ember-fallback-disabled",
+                 "ember-fallback-excess", "ember-fallback-invalid", "ember-fallback-opener", "ember-over-budget",
+                 "ember-too-many", "ember-mismatched", "ember-protected", "ember-disabled"):
+        cwd = root / case
+        (cwd / ".local").mkdir(parents=True)
+        for name in ("upstream", "window-id"):
+            (cwd / ".local" / name).symlink_to(root / ".local" / name)
+        for name in (*FRAMES, "upstream.lock.json"):
+            (cwd / name).symlink_to(root / name)
+        for seed, name in enumerate(("ember-low", "ember-ready", "ember-confirm", "ember-low-check",
+                                     "ember-changed", "ember-wrong-confirm", "ember-changed-result"), 910):
+            rng = random.Random(seed)
+            write_png(cwd / name, b"".join(b"\0" + rng.randbytes(320) for _ in range(180)))
+        screen, touches, task = (cwd / name for name in ("screen", "touches", "task.yaml"))
+        screen.write_text("before")
+        touches.touch()
+        policy = dict(mode="enhance", target=target, goal=65, max_qp=100,
+                      materials={"ember": 5}, ember_selection={
+                          "max_embers": 2, "allow_minimum": not case.endswith("disabled")
+                      })
+        if case == "ember-disabled":
+            del policy["ember_selection"]
+        elif case == "ember-over-budget":
+            policy["max_qp"] = 9
+        observed = ready
+        if case in ("ember-too-many", "ember-fallback-excess"):
+            count = 3 if case == "ember-too-many" else 2
+            observed = dict(ready, selected_total=count, selected=[dict(material, quantity=count)])
+        elif case == "ember-mismatched":
+            observed = dict(ready, qp=99)
+        elif case == "ember-protected":
+            observed = dict(ready, selected=[dict(material, protected=True)])
+        panels = [
+            panel("choose_embers", "before", dict(choice=choice)),
+            panel("choose_embers", "ember-low", dict(choice=(
+                dict(low, required_qp=100) if case == "ember-fallback-invalid" else low))),
+            panel("choose_embers", "ember-low-check", dict(choice=check_low)),
+            panel("ember_ready", "ember-ready", observed),
+            panel("ember_ready", "ember-changed", dict(ready, cost=11)),
+            panel("enhance", "ember-confirm", ready),
+            panel("enhance", "ember-wrong-confirm", dict(ready, cost=11)),
+            panel("enhance_result", "success", result),
+            panel("enhance_result", "ember-changed-result", dict(result, qp=89)),
+        ]
+        yaml = f"job: {case}\npolicy: {json.dumps(policy)}\nprofile:\n  size: [320,180]\n  panels:\n"
+        task.write_text(yaml + "".join(panels))
+        if case == "ember-normal":
+            overlap = panels[0].replace("[10, 40, 20, 20]", "[10, 10, 20, 20]")
+            task.write_text(yaml + "".join([overlap, *panels[1:]]))
+            run("preview", ok=False, cwd=cwd, validate=True, error="種火選択の各項目")
+            task.write_text(yaml + "".join(panels))
+            run("preview", cwd=cwd, validate=True)
+            screen.write_text("ember-low")
+            run("preview", ok=False, cwd=cwd, error="確定済みのQP不足")
+            screen.write_text("ember-ready")
+            run("preview", ok=False, cwd=cwd, error="確定済みの種火")
+            screen.write_text("before")
+        if case == "ember-disabled":
+            run("preview", ok=False, cwd=cwd, error="種火の自動選択が許可されていません")
+            assert not touches.read_text()
+            continue
+        limit = 3
+        offered = run("preview", limit=limit, cwd=cwd)
+        token = offered["approve_batch"]
+        assert offered["confirmation"] == dict(screen="choose_embers", choice=choice), offered
+        assert offered["projected"]["ember_stage"] == dict(stage="awaiting_selection", choice=choice)
+        assert offered["projected"]["spent"] == 0 and not touches.read_text()
+        if case in ("ember-fallback-invalid", "ember-too-many", "ember-over-budget",
+                    "ember-mismatched", "ember-protected", "ember-lost"):
+            run(case, token, limit=limit, cwd=cwd, ok=False)
+            assert len(touches.read_text().splitlines()) == 1, case
+            if case != "ember-lost":
+                run("preview", cwd=cwd, ok=False)
+                assert len(touches.read_text().splitlines()) == 1, case
+                continue
+            response = run("preview", check=True, cwd=cwd)
+            assert response["sent"] is False and response["confirmed"] is True, response
+        else:
+            response = run(case, token, limit=limit, cwd=cwd)
+            assert response["completed"] == 1, response
+        assert response["usage"]["spent"] == 0 and response["usage"]["materials"] == {}, response
+        assert len(touches.read_text().splitlines()) == 1, case
+        if case == "ember-fallback-opener":
+            assert response["usage"]["ember_stage"] == dict(stage="low_qp_check", choice=check_low)
+            offered = run("preview", cwd=cwd)
+            assert offered["confirmation"]["choice"] == check_low
+            response = run(case, offered["approve_once"], cwd=cwd)
+            assert response["completed"] == 1 and response["usage"]["spent"] == 0
+        if case.startswith("ember-fallback"):
+            assert response["usage"]["ember_stage"] == dict(stage="low_qp", choice=low)
+            if case == "ember-fallback-disabled":
+                run("preview", cwd=cwd, ok=False, error="確定済みのQP不足")
+                assert len(touches.read_text().splitlines()) == 1
+                continue
+            offered = run("preview", cwd=cwd)
+            assert offered["confirmation"]["choice"] == low and offered["usage"]["spent"] == 0
+            if case == "ember-fallback-excess":
+                run(case, offered["approve_once"], cwd=cwd, ok=False)
+                run("preview", check=True, cwd=cwd, ok=False)
+                assert len(touches.read_text().splitlines()) == 2
+                continue
+            response = run(case, offered["approve_once"], cwd=cwd)
+            assert response["completed"] == 1 and response["usage"]["spent"] == 0
+        selected = response["usage"]["ember_stage"]
+        assert selected == dict(stage="selected", confirmation=dict(screen="enhance", **ready)), response
+        assert run("ledger", cwd=cwd)["usage"]["ember_stage"] == selected
+        tap_count = 3 if case == "ember-fallback-opener" else 2 if case.startswith("ember-fallback") else 1
+        run(case, token, limit=limit, cwd=cwd, ok=False, error="承認")
+        screen.write_text("ember-changed")
+        run("preview", cwd=cwd, ok=False, error="確定済みの種火")
+        assert len(touches.read_text().splitlines()) == tap_count
+        screen.write_text("ember-ready")
+        offered = run("preview", cwd=cwd)
+        assert offered["confirmation"] == selected["confirmation"]
+        assert offered["projected"]["spent"] == 10 and "ember_stage" not in offered["projected"]
+        if case == "ember-normal":
+            (cwd / "next-screen").write_text("ember-wrong-confirm")
+            run(case, offered["approve_once"], cwd=cwd, ok=False)
+            assert len(touches.read_text().splitlines()) == tap_count + 1
+            assert run("ledger", cwd=cwd)["usage"]["spent"] == 0
+            (cwd / "next-screen").unlink()
+            screen.write_text("ember-ready")
+            offered = run("preview", cwd=cwd)
+            tap_count += 1
+        response = run("ember-normal", offered["approve_once"], cwd=cwd)
+        assert response["completed"] == 1 and response["usage"]["spent"] == 10
+        assert response["usage"]["materials"] == {"ember": 1} and "ember_stage" not in response["usage"]
+        assert len(touches.read_text().splitlines()) == tap_count + 2
+
+
 def exercise_ascension_return(root, run):
     target = dict(kind="servant", id="servant")
     policy = dict(mode="enhance", target=target, goal=70, max_qp=100,
@@ -2296,7 +2448,7 @@ def exercise(binary, root, *, only=None):
         assert (out.returncode == 0) == ok, (cwd.name, case, out.stdout, out.stderr)
         if error is not None:
             assert error in out.stderr, (cwd.name, case, out.stderr)
-        if ok:
+        if ok and not validate:
             return json.loads(out.stdout)
 
     if only in (None, "mode") and os.environ.get("FGO_TEST_MODE_CLI"):
@@ -2308,6 +2460,9 @@ def exercise(binary, root, *, only=None):
         return
     if only == "enhancement-outcomes":
         exercise_enhancement_outcomes(root, run)
+        return
+    if only == "embers":
+        exercise_ember_choices(root, run)
         return
     if only == "ascension-return":
         exercise_ascension_return(root, run)

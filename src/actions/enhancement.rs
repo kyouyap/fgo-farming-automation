@@ -18,8 +18,24 @@ struct Refund {
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub(crate) enum EnhancementResult {
+    Spend(SpendResult),
+    SelectEmbers(super::embers::ResultProof),
+}
+
+impl EnhancementResult {
+    pub(crate) fn apply(&self, before: &Screen, usage: &mut Usage) -> Result<()> {
+        match self {
+            Self::Spend(result) => result.apply(before, usage),
+            Self::SelectEmbers(result) => result.apply(before, usage),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct EnhancementResult {
+pub(crate) struct SpendResult {
     target: Target,
     level: u32,
     qp: u32,
@@ -30,7 +46,7 @@ pub(crate) struct EnhancementResult {
     base_rarity: Option<u8>,
 }
 
-impl EnhancementResult {
+impl SpendResult {
     pub(crate) fn verify(&self, before: &Screen) -> Result<()> {
         let Screen::Enhance {
             target,

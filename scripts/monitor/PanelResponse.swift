@@ -16,6 +16,7 @@ private enum PanelKey: String, CodingKey {
     case ceBomb, rarity, maxBases, baseRarity, duplicateRarity, duplicateLevel, duplicateId
     case base, baseSlot, selectBase, baseIds, level, projection, servant, skillGoals
     case skipMaterialShortages, shortage, skipLockedSkills
+    case emberSelection, choice, requiredQp, confirmation
 }
 
 private typealias PanelValues = KeyedDecodingContainer<PanelKey>
@@ -210,6 +211,138 @@ private struct PanelLotteryDraw: Decodable {
     }
 }
 
+struct PanelEmberChoice: Decodable, Equatable {
+    enum Mode: String, Decodable {
+        case autoFill = "auto_fill", checkLowQP = "check_low_qp", minimum
+
+        var title: String {
+            switch self {
+            case .autoFill: return "種火を自動選択"
+            case .checkLowQP: return "QP不足の確認画面を開く"
+            case .minimum: return "最小数の種火を選択"
+            }
+        }
+    }
+
+    let target: PanelTarget
+    let current, levelCap, qp: UInt32
+    let mode: Mode
+    let requiredQp: UInt32?
+
+    var valid: Bool {
+        target.isServant && !target.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (1..<max(levelCap, 1)).contains(current) && qp > 0
+            && (mode == .autoFill ? requiredQp == nil : (requiredQp ?? 0) > qp)
+    }
+
+    var fields: [PanelField] {
+        target.fields + [
+            PanelField(label: "現在のレベル / 上限", value: "\(current) / \(levelCap)"),
+            PanelField(label: "QP残高", value: qp.formatted()),
+        ] + (requiredQp.map { [PanelField(label: "不足時の必要QP", value: $0.formatted())] } ?? [])
+    }
+
+    func matches(_ stage: PanelEmberStage) -> Bool {
+        switch stage {
+        case .lowQpCheck(let next):
+            return mode == .autoFill && sameTarget(as: next)
+        case .lowQp(let next):
+            return (mode == .autoFill || (mode == .checkLowQP && requiredQp == next.requiredQp)) && sameTarget(as: next)
+        case .selected(let projection):
+            return mode != .checkLowQP && target == projection.target && current == projection.current
+                && levelCap == projection.levelCap && qp == projection.qp
+                && (mode != .minimum || projection.selectedTotal == 1)
+        case .awaitingSelection:
+            return false
+        }
+    }
+
+    private func sameTarget(as other: Self) -> Bool {
+        target == other.target && current == other.current && levelCap == other.levelCap && qp == other.qp
+    }
+}
+
+struct PanelEmberProjection: Decodable, Equatable {
+    struct Exp: Decodable, Equatable {
+        let remaining, gain: UInt32
+    }
+
+    let target: PanelTarget
+    let current, after, levelCap, qp, cost, selectedTotal: UInt32
+    let selected: [PanelMaterial]
+    let exp: Exp?
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: PanelKey.self)
+        guard try values.decode(String.self, forKey: .screen) == "enhance", !values.contains(.ceBomb) else {
+            throw DecodingError.dataCorruptedError(forKey: .screen, in: values, debugDescription: "種火での強化画面が不正")
+        }
+        target = try values.decode(PanelTarget.self, forKey: .target)
+        current = try values.decode(UInt32.self, forKey: .current)
+        after = try values.decode(UInt32.self, forKey: .after)
+        levelCap = try values.decode(UInt32.self, forKey: .levelCap)
+        qp = try values.decode(UInt32.self, forKey: .qp)
+        cost = try values.decode(UInt32.self, forKey: .cost)
+        selectedTotal = try values.decode(UInt32.self, forKey: .selectedTotal)
+        selected = try values.decode([PanelMaterial].self, forKey: .selected)
+        exp = try values.decodeIfPresent(Exp.self, forKey: .exp)
+    }
+
+    var valid: Bool {
+        target.isServant && current > 0 && current < levelCap && after >= current && after <= levelCap
+            && cost > 0 && cost <= qp && (1...20).contains(selectedTotal) && selected.count <= Int(selectedTotal)
+            && Set(selected.map(\.item)).count == selected.count
+            && selected.reduce(UInt64(0), { $0 + UInt64($1.quantity) }) == UInt64(selectedTotal)
+            && selected.allSatisfy { material in
+                !material.item.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && material.item != target.id
+                    && material.quantity > 0 && material.quantity <= material.stock
+                    && !material.protected && !material.equipped && material.copy == nil
+            }
+            && (exp.map { $0.gain > 0 && $0.remaining > 0 && ($0.gain < $0.remaining) == (after == current) }
+                ?? (after > current))
+    }
+}
+
+enum PanelEmberStage: Decodable, Equatable {
+    case awaitingSelection(PanelEmberChoice)
+    case lowQpCheck(PanelEmberChoice)
+    case lowQp(PanelEmberChoice)
+    case selected(PanelEmberProjection)
+
+    private enum Name: String, Decodable {
+        case awaitingSelection = "awaiting_selection", lowQpCheck = "low_qp_check", lowQp = "low_qp", selected
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: PanelKey.self)
+        let name = try values.decode(Name.self, forKey: .stage)
+        if name == .selected, !values.contains(.choice) {
+            self = .selected(try values.decode(PanelEmberProjection.self, forKey: .confirmation))
+            return
+        }
+        guard !values.contains(.confirmation) else {
+            throw DecodingError.dataCorruptedError(forKey: .stage, in: values, debugDescription: "種火選択の段階が混在")
+        }
+        let choice = try values.decode(PanelEmberChoice.self, forKey: .choice)
+        switch name {
+        case .awaitingSelection where choice.valid: self = .awaitingSelection(choice)
+        case .lowQpCheck where choice.valid && choice.mode == .checkLowQP: self = .lowQpCheck(choice)
+        case .lowQp where choice.valid && choice.mode == .minimum: self = .lowQp(choice)
+        default:
+            throw DecodingError.dataCorruptedError(forKey: .stage, in: values, debugDescription: "種火選択の段階が不正")
+        }
+    }
+
+    var status: String {
+        switch self {
+        case .awaitingSelection: return "結果を照合中"
+        case .lowQpCheck: return "QP不足の確認画面を開けます"
+        case .lowQp: return "QP不足のため最小数を選択できます"
+        case .selected: return "選択済み。強化の承認待ち"
+        }
+    }
+}
+
 struct PanelConfirmation: Decodable {
     private enum Screen: String, Decodable {
         case friendPoints = "friend_points", dailyFree = "daily_free", lottery, lotteryFull = "lottery_full", reset, gift, enhance, redirect, ascend
@@ -219,6 +352,7 @@ struct PanelConfirmation: Decodable {
         case selectMaterial = "select_material", reviewMaterials = "review_materials"
         case advanceMaterialPage = "advance_material_page"
         case selectCEBase = "select_ce_base", openCEMaterials = "open_ce_materials"
+        case chooseEmbers = "choose_embers"
     }
 
     private struct EnhancementIdentity {
@@ -258,6 +392,8 @@ struct PanelConfirmation: Decodable {
     let materialInventory: PanelMaterialInventory?
     let plannedInventory: PanelMaterialInventory?
     let ceBase: PanelCEBase?
+    let emberChoice: PanelEmberChoice?
+    let emberProjection: PanelEmberProjection?
     private let openBaseSlot: String?
     private let openBaseItem: String?
     private let openBaseRarity: UInt8?
@@ -304,6 +440,8 @@ struct PanelConfirmation: Decodable {
         skillMenu = screen == .openSkill ? try PanelSkillMenu(from: decoder) : nil
         skillSkip = screen == .skipSkillShortage ? try PanelSkillSkip(from: decoder) : nil
         enhancementIdentity = screen == .enhance ? try EnhancementIdentity(values: values) : nil
+        emberChoice = screen == .chooseEmbers ? try values.decode(PanelEmberChoice.self, forKey: .choice) : nil
+        emberProjection = screen == .enhance ? try? PanelEmberProjection(from: decoder) : nil
         if screen == .selectCEBase {
             let base = try values.decode(PanelCEBase.self, forKey: .base)
             guard base.valid else {
@@ -479,6 +617,13 @@ struct PanelConfirmation: Decodable {
                       PanelField(label: "見送るスキル枠", value: "\(skip.slot)（Lv.\(skip.current)）"),
                       PanelField(label: "不足する素材", value: skip.shortage.material),
                       PanelField(label: "必要数と在庫", value: "\(skip.shortage.required) / \(skip.shortage.stock)")]
+        case .chooseEmbers:
+            guard let emberChoice, emberChoice.valid else {
+                throw DecodingError.dataCorruptedError(forKey: .choice, in: values, debugDescription: "種火選択の表示が不正")
+            }
+            mode = .enhance
+            title = emberChoice.mode.title
+            fields = emberChoice.fields
         case .pickMaterial:
             mode = .enhance
             title = "強化素材を選択"
@@ -662,6 +807,7 @@ struct PanelUsage: Decodable, Equatable {
     var giftItemCounts: [String: UInt32] { receivedItems ?? [:] }
     let staged: PanelMaterialSelection?
     let materialInventory: PanelMaterialInventory?
+    private(set) var emberStage: PanelEmberStage?
     let ceBase: PanelCEBaseStage?
     let usedCeSlots: [String]?
     let selectedGift: PanelGiftRow?
@@ -671,6 +817,26 @@ struct PanelUsage: Decodable, Equatable {
 
     var scrollCount: UInt32 { scrolls ?? 0 }
     var summonCount: UInt32 { summons ?? 0 }
+
+    func matchesEmberStage(_ stage: PanelEmberStage, from before: PanelUsage) -> Bool {
+        var projected = before
+        projected.emberStage = stage
+        return self == projected
+    }
+
+    fileprivate func debitingEmbers(_ plan: PanelEmberProjection) -> PanelUsage? {
+        var projected = self
+        let (spent, overflow) = spent.addingReportingOverflow(plan.cost)
+        guard !overflow else { return nil }
+        projected.spent = spent
+        for row in plan.selected {
+            let (quantity, overflow) = materials[row.item, default: 0].addingReportingOverflow(row.quantity)
+            guard !overflow else { return nil }
+            projected.materials[row.item] = quantity
+        }
+        projected.emberStage = nil
+        return projected
+    }
 
     func matchesLotteryReset(from before: PanelUsage) -> Bool {
         let (next, overflow) = before.resets.addingReportingOverflow(1)
