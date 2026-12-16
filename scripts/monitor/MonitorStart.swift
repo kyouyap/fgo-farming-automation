@@ -20,18 +20,24 @@ struct Budget: Decodable, Identifiable {
 /// Open questions of a stopped run. The answers come from the game, not the mirror.
 struct UnresolvedRun: Decodable, Equatable {
     let fruit: String?
-    let support, battle: Bool
+    let support, battle, loot, spell: Bool
+    let revision: Int64
+
+    var closingNote: String {
+        (loot ? "\n戦利品の集計が途中です。終了すると、この出撃の戦利品は集計に含めません。" : "")
+            + (spell ? "\n令呪を予約した実行は、勝敗を記録すると終了します。" : "")
+    }
 
     var fruitLabel: String? {
         fruit.map { Budget(kind: $0, left: 0, limit: 0).label }
     }
 
     /// Nil until every open question has an answer.
-    func arguments(run: String, departures: Int, stock: UInt32?, departed: Bool?, victory: Bool?, close: Bool) -> [String]? {
+    func arguments(run: String, stock: UInt32?, departed: Bool?, victory: Bool?, close: Bool) -> [String]? {
         guard !run.isEmpty, (fruit != nil) == (stock != nil), support == (departed != nil),
               (battle || departed == true) == (victory != nil),
-              fruit != nil || support || battle || close else { return nil }
-        var arguments = ["settle", run, "--departures", String(departures)]
+              close || !(loot || spell), fruit != nil || support || battle || close else { return nil }
+        var arguments = ["settle", run, "--revision", String(revision)]
         if let stock { arguments += ["--stock", String(stock)] }
         if let departed { arguments += ["--departed", String(departed)] }
         if let victory { arguments += ["--victory", String(victory)] }

@@ -225,6 +225,7 @@ fn result(
     } else {
         Duration::ZERO
     };
+    let mut unread = None;
     for i in 0.. {
         if i >= attempts && started.elapsed() >= patience {
             break;
@@ -234,9 +235,14 @@ fn result(
         }
         let frame = input.next()?;
         ensure!(frame.geometry == mapping, "結果画面の位置が変わりました");
-        let Ok(first) = Sample::read(frame, reader) else {
-            continue;
+        let first = match Sample::read(frame, reader) {
+            Ok(first) => first,
+            Err(error) => {
+                unread = Some(error);
+                continue;
+            }
         };
+        unread = None;
         if !first.panel.proves(&screen) {
             continue;
         }
@@ -252,7 +258,10 @@ fn result(
             second,
         ));
     }
-    bail!("結果未確認。再送を保留")
+    match unread {
+        Some(error) => bail!("結果未確認。再送を保留。最後の読み取り {error:#}"),
+        None => bail!("結果未確認。再送を保留"),
+    }
 }
 
 // Reconnection never grants permission to send. A changed window needs
@@ -381,6 +390,7 @@ fn next_panel(
     input: &mut impl Input,
     reader: &mut Reader<'_>,
     mapping: &Option<Geometry>,
+    closed: Option<&serde_json::Value>,
 ) -> Result<Sample> {
     let mut attempt = 0;
     loop {
@@ -391,13 +401,16 @@ fn next_panel(
                 .is_none_or(|known| *known == frame.geometry),
             "連続処理中に表示位置が変わりました"
         );
-        match Sample::read(frame, reader) {
-            Err(error) if error.is::<NoPanel>() && attempt < 16 => {
-                attempt += 1;
-                std::thread::sleep(Duration::from_millis(350));
-            }
-            other => return other,
+        let sample = Sample::read(frame, reader);
+        let fading = match &sample {
+            Ok(sample) => closed == Some(&sample.panel.fields),
+            Err(_) => true,
+        };
+        if !fading || attempt == 16 {
+            return sample;
         }
+        attempt += 1;
+        std::thread::sleep(Duration::from_millis(350));
     }
 }
 
@@ -497,6 +510,7 @@ fn step(
     let mut mapping = None;
     let mut gift_plan = Vec::new();
     let mut landing: Option<Sample> = None;
+    let mut closed = None;
     for round in 1..=limit {
         if round > 1 {
             std::thread::sleep(Duration::from_millis(350));
@@ -513,7 +527,7 @@ fn step(
         reader.remaining_gifts(&journal.policy, &projected);
         reader.material_budget(&journal.policy, &projected);
         let first = if round > 1 && landing.is_none() {
-            next_panel(input, reader, &mapping)?
+            next_panel(input, reader, &mapping, closed.take().as_ref())?
         } else {
             Sample::read(input.next()?, reader)?
         };
@@ -719,6 +733,7 @@ fn step(
         progress("advancing", &usage);
         let close = Sample::read(input.next()?, reader)?;
         ack.recheck(&close)?;
+        closed = Some(close.panel.fields.clone());
         input.send(&close, reader, || Ok(()))?;
         if matches!(before, Screen::Ascend { .. }) {
             landing = returned_after_ascension(input, reader, &before, close)?;

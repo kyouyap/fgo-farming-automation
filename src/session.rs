@@ -1463,6 +1463,14 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         diagnostics: None,
     };
     live.mirror.cancel = cancel.clone();
+    // A loot page is recorded before the list moves on.
+    if journal.is_some()
+        && q.loot
+            .as_ref()
+            .is_some_and(|loot| !loot.scroll_pages.is_empty())
+    {
+        live.mirror.require_permission("swipe")?;
+    }
     if monitor_can_pause && let Some(file) = &live.monitor_stop {
         live.mirror.pause = Some(monitor_pause::Gate::new(file.try_clone()?)?);
     }

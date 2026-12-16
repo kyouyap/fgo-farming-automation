@@ -1025,7 +1025,7 @@ impl Mirror {
 
     /// The server lists only the inputs its permission file allows. Ask before
     /// reserving anything, because a refused input would leave an open record.
-    fn require_permission(&self, name: &str) -> Result<()> {
+    pub(crate) fn require_permission(&self, name: &str) -> Result<()> {
         ensure!(
             self.permitted.iter().any(|tool| tool == name),
             "入力 {name} が許可されていません。作業フォルダの .mirroir-mcp/permissions.json の allow に \"{name}\" を追加してください"

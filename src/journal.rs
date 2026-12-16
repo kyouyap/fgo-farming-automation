@@ -142,6 +142,8 @@ pub fn recorded_victory(db: &Connection, id: &str) -> Result<Option<u64>> {
 }
 #[derive(Debug)]
 pub enum Event {
+    /// Give up a partly counted loot list. The victory is already recorded.
+    DropLoot,
     ReserveSpell(u8),
     SpellVerified,
     ChooseRoute(usize),
@@ -299,12 +301,13 @@ impl Journal {
     }
     /// Record what the operator saw in the game for every open question of a
     /// stopped run. A missing or unasked answer means the record changed.
-    pub fn settle(&mut self, id: &str, departures: u64, answers: &Settlement) -> Result<Run> {
+    /// The revision ties them to the record that was shown.
+    pub fn settle(&mut self, id: &str, revision: i64, answers: &Settlement) -> Result<Run> {
         let run = self.get(id)?;
         ensure!(!run.finished, "終了済みです");
         let battle = run.active || answers.departed == Some(true);
         ensure!(
-            run.departure == departures
+            record_revision(&self.db, id)? == revision
                 && run.usage.pending.is_some() == answers.stock.is_some()
                 && run.initial_support_pending == answers.departed.is_some()
                 && battle == answers.victory.is_some(),
@@ -314,6 +317,17 @@ impl Journal {
             battle || answers.stock.is_some() || answers.departed.is_some() || answers.close,
             "記録する内容がありません"
         );
+        ensure!(
+            answers.close || run.spell_slot.is_none() || answers.victory.is_none(),
+            "令呪を予約した実行は、勝敗を記録すると終了します。終了を選んで記録してください"
+        );
+        ensure!(
+            answers.close || run.loot_progress.is_none(),
+            "戦利品の集計が途中です。結果画面から再開するか、終了を選んでください"
+        );
+        if run.loot_progress.is_some() {
+            self.apply(id, Event::DropLoot)?;
+        }
         if let Some(stock) = answers.stock {
             self.apply(id, Event::Reconcile(stock))?;
         }
@@ -419,7 +433,8 @@ impl Journal {
             _ => format!("{event:?}"),
         };
         ensure!(
-            r.loot_progress.is_none() || matches!(event, Event::LootPage(_) | Event::Stop(_)),
+            r.loot_progress.is_none()
+                || matches!(event, Event::LootPage(_) | Event::Stop(_) | Event::DropLoot),
             "戦利品一覧が未完了です"
         );
         ensure!(
@@ -432,6 +447,10 @@ impl Journal {
         let won = r.just_won();
         let u = &mut r.usage;
         match event {
+            Event::DropLoot => {
+                r.loot_progress = None;
+                r.reason = "戦利品の集計を途中で終了しました".into();
+            }
             Event::ReserveSpell(slot) => {
                 ensure!(
                     r.active
@@ -714,6 +733,15 @@ impl Journal {
     }
 }
 
+/// Changes with every recorded event of the run.
+pub fn record_revision(db: &Connection, id: &str) -> Result<i64> {
+    Ok(db.query_row(
+        "SELECT coalesce(max(rowid),0) FROM events WHERE id=?",
+        [id],
+        |row| row.get(0),
+    )?)
+}
+
 fn persist(tx: &Transaction<'_>, run: &Run, event: &str) -> Result<()> {
     tx.execute(
         "UPDATE runs SET state=?,finished=? WHERE id=?",
@@ -726,17 +754,32 @@ fn persist(tx: &Transaction<'_>, run: &Run, event: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+fn answers(
+    stock: Option<u32>,
+    departed: Option<bool>,
+    victory: Option<bool>,
+    close: bool,
+) -> Settlement {
+    Settlement {
+        stock,
+        departed,
+        victory,
+        close,
+    }
+}
+
+#[cfg(test)]
+fn settle_now(j: &mut Journal, id: &str, answers: Settlement) -> Result<Run> {
+    let revision = record_revision(&j.db, id)?;
+    j.settle(id, revision, &answers)
+}
+
 #[test]
 fn settlement_answers_exactly_the_open_questions() {
     let tmp = tempfile::tempdir().unwrap();
     let mut j = Journal::open(tmp.path()).unwrap();
     let id = j.start(Path::new("q.yaml"), "digest").unwrap().id;
-    let answers = |stock, departed, victory, close| Settlement {
-        stock,
-        departed,
-        victory,
-        close,
-    };
     // Nothing is open, so only closing is accepted.
     for bad in [
         answers(None, None, None, false),
@@ -744,38 +787,85 @@ fn settlement_answers_exactly_the_open_questions() {
         answers(None, Some(false), None, true),
         answers(None, None, Some(true), true),
     ] {
-        assert!(j.settle(&id, 0, &bad).is_err());
+        assert!(settle_now(&mut j, &id, bad).is_err());
     }
 
     j.apply(&id, Event::Depart).unwrap();
-    assert!(j.settle(&id, 1, &answers(None, None, None, true)).is_err());
-    assert!(
-        j.settle(&id, 0, &answers(None, None, Some(true), false))
-            .is_err()
-    );
-    let run = j
-        .settle(&id, 1, &answers(None, None, Some(true), false))
-        .unwrap();
+    let shown = record_revision(&j.db, &id).unwrap();
+    assert!(settle_now(&mut j, &id, answers(None, None, None, true)).is_err());
+    let run = settle_now(&mut j, &id, answers(None, None, Some(true), false)).unwrap();
     assert_eq!((run.wins, run.active, run.finished), (1, false, false));
     // The same answer cannot count the victory twice.
+    assert!(settle_now(&mut j, &id, answers(None, None, Some(true), false)).is_err());
     assert!(
-        j.settle(&id, 1, &answers(None, None, Some(true), false))
+        j.settle(&id, shown, &answers(None, None, Some(true), false))
             .is_err()
     );
 
     j.apply(&id, Event::Select(Fruit::Gold, Some(1), 5))
         .unwrap();
     j.apply(&id, Event::Reserve(Fruit::Gold)).unwrap();
-    assert!(j.settle(&id, 1, &answers(None, None, None, true)).is_err());
-    assert!(
-        j.settle(&id, 1, &answers(Some(2), None, None, true))
-            .is_err()
-    );
-    let run = j
-        .settle(&id, 1, &answers(Some(5), None, None, true))
-        .unwrap();
+    assert!(settle_now(&mut j, &id, answers(None, None, None, true)).is_err());
+    assert!(settle_now(&mut j, &id, answers(Some(2), None, None, true)).is_err());
+    let run = settle_now(&mut j, &id, answers(Some(5), None, None, true)).unwrap();
     assert!(run.finished && run.usage.pending.is_none());
     assert_eq!(run.usage.counts[&Fruit::Gold], 1);
+}
+
+#[test]
+fn a_support_answer_cannot_settle_a_later_selection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut j = Journal::open(tmp.path()).unwrap();
+    let id = j.start(Path::new("q.yaml"), "digest").unwrap().id;
+    j.apply(&id, Event::ReserveInitialSupport).unwrap();
+    let shown = record_revision(&j.db, &id).unwrap();
+    assert!(settle_now(&mut j, &id, answers(None, Some(true), None, false)).is_err());
+    let run = settle_now(&mut j, &id, answers(None, Some(false), None, false)).unwrap();
+    assert_eq!((run.departure, run.initial_support_pending), (0, false));
+    j.apply(&id, Event::ReserveInitialSupport).unwrap();
+    let stale = j.settle(&id, shown, &answers(None, Some(false), None, false));
+    assert!(stale.unwrap_err().to_string().contains("変わりました"));
+    let run = settle_now(&mut j, &id, answers(None, Some(true), Some(false), true)).unwrap();
+    assert_eq!((run.departure, run.wins, run.finished), (1, 0, true));
+}
+
+#[test]
+fn settlement_closes_spell_and_loot_runs_only_when_asked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut j = Journal::open(tmp.path()).unwrap();
+    let id = j.start(Path::new("spell.yaml"), "digest").unwrap().id;
+    j.apply(&id, Event::Depart).unwrap();
+    j.apply(&id, Event::ReserveSpell(1)).unwrap();
+    let kept = settle_now(&mut j, &id, answers(None, None, Some(true), false));
+    assert!(kept.unwrap_err().to_string().contains("令呪"));
+    assert_eq!(j.get(&id).unwrap().wins, 0);
+    assert!(
+        settle_now(&mut j, &id, answers(None, None, Some(true), true))
+            .unwrap()
+            .finished
+    );
+
+    let id = j.start(Path::new("loot.yaml"), "digest").unwrap().id;
+    j.apply(&id, Event::Depart).unwrap();
+    j.apply(&id, Event::Victory).unwrap();
+    let mut run = j.get(&id).unwrap();
+    run.loot_progress = Some(crate::loot_pages::Progress {
+        next: 1,
+        departure: 1,
+        last: crate::loot_pages::Row {
+            counts: Default::default(),
+            samples: Vec::new(),
+        },
+        counts: Default::default(),
+    });
+    let tx = j.db.transaction().unwrap();
+    persist(&tx, &run, "LootPage(0, last=false)").unwrap();
+    tx.commit().unwrap();
+    assert!(j.apply(&id, Event::Finish).is_err());
+    assert!(settle_now(&mut j, &id, answers(None, None, None, false)).is_err());
+    let run = settle_now(&mut j, &id, answers(None, None, None, true)).unwrap();
+    assert_eq!((run.wins, run.finished), (1, true));
+    assert!(run.loot_progress.is_none());
 }
 
 #[test]

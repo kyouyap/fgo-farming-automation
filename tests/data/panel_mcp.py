@@ -49,8 +49,9 @@ def server():
             # A result behind a long animation, and the transition after closing one.
             if case == "slow-result" and file == "success" and since_tap <= 22:
                 file = "other"
+            # First the closed result lingers, then nothing readable is shown.
             if case == "batch-slow" and file == "before" and taps == 2 and since_tap <= 5:
-                file = "other"
+                file = "success" if since_tap <= 2 else "other"
             if case.startswith("mode-"):
                 with open("reads","a") as log:
                     print("read", file=log)

@@ -524,7 +524,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
         stack.frame = NSRect(origin: .zero, size: stack.fittingSize)
         let alert = NSAlert()
         alert.messageText = "停止した実行を照合しますか？"
-        alert.informativeText = "対象　\(snapshot.quest)\n実行　\(snapshot.runId.prefix(8))\n\(snapshot.detail)\n\nゲーム内で確認した結果を選んでください。端末は操作しません。"
+        alert.informativeText = "対象　\(snapshot.quest)\n実行　\(snapshot.runId.prefix(8))\n\(snapshot.detail)\n\nゲーム内で確認した結果を選んでください。端末は操作しません。" + open.closingNote
         alert.accessoryView = stack
         alert.addButton(withTitle: "キャンセル")
         alert.addButton(withTitle: "記録")
@@ -535,11 +535,11 @@ final class Monitor: NSObject, NSApplicationDelegate {
         }
         let departed = answer(support)
         guard let arguments = open.arguments(
-            run: snapshot.runId, departures: snapshot.departures,
+            run: snapshot.runId,
             stock: stock.flatMap { UInt32($0.stringValue.trimmingCharacters(in: .whitespaces)) },
             departed: departed, victory: open.battle || departed == true ? answer(battle) : nil,
             close: close.state == .on) else {
-            controlFinished("確認した結果をすべて選んでください。何も記録していません。")
+            controlFinished("確認した結果と終了の有無を選び直してください。何も記録していません。")
             return
         }
         let base = root

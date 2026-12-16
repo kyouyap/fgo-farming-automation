@@ -92,7 +92,7 @@ enum Action {
     Settle {
         run_id: String,
         #[arg(long)]
-        departures: u64,
+        revision: i64,
         #[arg(long)]
         stock: Option<u32>,
         #[arg(long)]
@@ -201,6 +201,11 @@ struct Unresolved {
     fruit: Option<Fruit>,
     support: bool,
     battle: bool,
+    /// Closing drops a loot list that was only partly counted.
+    loot: bool,
+    /// Recording the outcome also closes a run that reserved a command spell.
+    spell: bool,
+    revision: i64,
 }
 
 #[derive(Serialize)]
@@ -377,6 +382,24 @@ fn starting_after(selection: &Selection, finished: &Run) -> Result<bool> {
                     .ends_with(&format!("{PREVIOUS_RUN}{}", finished.id))
         }),
     )
+}
+
+/// A launch after the last recorded event that ended before creating its run.
+fn failed_start(selection: &Selection, recorded: i64) -> Result<Option<String>> {
+    let Some((_, launched)) = read_pid(&selection.pid_file)? else {
+        return Ok(None);
+    };
+    let Some(mut log) = open_if_present(&selection.log_file)? else {
+        return Ok(None);
+    };
+    let newer = launched
+        .duration_since(UNIX_EPOCH)
+        .is_ok_and(|age| age.as_secs_f64() > recorded as f64 + 1.0);
+    Ok(if newer && log.metadata()?.modified()? >= launched {
+        log_error(&tail(&mut log, 4096)?)
+    } else {
+        None
+    })
 }
 
 fn read_pid(path: &Path) -> Result<Option<(i32, SystemTime)>> {
@@ -668,6 +691,10 @@ fn read_snapshot(
     } else {
         (Vec::new(), None)
     };
+    let revision = match selected {
+        Some(run) => fgo::journal::record_revision(&transaction, &run.id)?,
+        None => 0,
+    };
     transaction.commit()?;
 
     let mut pid = 0;
@@ -714,7 +741,17 @@ fn read_snapshot(
     };
     let mut recognition_area = None;
     let (mut state, mut detail) = if run.finished {
-        ("終了", "この周回は終了しました".into())
+        let failed = match events.first() {
+            Some(last) if selection.explicit && follows => failed_start(selection, last.epoch)?,
+            _ => None,
+        };
+        (
+            "終了",
+            failed.map_or_else(
+                || "この周回は終了しました".into(),
+                |error| format!("新しい周回を開始できませんでした。{error}"),
+            ),
+        )
     } else if let Some(start) = start.filter(|_| live) {
         let mut action = "";
         let mut updated = start;
@@ -1014,6 +1051,9 @@ fn read_snapshot(
         fruit: run.usage.pending,
         support: run.initial_support_pending,
         battle: run.active,
+        loot: run.loot_progress.is_some(),
+        spell: run.spell_slot.is_some(),
+        revision,
     });
 
     let updated = db.query_row("SELECT time('now','localtime')", [], |row| row.get(0))?;
@@ -1058,14 +1098,14 @@ fn read_snapshot(
     })
 }
 
-fn settle(selection: &Selection, id: &str, departures: u64, answers: &Settlement) -> Result<()> {
+fn settle(selection: &Selection, id: &str, revision: i64, answers: &Settlement) -> Result<()> {
     let snapshot = read_snapshot(selection, true, false)?;
     ensure!(
         snapshot.run_id == id && snapshot.unresolved.is_some(),
         "実行プロセスまたは台帳が変わりました。再確認してください"
     );
     // Opening the ledger takes the device lock, so a runner cannot start here.
-    fgo::journal::Journal::open(&selection.root.join(".local"))?.settle(id, departures, answers)?;
+    fgo::journal::Journal::open(&selection.root.join(".local"))?.settle(id, revision, answers)?;
     Ok(())
 }
 
@@ -1434,7 +1474,7 @@ fn main() -> Result<()> {
         ),
         Some(Action::Settle {
             run_id,
-            departures,
+            revision,
             stock,
             departed,
             victory,
@@ -1442,7 +1482,7 @@ fn main() -> Result<()> {
         }) => settle(
             &selection,
             &run_id,
-            departures,
+            revision,
             &Settlement {
                 stock,
                 departed,
