@@ -661,7 +661,7 @@ fn quartz_requires_specific_opt_in_and_only_one_per_confirmation() {
         assert!(parse(&yaml.replace(&format!("{key}: true"), "")).is_err());
     }
     assert!(parse(&yaml.replace("limit: 2", "limit: 2, batch_max: 2")).is_err());
-    let mut q = parse(yaml).unwrap();
+    let mut q = parse(&format!("{yaml}\nbatch_refill: true")).unwrap();
     let mut u = Usage {
         selection: Some(Quartz),
         before_stock: Some(8),
@@ -680,6 +680,9 @@ fn quartz_requires_specific_opt_in_and_only_one_per_confirmation() {
         ..Default::default()
     };
     assert_eq!(next(&q, &u, &o), Decision::Act(Intent::Confirm(Quartz)));
+    o.quantity_max = Some(2);
+    assert!(matches!(next(&q, &u, &o), Decision::Stop(_)));
+    o.quantity_max = Some(1);
     o.quantity = Some(2);
     assert!(matches!(next(&q, &u, &o), Decision::Stop(_)));
     o.quantity = Some(1);
