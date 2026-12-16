@@ -34,6 +34,7 @@ struct DeparturePrompt: Decodable {
         case questOpen = "quest_open"
         case support, start, repeatQuest = "repeat", repeatSupport = "repeat_support"
         case commandSpell1 = "command_spell1", commandSpell2 = "command_spell2", commandSpell3 = "command_spell3"
+        case quartz
 
         var commandSpellSlot: Int? {
             switch self {
@@ -44,8 +45,23 @@ struct DeparturePrompt: Decodable {
             }
         }
 
-        var approveMode: String { commandSpellSlot == nil ? "approve-departure" : "approve-command-spell" }
-        var rejectMode: String { commandSpellSlot == nil ? "reject-departure" : "reject-command-spell" }
+        var command: String {
+            if self == .quartz { return "quartz" }
+            return commandSpellSlot == nil ? "departure" : "command-spell"
+        }
+
+        var approveMode: String { "approve-" + command }
+        var rejectMode: String { "reject-" + command }
+
+        var approval: (heading: String, detail: String, button: String) {
+            if self == .quartz {
+                return ("聖晶石確認", "実機のAP回復画面を確認してください。この回復で聖晶石を1個消費します。", "聖晶石を1個使う")
+            }
+            if commandSpellSlot != nil {
+                return ("令呪確認", "実機の対象を確認してください。令呪を1画消費します。", "令呪を1画使う")
+            }
+            return ("出撃確認", "実機の画面を確認してください。", "承認する")
+        }
 
         var title: String {
             switch self {
@@ -58,6 +74,7 @@ struct DeparturePrompt: Decodable {
             case .commandSpell1: return "前衛 1 のNPをチャージします"
             case .commandSpell2: return "前衛 2 のNPをチャージします"
             case .commandSpell3: return "前衛 3 のNPをチャージします"
+            case .quartz: return "聖晶石でAPを回復します"
             }
         }
     }
@@ -195,11 +212,9 @@ struct Dashboard: View {
                     if let prompt = s.confirmation {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(prompt.kind.title).font(.subheadline)
-                            Text(prompt.kind.commandSpellSlot == nil
-                                 ? "実機の画面を確認してください。"
-                                 : "実機の対象を確認してください。令呪を1画消費します。").font(.caption)
+                            Text(prompt.kind.approval.detail).font(.caption)
                             HStack {
-                                Button(prompt.kind.commandSpellSlot == nil ? "承認する" : "令呪を1画使う") { control(prompt.kind.approveMode) }
+                                Button(prompt.kind.approval.button) { control(prompt.kind.approveMode) }
                                     .disabled(!capture || !input)
                                 Button("中止する") { control(prompt.kind.rejectMode) }
                             }
@@ -239,18 +254,22 @@ struct Dashboard: View {
                     Text(s.victory)
                 }
                 Divider()
-                Text("りんごの残り予算").font(.headline)
+                Text("AP回復の残り予算").font(.headline)
                 if s.budgets == nil {
                     Text("回復予算は不明です").foregroundStyle(.secondary)
                 } else if s.budgets?.isEmpty == true {
                     Text("回復予算の設定なし").foregroundStyle(.secondary)
                 }
-                ForEach(s.budgets ?? []) { budget in
+                ForEach(s.budgets?.filter { !$0.isQuartz } ?? []) { budget in
                     HStack {
                         Text(budget.label)
                         ProgressView(value: Double(budget.left), total: Double(max(budget.limit, 1)))
                         Text("\(budget.left) / \(budget.limit)").frame(width:78, alignment:.trailing)
                     }
+                }
+                if let quartz = s.budgets?.first(where: \.isQuartz) {
+                    Text("聖晶石の残り予算  \(quartz.left) / \(quartz.limit)")
+                        .monospacedDigit().foregroundStyle(.secondary)
                 }
                 Divider()
                 Text("直近の記録").font(.headline)
@@ -395,7 +414,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
 
     func control(_ mode: String, _ snapshot: Snapshot) {
         guard !working else { return }
-        guard Self.isStop(mode) || mode == "pause" || mode == "reject-departure" || mode == "reject-command-spell"
+        guard Self.isStop(mode) || mode == "pause" || (Self.isConfirmation(mode) && mode.hasPrefix("reject-"))
             || (CGPreflightScreenCaptureAccess() && AXIsProcessTrusted()) else {
             message = "画面収録とアクセシビリティの許可を確認してください"
             render(snapshot)
@@ -435,11 +454,13 @@ final class Monitor: NSObject, NSApplicationDelegate {
                 case .success(let checked):
                     let alert = NSAlert()
                     alert.messageText = "\(checked.quest)を開始しますか？"
-                    let budgets = checked.budgets.map { "\($0.label) \($0.limit)個" }.joined(separator: "、")
+                    let budgets = checked.budgets.filter { !$0.isQuartz }.map { "\($0.label) \($0.limit)個" }.joined(separator: "、")
+                    let quartz = checked.budgets.first(where: { $0.isQuartz && $0.limit > 0 })
+                        .map { "\n聖晶石  上限\($0.limit)個。1個ごとに承認します。" } ?? ""
                     let goal = checked.targetWins.map { "\($0)勝" } ?? "上限なし"
                     let spell = checked.spellTarget.map { "\n令呪  前衛\($0)に上限1画。使用前に個別確認します。" } ?? ""
-                    alert.informativeText = target.profile.path + "\n勝利目標  " + goal + "\n回復予算  "
-                        + (budgets.isEmpty ? "なし" : budgets) + spell
+                    alert.informativeText = target.profile.path + "\n勝利目標  " + goal + "\nりんごの回復予算  "
+                        + (budgets.isEmpty ? "なし" : budgets) + quartz + spell
                         + "\n" + checked.startDirections
                     alert.addButton(withTitle: "キャンセル")
                     alert.addButton(withTitle: "開始")
@@ -520,18 +541,21 @@ final class Monitor: NSObject, NSApplicationDelegate {
     }
 
     private static func isConfirmation(_ mode: String) -> Bool {
-        ["approve-departure", "reject-departure", "approve-command-spell", "reject-command-spell"].contains(mode)
+        ["approve-departure", "reject-departure", "approve-command-spell", "reject-command-spell",
+         "approve-quartz", "reject-quartz"].contains(mode)
     }
 
     static func controlArguments(_ mode: String, _ snapshot: Snapshot, _ target: Selection,
                                  digest: String? = nil) -> [String]? {
         if isConfirmation(mode) {
             guard let prompt = snapshot.confirmation, prompt.runId == snapshot.runId,
-                  target.run == snapshot.runId, let token = snapshot.processToken,
+                  target.run == snapshot.runId, !snapshot.runId.isEmpty, snapshot.pid > 0,
+                  target.profile.resolvingSymlinksInPath()
+                    == URL(fileURLWithPath: snapshot.profile).resolvingSymlinksInPath(),
+                  let token = snapshot.processToken, !token.isEmpty, !prompt.challenge.isEmpty,
                   mode == prompt.kind.approveMode || mode == prompt.kind.rejectMode else { return nil }
-            let command = prompt.kind.commandSpellSlot == nil ? "departure" : "command-spell"
             let slot = prompt.kind.commandSpellSlot.map { ["--slot", String($0)] } ?? []
-            return target.arguments + [command, snapshot.runId, String(snapshot.pid),
+            return target.arguments + [prompt.kind.command, snapshot.runId, String(snapshot.pid),
                 "--process-token", token, "--challenge", prompt.challenge]
                 + slot + [mode == prompt.kind.approveMode ? "approve" : "reject"]
         }
@@ -636,7 +660,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
     func render(_ value: Snapshot?) {
         let title = value.map {
             if let prompt = $0.confirmation {
-                return prompt.kind.commandSpellSlot == nil ? "FGO  出撃確認" : "FGO  令呪確認"
+                return "FGO  " + prompt.kind.approval.heading
             }
             return "FGO  \($0.wins)勝  \($0.state)"
         } ?? (selection == nil ? "FGO  待機中" : "FGO  不明")

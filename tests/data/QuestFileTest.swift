@@ -29,6 +29,10 @@ enum QuestFileTest {
             try rememberedApples(root: dir)
             return
         }
+        if CommandLine.arguments.dropFirst(2).first == "--quartz-only" {
+            try quartz(root: dir)
+            return
+        }
         try QuestFile.saveCopy(text, to: dest, root: dir)
         let copy = try String(contentsOf: dest, encoding: .utf8)
         precondition(copy.utf8.elementsEqual(text.utf8))
@@ -71,6 +75,68 @@ enum QuestFileTest {
         try turns(root: dir, anchored: retained)
         try apples(root: dir)
         try rememberedApples(root: dir)
+        try quartz(root: dir)
+    }
+
+    private static func quartz(root: URL) throws {
+        let suite = "fgo.quartz.test." + UUID().uuidString
+        guard let defaults = UserDefaults(suiteName: suite) else { fatalError("Isolated defaults unavailable") }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let quartzPreferences = QuestQuartzPreferences(defaults: defaults)
+        let apples = QuestApplePreferences(defaults: defaults)
+        let quartz = QuestAppleBudget(apple: .quartz, limit: 3)
+        let silver = QuestAppleBudget(apple: .silver, limit: 5)
+        let gold = QuestAppleBudget(apple: .gold, limit: 8)
+        let base = QuestFile.newDraft(server: .jp) + "mirrored: true\nconfirm_departure: true\nap_cost: 40\n"
+        precondition(!quartzPreferences.visible(for: .jp) && quartzPreferences.rememberedLimit(for: .jp) == nil)
+        precondition(!QuestApple.apples.contains(.quartz))
+        quartzPreferences.setVisible(true, for: .jp)
+        precondition(quartzPreferences.visible(for: .jp) && !quartzPreferences.visible(for: .cn))
+        let ordinary = try QuestFile.settingAppleBudgets([silver], in: base, root: root)
+        precondition(!ordinary.contains("quartz"))
+        let scoped = ordinary + "allow_quartz: false # 許可の注記\n"
+        let draft = try QuestFile.settingAppleBudgets([quartz, silver, gold], in: scoped, root: root)
+        precondition(draft.contains("allow_quartz: true # 許可の注記"))
+        precondition(draft.contains("{ type: quartz, limit: 3 }"))
+        let parsed = try QuestFile.appleBudgets(draft, root: root)
+        precondition(parsed == [quartz, silver, gold])
+        let prioritizing = QuestEditor.AppleInput.prioritizing(.gold, in: parsed.map(QuestEditor.AppleInput.init))
+        precondition(prioritizing?.map(\.id) == [.quartz, .gold, .silver])
+        let disabled = try QuestFile.settingAppleBudgets([silver], in: draft, root: root)
+        precondition(disabled == scoped)
+        let appended = try QuestFile.settingAppleBudgets([quartz], in: base, root: root)
+        precondition(appended.hasSuffix("allow_quartz: true\n"))
+        var count = quartz
+        count.limit = 1
+        let updated = try QuestFile.settingAppleBudgets([count], in: appended, root: root)
+        precondition(updated == appended.replacingOccurrences(of: "limit: 3", with: "limit: 1"))
+        for invalid in [base.replacingOccurrences(of: "mirrored: true", with: "mirrored: false"),
+                         base.replacingOccurrences(of: "confirm_departure: true", with: "confirm_departure: false"),
+                         base + "'allow_quartz': false\n",
+                         base + "notes: |-\n  allow_quartz: false\n'allow_quartz': false\n"] {
+            do {
+                _ = try QuestFile.settingAppleBudgets([quartz], in: invalid, root: root)
+                fatalError("Invalid or ambiguous quartz opt-in was accepted")
+            } catch {}
+        }
+        for forbidden in [QuestAppleBudget(apple: .quartz, limit: 0), QuestAppleBudget(apple: .quartz, limit: 1, batchMax: 1)] {
+            do {
+                _ = try QuestFile.settingAppleBudgets([forbidden], in: base, root: root)
+                fatalError("Invalid quartz allowance was accepted")
+            } catch {}
+        }
+        let file = root.appendingPathComponent("quartz-allowance.yaml")
+        try QuestFile.saveCopy(draft, to: file, root: root, applePreferences: apples, quartzPreferences: quartzPreferences)
+        precondition(quartzPreferences.rememberedLimit(for: .jp) == 3 && quartzPreferences.rememberedLimit(for: .cn) == nil)
+        precondition(apples.remembered(for: .jp) == .silver)
+        let unconfigured = try QuestFile.settingAppleBudgets([gold], in: base, root: root)
+        precondition(!unconfigured.contains("quartz"))
+        do {
+            try QuestFile.saveCopy(updated, to: file, root: root, quartzPreferences: quartzPreferences)
+            fatalError("Existing profile was overwritten")
+        } catch {}
+        precondition(quartzPreferences.rememberedLimit(for: .jp) == 3)
+        print("Quartz opt-in preserves order and comments, requires its own permission and limit, and remembers an inert per-server hint")
     }
 
     private static func turns(root: URL, anchored: String) throws {

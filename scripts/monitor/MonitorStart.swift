@@ -4,12 +4,14 @@ struct Budget: Decodable, Identifiable {
     let kind: String
     let left, limit: Int
     var id: String { kind }
+    var isQuartz: Bool { kind == "quartz" }
     var label: String {
         switch kind {
         case "bronze": return "赤銅"
         case "blue": return "青銅"
         case "silver": return "白銀"
         case "gold": return "黄金"
+        case "quartz": return "聖晶石"
         default: return kind
         }
     }
@@ -47,7 +49,8 @@ struct Preflight: Decodable {
         case .questMenuOrSupport:
             return "登録したクエスト一覧、または同じクエストのサポート選択画面から開始できます。初回のAP不足では停止します。"
         case .initialRefill:
-            return "初回のAP回復を使う場合は、登録したクエスト一覧から開始してください。サポート選択と編成確認の前に、回復予算内でりんごを消費する場合があります。"
+            let directions = "初回のAP回復を使う場合は、登録したクエスト一覧から開始してください。サポート選択と編成確認の前に、設定した回復予算を使う場合があります。"
+            return directions + (budgets.contains { $0.isQuartz && $0.limit > 0 } ? "聖晶石は1個ごとに操作の承認が必要です。" : "")
         }
     }
 }

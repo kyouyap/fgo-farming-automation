@@ -69,7 +69,9 @@ enum QuestRecordingMode: String, CaseIterable, Identifiable {
 }
 
 enum QuestApple: String, CaseIterable, Identifiable {
-    case bronze, blue, silver, gold
+    case bronze, blue, silver, gold, quartz
+
+    static var apples: [Self] { allCases.filter { $0 != .quartz } }
 
     var id: Self { self }
     var title: String {
@@ -78,6 +80,7 @@ enum QuestApple: String, CaseIterable, Identifiable {
         case .blue: return "青銅"
         case .silver: return "白銀"
         case .gold: return "黄金"
+        case .quartz: return "聖晶石"
         }
     }
 }
@@ -86,15 +89,41 @@ struct QuestApplePreferences {
     let defaults: UserDefaults
 
     func remembered(for server: QuestServer) -> QuestApple? {
-        defaults.string(forKey: key(for: server)).flatMap(QuestApple.init(rawValue:))
+        let remembered = defaults.string(forKey: key(for: server)).flatMap(QuestApple.init(rawValue:))
+        return remembered == .quartz ? nil : remembered
     }
 
     func remember(_ apple: QuestApple, for server: QuestServer) {
-        defaults.set(apple.rawValue, forKey: key(for: server))
+        if apple != .quartz { defaults.set(apple.rawValue, forKey: key(for: server)) }
     }
 
     private func key(for server: QuestServer) -> String {
         "monitor.rememberedApple.\(server.rawValue)"
+    }
+}
+
+struct QuestQuartzPreferences {
+    let defaults: UserDefaults
+
+    func visible(for server: QuestServer) -> Bool {
+        defaults.bool(forKey: key("visible", server))
+    }
+
+    func setVisible(_ visible: Bool, for server: QuestServer) {
+        defaults.set(visible, forKey: key("visible", server))
+    }
+
+    func rememberedLimit(for server: QuestServer) -> UInt32? {
+        let limit = UInt32(exactly: defaults.integer(forKey: key("limit", server)))
+        return limit == 0 ? nil : limit
+    }
+
+    func rememberLimit(_ limit: UInt32, for server: QuestServer) {
+        if limit > 0 { defaults.set(Int(limit), forKey: key("limit", server)) }
+    }
+
+    private func key(_ property: String, _ server: QuestServer) -> String {
+        "monitor.quartz.\(property).\(server.rawValue)"
     }
 }
 
@@ -680,14 +709,43 @@ enum QuestFile {
 
     static func settingAppleBudgets(_ budgets: [QuestAppleBudget], in text: String, root: URL) throws -> String {
         guard Set(budgets.map(\.apple)).count == budgets.count,
-              budgets.allSatisfy({ $0.batchMax != 0 }) else {
+              budgets.allSatisfy({ $0.batchMax != 0 && ($0.apple != .quartz || ($0.limit > 0 && $0.batchMax == nil)) }) else {
             throw NSError(domain: "QuestFile", code: 3, userInfo: [
-                NSLocalizedDescriptionKey: "りんごの種類と一括上限を確認してください。"
+                NSLocalizedDescriptionKey: "回復予算の種類、累計上限、一括上限を確認してください。"
             ])
         }
-        let draft = try AppleBudgetBlock(text, root: root).editing(budgets)
+        let block = try AppleBudgetBlock(text, root: root)
+        let hadQuartz = block.budgets.contains { $0.apple == .quartz }
+        let hasQuartz = budgets.contains { $0.apple == .quartz }
+        var draft = try block.editing(budgets)
+        if hadQuartz != hasQuartz {
+            draft = try settingQuartzPermission(hasQuartz, original: text, draft: draft, root: root)
+        }
         _ = try validate(draft, root: root)
         return draft
+    }
+
+    private static func settingQuartzPermission(_ enabled: Bool, original: String, draft: String, root: URL) throws -> String {
+        let unsupported = CocoaError(.fileReadCorruptFile, userInfo: [
+            NSLocalizedDescriptionKey: "allow_quartz 欄を自動で編集できません。YAMLを直接編集してください。"
+        ])
+        let pattern = try! NSRegularExpression(pattern: #"(?m)^(allow_quartz)[ \t]*:[ \t]+(true|false)(?:[ \t]+#[^\r\n]*)?[ \t]*\r?$"#)
+        func match(in text: String) -> NSTextCheckingResult? {
+            let matches = pattern.matches(in: text, range: NSRange(text.startIndex..<text.endIndex, in: text))
+            return matches.count == 1 ? matches.first : nil
+        }
+        guard let entry = match(in: original), let key = Range(entry.range(at: 1), in: original) else {
+            guard enabled, match(in: draft) == nil else { throw unsupported }
+            let newline = original.first(where: \.isNewline).map(String.init) ?? "\n"
+            return draft + (draft.last?.isNewline == true ? "" : newline) + "allow_quartz: true" + newline
+        }
+        let marker = "__fgo_monitor_quartz_probe__"
+        do {
+            _ = try validate(original.replacingCharacters(in: key, with: marker), root: root)
+            throw unsupported
+        } catch where error.localizedDescription.contains("unknown field `\(marker)`") {}
+        guard let target = match(in: draft), let value = Range(target.range(at: 2), in: draft) else { throw unsupported }
+        return draft.replacingCharacters(in: value, with: enabled ? "true" : "false")
     }
 
     private static func similarityBlock(_ text: String, root: URL) throws -> SimilarityBlock {
@@ -761,7 +819,7 @@ enum QuestFile {
         }
     }
 
-    private static func resolvedServer(in validatedText: String, root: URL) -> QuestServer? {
+    fileprivate static func resolvedServer(in validatedText: String, root: URL) -> QuestServer? {
         let matches = serverLine.matches(in: validatedText, range: NSRange(validatedText.startIndex..., in: validatedText))
         if matches.isEmpty {
             let separator = validatedText.last?.isNewline == true ? "" : "\n"
@@ -785,14 +843,19 @@ enum QuestFile {
         return draft
     }
 
-    static func saveCopy(_ text: String, to file: URL, root: URL, applePreferences: QuestApplePreferences? = nil) throws {
+    static func saveCopy(_ text: String, to file: URL, root: URL, applePreferences: QuestApplePreferences? = nil,
+                         quartzPreferences: QuestQuartzPreferences? = nil) throws {
         _ = try validate(text, root: root)
         try Data(text.utf8).write(to: file, options: .withoutOverwriting)
-        if let applePreferences,
+        if applePreferences != nil || quartzPreferences != nil,
            let budgets = try? appleBudgets(text, root: root),
-           let first = budgets.first(where: { $0.limit > 0 }),
            let server = resolvedServer(in: text, root: root) {
-            applePreferences.remember(first.apple, for: server)
+            if let first = budgets.first(where: { $0.apple != .quartz && $0.limit > 0 }) {
+                applePreferences?.remember(first.apple, for: server)
+            }
+            if let quartz = budgets.first(where: { $0.apple == .quartz }) {
+                quartzPreferences?.rememberLimit(quartz.limit, for: server)
+            }
         }
     }
 }
@@ -810,12 +873,14 @@ struct QuestEditor: View {
         }
 
         static func prioritizing(_ apple: QuestApple, in inputs: [Self]) -> [Self]? {
-            guard let index = inputs.firstIndex(where: {
+            guard apple != .quartz, let index = inputs.firstIndex(where: {
                 $0.id == apple && (UInt32($0.limit.trimmingCharacters(in: .whitespaces)) ?? 0) > 0
-            }), index > 0 else { return nil }
-            var reordered = inputs
-            let preferred = reordered.remove(at: index)
-            reordered.insert(preferred, at: 0)
+            }), inputs[..<index].contains(where: { $0.id != .quartz }) else { return nil }
+            var reordered = inputs.filter { $0.id != .quartz && $0.id != apple }
+            reordered.insert(inputs[index], at: 0)
+            if let quartz = inputs.firstIndex(where: { $0.id == .quartz }) {
+                reordered.insert(inputs[quartz], at: quartz)
+            }
             return reordered
         }
     }
@@ -840,6 +905,10 @@ struct QuestEditor: View {
     @State private var rememberedApple: QuestApple?
     @State private var appleError = ""
     private let applePreferences = QuestApplePreferences(defaults: .standard)
+    private let quartzPreferences = QuestQuartzPreferences(defaults: .standard)
+    @State private var quartzVisible = false
+    @State private var quartzServer: QuestServer?
+    @State private var quartzLimit = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -849,7 +918,10 @@ struct QuestEditor: View {
                 Button("回復予算…") {
                     do {
                         appleInputs = try QuestFile.appleBudgets(text, root: root).map(AppleInput.init)
-                        rememberedApple = QuestFile.rememberedApple(in: text, root: root, preferences: applePreferences)
+                        quartzServer = QuestFile.resolvedServer(in: text, root: root)
+                        quartzVisible = quartzServer.map(quartzPreferences.visible(for:)) ?? false
+                        quartzLimit = appleInputs.first(where: { $0.id == .quartz })?.limit ?? ""
+                        rememberedApple = quartzServer.flatMap(applePreferences.remembered(for:))
                         appleError = ""
                         showAppleBudgets = true
                     } catch { report(error) }
@@ -921,7 +993,8 @@ struct QuestEditor: View {
                         ?? "new-quest.yaml"
                     guard save.runModal() == .OK, let url = save.url else { return }
                     do {
-                        try QuestFile.saveCopy(text, to: url, root: root, applePreferences: applePreferences)
+                        try QuestFile.saveCopy(text, to: url, root: root, applePreferences: applePreferences,
+                                               quartzPreferences: quartzPreferences)
                         message = "検証して保存しました  " + url.path
                         failed = false
                     } catch { report(error) }
@@ -1016,8 +1089,8 @@ struct QuestEditor: View {
 
     private var appleBudgetSheet: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("りんごの回復予算").font(.title2.bold())
-            Text("上から順に使用します。累計上限が0のりんごは使用しません。")
+            Text("AP回復予算").font(.title2.bold())
+            Text("優先順の番号が小さい項目から使います。累計上限が0のりんごは使用しません。")
             Text("一括上限は1回の回復あたりの個数です。空欄は周回設定の一括回復に従います。")
                 .fixedSize(horizontal: false, vertical: true)
             if appleInputs.contains(where: { $0.id == .blue || $0.id == .gold }) {
@@ -1027,33 +1100,32 @@ struct QuestEditor: View {
             }
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
                 GridRow {
+                    Text("順").bold()
                     Text("種類").bold()
                     Text("累計上限").bold()
                     Text("一括上限").bold()
                 }
                 ForEach($appleInputs) { $row in
                     let apple = row.id
-                    GridRow {
-                        Text(apple.title)
-                        TextField("0", text: $row.limit).accessibilityLabel(apple.title + "の累計上限")
-                        TextField("未指定", text: $row.batchMax).accessibilityLabel(apple.title + "の一括上限")
-                        Button { moveApple(apple, by: -1) } label: { Image(systemName: "arrow.up") }
-                            .accessibilityLabel(apple.title + "を前に移動")
-                            .disabled(appleInputs.first?.id == apple)
-                        Button { moveApple(apple, by: 1) } label: { Image(systemName: "arrow.down") }
-                            .accessibilityLabel(apple.title + "を後に移動")
-                            .disabled(appleInputs.last?.id == apple)
-                        Button("削除") { appleInputs.removeAll { $0.id == apple } }
-                            .accessibilityLabel(apple.title + "を一覧から削除")
+                    if apple != .quartz {
+                        GridRow {
+                            Text(budgetOrder(apple)).monospacedDigit()
+                            Text(apple.title)
+                            TextField("0", text: $row.limit).accessibilityLabel(apple.title + "の累計上限")
+                            TextField("未指定", text: $row.batchMax).accessibilityLabel(apple.title + "の一括上限")
+                            moveBudgetButtons(apple)
+                            Button("削除") { appleInputs.removeAll { $0.id == apple } }
+                                .accessibilityLabel(apple.title + "を一覧から削除")
+                        }
                     }
                 }
             }
             Menu("りんごを追加") {
-                ForEach(QuestApple.allCases.filter { apple in !appleInputs.contains(where: { $0.id == apple }) }) { apple in
+                ForEach(QuestApple.apples.filter { apple in !appleInputs.contains(where: { $0.id == apple }) }) { apple in
                     Button(apple.title) { appleInputs.append(AppleInput(QuestAppleBudget(apple: apple, limit: 0))) }
                 }
             }
-            .disabled(appleInputs.count == QuestApple.allCases.count)
+            .disabled(appleInputs.filter { $0.id != .quartz }.count == QuestApple.apples.count)
             if let rememberedApple, AppleInput.prioritizing(rememberedApple, in: appleInputs) != nil {
                 Button("前回の\(rememberedApple.title)を先頭に移動") {
                     if let reordered = AppleInput.prioritizing(rememberedApple, in: appleInputs) {
@@ -1061,6 +1133,8 @@ struct QuestEditor: View {
                     }
                 }
             }
+            Divider()
+            quartzBudgetControls
             if !appleError.isEmpty {
                 Text(appleError).foregroundStyle(.red).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1072,7 +1146,53 @@ struct QuestEditor: View {
             }
         }
         .padding(20)
-        .frame(width: 500)
+        .frame(width: 520)
+    }
+
+    private func budgetOrder(_ item: QuestApple) -> String {
+        appleInputs.firstIndex(where: { $0.id == item }).map { String($0 + 1) } ?? ""
+    }
+
+    @ViewBuilder private func moveBudgetButtons(_ item: QuestApple) -> some View {
+        Button { moveApple(item, by: -1) } label: { Image(systemName: "arrow.up") }
+            .accessibilityLabel(item.title + "を前に移動")
+            .disabled(appleInputs.first?.id == item)
+        Button { moveApple(item, by: 1) } label: { Image(systemName: "arrow.down") }
+            .accessibilityLabel(item.title + "を後に移動")
+            .disabled(appleInputs.last?.id == item)
+    }
+
+    private var quartzBudgetControls: some View {
+        let enabled = appleInputs.contains { $0.id == .quartz }
+        return VStack(alignment: .leading, spacing: 8) {
+            Toggle("聖晶石の設定を表示", isOn: Binding(get: { quartzVisible }, set: { value in
+                quartzVisible = value
+                if let quartzServer { quartzPreferences.setVisible(value, for: quartzServer) }
+            }))
+            if quartzVisible || enabled {
+                Toggle("この周回で聖晶石の使用を許可する", isOn: Binding(get: { enabled }, set: { enabled in
+                    if enabled {
+                        appleInputs.append(AppleInput(QuestAppleBudget(apple: .quartz, limit: 0)))
+                    } else {
+                        appleInputs.removeAll { $0.id == .quartz }
+                    }
+                }))
+                Text("ミラーリングと出撃確認が必要です。聖晶石は1個使うたびに承認します。")
+                    .font(.caption).fixedSize(horizontal: false, vertical: true)
+                if enabled {
+                    HStack {
+                        Text("優先順 \(budgetOrder(.quartz))").monospacedDigit()
+                        TextField("聖晶石の累計上限", text: $quartzLimit)
+                            .accessibilityLabel("聖晶石の累計上限")
+                        moveBudgetButtons(.quartz)
+                    }
+                    if let quartzServer, let limit = quartzPreferences.rememberedLimit(for: quartzServer) {
+                        Button("前回の上限 \(limit)個を入力") { quartzLimit = String(limit) }
+                            .help("\(quartzServer.title)の設定を前回保存したときの上限です。")
+                    }
+                }
+            }
+        }
     }
 
     private func moveApple(_ apple: QuestApple, by offset: Int) {
@@ -1084,6 +1204,14 @@ struct QuestEditor: View {
     private func applyAppleBudgets() {
         var budgets: [QuestAppleBudget] = []
         for input in appleInputs {
+            if input.id == .quartz {
+                guard let limit = UInt32(quartzLimit.trimmingCharacters(in: .whitespaces)), limit > 0 else {
+                    appleError = "聖晶石の累計上限は1以上の整数で指定してください。"
+                    return
+                }
+                budgets.append(QuestAppleBudget(apple: .quartz, limit: limit))
+                continue
+            }
             guard let limit = UInt32(input.limit.trimmingCharacters(in: .whitespaces)) else {
                 appleError = "\(input.id.title)の累計上限は0以上の整数で指定してください。"
                 return

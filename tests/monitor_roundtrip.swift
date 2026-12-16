@@ -300,6 +300,7 @@ struct Roundtrip {
         }
         let before = try snapshot()
         precondition(Monitor.controlArguments("approve-departure", before, target) == nil)
+        precondition(Monitor.controlArguments("approve-quartz", before, target) == nil)
         payload["confirmation"] = ["runId": "fixture", "challenge": "ask-current", "kind": "quest_open"]
         let pending = try snapshot()
         precondition(pending.confirmation?.kind == .questOpen)
@@ -315,6 +316,7 @@ struct Roundtrip {
             "control", "fixture", "123", "stop", "--process-token", "stop-test",
         ])
         precondition(Monitor.controlArguments("approve-command-spell", pending, target) == nil)
+        precondition(Monitor.controlArguments("approve-quartz", pending, target) == nil)
         for slot in 1...3 {
             payload["confirmation"] = ["runId": "fixture", "challenge": "ask-spell-\(slot)", "kind": "command_spell\(slot)"]
             let spell = try snapshot()
@@ -322,6 +324,7 @@ struct Roundtrip {
             precondition(spell.confirmation?.kind.title.contains("前衛 \(slot)") == true)
             precondition(Monitor.controlArguments("approve-departure", spell, target) == nil)
             precondition(Monitor.controlArguments("reject-departure", spell, target) == nil)
+            precondition(Monitor.controlArguments("approve-quartz", spell, target) == nil)
             for (mode, answer) in [("approve-command-spell", "approve"), ("reject-command-spell", "reject")] {
                 precondition(Monitor.controlArguments(mode, spell, target) == target.arguments + [
                     "command-spell", "fixture", "123", "--process-token", "stop-test",
@@ -329,8 +332,36 @@ struct Roundtrip {
                 ])
             }
         }
+        payload["confirmation"] = ["runId": "fixture", "challenge": "ask-quartz", "kind": "quartz"]
+        payload["budgets"] = [["kind": "quartz", "left": 2, "limit": 3]]
+        let quartz = try snapshot()
+        precondition(quartz.confirmation?.kind == .quartz && quartz.confirmation?.kind.commandSpellSlot == nil)
+        precondition(quartz.confirmation?.kind.approval.button == "聖晶石を1個使う")
+        precondition(quartz.budgets?.first?.label == "聖晶石" && quartz.budgets?.first?.isQuartz == true)
+        for (mode, answer) in [("approve-quartz", "approve"), ("reject-quartz", "reject")] {
+            precondition(Monitor.controlArguments(mode, quartz, target) == target.arguments + [
+                "quartz", "fixture", "123", "--process-token", "stop-test", "--challenge", "ask-quartz", answer,
+            ])
+        }
+        for mode in ["approve-departure", "reject-departure", "approve-command-spell", "reject-command-spell"] {
+            precondition(Monitor.controlArguments(mode, quartz, target) == nil)
+        }
+        precondition(Monitor.controlArguments("approve-quartz", quartz, Selection(profile: profile, run: "other")) == nil)
+        precondition(Monitor.controlArguments("approve-quartz", quartz,
+                     Selection(profile: root.appendingPathComponent("other.yaml"), run: "fixture")) == nil)
+        payload["confirmation"] = ["runId": "old", "challenge": "ask-quartz", "kind": "quartz"]
+        let old = try snapshot()
+        precondition(Monitor.controlArguments("approve-quartz", old, target) == nil)
+        payload["confirmation"] = ["runId": "fixture", "challenge": "", "kind": "quartz"]
+        let noChallenge = try snapshot()
+        precondition(Monitor.controlArguments("approve-quartz", noChallenge, target) == nil)
+        payload["confirmation"] = ["runId": "fixture", "challenge": "different", "kind": "quartz"]
+        payload["processToken"] = NSNull()
+        let noToken = try snapshot()
+        precondition(Monitor.controlArguments("approve-quartz", noToken, target) == nil)
         print("Departure controls require a displayed challenge and preserve the stop action")
         print("Command spell controls bind the displayed front slot to their own challenge and command")
+        print("Quartz controls send an isolated one-crystal answer bound to the prompt, run, profile and process")
     }
 
     private static func panelEditorAndDetection(_ root: URL) async throws {

@@ -68,7 +68,7 @@ enum TemplateCoordinates: String, CaseIterable, Identifiable {
 }
 
 enum CountRegion: String, CaseIterable, Identifiable {
-    case ap, bronze, blue, silver, gold
+    case ap, bronze, blue, silver, gold, quartz
 
     var id: Self { self }
     var title: String {
@@ -78,6 +78,7 @@ enum CountRegion: String, CaseIterable, Identifiable {
         case .blue: return "青銅の在庫"
         case .silver: return "白銀の在庫"
         case .gold: return "黄金の在庫"
+        case .quartz: return "聖晶石の所持数"
         }
     }
 
@@ -93,6 +94,8 @@ enum CountRegion: String, CaseIterable, Identifiable {
             let row = self == .blue ? 191 : 178
             return rect.x >= 408 && rect.x + rect.width <= 518
                 && rect.y >= row - 36 && rect.y + rect.height <= row - 5
+        case .quartz:
+            return rect.x >= 408 && rect.x + rect.width <= 518 && rect.y >= 61 && rect.y + rect.height <= 92
         case .bronze, .silver: return true
         }
     }
@@ -528,6 +531,7 @@ struct TemplateEditor: View {
         case .ap: return "現在APの数字を囲んでください。"
         case .blue, .gold: return "\(countField.title)は2行目の所持数だけを囲んでください。"
         case .bronze, .silver: return "\(countField.title)の所持数だけを囲んでください。"
+        case .quartz: return "回復一覧の聖晶石の所持数だけを囲んでください。"
         }
     }
 

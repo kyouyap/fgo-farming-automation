@@ -153,6 +153,7 @@ enum TemplateEditorTest {
         let silver = TemplateRect(x: 414, y: 85, width: 44, height: 16)
         let blue = TemplateRect(x: 420, y: 166, width: 49, height: 16)
         let gold = TemplateRect(x: 420, y: 148, width: 55, height: 16)
+        let quartz = TemplateRect(x: 408, y: 61, width: 110, height: 31)
         let required: [CountRegion: TemplateRect] = [.ap: ap, .bronze: bronze, .silver: silver]
         do {
             _ = try starter.save([.ap: ap])
@@ -162,6 +163,15 @@ enum TemplateEditorTest {
             _ = try starter.save(required.merging([.gold: bronze]) { _, new in new })
             fatalError("A different stock band was accepted for gold")
         } catch CountRegistration.Failure.invalidRegion(.gold) {}
+        for outside in [TemplateRect(x: 407, y: 61, width: 110, height: 31),
+                        TemplateRect(x: 408, y: 60, width: 110, height: 31),
+                        TemplateRect(x: 408, y: 61, width: 111, height: 31),
+                        TemplateRect(x: 408, y: 61, width: 110, height: 32), gold, silver] {
+            do {
+                _ = try starter.makeData(required.merging([.quartz: outside]) { _, new in new })
+                fatalError("A stock band outside the Quartz row was accepted")
+            } catch CountRegistration.Failure.invalidRegion(.quartz) {}
+        }
         precondition(!fm.fileExists(atPath: file.path))
         let created = try starter.save(required)
         precondition(created == nil)
@@ -187,7 +197,7 @@ enum TemplateEditorTest {
         let review = try CountRegistration(folder: folder)
         precondition(review.hasExistingFile && review.existing(.ap) == ap.yaml)
         let newAP = TemplateRect(x: 401, y: 20, width: 60, height: 18)
-        let backup = try review.save([.ap: newAP, .blue: blue, .gold: gold])
+        let backup = try review.save([.ap: newAP, .blue: blue, .gold: gold, .quartz: quartz])
         let backupData = try Data(contentsOf: backup!)
         precondition(backupData == withMetadata)
         let updated = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as! [String: Any]
@@ -195,6 +205,7 @@ enum TemplateEditorTest {
         precondition(CountRegion.ap.rectangle(from: updated["ap"]) == newAP)
         precondition(CountRegion.blue.rectangle(from: updated["blue"]) == blue)
         precondition(CountRegion.gold.rectangle(from: updated["gold"]) == gold)
+        precondition(CountRegion.quartz.rectangle(from: updated["quartz"]) == quartz)
         precondition(CountRegion.bronze.rectangle(from: updated["bronze"]) == bronze)
         precondition(CountRegion.silver.rectangle(from: updated["silver"]) == silver)
         let previewFile = folder.appendingPathComponent("preview.json")
