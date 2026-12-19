@@ -1173,7 +1173,7 @@ impl Timing {
             (u64::from(ms) * u64::from(self.wait_percent)).div_ceil(100),
         )
     }
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         ensure!(
             (25..=300).contains(&self.wait_percent),
             "timing.wait_percent: 25〜300"
@@ -1419,6 +1419,18 @@ impl Similarity {
 
     pub(crate) fn checks_np_type(self) -> bool {
         self.np_card_type.is_some()
+    }
+
+    /// The configured percentages: minimum, mlb, stage_counter, np_card_type, np_card_detection.
+    pub(crate) fn configured(self) -> [Option<u8>; 5] {
+        [
+            self.minimum,
+            self.mlb,
+            self.stage_counter,
+            self.np_card_type,
+            self.np_card_detection,
+        ]
+        .map(|percent| percent.map(|percent| percent.0))
     }
 }
 fn default_true() -> bool {

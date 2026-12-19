@@ -15,12 +15,12 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const SIZE: [usize; 2] = [320, 180];
-const FRAME_MS: u16 = 250;
-const MAX_FRAMES: usize = 240;
+pub(crate) const SIZE: [usize; 2] = [320, 180];
+pub(crate) const FRAME_MS: u16 = 250;
+pub(crate) const MAX_FRAMES: usize = 240;
 // A full-run recording is written as one file a minute and ends after an hour.
 // Besides the current minute, at most one waits and one is being written.
-const RUN_FILES: usize = 60;
+pub(crate) const RUN_FILES: usize = 60;
 const PROOF_AGE: Duration = Duration::from_secs(2);
 
 #[derive(PartialEq, Eq)]
