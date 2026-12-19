@@ -13,7 +13,15 @@ import numpy as np
 
 
 # Cases that start on the support list and move to the party screen after a tap.
-TRANSPORT_CASES = {"recovered", "moved", "changed-dialog", "disconnected", "lost"}
+TRANSPORT_CASES = {"recovered", "moved", "changed-dialog", "disconnected", "lost",
+                   "hidden", "hidden-recovered", "ambiguous"}
+# Exit codes of .local/window-id from the 7th status, the final check before
+# the second tap: 76 hidden, 77 no phone window, 78 several candidates.
+WINDOW_PROBES = {
+    "hidden": "-ge 7 ] && exit 76",
+    "hidden-recovered": "-eq 7 ] && exit 77",
+    "ambiguous": "-ge 7 ] && exit 78",
+}
 # Cases on a calibrated 868x440 mirror whose first input is a routine scrollbar tap,
 # which the fast transport sends with "fgo_skip_report". The 4th status is the final
 # check before that tap.
@@ -169,6 +177,9 @@ if [ "$(grep -c '^status$' events)" -eq 7 ]; then
 fi
 echo 1
 """
+        if case in WINDOW_PROBES:
+            window_probe = ("#!/bin/sh\n[ \"$(grep -c '^status$' events)\" "
+                            + WINDOW_PROBES[case] + "\necho 1\n")
         (prefix / "window-id").write_text(window_probe)
         (prefix / "window-id").chmod(0o755)
         (prefix / "catalog.json").write_text(json.dumps({"parties": {"p": "p.png"}}))
@@ -321,6 +332,29 @@ echo 1
             assert events[second_tap - 4:second_tap] == ["status", "screenshot"] * 2, events
             assert "Mission Control終了 画面を再確認" in run.stderr, run.stderr
             assert "ミラーリング未接続" in run.stderr, run.stderr
+        elif case == "hidden":
+            # Input is held while the window stays hidden, then the run stops.
+            # No image is captured and nothing is sent again.
+            assert events.count("tap") == 1 and run.returncode != 0, (events, run.stderr)
+            assert "[MIRROR_WINDOW_HIDDEN]" in run.stderr, run.stderr
+            assert "ミラーリングウインドウが見えません 入力を保留" in run.stderr, run.stderr
+            hidden_from = [i for i, name in enumerate(events) if name == "status"][6]
+            assert "screenshot" not in events[hidden_from:], events
+            # The first probe and 25 held polls, about ten seconds.
+            assert events[hidden_from:] == ["status"] * 26, events
+        elif case == "hidden-recovered":
+            # Only the screen is acquired again. The prepared tap is verified
+            # on two fresh captures before it is sent, and sent once.
+            assert events.count("tap") == 2 and run.returncode != 0, (events, run.stderr)
+            second_tap = len(events) - 1 - events[::-1].index("tap")
+            assert events[second_tap - 4:second_tap] == ["status", "screenshot"] * 2, events
+            assert "ミラーリング画面を再取得 画面を再確認" in run.stderr, run.stderr
+        elif case == "ambiguous":
+            # Several candidate windows: stop at once without a capture.
+            assert events.count("tap") == 1 and run.returncode != 0, (events, run.stderr)
+            assert events[-1] == "status", events
+            assert "[MIRROR_WINDOW_AMBIGUOUS]" in run.stderr, run.stderr
+            assert "入力を保留" not in run.stderr, run.stderr
         elif case == "changed-dialog":
             assert events.count("tap")==1 and run.returncode!=0, (events,run.stderr)
             assert events[-2:]==["status","screenshot"] and "直前の画面" in run.stderr, (events,run.stderr)

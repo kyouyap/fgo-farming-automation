@@ -1171,29 +1171,66 @@ pub fn guard_animation_skip(before: &Observation, now: &Observation) -> Result<C
 
 // Exit 75 is reserved for the Dock overlay detected by scripts/window.swift.
 // Never retry a transport failure or a dispatched input.
+/// What the window probe (`.local/window-id`) found.
+pub(crate) enum Probe<T> {
+    Visible(T),
+    /// Mission Control shows a thumbnail of the same window.
+    MissionControl,
+    /// No visible mirroring window yet. The reason is the stop message.
+    Hidden(&'static str),
+}
+
+pub(crate) const WINDOW_HIDDEN: &str = "[MIRROR_WINDOW_HIDDEN] ミラーリングウインドウを特定できません（ミラーリングが起動していないか非表示です）。入力は保留したまま停止しました。次: iPhoneミラーリングを1つだけ前面に表示し、FGOの画面を確認してから再開してください。";
+pub(crate) const WINDOW_MISSING: &str = "[MIRROR_WINDOW_HIDDEN] ミラーリングウインドウを特定できません（電話の画面の窓が見つかりません）。入力は保留したまま停止しました。次: iPhoneミラーリングを1つだけ前面に表示し、FGOの画面を確認してから再開してください。";
+pub(crate) const WINDOW_AMBIGUOUS: &str = "[MIRROR_WINDOW_AMBIGUOUS] ミラーリングウインドウを特定できません（候補の窓が複数あります）。入力していません。次: 余分なミラーリングの窓を閉じて1つだけ表示し、FGOの画面を確認してから再開してください。";
+pub(crate) const WINDOW_UNIDENTIFIED: &str = "[MIRROR_WINDOW_UNIDENTIFIED] ミラーリングウインドウを特定できません（理由を区別できません）。入力していません。次: scripts/prepare.sh で window-id を作り直し、ミラーリングを1つだけ前面に表示してから再開してください。";
+/// Polls (400 ms apart) to hold input while the window is hidden or missing.
+const HIDDEN_POLLS: usize = 25;
+
+// Only the screen is acquired again. Whatever was observed before the gap
+// is verified afresh by the caller, never carried over as a battle state.
 fn wait_for_window<T>(
-    mut sample: impl FnMut() -> Result<Option<T>>,
+    mut sample: impl FnMut() -> Result<Probe<T>>,
     mut pause: impl FnMut() -> Result<()>,
 ) -> Result<(T, bool)> {
     let mut settling = false;
+    let mut hidden = 0;
+    let mut mission_control = false;
     for n in 0..=120 {
-        let reading = sample()?;
-        // MCP status is sampled before the Dock probe. The first clear
-        // probe can still carry thumbnail coordinates from the exit animation.
-        if reading.is_some() && n > 0 && !settling {
-            settling = true;
-        } else if let Some(value) = reading {
-            if n > 0 {
-                eprintln!("Mission Control終了 画面を再確認");
+        match sample()? {
+            // MCP status is sampled before the Dock probe. The first clear
+            // probe can still carry thumbnail coordinates from the exit animation.
+            Probe::Visible(_) if n > 0 && !settling => settling = true,
+            Probe::Visible(value) => {
+                if n > 0 {
+                    eprintln!(
+                        "{} 画面を再確認",
+                        if mission_control {
+                            "Mission Control終了"
+                        } else {
+                            "ミラーリング画面を再取得"
+                        }
+                    );
+                }
+                return Ok((value, n > 0));
             }
-            return Ok((value, n > 0));
-        } else {
-            settling = false;
+            Probe::MissionControl => {
+                settling = false;
+                mission_control = true;
+                if n % 10 == 0 {
+                    eprintln!("Mission Control待機中 入力を保留");
+                }
+            }
+            Probe::Hidden(why) => {
+                settling = false;
+                hidden += 1;
+                ensure!(hidden <= HIDDEN_POLLS, "{why}");
+                if hidden == 1 {
+                    eprintln!("ミラーリングウインドウが見えません 入力を保留");
+                }
+            }
         }
         ensure!(n < 120, "Mission Controlの終了待ちがタイムアウトしました");
-        if n % 10 == 0 {
-            eprintln!("Mission Control待機中 入力を保留");
-        }
         pause()?;
     }
     unreachable!()
@@ -1346,17 +1383,17 @@ impl Mirror {
             },
         )
     }
-    fn sample_window(&mut self) -> Result<Option<(String, u32)>> {
+    fn sample_window(&mut self) -> Result<Probe<(String, u32)>> {
         let status = self.tool("status", json!({}))?;
         let id = Command::new(".local/window-id").output()?;
-        if id.status.code() == Some(75) {
-            return Ok(None);
+        match id.status.code() {
+            Some(75) => return Ok(Probe::MissionControl),
+            Some(76) => return Ok(Probe::Hidden(WINDOW_HIDDEN)),
+            Some(77) => return Ok(Probe::Hidden(WINDOW_MISSING)),
+            Some(78) => bail!(WINDOW_AMBIGUOUS),
+            _ => ensure!(id.status.success(), WINDOW_UNIDENTIFIED),
         }
-        ensure!(
-            id.status.success(),
-            "ミラーリングウインドウを特定できません"
-        );
-        Ok(Some((
+        Ok(Probe::Visible((
             status[0]["text"].as_str().context("status")?.into(),
             std::str::from_utf8(&id.stdout)?.trim().parse()?,
         )))
@@ -1737,7 +1774,15 @@ mod report_tests {
 
     #[test]
     fn dock_overlay_waits_only_before_input() {
-        let mut reads = [None, Some(269), None, Some(717), Some(42)].into_iter();
+        use Probe::*;
+        let mut reads = [
+            MissionControl,
+            Visible(269),
+            MissionControl,
+            Visible(717),
+            Visible(42),
+        ]
+        .into_iter();
         let mut pauses = 0;
         let result = wait_for_window(
             || Ok(reads.next().unwrap()),
@@ -1750,12 +1795,60 @@ mod report_tests {
         assert_eq!(result, (42, true));
         assert_eq!(pauses, 4);
         assert_eq!(
-            wait_for_window(|| Ok(Some(1)), || panic!()).unwrap(),
+            wait_for_window(|| Ok(Visible(1)), || panic!()).unwrap(),
             (1, false)
         );
         assert!(wait_for_window::<()>(|| bail!("modal"), || panic!()).is_err());
-        assert!(wait_for_window::<()>(|| Ok(None), || bail!("cancel")).is_err());
-        assert!(wait_for_window::<()>(|| Ok(None), || Ok(())).is_err());
+        assert!(wait_for_window::<()>(|| Ok(MissionControl), || bail!("cancel")).is_err());
+        assert!(wait_for_window::<()>(|| Ok(MissionControl), || Ok(())).is_err());
+    }
+
+    #[test]
+    fn a_hidden_window_holds_input_briefly_and_never_guesses() {
+        use Probe::*;
+        // Hidden for a moment: wait, settle, then report the gap to the caller.
+        let mut reads = [
+            Hidden(WINDOW_HIDDEN),
+            Hidden(WINDOW_MISSING),
+            Visible(7),
+            Visible(7),
+        ]
+        .into_iter();
+        let mut pauses = 0;
+        let result = wait_for_window(
+            || Ok(reads.next().unwrap()),
+            || {
+                pauses += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!((result, pauses), ((7, true), 3));
+        // Hidden for longer than the bound: stop with the distinct reason.
+        let mut polls = 0;
+        let error = wait_for_window::<()>(
+            || {
+                polls += 1;
+                Ok(Hidden(WINDOW_MISSING))
+            },
+            || Ok(()),
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(error, WINDOW_MISSING);
+        assert_eq!(polls, HIDDEN_POLLS + 1);
+        // Every reason keeps the phrase the monitor classifies.
+        for why in [
+            WINDOW_HIDDEN,
+            WINDOW_MISSING,
+            WINDOW_AMBIGUOUS,
+            WINDOW_UNIDENTIFIED,
+        ] {
+            assert!(
+                why.contains("ミラーリングウインドウを特定できません"),
+                "{why}"
+            );
+        }
     }
 
     #[test]

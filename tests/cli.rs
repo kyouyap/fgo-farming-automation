@@ -145,6 +145,14 @@ fn disconnect_at_the_final_status_blocks_a_prepared_tap() {
 fn lost_tap_reply_is_never_resent() {
     offline_bridge("lost");
 }
+// #46: tell a hidden, missing or ambiguous mirroring window apart. Only the
+// screen is acquired again, and a prepared tap is verified afresh.
+#[test]
+fn hidden_or_ambiguous_window_never_resends() {
+    for case in ["hidden", "hidden-recovered", "ambiguous"] {
+        offline_bridge(case);
+    }
+}
 // Uncalibrated taps (Pick, Start) are identical on both transports.
 #[test]
 fn fast_transport_matches_standard_on_uncalibrated_taps() {
