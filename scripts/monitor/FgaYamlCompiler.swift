@@ -130,12 +130,14 @@ enum FgaYamlCompiler {
 
         let fgoURL = fgoBinary ?? workspaceRoot.appendingPathComponent("target/debug/fgo")
         let lootYaml: String
-        if config.materials.isEmpty && !serverPrefs.refill.shouldLimitMats
+        if binding?.baseYamlPath == nil && config.lootSource != .legacy
+            && config.materials.isEmpty && !serverPrefs.refill.shouldLimitMats
             && !serverPrefs.refill.shouldLimitCEs && !prefs.screenshotDrops {
             lootYaml = ""
         } else {
             do {
                 struct Request: Encodable {
+                    var source: FgaLootSource
                     var base_yaml: String?
                     var materials: [String]
                     var material_limit: Int?
@@ -143,8 +145,15 @@ enum FgaYamlCompiler {
                     var save_png: Bool
                     var unmodified: Bool
                 }
+                if binding?.baseYamlPath != nil && baseYamlText == nil {
+                    return .gated([FgaCompileGateItem(
+                        kind: .missingCalibrationBlock,
+                        title: "ベースYAMLを読み込めません",
+                        detail: "以前の戦利品設定を確認できません。元のファイルを復元するか、新しいベースYAMLを選んでください。"
+                    )])
+                }
                 let request = Request(
-                    base_yaml: baseYamlText, materials: config.materials,
+                    source: config.lootSource ?? .automatic, base_yaml: baseYamlText, materials: config.materials,
                     material_limit: serverPrefs.refill.shouldLimitMats ? serverPrefs.refill.limitMats : nil,
                     ce_limit: serverPrefs.refill.shouldLimitCEs ? serverPrefs.refill.limitCEs : nil,
                     save_png: prefs.screenshotDrops, unmodified: prefs.screenshotDropsUnmodified
@@ -372,13 +381,14 @@ enum FgaYamlCompiler {
         }
 
         // Inherit calibrated blocks from baseYamlPath when present
-        for blockName in ["flow", "skill_choice_dialogs", "command_spell", "mirror_canvas"] {
-            if let block = extractTopLevelBlock(blockName, from: baseYamlText) {
+        for blockName in ["flow", "skill_choice_dialogs", "command_spell", "loot", "mirror_canvas"] {
+            if blockName == "loot" {
+                if !lootYaml.isEmpty { lines.append(lootYaml.trimmingCharacters(in: .newlines)) }
+            } else if let block = extractTopLevelBlock(blockName, from: baseYamlText) {
                 lines.append(block.trimmingCharacters(in: .newlines))
             }
         }
 
-        if !lootYaml.isEmpty { lines.append(lootYaml.trimmingCharacters(in: .newlines)) }
         lines.append(turnsYaml.trimmingCharacters(in: .newlines))
         let yamlText = lines.joined(separator: "\n") + "\n"
 

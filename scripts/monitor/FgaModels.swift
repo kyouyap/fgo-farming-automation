@@ -346,6 +346,19 @@ struct FgaMacBinding: Codable, Equatable {
     var actorIdMap: [Int: String] = [:]
 }
 
+enum FgaLootSource: String, Codable, CaseIterable, Identifiable {
+    case automatic, legacy, gui
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .automatic: return "自動（既存設定を保護）"
+        case .legacy: return "ベースYAMLの戦利品設定を使う"
+        case .gui: return "GUIの戦利品設定で置き換える"
+        }
+    }
+}
+
 struct FgaBattleConfig: Codable, Equatable, Identifiable {
     var id: String = UUID().uuidString
     var name: String = "--"
@@ -365,6 +378,7 @@ struct FgaBattleConfig: Codable, Equatable, Identifiable {
     var spam: [FgaServantSpamConfig] = FgaServantSpamConfig.defaultList()
     var party: Int = -1
     var materials: [String] = []
+    var lootSource: FgaLootSource? = nil
     var server: FgaGameServer? = nil
     var support: FgaSupportPrefs = FgaSupportPrefs()
     var autoChooseTarget: Bool = false

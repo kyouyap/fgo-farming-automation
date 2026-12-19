@@ -46,6 +46,26 @@ enum FgaLootSettingsTest {
             }
             return yaml
         }
+        config.materials = []
+        let guiPrefs = prefs
+        let guiServer = server
+        prefs.screenshotDrops = false
+        server.refill.shouldLimitMats = false
+        server.refill.shouldLimitCEs = false
+        let inherited = try yaml()
+        try expect(inherited.contains("five_star_ce: 3") && inherited.contains("total: 9") && inherited.contains("png_format: calibrated"),
+                   "old linked loot must preserve its settings until replaced explicitly")
+        config.materials = ["Proof", "Dust"]
+        prefs = guiPrefs
+        server = guiServer
+        guard case .gated(let legacyChoice) = try compile() else { throw NSError(domain: "explicit legacy decision", code: 6) }
+        try expect(legacyChoice.contains { $0.detail.contains("戦利品の設定元") }, "active GUI settings cannot silently replace a legacy policy")
+
+        config.lootSource = .legacy
+        let explicitlyInherited = try yaml()
+        try expect(explicitlyInherited.contains("five_star_ce: 3") && !explicitlyInherited.contains("total: 5"),
+                   "explicit inheritance ignores GUI loot values")
+        config.lootSource = .gui
         let both = try yaml()
         try expect(both.contains("stop_at_materials:") && both.contains("total: 5"), "material total must follow GUI")
         try expect(both.contains("five_star_ce: 1") && !both.contains("proof: 1"), "CE cap is 1; old per-item stop is not inherited")
@@ -66,6 +86,7 @@ enum FgaLootSettingsTest {
             throw NSError(domain: "round trip", code: 5)
         }
         config = reloaded
+        try expect(config.lootSource == .gui, "explicit source survives reopening the config")
         let tracking = try yaml()
         try expect(tracking.contains("ghost_lantern:") && !tracking.contains("proof:"), "new selection removes prior tracking")
         try expect(tracking.contains("require_complete_grid: true") && tracking.contains("save_png: true"), "track safely without a cap")

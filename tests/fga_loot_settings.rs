@@ -36,6 +36,7 @@ fn gui_generated_reward_limits_stop_only_for_the_enabled_threshold() {
         (None, None, 2, 3, 1, false),
     ] {
         let request = serde_json::json!({
+            "source": "gui",
             "base_yaml": "loot: { templates: { dust: [1, 2], proof: [1, 2, 3] }, stop_at: { proof: 1 }, save_png: true }",
             "materials": ["Dust", "Proof"],
             "material_limit": material_cap,

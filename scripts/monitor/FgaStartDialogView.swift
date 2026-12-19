@@ -91,7 +91,8 @@ struct FgaStartDialogView: View {
     }
 
     private var missingMaterialSelection: Bool {
-        coordinator.prefs.serverPrefs(for: server).refill.shouldLimitMats
+        activeBattleConfig?.lootSource != .legacy
+            && coordinator.prefs.serverPrefs(for: server).refill.shouldLimitMats
             && (activeBattleConfig?.materials.isEmpty ?? true)
     }
 
@@ -207,6 +208,7 @@ struct FgaStartDialogView: View {
                         .frame(width: 140)
                 }
             }
+            .disabled(activeBattleConfig?.lootSource == .legacy)
             HStack {
                 Toggle("星5礼装の枚数で停止", isOn: refillBinding(\.shouldLimitCEs))
                 Spacer()
@@ -215,14 +217,28 @@ struct FgaStartDialogView: View {
                         .frame(width: 140)
                 }
             }
+            .disabled(activeBattleConfig?.lootSource == .legacy)
             if missingMaterialSelection {
                 Text("「本体で編集」から追跡素材を1つ以上選んでください。")
                     .font(.caption)
                     .foregroundColor(.orange)
             }
-            Text("ここで選んだ上限だけが新しい実行に適用されます。ベースYAMLからは画像照合用の設定・ページ位置のみを使い、停止上限や撮影設定は引き継ぎません。礼装ドロップの詳細通知で停止する設定は別項目です。")
+            let mode = activeBattleConfig?.lootSource ?? .automatic
+            Text("戦利品の設定元：\(mode.label)")
                 .font(.caption)
-                .foregroundColor(.secondary)
+            if mode == .legacy {
+                Text("選択中の周回はベースYAMLの追跡・上限・撮影で動きます。GUIの戦利品設定は適用されません。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            } else if mode == .automatic && activeBattleConfig?.macBinding?.baseYamlPath != nil {
+                Text("既存のYAMLにも戦利品設定がある場合は保護します。両方に設定がある場合は、周回設定で設定元を選ぶまで開始しません。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            } else {
+                Text("GUIの素材・上限・撮影を使い、基礎YAMLからは照合用の設定だけ引き継ぎます。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
         }
     }
 

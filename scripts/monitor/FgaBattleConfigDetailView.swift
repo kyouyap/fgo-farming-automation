@@ -191,7 +191,16 @@ struct FgaBattleConfigDetailView: View {
                     Spacer()
                     Button("素材を選択…") { showMaterialsSheet = true }
                 }
-                Text("選んだ素材だけを集計します。素材の画像・数量の手本はベースYAMLに登録してください。")
+                .disabled(draft.lootSource == .legacy)
+                if draft.macBinding?.baseYamlPath != nil || draft.lootSource != nil {
+                    Picker("戦利品の設定元", selection: Binding(
+                        get: { draft.lootSource ?? .automatic },
+                        set: { draft.lootSource = $0 }
+                    )) {
+                        ForEach(FgaLootSource.allCases) { source in Text(source.label).tag(source) }
+                    }
+                }
+                Text("GUIでは選んだ素材だけを集計します。素材の画像・数量の手本はベースYAMLに登録してください。")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }

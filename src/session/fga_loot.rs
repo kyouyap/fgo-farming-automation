@@ -11,9 +11,20 @@ use std::{
     num::NonZeroU32,
 };
 
+#[derive(Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Source {
+    #[default]
+    Automatic,
+    Legacy,
+    Gui,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GuiLoot {
+    #[serde(default)]
+    source: Source,
     base_yaml: Option<String>,
     materials: Vec<String>,
     material_limit: Option<NonZeroU32>,
@@ -28,13 +39,10 @@ struct Base {
 }
 
 fn compile(gui: GuiLoot) -> Result<Option<LootPolicy>> {
-    ensure!(
-        gui.material_limit.is_none() || !gui.materials.is_empty(),
-        "素材ドロップ上限を使用するには、周回設定で追跡素材を選んでください。"
-    );
-    if gui.materials.is_empty() && gui.ce_limit.is_none() && !gui.save_png {
-        return Ok(None);
-    }
+    let gui_active = !gui.materials.is_empty()
+        || gui.material_limit.is_some()
+        || gui.ce_limit.is_some()
+        || gui.save_png;
     let source = if let Some(yaml) = gui.base_yaml {
         serde_yaml_ng::from_str::<Base>(&yaml)
             .context("ベースYAMLの loot を読み取れません")?
@@ -42,6 +50,30 @@ fn compile(gui: GuiLoot) -> Result<Option<LootPolicy>> {
     } else {
         None
     };
+    match gui.source {
+        Source::Legacy => {
+            ensure!(
+                source.is_some(),
+                "継承するベースYAMLに戦利品設定がありません。「戦利品の設定元」を選び直してください。"
+            );
+            return Ok(source);
+        }
+        Source::Automatic if source.is_some() => {
+            ensure!(
+                !gui_active,
+                "ベースYAMLとGUIの両方に戦利品設定があります。周回設定の「戦利品の設定元」で、元のYAMLを使うかGUIの設定で置き換えるか選んでください。"
+            );
+            return Ok(source);
+        }
+        _ => {}
+    }
+    ensure!(
+        gui.material_limit.is_none() || !gui.materials.is_empty(),
+        "素材ドロップ上限を使用するには、周回設定で追跡素材を選んでください。"
+    );
+    if !gui_active {
+        return Ok(None);
+    }
     let (mut templates, scroll_pages) = source
         .map(|l| (l.templates, l.scroll_pages))
         .unwrap_or_default();
