@@ -28,3 +28,7 @@ similarity:
 設定付きの保存画像は `fgo inspect quest.yaml --image FILE` で確認できます。周回YAMLを受け取らない `recognize` では既定値を使います。
 
 固定版FGAは、共通値を画像照合の既定値と一部のWave判定に用います。Rustの対象範囲は上表のとおりです。RustではNP色と使用可否をカード画面で照合します。合成した登録画像、競合画像、ミラーリング画像の保存PNGを使って確認しました。 [FGA の設定値](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/prefs/src/main/java/io/github/fate_grand_automata/prefs/core/PrefsCore.kt) [FGA の共通照合](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/libautomata/src/main/java/io/github/lib_automata/ImageMatcher.kt) [FGA の宝具判定](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/ServantTracker.kt)
+
+## モニターの Fine-Tune 画面
+
+FGA互換モニターの Fine-Tune 画面では、5項目のうち「上書き」をオンにした項目だけを `similarity` に出力します。オフの項目は出力せず、上表のRustの既定値を使います。オンにした直後の値はFGAの初期値（基本80、凸判定70、Wave表示85、宝具カード色70、宝具検出80）で、50〜99%で変更できます。各行の下には、`fgo fga-fine-tune` が生成したYAMLをエンジンの型で読み直した対象ごとの実効値を表示します。設定を外しても実効値が変わらない場合は「効果なし」と表示します。宝具カード色をオンにすると、値にかかわらず宝具色の照合が有効になり、手本が必要になります。新 Wave 認識方式 (`stageCounterNew`) は保存だけで、編集できません。`fgo` を実行できない場合は実効値を表示しません。
