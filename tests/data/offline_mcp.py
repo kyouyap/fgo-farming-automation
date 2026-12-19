@@ -11,8 +11,15 @@ from tempfile import TemporaryDirectory
 import cv2
 
 
-def server(case):
-    testing_recovery = case.startswith("gui-") or case in {"recovered", "moved", "changed-dialog"}
+# Cases that start on the support list and move to the party screen after a tap.
+TRANSPORT_CASES = {"recovered", "moved", "changed-dialog", "disconnected", "lost"}
+
+
+def server(case: str, transport: str = "stock") -> None:
+    testing_recovery = case.startswith("gui-") or case in TRANSPORT_CASES
+    # Record which stub binary the CLI launched, so a fast run proves it used the fast path.
+    with open("transport", "a") as log:
+        print(transport, file=log)
     party = cv2.imread(".local/p.png")
     image = cv2.imread(".local/support.png") if testing_recovery else party
     size = "868x440" if case == "crops-iphone" else "1280x720"
@@ -39,7 +46,8 @@ def server(case):
                      or (case == "gui-geometry" and Path("changed").exists()))
             x = 100 if moved else 20
             status = f"Connected — mirroring active (window: {size} pt, pos=({x},40), landscape)"
-            if testing_recovery and taps == 2:
+            # The 7th status is the final check before the second tap (see "moved").
+            if (testing_recovery and taps == 2) or (case == "disconnected" and statuses >= 7):
                 status = "Disconnected"
             result = {"content": [{"text": status}]}
         elif name == "screenshot":
@@ -64,6 +72,11 @@ def server(case):
             result = {"content": [{"text": summary}, {"mimeType": "image/png", "data": b64}]}
         elif name == "tap" and testing_recovery:
             taps += 1
+            with open("taps", "a") as log:
+                print(json.dumps(msg["params"]["arguments"], sort_keys=True), file=log)
+            if case == "lost":
+                # The input reached the server, but its reply never reaches the CLI.
+                return
             image = party
             result = {"content": []}
         else:
@@ -71,7 +84,14 @@ def server(case):
         print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}), flush=True)
 
 
-def exercise(binary, case, monitor=None):
+def exercise(binary: str, case: str, monitor: str | None = None,
+             fast: bool = False) -> tuple[list[str], list[str], bool] | None:
+    """Run one fake-MCP case and return what the CLI sent.
+
+    With ``fast`` the same stub is also installed as the fast transport, so the
+    CLI takes its fast input path under the same scenario. The generic run cases
+    return ``(events, tap arguments, failed)``; other cases return ``None``.
+    """
     base = Path.cwd()
     with TemporaryDirectory() as directory:
         root = Path(directory)
@@ -108,7 +128,7 @@ echo 1
         (prefix / "templates").mkdir()
         for file in ["templates/selected-1.png", "templates/selected-2.png"]:
             (prefix / file).symlink_to(fixture)
-        if case.startswith("gui-") or case in {"recovered", "moved", "changed-dialog"}:
+        if case.startswith("gui-") or case in TRANSPORT_CASES:
             for file, png in [
                 ("support.png", fixture),
                 ("p.png", fixture.parent.parent / "team/confirm.png"),
@@ -119,6 +139,10 @@ echo 1
             (prefix / "p.png").symlink_to(fixture)
         stub.write_text('#!/bin/sh\nexec "' + sys.executable + '" "' + str(Path(__file__).resolve()) + '" server ' + case + '\n')
         stub.chmod(0o755)
+        if fast:
+            fast_stub = prefix / "mirroir-mcp-fast"
+            fast_stub.write_text(stub.read_text().replace("server " + case, "server " + case + " fast"))
+            fast_stub.chmod(0o755)
         if case == "crops-iphone":
             # Use the JP button as a stand-in for a locally registered English
             # anchor. Only the party folder has it; there is no default library.
@@ -222,14 +246,15 @@ echo 1
         if case.startswith("gui-"):
             exercise_monitor(root, binary, monitor, case)
             return
+        env = {key: value for key, value in os.environ.items() if key != "FGO_STOCK_MIRROR"}
         run = subprocess.run([binary, "inspect" if case == "readonly" else "run", "q.yaml"],
-                             cwd=root, timeout=90, env={**os.environ, "HOME": directory},
+                             cwd=root, timeout=90, env={**env, "HOME": directory},
                              capture_output=True, text=True)
         events = (root / "events").read_text().splitlines()
         allowed = {"initialize", "notifications/initialized", "status", "screenshot"}
         if case != "readonly":
             allowed.add("tools/list")
-        if case in {"recovered", "moved", "changed-dialog"}:
+        if case in TRANSPORT_CASES:
             allowed.add("tap")
         assert set(events) <= allowed, events
         if case == "recovered":
@@ -244,12 +269,27 @@ echo 1
         elif case == "moved":
             assert events.count("tap") == 1 and run.returncode != 0, (events, run.stderr)
             assert "window changed" in run.stderr, run.stderr
+        elif case == "disconnected":
+            # The final status before the second tap is a disconnect: no image, no input.
+            assert events.count("tap") == 1 and run.returncode != 0, (events, run.stderr)
+            assert events[-1] == "status" and "ミラーリング未接続" in run.stderr, (events, run.stderr)
+        elif case == "lost":
+            # A sent input whose result is unknown is never sent again.
+            assert events.count("tap") == 1 and events[-1] == "tap", events
+            assert run.returncode != 0, run.stderr
         elif case == "readonly":
             assert run.returncode == 0 and events.count("screenshot") == 1, run.stderr
         elif case == "interrupt":
             assert run.returncode != 0 and "手動停止" in run.stderr, run.stderr
         else:
             assert events.count("screenshot") == 3 and "直前の画面" in run.stderr, (events, run.stderr)
+        if case == "readonly":
+            return None
+        transport = "fast" if fast else "stock"
+        assert (root / "transport").read_text().split() == [transport], transport
+        assert ("座標タップ 高速版" if fast else "座標タップ 標準版") in run.stderr, run.stderr
+        taps = (root / "taps").read_text().splitlines() if (root / "taps").exists() else []
+        return events, taps, run.returncode != 0
 
 
 def exercise_monitor(root, binary, monitor, case):
@@ -347,6 +387,9 @@ def exercise_monitor(root, binary, monitor, case):
 
 if __name__ == "__main__":
     if sys.argv[1] == "server":
-        server(sys.argv[2])
+        server(*sys.argv[2:])
+    elif sys.argv[2].startswith("parity-"):
+        from transport_parity import compare_transports
+        compare_transports(exercise, sys.argv[1], sys.argv[2].removeprefix("parity-"))
     else:
         exercise(sys.argv[1], sys.argv[2], *sys.argv[3:])

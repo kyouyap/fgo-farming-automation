@@ -138,6 +138,27 @@ fn moving_the_window_blocks_a_prepared_tap() {
     offline_bridge("moved");
 }
 #[test]
+fn disconnect_at_the_final_status_blocks_a_prepared_tap() {
+    offline_bridge("disconnected");
+}
+#[test]
+fn lost_tap_reply_is_never_resent() {
+    offline_bridge("lost");
+}
+#[test]
+fn fast_transport_keeps_every_fail_closed_check() {
+    for case in [
+        "scale",
+        "moved",
+        "changed-dialog",
+        "recovered",
+        "disconnected",
+        "lost",
+    ] {
+        offline_bridge(&format!("parity-{case}"));
+    }
+}
+#[test]
 fn inspect_over_stdio_is_readonly() {
     offline_bridge("readonly")
 }
