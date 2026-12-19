@@ -28,6 +28,7 @@
 
 ## 設定と検証の入口
 
+- [周回設定の取込・書出](config-transfer.md)（Android FGA の `.fga`・旧YAML、サーバーの対応状況）
 - [保存PNGのモード判別](mode-detect.md)、[診断画像](diagnostic-frames.md)、[礼装・素材の集計](loot.md)
 
 - [画面の余白](canvas.md)、サポートの[礼装候補](ce-options.md)、[絆効果](bond-ce-effect.md)、[前衛の顔](servant-details.md)、[クラス絞り込み](class-tabs.md)と[画像登録](template-editor.md)

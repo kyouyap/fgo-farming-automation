@@ -117,12 +117,14 @@ ID は取込のたびに振り直す。削除済みの設定と同じ ID・同�
 
 | 分類 | キー |
 |---|---|
-| 対応（周回設定で編集できる） | `quest`、`server`、`notes`、`party_selection`、`card_priority`・`fga_card_priority`、`turns`（変換できる行動）、`auto_choose_target`、`support.mode`・`fallback`・`class_tab`・`also_check_all` |
+| 対応（周回設定で編集できる） | `quest`、`server`、`notes`（ブロック形式を含む）、`party_selection`、`card_priority`・`fga_card_priority`、`shuffle`、`turns`（変換できる行動）、`auto_choose_target`、`support.mode`・`fallback`・`class_tab`・`also_check_all`・`fga_preferred` |
 | 継承（ベースYAMLから生成時に引き継ぐ） | `party`、`ap_cost`、`ap_cap`、`flow`、`skill_choice_dialogs`、`command_spell`、`loot`、`mirror_canvas`（Fine-Tune のカスタム領域を使う場合を除く） |
 | 予算（開始時に指定する） | `apples`、`runs`、`natural_ap_wait_secs`、`allow_quartz`、`batch_refill`、`initial_refill`。旧YAMLの値と、開始ダイアログで同じにする指定を表示する。取込で全体の設定は変えない |
 | 取込対象外 | 上記以外（Mac の共通設定から生成するキーを含む）。旧YAMLの値を示す |
 
-turns は `skillCommand` に変換できない行動とターン単位の設定を、Wave と行の内容で列挙する。
+turns に `skillCommand` で表せない行動やターン単位の設定が1つでもあれば、`skillCommand` は空にして生成時に旧YAMLの turns をそのまま継承する（一部だけ変換したコマンドで周回すると戦術が欠けるため）。表せない内容は Wave と行の内容で列挙する。
+
+旧YAMLは行単位の読み取りをやめ、ブロック・フロー・引用符・ブロックスカラー・行頭の `- wave:` を扱う小さな YAML 読み取り（`FgaYamlParser`、`FgaStore.swift`）で読む。読めない行があれば、その行番号を変換不能として示す。
 
 ### 5.5 サーバーの対応状況
 
@@ -138,16 +140,18 @@ turns は `skillCommand` に変換できない行動とターン単位の設定�
 ### 5.6 往復の比較方法
 
 - Android: 固定版の形式で自作した `.fga`（JP・`Jp BFGO`・EN・`En BFGO`・CN・TW・KR、日本語名・複数行メモ・戦術・拡張キーを含む）を取込→内部ストアへ保存→読み直し→書出し、元のキーごとに比べる。元にないキーは Android の既定値と一致すること、元にあるキーは値が一致することを確かめる。異なるのは取込時に列挙したキーだけであること。
-- 旧YAML: 取込→生成（`FgaYamlCompiler`、`fgo` を使用）し、Swift は生成YAMLを `FGA_TEST_LEGACY_ROUNDTRIP_YAML` に書く。Rust の `tests/config_roundtrip.rs` が元と生成を `config::parse` で読み、名前・メモ・サーバー・編成・各ターンの行動・カードの順・サポート・予算・継承ブロックを比べる。環境変数がない場合はコミット済みの生成例で同じ比較を行う。
+- 旧YAML: 取込→生成（`FgaYamlCompiler`、`fgo` を使用）し、Swift は生成YAMLを `FGA_TEST_LEGACY_ROUNDTRIP_DIR` に書く。メモは `fgo notes` の出力どうしでも比べる。Rust の `tests/config_roundtrip.rs` が元と生成を `config::parse` で読み、名前・メモ・サーバー・編成・各ターンの行動・カードの順・サポート・予算・継承ブロックを比べる。環境変数がない場合はコミット済みの生成例で同じ比較を行う。
 
 ## 6. 受入条件と実装・テストの対応
 
 | 受入条件 | 実装 | テスト |
 |---|---|---|
-| 複数サーバーの fixture と旧YAMLで日本語・メモ・並び順・戦術・予算・拡張キーを往復比較 | 5.2・5.4・5.6 | `FgaConfigTransferTest.androidFixturesRoundTrip`、`legacyYamlRoundTrip`、`tests/config_roundtrip.rs` |
+| 複数サーバーの fixture と旧YAMLで日本語・メモ・並び順・戦術・予算・拡張キーを往復比較 | 5.2・5.4・5.6 | `FgaConfigTransferTest.androidFixturesRoundTrip`・`legacyYamlRoundTrip`、`FgaStoreTest.androidWireMatchesUpstream`、`tests/config_roundtrip.rs` |
 | 変換不能／欠落はインポート時に列挙 | 5.2・5.4、取込確認シート | `FgaConfigTransferTest.reportsListEveryLoss` |
 | 名前重複、取込キャンセル、旧実行中、設定ハッシュ変更で元設定・実行ID・台帳を上書きしない | 5.3 | `FgaConfigTransferTest.importNeverOverwrites` |
-| 動かせないサーバーを対応済みにせず、不足手本と必要検証を表示 | 5.5、一覧・詳細・取込確認の表示、`yamlCode` 修正 | `FgaConfigTransferTest.serverReadiness`、`englishCompilesWithRustServerCode` |
+| 動かせないサーバーを対応済みにせず、不足手本と必要検証を表示 | 5.5、一覧・詳細・取込確認の表示、`yamlCode` 修正 | `FgaConfigTransferTest.serverReadiness`（英語版の生成YAMLが `fgo check` を通ることを含む） |
+
+利用者向けの説明は `docs/epic2/config-transfer.md`（キー表・衝突時の処理・旧YAMLの分類・サーバーの対応状況）に置き、キー表とコードのキー一覧の一致を `FgaConfigTransferTest.docsListEveryKey` で検査する。
 
 ## 7. 判断変更（人間承認待ち）
 
