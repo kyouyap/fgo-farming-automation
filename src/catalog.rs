@@ -385,6 +385,7 @@ fn resolve_in(
             Some(std::sync::Arc::new(
                 crate::native_vision::support::Registration::load(
                     root,
+                    q.server,
                     &q.support.images,
                     fga_servants,
                     fga_friend_names,

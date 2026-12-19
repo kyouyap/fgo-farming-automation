@@ -2,7 +2,7 @@ mod import;
 pub use import::{FgaImport, FgaKind, import_fga};
 
 use super::{Pixels, Rect, Template, live, rows};
-use crate::config::MirrorCanvas;
+use crate::config::{GameServer, MirrorCanvas};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
@@ -10,7 +10,8 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
-    path::Path,
+    io::{Cursor, ErrorKind, Write},
+    path::{Path, PathBuf},
 };
 use unicode_normalization::UnicodeNormalization;
 
@@ -226,20 +227,46 @@ pub enum CropKind {
 }
 
 impl CropKind {
+    const ALL: [Self; 6] = [
+        Self::Portrait,
+        Self::Player,
+        Self::NormalCe,
+        Self::GrandCe1,
+        Self::GrandCe2,
+        Self::GrandCe3,
+    ];
+
     fn from_filename(filename: &str) -> Option<Self> {
-        [
-            ("portrait-", Self::Portrait),
-            ("player-", Self::Player),
-            ("ce-", Self::NormalCe),
-            ("grand-1-", Self::GrandCe1),
-            ("grand-2-", Self::GrandCe2),
-            ("grand-3-", Self::GrandCe3),
-        ]
-        .into_iter()
-        .find_map(|(prefix, kind)| {
-            let variant = filename.strip_prefix(prefix)?.strip_suffix(".png")?;
-            (!variant.is_empty()).then_some(kind)
+        Self::ALL.into_iter().find(|kind| {
+            filename
+                .strip_prefix(kind.prefix())
+                .and_then(|name| name.strip_suffix(".png"))
+                .is_some_and(|variant| !variant.is_empty())
         })
+    }
+
+    /// The file name prefix that `from_filename` reads back.
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Portrait => "portrait-",
+            Self::Player => "player-",
+            Self::NormalCe => "ce-",
+            Self::GrandCe1 => "grand-1-",
+            Self::GrandCe2 => "grand-2-",
+            Self::GrandCe3 => "grand-3-",
+        }
+    }
+
+    /// The same name as the `support.images` key.
+    fn key(self) -> &'static str {
+        match self {
+            Self::Portrait => "portrait",
+            Self::Player => "player",
+            Self::NormalCe => "normal_ce",
+            Self::GrandCe1 => "grand_ce1",
+            Self::GrandCe2 => "grand_ce2",
+            Self::GrandCe3 => "grand_ce3",
+        }
     }
 
     fn size(self) -> (usize, usize) {
@@ -279,11 +306,12 @@ pub fn match_library(
     source: &Path,
     anchor: &Path,
     library_root: &Path,
+    server: GameServer,
     include_crops: bool,
     canvas: Option<MirrorCanvas>,
     similarity: crate::config::Similarity,
 ) -> Result<Vec<Vec<CropMatch>>> {
-    let (library, _) = read_library(library_root)?;
+    let (library, _) = read_library(library_root, server)?;
     matched_rows(source, anchor, &library, include_crops, canvas, similarity)
 }
 
@@ -317,10 +345,10 @@ pub fn preview_library(
     )
 }
 
-fn preview_templates(root: &Path, server: crate::config::GameServer) -> Result<Library> {
+fn preview_templates(root: &Path, server: GameServer) -> Result<Library> {
     let folder = server.registration(root).join("support-library");
     if folder.try_exists()? {
-        Ok(read_library(&folder)?.0)
+        Ok(read_library(&folder, server)?.0)
     } else {
         Ok(Library::new())
     }
@@ -409,6 +437,171 @@ fn encode_png(crop: &Pixels) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// The version of the crop positions, sizes and normalization a registered
+/// image was cut with. Untagged images predate the tags and are version 1.
+pub const REGISTRATION_FORMAT: u32 = 1;
+const SERVER_TAG: &str = "fgo-support-server";
+const KIND_TAG: &str = "fgo-support-kind";
+const FORMAT_TAG: &str = "fgo-support-format";
+
+/// Encode 8-bit pixels with the tags `read_library` checks.
+fn tagged_png(
+    [width, height]: [u32; 2],
+    color: png::ColorType,
+    pixels: &[u8],
+    kind: CropKind,
+    server: GameServer,
+) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, width, height);
+    encoder.set_color(color);
+    encoder.set_depth(png::BitDepth::Eight);
+    for (keyword, text) in [
+        (SERVER_TAG, server.code().to_owned()),
+        (KIND_TAG, kind.key().to_owned()),
+        (FORMAT_TAG, REGISTRATION_FORMAT.to_string()),
+    ] {
+        encoder.add_text_chunk(keyword.to_owned(), text)?;
+    }
+    encoder.write_header()?.write_image_data(pixels)?;
+    Ok(bytes)
+}
+
+/// Fail closed on an image moved from another server's library, renamed to
+/// another kind, or cut by an unknown registration format.
+fn check_tags(png: &[u8], kind: CropKind, server: GameServer) -> Result<()> {
+    let reader = png::Decoder::new(Cursor::new(png)).read_info()?;
+    let text = &reader.info().uncompressed_latin1_text;
+    // `None` when the key repeats, so conflicting copies count as incomplete.
+    let tag = |key: &str| {
+        let mut chunks = text.iter().filter(|chunk| chunk.keyword == key);
+        let first = chunks.next().map(|chunk| chunk.text.as_str());
+        chunks.next().is_none().then_some(first)
+    };
+    match [SERVER_TAG, KIND_TAG, FORMAT_TAG].map(tag) {
+        [Some(None), Some(None), Some(None)] => Ok(()),
+        [Some(Some(tagged)), Some(Some(name)), Some(Some(format))] => {
+            ensure!(
+                format == REGISTRATION_FORMAT.to_string(),
+                "登録画像の版 {format} は未対応です"
+            );
+            ensure!(
+                tagged == server.code(),
+                "登録画像のサーバーが保存先と異なります"
+            );
+            ensure!(name == kind.key(), "登録画像の種類がファイル名と異なります");
+            Ok(())
+        }
+        _ => anyhow::bail!("登録画像の付帯情報が不完全です"),
+    }
+}
+
+pub struct CropRegistration<'a> {
+    pub kind: CropKind,
+    pub group: &'a str,
+    pub server: GameServer,
+    pub png: &'a [u8],
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RegisterStatus {
+    Saved,
+    AlreadyRegistered,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Registered {
+    pub status: RegisterStatus,
+    pub kind: CropKind,
+    pub group: String,
+    pub server: GameServer,
+    pub format: u32,
+    pub directory: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<PathBuf>,
+}
+
+/// Save one candidate crop under `root` (the `.local` of the checkout) only
+/// when the run-time rule keeps it unique. The library is read again under
+/// the lock, so two saves from one preview cannot leave an ambiguous crop.
+pub fn register_crop(request: CropRegistration<'_>, root: &Path) -> Result<Registered> {
+    let CropRegistration {
+        kind,
+        group,
+        server,
+        png,
+    } = request;
+    let group = import::registration_name(group)?;
+    let (info, pixels) = super::pixels::decode(Cursor::new(png))?;
+    let pixels = &pixels[..info.buffer_size()];
+    let frame = unit_scale(Pixels::from_decoded(&info, pixels)?, kind)?;
+    ensure!(
+        Template::new(&trimmed(&frame)?).is_some(),
+        "登録画像に十分な画像の特徴がありません"
+    );
+
+    let library = import::library_directory(root, server)?;
+    let lock = File::open(&library)?;
+    lock.lock().context("別の画像登録が進行中です")?;
+    let registered = |status, directory, file| Registered {
+        status,
+        kind,
+        group: group.clone(),
+        server,
+        format: REGISTRATION_FORMAT,
+        directory,
+        file,
+    };
+    let (current, _) = read_library(&library, server)?;
+    let area = Rect(0, 0, frame.width, frame.height);
+    match match_crop(&frame, area, current.get(&kind), MIN_SIMILARITY) {
+        MatchStatus::Unmatched => {}
+        MatchStatus::Matched { group: existing } if existing == group => {
+            let directory = import::group_directory(&library, &group)?;
+            return Ok(registered(
+                RegisterStatus::AlreadyRegistered,
+                directory,
+                None,
+            ));
+        }
+        MatchStatus::Matched { group: existing } => {
+            anyhow::bail!("この画像は別の登録名「{existing}」と一致するため保存できません")
+        }
+        MatchStatus::Ambiguous => {
+            anyhow::bail!("この画像は複数の登録名と一致するため保存できません")
+        }
+    }
+
+    let directory = import::group_directory(&library, &group)?;
+    import::ensure_directory(&directory)?;
+    let mut digest = Sha256::new();
+    digest.update(info.width.to_le_bytes());
+    digest.update(info.height.to_le_bytes());
+    digest.update(pixels);
+    let file = directory.join(format!("{}{:x}.png", kind.prefix(), digest.finalize()));
+    let bytes = tagged_png(
+        [info.width, info.height],
+        info.color_type,
+        pixels,
+        kind,
+        server,
+    )?;
+    let mut tmp = tempfile::NamedTempFile::new_in(&directory)?;
+    tmp.write_all(&bytes)?;
+    tmp.as_file().sync_all()?;
+    match tmp.persist_noclobber(&file) {
+        Ok(_) => Ok(registered(RegisterStatus::Saved, directory, Some(file))),
+        // The same pixels under the same name, saved by an earlier request.
+        Err(error) if error.error.kind() == ErrorKind::AlreadyExists => Ok(registered(
+            RegisterStatus::AlreadyRegistered,
+            directory,
+            None,
+        )),
+        Err(error) => Err(anyhow::Error::from(error.error).context("登録画像を保存できません")),
+    }
+}
+
 impl Candidate {
     fn regions(&self) -> [(CropKind, [usize; 4]); 6] {
         [
@@ -448,12 +641,13 @@ impl std::fmt::Debug for Registration {
 impl Registration {
     pub(crate) fn load(
         root: &Path,
+        server: GameServer,
         groups: &BTreeMap<CropKind, String>,
         servants: &[String],
         friend_names: &[String],
         hash: &mut Sha256,
     ) -> Result<Self> {
-        let (library, digest) = read_library(&root.join("support-library"))?;
+        let (library, digest) = read_library(&root.join("support-library"), server)?;
         let registered = |kind, group: &str| -> Result<String> {
             let name: String = group.nfc().collect();
             ensure!(
@@ -534,7 +728,7 @@ impl Registration {
     }
 }
 
-fn read_library(root: &Path) -> Result<(Library, [u8; 32])> {
+fn read_library(root: &Path, server: GameServer) -> Result<(Library, [u8; 32])> {
     let mut hashes = BTreeMap::new();
     let mut library = Library::new();
     for entry in
@@ -564,7 +758,8 @@ fn read_library(root: &Path) -> Result<(Library, [u8; 32])> {
             let path = file.path();
             let bytes = fs::read(&path)?;
             hashes.insert(path.clone(), Sha256::digest(&bytes));
-            let image = read_variant(bytes, kind)
+            let image = check_tags(&bytes, kind, server)
+                .and_then(|()| read_variant(bytes, kind))
                 .with_context(|| format!("登録画像の読み込み: {}", path.display()))?;
             if let Some(template) = Template::new(&image) {
                 library
@@ -587,20 +782,28 @@ fn read_library(root: &Path) -> Result<(Library, [u8; 32])> {
 }
 
 fn read_variant(bytes: Vec<u8>, kind: CropKind) -> Result<Pixels> {
-    let image = Pixels::read(std::io::Cursor::new(bytes))?;
+    trimmed(&unit_scale(Pixels::read(Cursor::new(bytes))?, kind)?)
+}
+
+/// Accept only the registration size or exactly twice it.
+fn unit_scale(image: Pixels, kind: CropKind) -> Result<Pixels> {
     let (width, height) = kind.size();
-    let image = match (image.width, image.height) {
-        size if size == (width, height) => image,
-        size if size == (width * 2, height * 2) => image.half_size(),
+    match (image.width, image.height) {
+        size if size == (width, height) => Ok(image),
+        size if size == (width * 2, height * 2) => Ok(image.half_size()),
         _ => anyhow::bail!("登録画像の寸法が異なります"),
-    };
+    }
+}
+
+/// Drop the margin that run-time matching searches across.
+fn trimmed(image: &Pixels) -> Result<Pixels> {
     let margin = ALIGNMENT_MARGIN;
     image
         .patch(Rect(
             margin,
             margin,
-            width - 2 * margin,
-            height - 2 * margin,
+            image.width - 2 * margin,
+            image.height - 2 * margin,
         ))
         .context("登録画像の範囲が不正です")
 }
@@ -688,15 +891,393 @@ mod tests {
     use std::io::Cursor;
 
     fn image(w: usize, h: usize, data: &[u8]) -> Vec<u8> {
+        tagged(w, h, data, &[])
+    }
+
+    fn tagged(w: usize, h: usize, data: &[u8], tags: &[(&str, &str)]) -> Vec<u8> {
         let mut bytes = Vec::new();
         let mut encoder = png::Encoder::new(&mut bytes, w as u32, h as u32);
         encoder.set_color(png::ColorType::Grayscale);
+        for (keyword, text) in tags {
+            encoder
+                .add_text_chunk(keyword.to_string(), text.to_string())
+                .unwrap();
+        }
         encoder
             .write_header()
             .unwrap()
             .write_image_data(data)
             .unwrap();
         bytes
+    }
+
+    fn tags(png: &[u8]) -> BTreeMap<String, String> {
+        let reader = png::Decoder::new(Cursor::new(png)).read_info().unwrap();
+        reader
+            .info()
+            .uncompressed_latin1_text
+            .iter()
+            .map(|chunk| (chunk.keyword.clone(), chunk.text.clone()))
+            .collect()
+    }
+
+    fn noise(w: usize, h: usize, salt: u32) -> Vec<u8> {
+        (0..w * h)
+            .scan(salt, |state, _| {
+                *state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                Some((*state >> 24) as u8)
+            })
+            .collect()
+    }
+
+    /// Nearest-neighbour 2× of a `w` pixel wide image.
+    fn doubled(data: &[u8], w: usize) -> Vec<u8> {
+        data.chunks_exact(w)
+            .flat_map(|line| {
+                let wide: Vec<u8> = line.iter().flat_map(|&value| [value, value]).collect();
+                [wide.clone(), wide]
+            })
+            .flatten()
+            .collect()
+    }
+
+    fn register(
+        kind: CropKind,
+        group: &str,
+        server: GameServer,
+        png: &[u8],
+        root: &Path,
+    ) -> Result<Registered> {
+        register_crop(
+            CropRegistration {
+                kind,
+                group,
+                server,
+                png,
+            },
+            root,
+        )
+    }
+
+    /// Match a crop the way a run reads the library.
+    fn run_time(library: &Path, server: GameServer, kind: CropKind, png: &[u8]) -> MatchStatus {
+        let (library, _) = read_library(library, server).unwrap();
+        let frame = Pixels::read(Cursor::new(png)).unwrap();
+        let (w, h) = kind.size();
+        match_crop(&frame, Rect(0, 0, w, h), library.get(&kind), MIN_SIMILARITY)
+    }
+
+    fn files(dir: &Path) -> usize {
+        fs::read_dir(dir).unwrap().count()
+    }
+
+    #[test]
+    fn registered_crops_normalize_names_and_scales_and_reject_other_names() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join(".local");
+        let library = root.join("support-library");
+        let galatea = "\u{30AC}ラテア";
+        let p = noise(85, 68, 11);
+        let saved = register(
+            CropKind::Portrait,
+            "\u{30AB}\u{3099}ラテア",
+            GameServer::Jp,
+            &image(85, 68, &p),
+            &root,
+        )
+        .unwrap();
+        assert_eq!(saved.status, RegisterStatus::Saved);
+        assert_eq!(saved.group, galatea);
+        assert_eq!(saved.directory, library.join(galatea));
+        let names: Vec<_> = fs::read_dir(&library)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [galatea]);
+        let file = saved.file.clone().unwrap();
+        assert_eq!(file.parent(), Some(saved.directory.as_path()));
+        let name = file.file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("portrait-"), "{name}");
+        let bytes = fs::read(&file).unwrap();
+        assert_eq!(
+            tags(&bytes),
+            BTreeMap::from([
+                ("fgo-support-format".into(), "1".into()),
+                ("fgo-support-kind".into(), "portrait".into()),
+                ("fgo-support-server".into(), "jp".into()),
+            ])
+        );
+        assert_eq!(Pixels::read(Cursor::new(&bytes)).unwrap().bytes(), p);
+        assert_eq!(
+            [&file, &saved.directory, &library].map(|path| mode(path)),
+            [0o600, 0o700, 0o700]
+        );
+
+        let again = register(
+            CropKind::Portrait,
+            galatea,
+            GameServer::Jp,
+            &image(170, 136, &doubled(&p, 85)),
+            &root,
+        )
+        .unwrap();
+        assert_eq!(again.status, RegisterStatus::AlreadyRegistered);
+        assert_eq!(
+            (again.directory, again.file),
+            (saved.directory.clone(), None)
+        );
+        assert_eq!(files(&saved.directory), 1);
+
+        let error = register(
+            CropKind::Portrait,
+            "別名",
+            GameServer::Jp,
+            &image(85, 68, &p),
+            &root,
+        )
+        .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("別の登録名「ガラテア」と一致"),
+            "{error:#}"
+        );
+        assert!(!library.join("別名").exists());
+
+        // Another outfit of the same servant joins the same name.
+        let q = noise(85, 68, 12);
+        let other = register(
+            CropKind::Portrait,
+            galatea,
+            GameServer::Jp,
+            &image(85, 68, &q),
+            &root,
+        )
+        .unwrap();
+        assert_eq!(other.status, RegisterStatus::Saved);
+        assert_eq!(files(&saved.directory), 2);
+        for data in [&p, &q] {
+            assert!(
+                run_time(
+                    &library,
+                    GameServer::Jp,
+                    CropKind::Portrait,
+                    &image(85, 68, data)
+                ) == MatchStatus::Matched {
+                    group: galatea.into()
+                }
+            );
+        }
+
+        // A crop registered at twice the size matches the same crop at 1×.
+        let fresh = tmp.path().join("fresh");
+        let scaled = register(
+            CropKind::Portrait,
+            "マシュ",
+            GameServer::Jp,
+            &image(170, 136, &doubled(&q, 85)),
+            &fresh,
+        )
+        .unwrap();
+        assert_eq!(scaled.status, RegisterStatus::Saved);
+        assert!(
+            run_time(
+                &fresh.join("support-library"),
+                GameServer::Jp,
+                CropKind::Portrait,
+                &image(85, 68, &q)
+            ) == MatchStatus::Matched {
+                group: "マシュ".into()
+            }
+        );
+
+        // An empty grand CE slot is nearly flat.
+        let blank: Vec<u8> = (0..84 * 24).map(|i| 90 + (i % 3) as u8).collect();
+        let rejected = tmp.path().join("rejected");
+        for target in [&rejected, &root] {
+            for group in ["", " 前", ".x", "a/b", "a:b", "a\\b", "a\u{0}"] {
+                let error = register(
+                    CropKind::Portrait,
+                    group,
+                    GameServer::Jp,
+                    &image(85, 68, &noise(85, 68, 13)),
+                    target,
+                )
+                .unwrap_err();
+                assert!(
+                    format!("{error:#}").contains("登録名が不正です"),
+                    "{group:?}"
+                );
+            }
+            for (kind, png, expected) in [
+                (
+                    CropKind::Portrait,
+                    image(86, 68, &noise(86, 68, 14)),
+                    "登録画像の寸法が異なります",
+                ),
+                (
+                    CropKind::Portrait,
+                    image(85, 68, &[90; 85 * 68]),
+                    "登録画像に十分な画像の特徴がありません",
+                ),
+                (
+                    CropKind::GrandCe1,
+                    image(84, 24, &blank),
+                    "登録画像に十分な画像の特徴がありません",
+                ),
+            ] {
+                let error = register(kind, "新規", GameServer::Jp, &png, target).unwrap_err();
+                assert!(format!("{error:#}").contains(expected), "{error:#}");
+            }
+        }
+        assert!(!rejected.exists());
+        assert_eq!(files(&library), 1);
+        assert_eq!(files(&saved.directory), 2);
+    }
+
+    #[test]
+    fn ambiguous_libraries_reject_new_names_and_stay_unmatched_at_run_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let library = root.join("support-library");
+        let p = noise(85, 68, 21);
+        let (width, height) = (697, 392);
+        let mut screen = vec![90; width * height];
+        for (row, line) in p.chunks_exact(85).enumerate() {
+            let start = (121 + row) * width + 26;
+            screen[start..start + 85].copy_from_slice(line);
+        }
+        let frame = Pixels::read(Cursor::new(image(width, height, &screen))).unwrap();
+        let servant = || {
+            Registration::load(
+                root,
+                GameServer::Jp,
+                &BTreeMap::new(),
+                &["a".into()],
+                &[],
+                &mut Sha256::new(),
+            )
+            .unwrap()
+            .read(&frame, 113, true, false, Default::default())
+            .servant
+        };
+        let place = |group: &str| {
+            fs::create_dir_all(library.join(group)).unwrap();
+            fs::write(
+                library.join(group).join("portrait-x.png"),
+                image(85, 68, &p),
+            )
+            .unwrap();
+        };
+        place("a");
+        assert_eq!(servant(), Some(true));
+        place("b");
+        let error = register(
+            CropKind::Portrait,
+            "c",
+            GameServer::Jp,
+            &image(85, 68, &p),
+            root,
+        )
+        .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("複数の登録名と一致"),
+            "{error:#}"
+        );
+        assert!(!library.join("c").exists());
+        assert!(
+            run_time(
+                &library,
+                GameServer::Jp,
+                CropKind::Portrait,
+                &image(85, 68, &p)
+            ) == MatchStatus::Ambiguous
+        );
+        assert_eq!(servant(), Some(false));
+    }
+
+    #[test]
+    fn registration_metadata_rejects_other_servers_versions_and_kinds() {
+        for kind in CropKind::ALL {
+            assert_eq!(serde_json::to_value(kind).unwrap(), kind.key());
+            assert_eq!(
+                CropKind::from_filename(&format!("{}x.png", kind.prefix())),
+                Some(kind)
+            );
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join(".local");
+        let p = noise(85, 68, 31);
+        let saved = register(
+            CropKind::Portrait,
+            "x",
+            GameServer::Cn,
+            &image(85, 68, &p),
+            &root,
+        )
+        .unwrap();
+        let file = saved.file.unwrap();
+        assert_eq!(
+            file.parent(),
+            Some(root.join("servers/cn/support-library/x").as_path())
+        );
+        assert_eq!(tags(&fs::read(&file).unwrap())["fgo-support-server"], "cn");
+        assert!(!root.join("support-library").exists());
+        assert!(
+            run_time(
+                &root.join("servers/cn/support-library"),
+                GameServer::Cn,
+                CropKind::Portrait,
+                &image(85, 68, &p)
+            ) == MatchStatus::Matched { group: "x".into() }
+        );
+
+        let read = |library: &str, filename: &str, png: &[u8]| {
+            let library = tmp.path().join(library);
+            fs::create_dir_all(library.join("x")).unwrap();
+            fs::write(library.join("x").join(filename), png).unwrap();
+            read_library(&library, GameServer::Jp)
+                .map(|(library, _)| library)
+                .map_err(|error| format!("{error:#}"))
+        };
+        let error = |library, filename, png: &[u8]| read(library, filename, png).err().unwrap();
+        let copied = error(
+            ".local/support-library",
+            file.file_name().unwrap().to_str().unwrap(),
+            &fs::read(&file).unwrap(),
+        );
+        assert!(copied.contains("サーバーが保存先と異なります"), "{copied}");
+        let jp = |kind, format| {
+            tagged(
+                85,
+                68,
+                &p,
+                &[
+                    ("fgo-support-server", "jp"),
+                    ("fgo-support-kind", kind),
+                    ("fgo-support-format", format),
+                ],
+            )
+        };
+        for (library, png, expected) in [
+            ("version", jp("portrait", "2"), "版 2 は未対応"),
+            ("kind", jp("player", "1"), "種類がファイル名と異なります"),
+            (
+                "partial",
+                tagged(85, 68, &p, &[("fgo-support-server", "jp")]),
+                "付帯情報が不完全",
+            ),
+        ] {
+            let error = error(library, "portrait-x.png", &png);
+            assert!(error.contains(expected), "{error}");
+        }
+        for (library, png) in [
+            ("untagged", image(85, 68, &p)),
+            ("current", jp("portrait", "1")),
+        ] {
+            let library = read(library, "portrait-x.png", &png).unwrap();
+            assert!(library[&CropKind::Portrait].contains_key("x"));
+        }
     }
 
     #[test]
@@ -731,6 +1312,7 @@ mod tests {
         let load = || {
             Registration::load(
                 root,
+                GameServer::Jp,
                 &BTreeMap::new(),
                 &["portrait_a".into(), "portrait_b".into()],
                 &["player_a".into()],
@@ -794,7 +1376,15 @@ mod tests {
         fs::write(library.join("weaker/player-a.png"), image(180, 21, &weaker)).unwrap();
         let frame = Pixels::read(Cursor::new(image(width, height, &screen))).unwrap();
         let load = |name| {
-            Registration::load(root, &BTreeMap::new(), &[], &[name], &mut Sha256::new()).unwrap()
+            Registration::load(
+                root,
+                GameServer::Jp,
+                &BTreeMap::new(),
+                &[],
+                &[name],
+                &mut Sha256::new(),
+            )
+            .unwrap()
         };
         let strict = crate::config::parse(
             "version: 1\nquest: q\nparty: p\nruns: 1\nsupport: {}\nturns: [{wave: 1, actions: []}]\nsimilarity: {minimum: 100}",

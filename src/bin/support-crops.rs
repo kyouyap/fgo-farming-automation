@@ -110,6 +110,7 @@ fn main() -> Result<()> {
             &image,
             &anchor,
             &path,
+            server,
             args.include_crops,
             canvas,
             similarity,
