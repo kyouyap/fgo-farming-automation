@@ -219,7 +219,7 @@ struct FgaImportCandidate: Identifiable {
     /// are listed on one line each.
     var sections: [FgaReportSection] {
         var out: [FgaReportSection] = []
-        let detailed: [FgaTransferStatus] = [.conflict, .unconvertible, .notImported, .needsBinding, .storedOnly, .inherited]
+        let detailed: [FgaTransferStatus] = [.caution, .conflict, .unconvertible, .notImported, .needsBinding, .storedOnly, .inherited]
         for status in detailed {
             let lines = notes(status).map(\.detail)
             if !lines.isEmpty { out.append(FgaReportSection(title: status.label, lines: lines)) }
@@ -251,6 +251,8 @@ struct FgaImportPreview: Identifiable {
         var parts = ["\(candidates.count) 件を取り込めます"]
         let losses = candidates.filter { !$0.notes(.unconvertible).isEmpty || !$0.notes(.notImported).isEmpty }.count
         if losses > 0 { parts.append("\(losses) 件に変換できない・取り込まない項目があります") }
+        let cautions = candidates.filter { !$0.notes(.caution).isEmpty }.count
+        if cautions > 0 { parts.append("\(cautions) 件に確かめてほしい点があります") }
         if !failures.isEmpty { parts.append("\(failures.count) 件のファイルを読めません") }
         return parts.joined(separator: "。") + "。取り込むまで何も保存しません。"
     }

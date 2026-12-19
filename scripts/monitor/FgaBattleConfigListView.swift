@@ -139,7 +139,7 @@ struct FgaBattleConfigListView: View {
                     Divider()
                     Button("すべての設定を Android FGA 用に書出（1設定1ファイル）…") { exportAndroidFiles(coordinator.configs) }
                         .disabled(coordinator.configs.isEmpty)
-                    Button("すべての設定を1ファイルに書出（Mac 用・並び順を保持）…") { exportFgaJSON(coordinator.configs) }
+                    Button("すべての設定を1ファイルに書出（Android 形式の配列・並び順を保持。Mac 用の紐付けは含まない）…") { exportFgaJSON(coordinator.configs) }
                         .disabled(coordinator.configs.isEmpty)
                 }
                 Button {
@@ -205,7 +205,9 @@ struct FgaBattleConfigListView: View {
         pendingImport = FgaConfigTransfer.preview(urls: urls, store: coordinator.store, workspaceRoot: coordinator.workspaceRoot)
     }
 
+    /// Runs once per preview: a second press finds the preview already gone.
     private func commitImport(_ preview: FgaImportPreview) {
+        guard pendingImport?.id == preview.id else { return }
         pendingImport = nil
         do {
             let added = try FgaConfigTransfer.commit(preview, store: coordinator.store)

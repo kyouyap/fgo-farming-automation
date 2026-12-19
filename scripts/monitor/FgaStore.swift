@@ -216,6 +216,10 @@ final class FgaStore {
         return String(decoding: data, as: UTF8.self)
     }
 
+    /// Marks the Mac's array export, which counts Android parties from 0.
+    /// Arrays without it come from the Mac before that change.
+    static let macArrayMarker = "fga_mac_array_party_index_from_0"
+
     func importAndroidFgaJSON(_ data: Data) throws -> [FgaBattleConfig] {
         try decodeImportData(data).map(\.config)
     }
@@ -224,18 +228,25 @@ final class FgaStore {
     /// the Mac's own config JSON. Nothing is saved.
     func decodeImportData(_ data: Data) throws -> [FgaDecodedConfig] {
         let raw = try JSONSerialization.jsonObject(with: data, options: [])
-        if let dict = raw as? [String: Any] {
-            return [try decodeConfigObject(dict, rawData: data)]
+        if var dict = raw as? [String: Any] {
+            dict.removeValue(forKey: Self.macArrayMarker)
+            return [try decodeConfigObject(dict, rawData: JSONSerialization.data(withJSONObject: dict, options: []))]
         }
         if let array = raw as? [Any] {
             return try array.enumerated().map { index, item in
-                guard let dict = item as? [String: Any] else {
+                guard var dict = item as? [String: Any] else {
                     throw NSError(domain: "FgaStore", code: 10, userInfo: [
                         NSLocalizedDescriptionKey: "配列の\(index + 1)件目が設定のオブジェクトではありません。"
                     ])
                 }
+                let marked = dict.removeValue(forKey: Self.macArrayMarker) != nil
                 let itemData = try JSONSerialization.data(withJSONObject: dict, options: [])
-                return try decodeConfigObject(dict, rawData: itemData)
+                var decoded = try decodeConfigObject(dict, rawData: itemData)
+                if !marked && decoded.format == .android {
+                    decoded.notes.insert(FgaTransferNote(key: "autoskill_party", status: .caution,
+                                                         detail: "配列形式は Mac の一括書出です。この版より前の Mac が書き出したファイルなら、編成番号が1つ大きく読まれます。取込後に編成番号を確かめてください。"), at: 0)
+                }
+                return decoded
             }
         }
         throw NSError(domain: "FgaStore", code: 10, userInfo: [
@@ -258,7 +269,10 @@ final class FgaStore {
 
     /// One config as one Android object, several as the Mac's array file.
     func exportAndroidFgaJSON(_ configs: [FgaBattleConfig]) throws -> Data {
-        let maps = configs.map { androidWireMap($0).mapValues(\.json) }
+        var maps = configs.map { androidWireMap($0).mapValues(\.json) }
+        if maps.count > 1 {
+            for index in maps.indices { maps[index][Self.macArrayMarker] = true }
+        }
         let payload: Any = maps.count == 1 ? maps[0] : maps
         return try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
     }
@@ -404,6 +418,12 @@ final class FgaStore {
         var notes: [FgaTransferNote] = []
         var lossy: [String: FgaWireValue] = [:]
         let labels = Dictionary(uniqueKeysWithValues: Self.androidKeys.map { ($0.key, $0.label) })
+        let olderMac = [("shuffle_cards", "NoMatching"), ("support_bond_ce_effect", "Bonus"), ("support_fallback", "None")]
+            .filter { map[$0.0] as? String == $0.1 }.map { "\($0.0): \($0.1)" }
+        if !olderMac.isEmpty {
+            notes.append(FgaTransferNote(key: "autoskill_party", status: .caution,
+                                         detail: "以前の Mac の書出に特有の値（\(olderMac.joined(separator: "、"))）があります。以前の Mac は編成番号を1始まりで書き出していたため、編成番号が1つ大きく読まれている可能性があります。取込後に確かめてください。"))
+        }
         func wire(_ key: String) -> FgaWireValue? { map[key].flatMap(FgaWireValue.init(json:)) }
         /// The value could not be read: keep it for the export and say what the Mac uses.
         func unreadable(_ key: String, _ used: String) {
@@ -806,7 +826,28 @@ final class FgaStore {
             cfg.cardPriority = "B, A, Q"
         }
 
-        if let turns = turnsNode {
+        let issues = parser.issues
+        for issue in issues {
+            add("yaml", .unconvertible, "\(issue.line) 行目: \(issue.message)")
+        }
+        let hasTurnsLine = text.components(separatedBy: "\n").contains { $0.hasPrefix("turns:") }
+        if !issues.isEmpty {
+            // Keys after the unread place are not in the tree; say so instead of using defaults silently.
+            let parsed = Set(root.entries.map(\.key))
+            var listed: Set<String> = []
+            for line in text.components(separatedBy: "\n") where !line.hasPrefix(" ") && !line.hasPrefix("\t") && !line.hasPrefix("#") {
+                guard let pair = FgaYamlParser.splitKey(line), pair.key != "turns", !parsed.contains(pair.key),
+                      listed.insert(pair.key).inserted else { continue }
+                if Self.legacyInheritedKeys.contains(pair.key) {
+                    add(pair.key, .inherited, "\(pair.key): 読めない箇所の後にありますが、生成時に旧 YAML からそのまま使います。")
+                } else {
+                    add(pair.key, .notImported, "\(pair.key): 読めない箇所の後にあるため取り込んでいません。")
+                }
+            }
+            if turnsNode != nil || hasTurnsLine {
+                add("turns", .inherited, "読めない箇所があるため、スキルコマンドは空にして生成時に旧 YAML の turns をそのまま使います。")
+            }
+        } else if let turns = turnsNode {
             let converted = Self.legacyTurnsCommand(turns)
             if converted.problems.isEmpty {
                 cfg.skillCommand = converted.command
@@ -822,9 +863,6 @@ final class FgaStore {
             if !start.unmatched.isEmpty { detail += " 同じにできない項目: " + start.unmatched.joined(separator: "、") }
             add("budget", .notImported, detail)
         }
-        if let line = parser.unreadLine {
-            add("yaml", .unconvertible, "\(line) 行目以降を読めないため、そこから後のキーは取り込んでいません。")
-        }
 
         cfg.macBinding = FgaMacBinding(baseYamlPath: path, partyKey: partyKey, apCost: apCost)
         return FgaDecodedConfig(config: cfg, format: .legacyYaml, notes: notes, budget: hasBudget ? budget : nil)
@@ -833,6 +871,11 @@ final class FgaStore {
     private func decodeLegacySupport(_ support: FgaYamlNode, into prefs: inout FgaSupportPrefs, notes: inout [FgaTransferNote]) {
         func add(_ key: String, _ status: FgaTransferStatus, _ detail: String) {
             notes.append(FgaTransferNote(key: "support.\(key)", status: status, detail: detail))
+        }
+        guard case .map = support else {
+            notes.append(FgaTransferNote(key: "support", status: .unconvertible,
+                                         detail: "support: \(support.display) はマッピングではないため読めません。サポートは Mac の既定値になります。"))
+            return
         }
         for entry in support.entries {
             let value = entry.value
@@ -904,16 +947,21 @@ final class FgaStore {
         func inRange(_ node: FgaYamlNode?, _ range: ClosedRange<Int>) -> Int? {
             node?.int.flatMap { range.contains($0) ? $0 : nil }
         }
-        for (index, turn) in turns.items.enumerated() {
-            guard let wave = turn["wave"]?.int else {
+        guard case .seq(let items) = turns else { return ("", ["turns が配列ではない"]) }
+        for (index, turn) in items.enumerated() {
+            guard case .map = turn, let wave = turn["wave"]?.int else {
                 problems.append("turns の \(index + 1) 件目に wave がない")
                 continue
             }
             for extra in turn.entries where !["wave", "actions"].contains(extra.key) {
                 problems.append("Wave \(wave) の \(extra.key)")
             }
+            guard case .seq(let actions)? = turn["actions"] else {
+                problems.append("Wave \(wave) の actions が配列ではない（\(turn["actions"]?.display ?? "なし")）")
+                continue
+            }
             var tokens: [String] = []
-            for action in turn["actions"]?.items ?? [] {
+            for action in actions {
                 let entries = action.entries
                 let keys = Set(entries.map(\.key))
                 func reject() { problems.append("Wave \(wave) の \(action.display)") }
@@ -994,6 +1042,7 @@ final class FgaStore {
 
 /// How one imported or exported key was handled.
 enum FgaTransferStatus: String, CaseIterable {
+    case caution
     case conflict
     case unconvertible
     case notImported
@@ -1005,6 +1054,7 @@ enum FgaTransferStatus: String, CaseIterable {
 
     var label: String {
         switch self {
+        case .caution: return "要確認"
         case .conflict: return "衝突"
         case .unconvertible: return "変換不能"
         case .notImported: return "取込対象外"
@@ -1187,37 +1237,99 @@ indirect enum FgaYamlNode: Equatable {
     }
 }
 
+/// A place in an old YAML the reader could not use, or could not read
+/// without changing the value. The import lists every one.
+struct FgaYamlIssue: Equatable {
+    let line: Int
+    let message: String
+}
+
 final class FgaYamlParser {
+    /// Deeper nesting is refused instead of overflowing the stack.
+    static let maxDepth = 64
+
     private let raw: [String]
     private var pos = 0
-    /// The first line (1-based) the reader could not place, if any.
-    private(set) var unreadLine: Int?
+    private var depth = 0
+    private var stopped = false
+    private var anchors: [String: FgaYamlNode] = [:]
+    private(set) var issues: [FgaYamlIssue]
+
+    /// The first line (1-based) the reader could not use, if any.
+    var unreadLine: Int? { issues.map(\.line).min() }
 
     init(_ text: String) {
-        raw = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        var kept: [String] = []
+        var found: [FgaYamlIssue] = []
+        var content = false
+        for (index, line) in lines.enumerated() {
+            let start = line == "---" || line.hasPrefix("--- ")
+            let end = line == "..." || line.hasPrefix("... ")
+            if start || end {
+                let trailing = String(line.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                let rest = lines[(index + 1)...].contains(where: Self.significant)
+                if start && !content && (trailing.isEmpty || trailing.hasPrefix("#")) {
+                    kept.append("")
+                    continue
+                }
+                if start || rest {
+                    found.append(FgaYamlIssue(line: index + 1, message: start && !content
+                        ? "文書の開始行（---）に値があるため読めません"
+                        : "2つ目以降の文書（--- の後）は読みません"))
+                }
+                break
+            }
+            if Self.significant(line) { content = true }
+            kept.append(line)
+        }
+        raw = kept
+        issues = found
     }
 
     func parseDocument() -> FgaYamlNode {
         let root = parseBlock(minIndent: 0)
-        if peek() != nil { unreadLine = pos + 1 }
+        if !stopped, peek() != nil {
+            fail("字下げの位置が合わないため、ここから後を読めません", line: pos + 1)
+        }
         return root
     }
+
+    // MARK: Lines
 
     private static func indent(of line: String) -> Int {
         line.prefix { $0 == " " }.count
     }
 
-    private static func significant(_ line: String) -> Bool {
+    static func significant(_ line: String) -> Bool {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
-        return !trimmed.isEmpty && !trimmed.hasPrefix("#") && trimmed != "---" && trimmed != "..."
+        return !trimmed.isEmpty && !trimmed.hasPrefix("#")
+    }
+
+    /// Stops reading: the caller lists everything after this line as not read.
+    private func fail(_ message: String, line: Int) {
+        guard !stopped else { return }
+        issues.append(FgaYamlIssue(line: line, message: message))
+        stopped = true
+        pos = raw.count
+    }
+
+    /// Keeps reading, but the value may differ from what YAML means.
+    private func warn(_ message: String, line: Int) {
+        issues.append(FgaYamlIssue(line: line, message: message))
     }
 
     private func peek() -> (indent: Int, content: String)? {
-        while pos < raw.count && !Self.significant(raw[pos]) { pos += 1 }
-        guard pos < raw.count else { return nil }
+        while !stopped && pos < raw.count && !Self.significant(raw[pos]) { pos += 1 }
+        guard !stopped, pos < raw.count else { return nil }
         let line = raw[pos]
         let indent = Self.indent(of: line)
-        return (indent, Self.stripComment(String(line.dropFirst(indent))))
+        let rest = line.dropFirst(indent)
+        if rest.first == "\t" {
+            fail("タブで字下げした行は読めません", line: pos + 1)
+            return nil
+        }
+        return (indent, Self.stripComment(String(rest)))
     }
 
     static func stripComment(_ text: String) -> String {
@@ -1246,7 +1358,8 @@ final class FgaYamlParser {
     /// `key: value` outside quotes and brackets.
     static func splitKey(_ text: String) -> (key: String, value: String)? {
         let chars = Array(text)
-        guard let first = chars.first, first != "{", first != "[", first != "-" || chars.count == 1 || chars[1] != " " else {
+        guard let first = chars.first, first != "{", first != "[", first != "&", first != "*", first != "!",
+              first != "-" || chars.count == 1 || chars[1] != " " else {
             return nil
         }
         var inSingle = false
@@ -1262,53 +1375,79 @@ final class FgaYamlParser {
                 if ch == "{" || ch == "[" { depth += 1 }
                 if ch == "}" || ch == "]" { depth -= 1 }
                 if ch == ":" && depth == 0 && (index + 1 == chars.count || chars[index + 1] == " ") {
-                    let key = String(chars[..<index]).trimmingCharacters(in: .whitespaces)
+                    var key = String(chars[..<index]).trimmingCharacters(in: .whitespaces)
                     let value = String(chars[(index + 1)...]).trimmingCharacters(in: .whitespaces)
-                    guard !key.isEmpty else { return nil }
-                    return (unquote(key), value)
+                    if key.count >= 2, let q = key.first, (q == "\"" || q == "'"), key.last == q {
+                        key = String(key.dropFirst().dropLast())
+                    }
+                    return key.isEmpty ? nil : (key, value)
                 }
             }
         }
         return nil
     }
 
-    private static func unquote(_ text: String) -> String {
-        var flow = FlowReader(text)
-        if case .scalar(let value) = flow.value() { return value }
-        return text
+    /// `&name rest` → the anchor name and the rest.
+    private static func splitAnchor(_ text: String) -> (name: String, rest: String) {
+        let body = text.dropFirst()
+        let name = body.prefix { !" \t,[]{}".contains($0) }
+        return (String(name), String(body.dropFirst(name.count)).trimmingCharacters(in: .whitespaces))
     }
+
+    private func enter(line: Int) -> Bool {
+        guard depth < Self.maxDepth else {
+            fail("入れ子が深すぎるため読めません", line: line)
+            return false
+        }
+        depth += 1
+        return true
+    }
+
+    // MARK: Block structure
 
     private func parseBlock(minIndent: Int) -> FgaYamlNode {
         guard let next = peek(), next.indent >= minIndent else { return .null }
         if Self.isSequenceItem(next.content) { return parseSequence(indent: next.indent) }
         if Self.splitKey(next.content) != nil { return parseMapping(indent: next.indent, firstLine: nil) }
         pos += 1
-        return parseInline(next.content)
+        return parseValue(next.content, keyIndent: next.indent, line: pos)
     }
 
     private func parseSequence(indent: Int) -> FgaYamlNode {
+        guard enter(line: pos + 1) else { return .null }
+        defer { depth -= 1 }
         var items: [FgaYamlNode] = []
         while let next = peek(), next.indent == indent, Self.isSequenceItem(next.content) {
             let rest = next.content == "-" ? "" : String(next.content.dropFirst(2))
-            let trimmed = rest.trimmingCharacters(in: .whitespaces)
-            if trimmed.isEmpty {
-                pos += 1
-                items.append(parseBlock(minIndent: indent + 1))
-            } else if Self.splitKey(trimmed) != nil {
-                let offset = indent + 2 + (rest.count - rest.drop { $0 == " " }.count)
-                items.append(parseMapping(indent: offset, firstLine: trimmed))
+            var trimmed = rest.trimmingCharacters(in: .whitespaces)
+            var offset = indent + 2 + (rest.count - rest.drop { $0 == " " }.count)
+            var anchor: String?
+            if trimmed.hasPrefix("&") {
+                let split = Self.splitAnchor(trimmed)
+                if Self.splitKey(split.rest) != nil {
+                    anchor = split.name
+                    offset += trimmed.count - split.rest.count
+                    trimmed = split.rest
+                }
+            }
+            if Self.splitKey(trimmed) != nil {
+                let node = parseMapping(indent: offset, firstLine: trimmed)
+                if let name = anchor { anchors[name] = node }
+                items.append(node)
             } else {
                 pos += 1
-                items.append(parseInline(trimmed))
+                items.append(parseValue(trimmed, keyIndent: indent, line: pos))
             }
         }
         return .seq(items)
     }
 
     private func parseMapping(indent: Int, firstLine: String?) -> FgaYamlNode {
+        guard enter(line: pos + 1) else { return .null }
+        defer { depth -= 1 }
         var entries: [FgaYamlEntry] = []
         var pending = firstLine
-        while true {
+        while !stopped {
             let content: String
             if let first = pending {
                 content = first
@@ -1319,69 +1458,96 @@ final class FgaYamlParser {
             }
             guard let pair = Self.splitKey(content) else { break }
             pos += 1
-            entries.append(FgaYamlEntry(key: pair.key, value: parseValue(pair.value, keyIndent: indent)))
+            if pair.key == "<<" {
+                fail("マージキー（<<）は読めません", line: pos)
+                break
+            }
+            entries.append(FgaYamlEntry(key: pair.key, value: parseValue(pair.value, keyIndent: indent, line: pos)))
         }
         return .map(entries)
     }
 
-    private func parseValue(_ value: String, keyIndent: Int) -> FgaYamlNode {
-        if value.isEmpty {
-            guard let next = peek() else { return .null }
-            if next.indent > keyIndent { return parseBlock(minIndent: next.indent) }
-            if next.indent == keyIndent && Self.isSequenceItem(next.content) { return parseSequence(indent: keyIndent) }
-            return .null
-        }
-        if value.hasPrefix("|") || value.hasPrefix(">") {
-            return .scalar(blockScalar(header: value, keyIndent: keyIndent))
-        }
+    private func parseValue(_ value: String, keyIndent: Int, line: Int) -> FgaYamlNode {
         var text = value
-        if text.hasPrefix("{") || text.hasPrefix("[") {
-            // A flow collection may continue on the following lines.
-            while Self.unbalanced(text), pos < raw.count {
-                text += " " + Self.stripComment(raw[pos].trimmingCharacters(in: .whitespaces))
-                pos += 1
+        var anchor: String?
+        if text.hasPrefix("&") {
+            let split = Self.splitAnchor(text)
+            guard !split.name.isEmpty else {
+                fail("名前のないアンカー（&）は読めません", line: line)
+                return .null
             }
+            anchor = split.name
+            text = split.rest
         }
-        return parseInline(text)
+        let node: FgaYamlNode
+        if text.isEmpty {
+            if let next = peek(), next.indent > keyIndent {
+                node = parseBlock(minIndent: next.indent)
+            } else if let next = peek(), next.indent == keyIndent, Self.isSequenceItem(next.content) {
+                node = parseSequence(indent: keyIndent)
+            } else {
+                node = .null
+            }
+        } else if text.hasPrefix("|") || text.hasPrefix(">") {
+            node = .scalar(blockScalar(header: text, keyIndent: keyIndent, line: line))
+        } else {
+            if text.hasPrefix("{") || text.hasPrefix("[") {
+                // A flow collection may go on over lines indented below its key.
+                while Self.unbalanced(text), pos < raw.count {
+                    let next = raw[pos]
+                    if Self.significant(next) && Self.indent(of: next) <= keyIndent { break }
+                    text += " " + Self.stripComment(next.trimmingCharacters(in: .whitespaces))
+                    pos += 1
+                }
+                if Self.unbalanced(text) {
+                    fail("括弧が閉じていないため読めません", line: line)
+                    return .null
+                }
+            }
+            node = parseInline(text, line: line)
+        }
+        if let name = anchor, !stopped { anchors[name] = node }
+        return node
     }
 
     private static func unbalanced(_ text: String) -> Bool {
         var depth = 0
         var inSingle = false
         var inDouble = false
+        var previous: Character = " "
         for ch in text {
-            if ch == "\"" && !inSingle { inDouble.toggle() }
+            if ch == "\"" && !inSingle && previous != "\\" { inDouble.toggle() }
             else if ch == "'" && !inDouble { inSingle.toggle() }
             else if !inSingle && !inDouble {
                 if ch == "{" || ch == "[" { depth += 1 }
                 if ch == "}" || ch == "]" { depth -= 1 }
             }
+            previous = ch
         }
         return depth > 0
     }
 
-    private func parseInline(_ text: String) -> FgaYamlNode {
-        var flow = FlowReader(text)
-        return flow.value()
-    }
-
-    private func blockScalar(header: String, keyIndent: Int) -> String {
+    private func blockScalar(header: String, keyIndent: Int, line: Int) -> String {
         let folded = header.hasPrefix(">")
         let indicator = header.dropFirst()
+        guard indicator.allSatisfy({ "+-123456789".contains($0) }), indicator.count <= 2 else {
+            fail("ブロック形式の見出し \(header) を読めません", line: line)
+            return ""
+        }
+        var blockIndent: Int? = indicator.first(where: \.isNumber).flatMap { Int(String($0)) }.map { keyIndent + $0 }
         var body: [String] = []
-        var blockIndent: Int?
         while pos < raw.count {
-            let line = raw[pos]
-            if line.trimmingCharacters(in: .whitespaces).isEmpty {
+            let text = raw[pos]
+            if text.trimmingCharacters(in: .whitespaces).isEmpty {
                 body.append("")
                 pos += 1
                 continue
             }
-            let indent = Self.indent(of: line)
+            let indent = Self.indent(of: text)
             if indent <= keyIndent { break }
             if blockIndent == nil { blockIndent = indent }
             guard let base = blockIndent, indent >= base else { break }
-            body.append(String(line.dropFirst(base)))
+            body.append(String(text.dropFirst(base)))
             pos += 1
         }
         var trailing = 0
@@ -1391,15 +1557,18 @@ final class FgaYamlParser {
         }
         var text: String
         if folded {
+            if body.contains(where: { $0.hasPrefix(" ") || $0.hasPrefix("\t") }) {
+                warn("折り返し（>）の中の字下げした行は、改行の扱いが変わることがあります", line: line)
+            }
             text = ""
             var previousEmpty = true
-            for line in body {
-                if line.isEmpty {
+            for row in body {
+                if row.isEmpty {
                     text += "\n"
                     previousEmpty = true
                 } else {
                     if !previousEmpty { text += " " }
-                    text += line
+                    text += row
                     previousEmpty = false
                 }
             }
@@ -1413,118 +1582,190 @@ final class FgaYamlParser {
         }
         return text
     }
-}
 
-/// Reads one flow value: `{k: v}`, `[a, b]`, a quoted or a plain scalar.
-private struct FlowReader {
-    private let chars: [Character]
-    private var i = 0
+    // MARK: Flow values
 
-    init(_ text: String) {
-        chars = Array(text.trimmingCharacters(in: .whitespaces))
-    }
+    private struct Cursor {
+        let chars: [Character]
+        let insideFlow: Bool
+        var i = 0
 
-    private mutating func skipSpaces() {
-        while i < chars.count && (chars[i] == " " || chars[i] == "\t") { i += 1 }
-    }
-
-    mutating func value() -> FgaYamlNode {
-        skipSpaces()
-        guard i < chars.count else { return .null }
-        switch chars[i] {
-        case "{":
-            i += 1
-            var entries: [FgaYamlEntry] = []
-            while i < chars.count {
-                skipSpaces()
-                guard i < chars.count else { break }
-                if chars[i] == "}" { i += 1; break }
-                if chars[i] == "," { i += 1; continue }
-                let start = i
-                let key = scalar(stops: [":", ",", "}"])
-                skipSpaces()
-                var item = FgaYamlNode.null
-                if i < chars.count && chars[i] == ":" {
-                    i += 1
-                    item = value()
-                }
-                entries.append(FgaYamlEntry(key: key, value: item))
-                if i == start { i += 1 }
-            }
-            return .map(entries)
-        case "[":
-            i += 1
-            var items: [FgaYamlNode] = []
-            while i < chars.count {
-                skipSpaces()
-                guard i < chars.count else { break }
-                if chars[i] == "]" { i += 1; break }
-                if chars[i] == "," { i += 1; continue }
-                let start = i
-                items.append(value())
-                if i == start { i += 1 }
-            }
-            return .seq(items)
-        default:
-            let quoted = chars[i] == "\"" || chars[i] == "'"
-            let text = scalar(stops: [",", "]", "}"])
-            if !quoted && (text == "null" || text == "~" || text.isEmpty) { return .null }
-            return .scalar(text)
+        init(_ text: String) {
+            chars = Array(text.trimmingCharacters(in: .whitespaces))
+            insideFlow = chars.first == "{" || chars.first == "["
         }
-    }
 
-    /// A quoted scalar, or plain text up to one of `stops` (only inside a
-    /// flow collection; at the top level the whole text is the scalar).
-    private mutating func scalar(stops: Set<Character>) -> String {
-        skipSpaces()
-        guard i < chars.count else { return "" }
-        let quote = chars[i]
-        if quote == "\"" || quote == "'" {
-            i += 1
+        var current: Character? { i < chars.count ? chars[i] : nil }
+
+        mutating func skipSpaces() {
+            while let ch = current, ch == " " || ch == "\t" { i += 1 }
+        }
+
+        mutating func name() -> String {
             var out = ""
-            while i < chars.count {
-                let ch = chars[i]
-                if quote == "'" && ch == "'" {
-                    if i + 1 < chars.count && chars[i + 1] == "'" {
-                        out.append("'")
-                        i += 2
-                        continue
-                    }
-                    i += 1
-                    break
-                }
-                if quote == "\"" && ch == "\"" {
-                    i += 1
-                    break
-                }
-                if quote == "\"" && ch == "\\" && i + 1 < chars.count {
-                    let next = chars[i + 1]
-                    switch next {
-                    case "n": out.append("\n")
-                    case "t": out.append("\t")
-                    case "\"": out.append("\"")
-                    case "\\": out.append("\\")
-                    case "/": out.append("/")
-                    default: out.append("\\"); out.append(next)
-                    }
-                    i += 2
-                    continue
-                }
+            while let ch = current, !" \t,[]{}".contains(ch) {
                 out.append(ch)
                 i += 1
             }
             return out
         }
-        let insideFlow = chars.first == "{" || chars.first == "["
+    }
+
+    private func parseInline(_ text: String, line: Int) -> FgaYamlNode {
+        var cursor = Cursor(text)
+        let node = flowValue(&cursor, depth: 0, line: line)
+        cursor.skipSpaces()
+        if !stopped && cursor.insideFlow && cursor.current != nil {
+            fail("括弧の後の \(String(cursor.chars[cursor.i...])) を読めません", line: line)
+        }
+        return node
+    }
+
+    private func flowValue(_ c: inout Cursor, depth: Int, line: Int) -> FgaYamlNode {
+        c.skipSpaces()
+        guard !stopped, let ch = c.current else { return .null }
+        guard depth < Self.maxDepth else {
+            fail("入れ子が深すぎるため読めません", line: line)
+            return .null
+        }
+        switch ch {
+        case "{":
+            c.i += 1
+            var entries: [FgaYamlEntry] = []
+            while !stopped {
+                c.skipSpaces()
+                guard let next = c.current else {
+                    fail("括弧が閉じていないため読めません", line: line)
+                    return .null
+                }
+                if next == "}" { c.i += 1; return .map(entries) }
+                if next == "," { c.i += 1; continue }
+                let start = c.i
+                let key = scalar(&c, stops: [":", ",", "}"], line: line)
+                c.skipSpaces()
+                var item = FgaYamlNode.null
+                if c.current == ":" {
+                    c.i += 1
+                    item = flowValue(&c, depth: depth + 1, line: line)
+                }
+                if key == "<<" {
+                    fail("マージキー（<<）は読めません", line: line)
+                    return .null
+                }
+                entries.append(FgaYamlEntry(key: key, value: item))
+                if c.i == start { c.i += 1 }
+            }
+            return .null
+        case "[":
+            c.i += 1
+            var items: [FgaYamlNode] = []
+            while !stopped {
+                c.skipSpaces()
+                guard let next = c.current else {
+                    fail("括弧が閉じていないため読めません", line: line)
+                    return .null
+                }
+                if next == "]" { c.i += 1; return .seq(items) }
+                if next == "," { c.i += 1; continue }
+                let start = c.i
+                items.append(flowValue(&c, depth: depth + 1, line: line))
+                if c.i == start { c.i += 1 }
+            }
+            return .null
+        case "&":
+            c.i += 1
+            let name = c.name()
+            guard !name.isEmpty else {
+                fail("名前のないアンカー（&）は読めません", line: line)
+                return .null
+            }
+            let node = flowValue(&c, depth: depth + 1, line: line)
+            if !stopped { anchors[name] = node }
+            return node
+        case "*":
+            c.i += 1
+            let name = c.name()
+            guard let node = anchors[name] else {
+                fail("エイリアス *\(name) の参照先がないため読めません", line: line)
+                return .null
+            }
+            return node
+        case "!":
+            fail("タグ（!）は読めません", line: line)
+            return .null
+        default:
+            let quoted = ch == "\"" || ch == "'"
+            let text = scalar(&c, stops: [",", "]", "}"], line: line)
+            if !quoted && (text == "null" || text == "~" || text.isEmpty) { return .null }
+            return .scalar(text)
+        }
+    }
+
+    /// A quoted scalar, or plain text up to one of `stops` inside a flow
+    /// collection (at the top level the whole text is the scalar).
+    private func scalar(_ c: inout Cursor, stops: Set<Character>, line: Int) -> String {
+        c.skipSpaces()
+        guard let quote = c.current else { return "" }
+        if quote == "\"" || quote == "'" {
+            return quotedScalar(&c, quote: quote, line: line)
+        }
         var out = ""
-        while i < chars.count {
-            let ch = chars[i]
-            if insideFlow && stops.contains(ch) {
-                if ch != ":" || i + 1 == chars.count || chars[i + 1] == " " || chars[i + 1] == "," || chars[i + 1] == "}" { break }
+        while let ch = c.current {
+            if c.insideFlow && stops.contains(ch) {
+                let next = c.i + 1 < c.chars.count ? c.chars[c.i + 1] : " "
+                if ch != ":" || next == " " || next == "," || next == "}" { break }
             }
             out.append(ch)
-            i += 1
+            c.i += 1
         }
         return out.trimmingCharacters(in: .whitespaces)
+    }
+
+    private func quotedScalar(_ c: inout Cursor, quote: Character, line: Int) -> String {
+        c.i += 1
+        var out = ""
+        while let ch = c.current {
+            if quote == "'" {
+                c.i += 1
+                if ch == "'" {
+                    if c.current == "'" {
+                        out.append("'")
+                        c.i += 1
+                        continue
+                    }
+                    return out
+                }
+                out.append(ch)
+                continue
+            }
+            c.i += 1
+            if ch == "\"" { return out }
+            guard ch == "\\" else {
+                out.append(ch)
+                continue
+            }
+            guard let escape = c.current else { break }
+            c.i += 1
+            let simple: [Character: String] = [
+                "0": "\u{0}", "a": "\u{07}", "b": "\u{08}", "t": "\t", "\t": "\t", "n": "\n", "v": "\u{0B}",
+                "f": "\u{0C}", "r": "\r", "e": "\u{1B}", " ": " ", "\"": "\"", "/": "/", "\\": "\\",
+                "N": "\u{85}", "_": "\u{A0}", "L": "\u{2028}", "P": "\u{2029}"
+            ]
+            if let value = simple[escape] {
+                out += value
+                continue
+            }
+            let width = escape == "x" ? 2 : escape == "u" ? 4 : escape == "U" ? 8 : 0
+            let end = c.i + width
+            guard width > 0, end <= c.chars.count,
+                  let code = UInt32(String(c.chars[c.i..<end]), radix: 16), let scalar = Unicode.Scalar(code) else {
+                fail("二重引用符の中の \\\(escape) を読めません", line: line)
+                return out
+            }
+            out.unicodeScalars.append(scalar)
+            c.i = end
+        }
+        fail("引用符が行内で閉じていないため読めません（複数行の引用は読めません）", line: line)
+        return out
     }
 }
