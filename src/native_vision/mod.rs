@@ -362,13 +362,15 @@ impl Recognizer {
         Ok(found)
     }
 
-    // Secondary evidence for a calibrated opening only. Never infer later
-    // turns or bypass an explicit higher similarity setting. Both renderings
-    // must agree on the same glyph location; plausible competing digits veto.
-    fn opening_digit_one(
+    // A secondary reading from the calibrated HUD, not an inference from the
+    // script's expected wave or turn. Both renderings must agree on the same
+    // glyph location; plausible competing digits veto.
+    fn verified_hud_digit(
         &self,
         frame: &Pixels,
         anchor: &Anchor,
+        expected: u8,
+        thresholds: [f64; 2],
         similarity: crate::config::Similarity,
     ) -> bool {
         let Some(crop) = frame.patch(anchor.area) else {
@@ -378,19 +380,21 @@ impl Recognizer {
         let Some(normalized) = frame.patch(anchor.area).map(Pixels::hud_digit_contrast) else {
             return false;
         };
-        let required = similarity.stage_counter(0.975);
-        let raw_required = similarity.stage_counter(0.965);
+        let [raw_required, required] = thresholds.map(|n| similarity.stage_counter(n));
         let mut accepted: Option<[usize; 2]> = None;
         for (name, raw) in &self.templates {
             let Some(suffix) = name.strip_prefix(anchor.label) else {
                 continue;
             };
             let number = suffix.strip_suffix("-2x").unwrap_or(suffix);
-            if !number.parse::<u8>().is_ok_and(|n| n.to_string() == number) {
+            let Ok(value) = number.parse::<u8>() else {
+                continue;
+            };
+            if value == 0 || value.to_string() != number {
                 continue;
             }
             let normalized_template = self.hud_digit_templates.get(name);
-            if number != "1" {
+            if value != expected {
                 if raw.locate_best(&crop, area, 0.95).is_some()
                     || normalized_template
                         .is_some_and(|t| t.locate_best(&normalized, area, 0.95).is_some())
@@ -405,9 +409,8 @@ impl Recognizer {
             ) else {
                 continue;
             };
-            let same = |p: [usize; 2], q: [usize; 2]| {
-                p[0].abs_diff(q[0]) <= 1 && p[1].abs_diff(q[1]) <= 1
-            };
+            let same =
+                |p: [usize; 2], q: [usize; 2]| p[0].abs_diff(q[0]) <= 1 && p[1].abs_diff(q[1]) <= 1;
             if !same(a.point, b.point) || accepted.is_some_and(|p| !same(p, a.point)) {
                 return false;
             }

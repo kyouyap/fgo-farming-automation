@@ -150,12 +150,48 @@ pub(super) fn observe(
         && matches!(wave_read, Ok(None) | Ok(Some(1)))
         && matches!(turn_read, Ok(None) | Ok(Some(1)))
         && (matches!(wave_read, Ok(None)) || matches!(turn_read, Ok(None)))
-        && reader.opening_digit_one(viewport, &super::WAVE, catalog.similarity)
-        && reader.opening_digit_one(viewport, &super::TURN, catalog.similarity);
+        && reader.verified_hud_digit(
+            viewport,
+            &super::WAVE,
+            1,
+            [0.965, 0.975],
+            catalog.similarity,
+        )
+        && reader.verified_hud_digit(
+            viewport,
+            &super::TURN,
+            1,
+            [0.965, 0.975],
+            catalog.similarity,
+        );
+    // The translucent battle counter can pick up moving terrain. If the raw
+    // read missed (never when it was conflicting), retry a Wave 2/3 glyph with
+    // a brightness-normalized corroboration and a separate raw turn read.
+    let later_wave = || {
+        let Ok(Some(turn @ 2..)) = turn_read else {
+            return None;
+        };
+        if !battle {
+            return None;
+        }
+        (2..=3).filter(|wave| *wave <= turn).find(|&wave| {
+            reader.verified_hud_digit(
+                viewport,
+                &super::WAVE,
+                wave,
+                [0.972, super::WAVE.threshold],
+                catalog.similarity,
+            )
+        })
+    };
     let wave = match wave_read {
         Ok(Some(n)) => n,
         Ok(None) if opening_verified => 1,
-        _ => return Ok(()),
+        Ok(None) => match later_wave() {
+            Some(wave) => wave,
+            None => return Ok(()),
+        },
+        Err(_) => return Ok(()),
     };
     let turn = match turn_read {
         Ok(Some(n)) if battle => Some(u32::from(n)),
