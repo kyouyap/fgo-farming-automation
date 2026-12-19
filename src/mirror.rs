@@ -341,6 +341,30 @@ impl CheckedIntent {
         }
     }
 
+    fn first_pick_mismatch(&self, live: &Observation) -> Option<String> {
+        let Some(Intent::PickFirst(index)) = self.intent else {
+            return None;
+        };
+        let old = self.snapshot.rows.get(index)?;
+        let Some((_, new)) = crate::support::first_row(&live.rows) else {
+            return Some("先頭行なし".into());
+        };
+        if old.y != new.y {
+            return Some("先頭行の位置が変化".into());
+        }
+        if !same_header(old, new) {
+            return Some("先頭見出しが不一致".into());
+        }
+        let a = serde_json::to_value(old).ok()?;
+        let b = serde_json::to_value(new).ok()?;
+        let (a, b) = (a.as_object()?, b.as_object()?);
+        let fields = a.keys().chain(b.keys())
+            .filter(|key| !matches!(key.as_str(), "y" | "fingerprint") && a.get(*key) != b.get(*key))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter().map(String::as_str).collect::<Vec<_>>();
+        // Include field labels only, never fingerprints, read values, or names.
+        (!fields.is_empty()).then(|| format!("先頭行の項目 [{}]", fields.join(",")))
+    }
     fn missing_cutoff_only(&self, live: &Observation) -> bool {
         let old = &self.snapshot;
         if self.intent != Some(Intent::Refresh)
@@ -414,6 +438,9 @@ impl CheckedIntent {
             latest = observe()?;
         }
         if let Err(error) = self.verify_latest(&latest) {
+            if let Some(note) = self.first_pick_mismatch(&latest) {
+                eprintln!("[SUPPORT_PICK_UNSENT] {note}");
+            }
             if bond_transition(&self.snapshot, &latest) {
                 return Err(anyhow::Error::msg(BondTransition));
             }
@@ -2202,7 +2229,6 @@ mod report_tests {
         let tap = |previous, current| {
             let mut a = obs.clone();
             a.scroll_position = Some(current);
-
             let mut b = a.clone();
             b.id += 1;
             guard(&a, &b, Intent::ScrollBack(previous)).unwrap().args["y"]
@@ -2316,6 +2342,7 @@ mod report_tests {
         }
     }
 }
+
 
 #[cfg(test)]
 mod exp_prompt_transition_regression {
