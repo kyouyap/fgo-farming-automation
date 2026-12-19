@@ -9,6 +9,7 @@ struct FgaBattleConfigListView: View {
     @State private var searchText: String = ""
     @State private var filterServer: FgaGameServer? = nil
     @State private var alertMessage: String? = nil
+    @State private var pendingImport: FgaImportPreview? = nil
 
     private var filteredConfigs: [FgaBattleConfig] {
         coordinator.configs.filter { cfg in
@@ -79,6 +80,15 @@ struct FgaBattleConfigListView: View {
                                                 .padding(.horizontal, 6)
                                                 .padding(.vertical, 2)
                                                 .background(Capsule().fill(Color.accentColor.opacity(0.15)))
+                                            let readiness = FgaServerReadiness.check(srv, workspaceRoot: coordinator.workspaceRoot)
+                                            if readiness.level != .reference || !readiness.canStart {
+                                                Text(readiness.badge)
+                                                    .font(.caption2)
+                                                    .padding(.horizontal, 5)
+                                                    .padding(.vertical, 2)
+                                                    .background(Capsule().fill(Color.orange.opacity(readiness.canStart ? 0.15 : 0.3)))
+                                                    .help(readiness.summary)
+                                            }
                                         }
                                         if cfg.party >= 1 {
                                             Text("P\(cfg.party)")
@@ -127,7 +137,9 @@ struct FgaBattleConfigListView: View {
                     Button("Android FGA JSON (.fga / .json) を取込…") { importFgaJSON() }
                     Button("既存 .local/*.yaml を取込…") { importLegacyYAML() }
                     Divider()
-                    Button("すべての設定を Android FGA JSON で書出…") { exportFgaJSON(coordinator.configs) }
+                    Button("すべての設定を Android FGA 用に書出（1設定1ファイル）…") { exportAndroidFiles(coordinator.configs) }
+                        .disabled(coordinator.configs.isEmpty)
+                    Button("すべての設定を1ファイルに書出（Mac 用・並び順を保持）…") { exportFgaJSON(coordinator.configs) }
                         .disabled(coordinator.configs.isEmpty)
                 }
                 Button {
@@ -136,6 +148,9 @@ struct FgaBattleConfigListView: View {
                     Label("新規作成", systemImage: "plus")
                 }
             }
+        }
+        .sheet(item: $pendingImport) { preview in
+            FgaImportPreviewSheet(preview: preview, onImport: { commitImport(preview) }, onCancel: { pendingImport = nil })
         }
         .alert("インポート / エクスポート", isPresented: Binding(
             get: { alertMessage != nil },
@@ -168,22 +183,9 @@ struct FgaBattleConfigListView: View {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
         panel.allowedContentTypes = [.json, UTType(filenameExtension: "fga") ?? .data]
-        panel.prompt = "取込"
+        panel.prompt = "確認へ進む"
         guard panel.runModal() == .OK else { return }
-        var total = 0
-        do {
-            for url in panel.urls {
-                let data = try Data(contentsOf: url)
-                let items = try coordinator.store.importAndroidFgaJSON(data)
-                for item in items {
-                    coordinator.saveBattleConfig(item)
-                    total += 1
-                }
-            }
-            alertMessage = "\(total)件の設定を Android FGA 形式から取り込みました。"
-        } catch {
-            alertMessage = "取込失敗: \(error.localizedDescription)"
-        }
+        previewImport(panel.urls)
     }
 
     private func importLegacyYAML() {
@@ -193,19 +195,51 @@ struct FgaBattleConfigListView: View {
         panel.allowsMultipleSelection = true
         panel.directoryURL = coordinator.workspaceRoot.appendingPathComponent(".local")
         panel.allowedContentTypes = [UTType(filenameExtension: "yaml") ?? .plainText, UTType(filenameExtension: "yml") ?? .plainText]
-        panel.prompt = "YAMLを取込"
+        panel.prompt = "確認へ進む"
         guard panel.runModal() == .OK else { return }
-        var total = 0
+        previewImport(panel.urls)
+    }
+
+    /// Nothing is saved until the preview is confirmed.
+    private func previewImport(_ urls: [URL]) {
+        pendingImport = FgaConfigTransfer.preview(urls: urls, store: coordinator.store, workspaceRoot: coordinator.workspaceRoot)
+    }
+
+    private func commitImport(_ preview: FgaImportPreview) {
+        pendingImport = nil
         do {
-            for url in panel.urls {
-                let item = try coordinator.store.importLegacyQuestYAML(at: url)
-                coordinator.saveBattleConfig(item)
-                total += 1
-            }
-            alertMessage = "\(total)件の既存 YAML を取り込みました。"
+            let added = try FgaConfigTransfer.commit(preview, store: coordinator.store)
+            coordinator.reloadConfigs()
+            coordinator.prefs = coordinator.store.loadPrefs()
+            alertMessage = "\(added.count)件の設定を新しい設定として追加しました。既存の設定は変更していません。"
         } catch {
-            alertMessage = "YAML 取込失敗: \(error.localizedDescription)"
+            alertMessage = "取込失敗（何も保存していません）: \(error.localizedDescription)"
         }
+    }
+
+    private func exportAndroidFiles(_ configs: [FgaBattleConfig]) {
+        guard !configs.isEmpty else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.prompt = "このフォルダに書出"
+        guard panel.runModal() == .OK, let dir = panel.url else { return }
+        do {
+            let existing = Set((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
+            let files = try coordinator.store.androidExportFiles(configs, existing: existing)
+            for file in files {
+                try file.data.write(to: dir.appendingPathComponent(file.name), options: .withoutOverwriting)
+            }
+            alertMessage = exportMessage("\(files.count)件を1設定1ファイル（.fga）で書き出しました。", configs)
+        } catch {
+            alertMessage = "書出失敗: \(error.localizedDescription)"
+        }
+    }
+
+    private func exportMessage(_ head: String, _ configs: [FgaBattleConfig]) -> String {
+        let report = FgaConfigTransfer.exportReport(configs, store: coordinator.store)
+        return report.isEmpty ? head : head + "\n\nAndroid に含まれない設定:\n" + report.joined(separator: "\n")
     }
 
     private func exportFgaJSON(_ configs: [FgaBattleConfig]) {
@@ -217,9 +251,85 @@ struct FgaBattleConfigListView: View {
         do {
             let data = try coordinator.store.exportAndroidFgaJSON(configs)
             try data.write(to: url, options: .atomic)
-            alertMessage = "\(configs.count)件の設定を書き出しました。"
+            alertMessage = exportMessage("\(configs.count)件の設定を書き出しました。", configs)
         } catch {
             alertMessage = "書出失敗: \(error.localizedDescription)"
+        }
+    }
+}
+
+/// The import report: what each file brings, what stays behind, and what the
+/// Mac still needs. Confirming adds new configs only.
+struct FgaImportPreviewSheet: View {
+    let preview: FgaImportPreview
+    let onImport: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("取込の確認").font(.title3.bold())
+            Text(preview.summary).font(.subheadline).foregroundColor(.secondary)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(preview.failures, id: \.source) { failure in
+                        Label("\(failure.source): \(failure.message)", systemImage: "xmark.octagon")
+                            .foregroundColor(.red)
+                            .font(.callout)
+                    }
+                    ForEach(preview.candidates) { candidate in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                Text(candidate.config.name).font(.headline)
+                                if let readiness = candidate.readiness {
+                                    Text("\(readiness.server.label)・\(readiness.badge)")
+                                        .font(.caption2.bold())
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule().fill(Color.accentColor.opacity(0.15)))
+                                }
+                            }
+                            Text("\(candidate.source)（\(candidate.format.label)）").font(.caption).foregroundColor(.secondary)
+                            ForEach(candidate.sections) { section in
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(section.title).font(.caption.bold())
+                                    ForEach(Array(section.lines.enumerated()), id: \.offset) { _, line in
+                                        Text("・" + line).font(.caption).textSelection(.enabled)
+                                    }
+                                }
+                            }
+                        }
+                        Divider()
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            HStack {
+                Spacer()
+                Button("キャンセル", role: .cancel) { onCancel() }
+                    .keyboardShortcut(.cancelAction)
+                Button("取り込む") { onImport() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(preview.candidates.isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 560, minHeight: 420)
+    }
+}
+
+/// What has been verified for a server and what is missing, so a selectable
+/// server is not taken as a supported one.
+struct FgaServerReadinessView: View {
+    let readiness: FgaServerReadiness
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Label(readiness.summary, systemImage: readiness.canStart ? "info.circle" : "exclamationmark.triangle")
+                .font(.caption.bold())
+                .foregroundColor(readiness.canStart ? .secondary : .orange)
+            ForEach(Array(readiness.lines.enumerated()), id: \.offset) { _, line in
+                Text(line).font(.caption).foregroundColor(.secondary).textSelection(.enabled)
+            }
         }
     }
 }
