@@ -159,7 +159,7 @@ Swift に「エンジン既定値・対象ごとの下限・範囲」の表を�
 
 - 類似度5項目と `skillDelay` を `Int?` にする（`nil` = エンジン既定）。
 - 待機の既定値をエンジン既定に合わせる: `waitBeforeTurn` 450、`waitBeforeCards` 1600、`waitAfterOrderChange` 450、`clickWaitTime` 0、`swipeWaitTime` 0（`waitMultiplier` 100・`servantDetailsWait` 500 は既に一致）。
-- `Codable` を手書きし、`contract`（現行 2）を保存する。`contract` の無い旧 prefs.json を読むときだけ、旧既定値を移行する: 類似度 80/70/85/70/80 → `nil`、`skillDelay` 500 → `nil`、`waitBeforeTurn` 500 → 450、`waitBeforeCards` 2000 → 1600、`waitAfterOrderChange` 1000 → 450、`clickWaitTime` 300 → 0、`swipeWaitTime` 700 → 0。旧版はこれらの値をYAMLへ出さずエンジン既定で動いていたので、移行後も実効値は変わらない。それ以外の値は旧版で出力されていたため、そのまま残す。キーの欠落は既定値で補う（従来は欠落で prefs 全体が既定に戻っていた）。
+- `Codable` を手書きし、`contract`（現行 2）を保存する。`contract` の無い旧 prefs.json を読むときだけ、旧既定値を移行する: 類似度 80/70/85/70/80 → `nil`、`skillDelay` 500 → `nil`、`waitBeforeTurn` 500 → 450、`waitBeforeCards` 2000 → 1600、`waitAfterOrderChange` 1000 → 450、`clickWaitTime` 300 → 0、`swipeWaitTime` 700 → 0。旧版はこれらの値をYAMLへ出さずエンジン既定で動いていたので、移行後も実効値は変わらない。`gameAreaMode` がカスタムでも旧版は余白をYAMLへ出さずベースYAMLの `mirror_canvas` を継承していたため、移行時は自動に戻し、余白4値は保持する（カスタムを選び直すと適用される）。それ以外の値は旧版で出力されていたため、そのまま残す。キーの欠落は既定値で補う（従来は欠落で prefs 全体が既定に戻っていた）。
 - 「Fine-Tune をすべてデフォルトに戻す」は新しい既定（エンジン既定）に戻す。
 
 `FgaYamlCompiler.compileBattleYAML`:
