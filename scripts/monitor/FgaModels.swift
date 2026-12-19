@@ -492,8 +492,9 @@ extension FgaFineTunePrefs: Codable {
 
     /// A missing or unreadable key takes its default. Prefs saved without
     /// `contract` never wrote their old defaults to the YAML, so the engine
-    /// default ran; those values migrate to the engine default. Any other old
-    /// value was written and stays.
+    /// default ran; those values migrate to the engine default. Their custom
+    /// game area never reached the YAML either, so it turns automatic and
+    /// keeps its margins. Any other old value was written and stays.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let legacy = !c.contains(.contract)
@@ -528,7 +529,7 @@ extension FgaFineTunePrefs: Codable {
             swipeWaitTime: wait(.swipeWaitTime, legacyDefault: 700, engine: engine.swipeWaitTime),
             swipeDuration: read(.swipeDuration, engine.swipeDuration),
             swipeMultiplier: read(.swipeMultiplier, engine.swipeMultiplier),
-            gameAreaMode: read(.gameAreaMode, engine.gameAreaMode),
+            gameAreaMode: legacy ? .default : read(.gameAreaMode, engine.gameAreaMode),
             gameOffsetLeft: read(.gameOffsetLeft, engine.gameOffsetLeft),
             gameOffsetTop: read(.gameOffsetTop, engine.gameOffsetTop),
             gameOffsetRight: read(.gameOffsetRight, engine.gameOffsetRight),

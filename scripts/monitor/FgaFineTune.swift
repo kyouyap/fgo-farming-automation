@@ -205,6 +205,9 @@ enum FgaFineTuneAdapter {
         proc.standardOutput = output
         proc.standardError = errors
         try proc.run()
+        // Drain both pipes while writing, so neither can fill up and block fgo.
+        let outputDrain = PipeDrain(output.fileHandleForReading)
+        let errorDrain = PipeDrain(errors.fileHandleForReading)
         // If fgo exits without reading, the write fails instead of killing the monitor.
         _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         var writeError: Error?
@@ -214,18 +217,39 @@ enum FgaFineTuneAdapter {
             writeError = error
         }
         try? input.fileHandleForWriting.close()
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let data = outputDrain.wait()
+        let message = String(decoding: errorDrain.wait(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         proc.waitUntilExit()
         guard proc.terminationStatus == 0 else {
             throw NSError(domain: "FgaFineTune", code: Int(proc.terminationStatus), userInfo: [
-                NSLocalizedDescriptionKey: message.trimmingCharacters(in: .whitespacesAndNewlines)
+                NSLocalizedDescriptionKey: message.isEmpty
+                    ? "fgo fga-fine-tune が終了コード \(proc.terminationStatus) で失敗しました"
+                    : message
             ])
         }
         if let writeError = writeError {
             throw writeError
         }
         return try JSONDecoder().decode(FgaFineTuneReport.self, from: data)
+    }
+}
+
+/// Reads a pipe to its end on a background queue.
+private final class PipeDrain: @unchecked Sendable {
+    private let done = DispatchGroup()
+    private var data = Data()
+
+    init(_ handle: FileHandle) {
+        done.enter()
+        DispatchQueue.global().async {
+            self.data = handle.readDataToEndOfFile()
+            self.done.leave()
+        }
+    }
+
+    func wait() -> Data {
+        done.wait()
+        return data
     }
 }
 
@@ -263,8 +287,10 @@ extension FgaFineTuneReport {
             return FgaFineTuneCaption(category: .effective, text: npColor + "しきい値はこの設定を外しても変わりません。\(values)")
         case "partial":
             return FgaFineTuneCaption(category: .effective, text: npColor + "この設定で上がるのは一部の判定です。\(values)")
-        default:
+        case "all":
             return FgaFineTuneCaption(category: .effective, text: npColor + values)
+        default:
+            return FgaFineTuneSettings.unavailableCaption
         }
     }
 

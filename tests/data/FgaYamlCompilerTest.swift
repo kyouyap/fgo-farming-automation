@@ -193,6 +193,19 @@ extension FgaYamlCompilerTest {
         let autoYaml = try ready(FgaPrefs(), bound)
         try expect(autoYaml.contains("mirror_canvas: {window: [1024, 512], crop: [0, 0, 868, 440]}"), "inherited canvas:\n\(autoYaml)")
 
+        // An invalid base canvas blocks the automatic area too.
+        let invalidBase = tmp.appendingPathComponent("invalid.yaml")
+        try """
+        party: fixture
+        mirror_canvas: {window: [1024, 512], crop: [0, 0, 1024, 412]}
+        turns:
+        - wave: 1
+          actions: []
+        """.write(to: invalidBase, atomically: true, encoding: .utf8)
+        var invalid = unbound
+        invalid.macBinding?.baseYamlPath = invalidBase.path
+        try expect(rejected(compile(FgaPrefs(), invalid)), "an invalid base canvas must be rejected in the automatic area")
+
         // (f) Recording off writes no recording key; on writes record_screen once.
         let off = try ready(FgaPrefs(), unbound)
         for key in ["record_screen", "record_window", "record_scope", "diagnostic_frames"] {

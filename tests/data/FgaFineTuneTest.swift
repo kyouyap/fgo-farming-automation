@@ -15,7 +15,9 @@ enum FgaFineTuneTest {
             try rejectedValuesAreNeverEffective(fgo)
             try gameAreaAndRecordingCaptions(fgo)
             try savedOnlyItemsAreNeverEffective()
+            try unknownEffectIsNeverEffective()
             try missingBinaryShowsNothingAsEffective()
+            try failingAdapterExplainsItself()
             print("FgaFineTuneTest passed")
         } catch {
             fputs("FgaFineTuneTest failed: \(error)\n", stderr)
@@ -213,6 +215,50 @@ enum FgaFineTuneTest {
         }
         let labels = [FgaFineTuneCategory.effective, .noEffect, .compatOnly, .osReplaced, .unsupported, .displayOnly].map(\.label)
         try expect(labels == ["実行に効く", "効果なし", "互換保存のみ", "OS置換", "非対応", "表示のみ"], "labels: \(labels)")
+    }
+
+    /// An effect this monitor does not know is never shown as effective.
+    static func unknownEffectIsNeverEffective() throws {
+        let json = """
+        {"yaml": "similarity:\\n  minimum: 90\\n", "rejections": [],
+         "similarity": [{"key": "minimum", "configured": 90, "effect": "future",
+                         "targets": [{"label": "登録済みサポート画像", "default_percent": 98.0, "effective_percent": 98.0}]}],
+         "np_color_check": false,
+         "timing": {"wait_percent": 100, "rows": []},
+         "game_area": {"source": "none", "window": null, "crop": null, "margins": null},
+         "recording": {"enabled": false, "scope": "battle", "window": "first", "diagnostic_frames": 0, "summary": ""}}
+        """
+        let report = try JSONDecoder().decode(FgaFineTuneReport.self, from: Data(json.utf8))
+        try expect(report.similarityCaption("minimum") == FgaFineTuneSettings.unavailableCaption,
+                   "unknown effect: \(report.similarityCaption("minimum"))")
+    }
+
+    /// A failing fgo is reported with a non-empty reason, and a long error
+    /// output does not block the monitor.
+    static func failingAdapterExplainsItself() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fga-fake-fgo-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func fake(_ name: String, _ script: String) throws -> URL {
+            let url = dir.appendingPathComponent(name)
+            try ("#!/bin/sh\n" + script + "\n").write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+            return url
+        }
+        func failure(_ fgo: URL) throws -> NSError? {
+            do {
+                _ = try report(FgaPrefs(), fgo)
+                return nil
+            } catch let error as NSError {
+                return error
+            }
+        }
+        // Exits without reading the request or writing a reason.
+        let silent = try failure(fake("silent", "exit 3"))
+        try expect(silent?.localizedDescription.contains("3") == true, "silent failure: \(String(describing: silent))")
+        // Writes more than a pipe buffer to stderr while stdout stays open.
+        let noisy = try failure(fake("noisy", "cat >/dev/null\nhead -c 200000 /dev/zero | tr '\\0' x >&2\nexit 1"))
+        try expect((noisy?.localizedDescription.count ?? 0) >= 200000, "long error output must be read in full")
     }
 
     static func missingBinaryShowsNothingAsEffective() throws {

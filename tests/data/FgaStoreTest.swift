@@ -298,7 +298,15 @@ enum FgaStoreTest {
         changed["minSimilarity"] = 90
         changed["waitBeforeTurn"] = 600
         changed["clickWaitTime"] = "fast"
-        for (fineTune, minimum, beforeTurn) in [(oldDefaults, nil as Int?, 450), (changed, 90, 600)] {
+        // The old custom margins never reached the YAML: the base canvas ran.
+        changed["gameAreaMode"] = "Custom"
+        changed["gameOffsetLeft"] = 76
+        changed["gameOffsetTop"] = 32
+        changed["gameOffsetRight"] = 80
+        changed["gameOffsetBottom"] = 40
+        for (fineTune, minimum, beforeTurn, margins) in [
+            (oldDefaults, nil as Int?, 450, [0, 0, 0, 0]), (changed, 90, 600, [76, 32, 80, 40])
+        ] {
             var other = FgaPrefs()
             other.battleConfigList = ["cfg-1", "cfg-2"]
             other.recordScreen = true
@@ -318,8 +326,11 @@ enum FgaStoreTest {
                        && ft.clickWaitTime == 0 && ft.swipeWaitTime == 0,
                        "old default waits must become the engine default: \(ft)")
             try expect(ft.waitMultiplier == 100 && ft.servantDetailsWait == 500 && ft.clickDuration == 50
-                       && ft.clickDelay == 10 && ft.swipeMultiplier == 100 && ft.gameAreaMode == .default,
+                       && ft.clickDelay == 10 && ft.swipeMultiplier == 100,
                        "values that match the engine must stay: \(ft)")
+            try expect(ft.gameAreaMode == .default
+                       && [ft.gameOffsetLeft, ft.gameOffsetTop, ft.gameOffsetRight, ft.gameOffsetBottom] == margins,
+                       "a legacy game area must turn automatic and keep its margins: \(ft)")
             try expect(ft.swipeDuration == FgaFineTunePrefs().swipeDuration, "a missing key must take its default")
 
             try store.savePrefs(loaded)
@@ -335,8 +346,10 @@ enum FgaStoreTest {
         explicit.fineTune.waitBeforeTurn = 500
         explicit.fineTune.waitBeforeCards = 2000
         explicit.fineTune.clickWaitTime = 300
+        explicit.fineTune.gameAreaMode = .custom
+        explicit.fineTune.gameOffsetLeft = 76
         try store.savePrefs(explicit)
         try expect(store.loadPrefs().fineTune == explicit.fineTune,
-                   "explicit values equal to the old defaults must not be migrated again")
+                   "explicit values equal to the old defaults, and a custom area, must not be migrated again")
     }
 }
