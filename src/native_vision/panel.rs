@@ -386,7 +386,7 @@ impl Profile {
         let rows = self
             .panels
             .iter()
-            .flat_map(|panel| panel.gift_rows.iter().map(gifts::RowSpec::fields))
+            .flat_map(|panel| panel.gift_rows.iter().map(|row| &row.fields))
             .chain(
                 self.panels
                     .iter()

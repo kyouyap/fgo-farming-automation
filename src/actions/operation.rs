@@ -897,7 +897,6 @@ fn panel_gestures_use_one_scale_and_never_enter_extra_capture_rows() {
     assert!(panel_tap(&mapping, [231., 800.], Some(880.)).is_err());
 }
 
-/// Read-only skill editor. Never opens a journal or builds an approval token.
 /// Apply FGA's gold ember limits to the gift policy of the YAML on stdin.
 /// The tree is edited, not matching lines, and the result is validated.
 pub fn gift_limits(yaml: &Path, data: &[u8], update: &str) -> Result<serde_json::Value> {
@@ -963,6 +962,7 @@ pub fn gift_limits(yaml: &Path, data: &[u8], update: &str) -> Result<serde_json:
     Ok(serde_json::json!({"yaml": draft, "changed": changed, "item": item}))
 }
 
+/// Read-only skill editor. Never opens a journal or builds an approval token.
 pub fn skill_editor(yaml: &Path, data: &[u8], update: Option<&str>) -> Result<serde_json::Value> {
     use serde_json::json;
     let task = Task::parse(data)?;
