@@ -4,6 +4,7 @@ import SwiftUI
 struct FgaMoreOptionsView: View {
     @ObservedObject var coordinator: FgaAppCoordinator
     @Binding var path: [FgaRoute]
+    @StateObject private var preview = FgaFineTunePreviewModel()
 
     var body: some View {
         Form {
@@ -39,7 +40,10 @@ struct FgaMoreOptionsView: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
                 Toggle("絆レベルアップ演出を保存 (screenshotBond)", isOn: binding(\.screenshotBond))
-                Toggle("周回中の画面を録画 (recordScreen)", isOn: binding(\.recordScreen))
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle("周回中の画面を録画 (recordScreen)", isOn: binding(\.recordScreen))
+                    FgaFineTuneCaptionText(caption: preview.caption { $0.recordingCaption })
+                }
             }
 
             Section("周回・サポート共通設定") {
@@ -70,7 +74,7 @@ struct FgaMoreOptionsView: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Fine-Tune 詳細パラメータ")
-                            Text("類似度 \(coordinator.prefs.fineTune.minSimilarity)% / 全体待機倍率 \(coordinator.prefs.fineTune.waitMultiplier)% / 領域: \(coordinator.prefs.fineTune.gameAreaMode.label)")
+                            Text("類似度 \(coordinator.prefs.fineTune.minSimilarity.map { "\($0)%" } ?? "既定") / 全体待機倍率 \(coordinator.prefs.fineTune.waitMultiplier)% / 領域: \(coordinator.prefs.fineTune.gameAreaMode.label)")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
@@ -82,7 +86,10 @@ struct FgaMoreOptionsView: View {
             }
 
             Section("高度な設定・オーバーレイ") {
-                Toggle("認識枠のデバッグ表示 (debugMode)", isOn: binding(\.debugMode))
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle("認識枠のデバッグ表示 (debugMode)", isOn: binding(\.debugMode))
+                    FgaFineTuneCaptionText(fixed: "debugMode")
+                }
                 Toggle("実行中にフローティングボタンを隠す (hidePlayButton)", isOn: binding(\.hidePlayButton))
                 Toggle("アプリ起動時に自動でサービス開始 (autoStartService)", isOn: binding(\.autoStartService))
                 Toggle("Home 画面にサーバー切替を表示 (showGameServer)", isOn: binding(\.showGameServer))
@@ -95,6 +102,16 @@ struct FgaMoreOptionsView: View {
         }
         .formStyle(.grouped)
         .navigationTitle("詳細設定（More Options）")
+        .onAppear { refreshPreview() }
+        .onChange(of: coordinator.prefs.recordScreen) { refreshPreview() }
+    }
+
+    private func refreshPreview() {
+        preview.refresh(
+            request: FgaFineTuneRequest(prefs: coordinator.prefs, config: coordinator.selectedBattleConfigForCurrentServer()),
+            fgoBinary: coordinator.workspaceRoot.appendingPathComponent("target/debug/fgo"),
+            workspaceRoot: coordinator.workspaceRoot
+        )
     }
 
     private func binding<T>(_ keyPath: WritableKeyPath<FgaPrefs, T>) -> Binding<T> {
@@ -122,53 +139,67 @@ struct FgaMoreOptionsView: View {
 
 struct FgaFineTuneView: View {
     @ObservedObject var coordinator: FgaAppCoordinator
+    /// The effective values of the current prefs.
+    @StateObject private var preview = FgaFineTunePreviewModel()
+    /// The selected battle config's calibration alone, for the custom margins.
+    @StateObject private var calibration = FgaFineTunePreviewModel()
 
     var body: some View {
         Form {
             Section("画像認識 類似度 (%)") {
-                stepperRow("基本類似度 (minSimilarity)", value: ftBinding(\.minSimilarity), range: 50...99, unit: "%")
-                stepperRow("凸判定類似度 (mlbSimilarity)", value: ftBinding(\.mlbSimilarity), range: 50...99, unit: "%")
-                stepperRow("Wave 表示類似度 (stageCounterSimilarity)", value: ftBinding(\.stageCounterSimilarity), range: 50...99, unit: "%")
-                stepperRow("宝具カード色類似度 (npCardTypeSimilarity)", value: ftBinding(\.npCardTypeSimilarity), range: 50...99, unit: "%")
-                stepperRow("宝具検出類似度 (npCardDetectionSimilarity)", value: ftBinding(\.npCardDetectionSimilarity), range: 50...99, unit: "%")
+                ForEach(FgaFineTuneOverride.similarity, id: \.field) { row in
+                    overrideRow(row)
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     Toggle("新 Wave 認識方式 (stageCounterNew)", isOn: ftBinding(\.stageCounterNew))
-                    Text("設定保存のみ（Rust エンジンは既定の Wave 認識を使用）")
-                        .font(.caption2).foregroundColor(.secondary)
+                        .disabled(true)
+                    FgaFineTuneCaptionText(fixed: "stageCounterNew")
                 }
             }
 
             Section("待機時間・操作速度") {
-                stepperRow("全体待機倍率 (waitMultiplier)", value: ftBinding(\.waitMultiplier), range: 50...300, step: 5, unit: "%")
-                stepperRow("スキル使用後待機 (skillDelay)", value: ftBinding(\.skillDelay), range: 0...5000, step: 50, unit: "ms")
-                stepperRow("ターン開始前待機 (waitBeforeTurn)", value: ftBinding(\.waitBeforeTurn), range: 0...5000, step: 50, unit: "ms")
-                stepperRow("カード選択前待機 (waitBeforeCards)", value: ftBinding(\.waitBeforeCards), range: 0...5000, step: 100, unit: "ms")
-                stepperRow("オダチェン後待機 (waitAfterOrderChange)", value: ftBinding(\.waitAfterOrderChange), range: 0...5000, step: 50, unit: "ms")
-                stepperRow("サーヴァント詳細待機 (servantDetailsWait)", value: ftBinding(\.servantDetailsWait), range: 0...5000, step: 50, unit: "ms")
-                stepperRow("タップ後待機 (clickWaitTime)", value: ftBinding(\.clickWaitTime), range: 0...5000, step: 25, unit: "ms")
-                stepperRow("スワイプ後待機 (swipeWaitTime)", value: ftBinding(\.swipeWaitTime), range: 0...5000, step: 50, unit: "ms")
+                waitRow("timing.wait_percent", value: ftBinding(\.waitMultiplier), range: 50...300, step: 5, unit: "%")
+                overrideRow(FgaFineTuneOverride.skillDelay)
+                waitRow("timing.before_turn_ms", value: ftBinding(\.waitBeforeTurn), range: 0...5000, step: 50, unit: "ms")
+                waitRow("timing.before_cards_ms", value: ftBinding(\.waitBeforeCards), range: 0...5000, step: 100, unit: "ms")
+                waitRow("timing.after_swap_ms", value: ftBinding(\.waitAfterOrderChange), range: 0...5000, step: 50, unit: "ms")
+                waitRow("timing.servant_details_wait_ms", value: ftBinding(\.servantDetailsWait), range: 0...5000, step: 50, unit: "ms")
+                waitRow("timing.gestures.tap_ms", value: ftBinding(\.clickWaitTime), range: 0...5000, step: 25, unit: "ms")
+                waitRow("timing.gestures.swipe_ms", value: ftBinding(\.swipeWaitTime), range: 0...5000, step: 50, unit: "ms")
 
-                VStack(alignment: .leading, spacing: 6) {
-                    stepperRow("タップ長押し時間 (clickDuration)", value: ftBinding(\.clickDuration), range: 10...500, step: 10, unit: "ms")
-                    stepperRow("タップ遅延 (clickDelay)", value: ftBinding(\.clickDelay), range: 0...500, step: 5, unit: "ms")
-                    stepperRow("スワイプ時間 (swipeDuration)", value: ftBinding(\.swipeDuration), range: 50...2000, step: 25, unit: "ms")
-                    stepperRow("スワイプ倍率 (swipeMultiplier)", value: ftBinding(\.swipeMultiplier), range: 50...200, step: 5, unit: "%")
-                    Text("上記4項目は Android FGA 設定互換のため保存されます（macOS ミラーリング送信は Rust エンジンの既定制御を使用）。")
-                        .font(.caption2).foregroundColor(.secondary)
-                }
+                fixedRow("タップ長押し時間 (clickDuration)", key: "clickDuration", value: ftBinding(\.clickDuration), range: 10...500, step: 10, unit: "ms")
+                fixedRow("タップ遅延 (clickDelay)", key: "clickDelay", value: ftBinding(\.clickDelay), range: 0...500, step: 5, unit: "ms")
+                fixedRow("スワイプ時間 (swipeDuration)", key: "swipeDuration", value: ftBinding(\.swipeDuration), range: 50...2000, step: 25, unit: "ms")
+                fixedRow("スワイプ倍率 (swipeMultiplier)", key: "swipeMultiplier", value: ftBinding(\.swipeMultiplier), range: 50...200, step: 5, unit: "%")
             }
 
             Section("ゲーム領域 (Game Area)") {
-                Picker("領域モード (gameAreaMode)", selection: ftBinding(\.gameAreaMode)) {
-                    ForEach(FgaGameAreaMode.allCases) { mode in
-                        Text(mode.label).tag(mode)
+                VStack(alignment: .leading, spacing: 2) {
+                    Picker("領域モード (gameAreaMode)", selection: ftBinding(\.gameAreaMode)) {
+                        ForEach(FgaGameAreaMode.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
                     }
+                    FgaFineTuneCaptionText(caption: preview.caption { $0.gameAreaCaption() })
                 }
                 if coordinator.prefs.fineTune.gameAreaMode == .custom {
-                    stepperRow("左オフセット (gameOffsetLeft)", value: ftBinding(\.gameOffsetLeft), range: 0...400, step: 2, unit: "px")
-                    stepperRow("上オフセット (gameOffsetTop)", value: ftBinding(\.gameOffsetTop), range: 0...400, step: 2, unit: "px")
-                    stepperRow("右オフセット (gameOffsetRight)", value: ftBinding(\.gameOffsetRight), range: 0...400, step: 2, unit: "px")
-                    stepperRow("下オフセット (gameOffsetBottom)", value: ftBinding(\.gameOffsetBottom), range: 0...400, step: 2, unit: "px")
+                    FgaFineTuneCaptionText(caption: calibration.calibrationCaption)
+                    Group {
+                        stepperRow("左オフセット (gameOffsetLeft)", value: ftBinding(\.gameOffsetLeft), range: 0...400, step: 2, unit: "px")
+                        stepperRow("上オフセット (gameOffsetTop)", value: ftBinding(\.gameOffsetTop), range: 0...400, step: 2, unit: "px")
+                        stepperRow("右オフセット (gameOffsetRight)", value: ftBinding(\.gameOffsetRight), range: 0...400, step: 2, unit: "px")
+                        stepperRow("下オフセット (gameOffsetBottom)", value: ftBinding(\.gameOffsetBottom), range: 0...400, step: 2, unit: "px")
+                    }
+                    .disabled(calibration.calibratedMargins == nil)
+                    Button("現在のキャリブレーションから読み込む") {
+                        guard let margins = calibration.calibratedMargins else { return }
+                        coordinator.prefs.fineTune.gameOffsetLeft = margins[0]
+                        coordinator.prefs.fineTune.gameOffsetTop = margins[1]
+                        coordinator.prefs.fineTune.gameOffsetRight = margins[2]
+                        coordinator.prefs.fineTune.gameOffsetBottom = margins[3]
+                        coordinator.persistPrefs()
+                    }
+                    .disabled(calibration.calibratedMargins == nil)
                 }
             }
 
@@ -181,6 +212,63 @@ struct FgaFineTuneView: View {
         }
         .formStyle(.grouped)
         .navigationTitle("Fine-Tune")
+        .onAppear { refreshPreview() }
+        .onChange(of: coordinator.prefs.fineTune) { refreshPreview() }
+    }
+
+    private func refreshPreview() {
+        let request = FgaFineTuneRequest(prefs: coordinator.prefs, config: coordinator.selectedBattleConfigForCurrentServer())
+        let fgo = coordinator.workspaceRoot.appendingPathComponent("target/debug/fgo")
+        preview.refresh(request: request, fgoBinary: fgo, workspaceRoot: coordinator.workspaceRoot)
+        // The calibration is shown and loaded only beside custom margins.
+        if coordinator.prefs.fineTune.gameAreaMode == .custom {
+            calibration.refresh(request: request.withoutCustomArea, fgoBinary: fgo, workspaceRoot: coordinator.workspaceRoot)
+        }
+    }
+
+    /// Off leaves the engine default; on writes the value to the YAML.
+    private func overrideRow(_ row: FgaFineTuneOverride) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(row.title)
+                Spacer()
+                Toggle("上書き", isOn: Binding(
+                    get: { coordinator.prefs.fineTune[keyPath: row.keyPath] != nil },
+                    set: { on in
+                        row.set(on, in: &coordinator.prefs.fineTune)
+                        coordinator.persistPrefs()
+                    }
+                ))
+                .toggleStyle(.checkbox)
+            }
+            if let value = coordinator.prefs.fineTune[keyPath: row.keyPath] {
+                stepperRow("上書きする値", value: Binding(
+                    get: { value },
+                    set: { next in
+                        coordinator.prefs.fineTune[keyPath: row.keyPath] = next
+                        coordinator.persistPrefs()
+                    }
+                ), range: row.range, step: row.step, unit: row.unit)
+            }
+            FgaFineTuneCaptionText(caption: preview.caption { row.caption(in: $0) })
+        }
+    }
+
+    /// `field` is the adapter's timing field, such as `timing.gestures.tap_ms`.
+    private func waitRow(_ field: String, value: Binding<Int>, range: ClosedRange<Int>, step: Int, unit: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            stepperRow(FgaFineTuneSettings.title(for: field), value: value, range: range, step: step, unit: unit)
+            FgaFineTuneCaptionText(caption: preview.caption { $0.timingCaption(FgaFineTuneSettings.key(for: field)) })
+        }
+    }
+
+    /// A saved-only or OS-replaced value: kept in prefs.json, not editable.
+    private func fixedRow(_ title: String, key: String, value: Binding<Int>, range: ClosedRange<Int>, step: Int, unit: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            stepperRow(title, value: value, range: range, step: step, unit: unit)
+                .disabled(true)
+            FgaFineTuneCaptionText(fixed: key)
+        }
     }
 
     private func ftBinding<T>(_ keyPath: WritableKeyPath<FgaFineTunePrefs, T>) -> Binding<T> {
@@ -209,5 +297,26 @@ struct FgaFineTuneView: View {
                     .foregroundColor(.secondary)
             }
         }
+    }
+}
+
+/// A setting's category label and what the engine does with it. A value that
+/// cannot be applied or checked is red.
+private struct FgaFineTuneCaptionText: View {
+    let caption: FgaFineTuneCaption
+
+    init(caption: FgaFineTuneCaption) {
+        self.caption = caption
+    }
+
+    init(fixed key: String) {
+        caption = FgaFineTuneSettings.fixed[key] ?? FgaFineTuneSettings.unavailableCaption
+    }
+
+    var body: some View {
+        Text("［\(caption.category.label)］\(caption.text)")
+            .font(.caption2)
+            .foregroundColor(caption.category == .unsupported ? .red : .secondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }

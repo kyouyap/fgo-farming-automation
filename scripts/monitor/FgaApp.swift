@@ -84,6 +84,9 @@ final class FgaAppCoordinator: ObservableObject {
     func persistPrefs() {
         overlay.hidePlayButton = prefs.hidePlayButton
         overlay.debugMode = prefs.debugMode
+        if !prefs.debugMode && !overlay.debugBoxes.isEmpty {
+            overlay.setDebugBoxes([])
+        }
         overlay.relativeOffset = prefs.playBtnLocation
         do {
             try store.savePrefs(prefs)
@@ -129,6 +132,7 @@ final class FgaAppCoordinator: ObservableObject {
         statusPollTimer?.invalidate()
         statusPollTimer = nil
         overlay.stopService()
+        overlay.setDebugBoxes([])
     }
 
     func toggleService() {
@@ -810,7 +814,11 @@ final class FgaAppCoordinator: ObservableObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.pollInFlight = false
-                guard let snap else { return }
+                guard let snap else {
+                    // An unreadable status leaves no current recognition area.
+                    self.showDebugBoxes(nil, selection: sel)
+                    return
+                }
                 self.handleUpdatedSnapshot(snap, selection: sel)
             }
         }
@@ -818,6 +826,7 @@ final class FgaAppCoordinator: ObservableObject {
 
     private func handleUpdatedSnapshot(_ snap: Snapshot, selection: Selection) {
         guard activeSelection == selection else { return }
+        showDebugBoxes(snap, selection: selection)
         if let old = resumingPreviousPID {
             guard snap.pid != old else { return }
             resumingPreviousPID = nil
@@ -883,6 +892,26 @@ final class FgaAppCoordinator: ObservableObject {
         case .finished, .waiting:
             break
         }
+    }
+
+    /// With debug mode on, draws this run's current recognition area over
+    /// the mirroring window. A stale area, another run's, or none clears it.
+    private func showDebugBoxes(_ snap: Snapshot?, selection: Selection) {
+        guard prefs.debugMode, let snap,
+              case .visible(let area, _) = FarmRecognitionDisplay.current(snap, for: selection) else {
+            if !overlay.debugBoxes.isEmpty {
+                overlay.setDebugBoxes([])
+            }
+            return
+        }
+        let regions: [(id: String, label: String, rect: CGRect, matched: Bool?)] = area.regions.map {
+            (id: $0.id.rawValue, label: $0.id.title, rect: $0.rect, matched: nil)
+        }
+        // Check roles share names with regions, such as cards.
+        let checks: [(id: String, label: String, rect: CGRect, matched: Bool?)] = area.checks.map {
+            (id: "check.\($0.role.rawValue)", label: $0.role.title, rect: $0.rect, matched: $0.matched)
+        }
+        overlay.setDebugBoxes(FgaDebugBox.boxes(pixelWidth: area.pixels.width, regions: regions + checks))
     }
 
     private func presentSafetyConfirmationModal() {

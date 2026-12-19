@@ -9,20 +9,36 @@ import time
 from tempfile import TemporaryDirectory
 
 import cv2
+import numpy as np
 
 
-def server(case):
-    testing_recovery = case.startswith("gui-") or case in {"recovered", "moved", "changed-dialog"}
+# Cases that start on the support list and move to the party screen after a tap.
+TRANSPORT_CASES = {"recovered", "moved", "changed-dialog", "disconnected", "lost"}
+# Cases on a calibrated 868x440 mirror whose first input is a routine scrollbar tap,
+# which the fast transport sends with "fgo_skip_report". The 4th status is the final
+# check before that tap.
+MIRRORED_CASES = {"mirrored-sent", "mirrored-moved", "mirrored-disconnected", "mirrored-changed"}
+
+
+def server(case: str, transport: str = "stock") -> None:
+    testing_recovery = case.startswith("gui-") or case in TRANSPORT_CASES
+    # Record which stub binary the CLI launched, so a fast run proves it used the fast path.
+    with open("transport", "a") as log:
+        print(transport, file=log)
+    mirrored = case in MIRRORED_CASES
     party = cv2.imread(".local/p.png")
     image = cv2.imread(".local/support.png") if testing_recovery else party
-    size = "868x440" if case == "crops-iphone" else "1280x720"
+    if mirrored:
+        image = cv2.imread(".local/list.png")
+    size = "868x440" if case == "crops-iphone" or mirrored else "1280x720"
     captures = statuses = taps = 0
+    replies_lost = False
     for line in sys.stdin:
         msg = json.loads(line)
         name = msg.get("params", {}).get("name", msg["method"])
         with open("events", "a") as log:
             print(name, file=log)
-        if "id" not in msg:
+        if "id" not in msg or replies_lost:
             continue
         if name == "initialize":
             result = {"protocolVersion": "2025-11-25"}
@@ -35,12 +51,20 @@ def server(case):
                 image = cv2.imread(".local/support.png")
             if case == "gui-display" and Path("changed").exists():
                 image = cv2.imread(".local/support.png")
+            if case == "mirrored-changed" and statuses >= 4:
+                image = cv2.imread(".local/list-scrolled.png")
             moved = ((case == "moved" and statuses >= 7)
+                     or (case == "mirrored-moved" and statuses >= 4)
                      or (case == "gui-geometry" and Path("changed").exists()))
             x = 100 if moved else 20
             status = f"Connected — mirroring active (window: {size} pt, pos=({x},40), landscape)"
-            if testing_recovery and taps == 2:
+            # The 7th status is the final check before the second tap (see "moved").
+            if ((testing_recovery and taps == 2) or (case == "disconnected" and statuses >= 7)
+                    or (case == "mirrored-disconnected" and statuses >= 4)):
                 status = "Disconnected"
+            if case == "mirrored-sent" and taps:
+                # Not a transient calibration error, so the CLI stops at once.
+                status = "Paused by the owner"
             result = {"content": [{"text": status}]}
         elif name == "screenshot":
             if case == "interrupt" and captures == 0:
@@ -55,23 +79,73 @@ def server(case):
                 Path("pause.json").rename("paused")
             if case == "crops-changed" and captures == 2:
                 image[:, image.shape[1] // 4:image.shape[1] // 3] = 0
-            if not testing_recovery and captures == 3:
+            if not testing_recovery and not mirrored and captures == 3:
                 image = cv2.resize(image, (1280, 720))
             h, w = image.shape[:2]
             b64 = base64.b64encode(cv2.imencode(".png", image)[1]).decode()
             scale = w // int(size.split("x")[0])
             summary = f"Screenshot: {w}x{h} px showing the whole {size} pt window ({scale} px per point)."
             result = {"content": [{"text": summary}, {"mimeType": "image/png", "data": b64}]}
-        elif name == "tap" and testing_recovery:
+        elif name == "tap" and (testing_recovery or mirrored):
             taps += 1
-            image = party
+            with open("taps", "a") as log:
+                print(json.dumps(msg["params"]["arguments"], sort_keys=True), file=log)
+            if case == "lost":
+                # The input reached the server, but no reply ever reaches the CLI.
+                # Keep recording requests so that a resend or a later capture shows.
+                replies_lost = True
+                continue
+            if not mirrored:
+                image = party
             result = {"content": []}
         else:
             raise RuntimeError(name)
         print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}), flush=True)
 
 
-def exercise(binary, case, monitor=None):
+def write_mirrored_list(prefix: Path, fixture: Path) -> None:
+    """Register a calibrated 868x440 support list on which no candidate matches.
+
+    The list carries the JP support anchor, a header marker and a scrollbar
+    thumb, so the CLI reads a calibrated list and plans a routine scrollbar tap.
+    Writes ``list.png``, the mirror preview templates and a portrait library
+    under ``prefix``. Templates the list must not match are random noise.
+    """
+    templates = prefix / "templates"
+    (templates / "preview.json").write_text(
+        '{"size":[868,440],"viewport":[98,39,697,392],"battle":{"skills":43,"master":117,"cards":86}}')
+    anchor = prefix / "upstream/mash/src-tauri/resources/servers/jp/templates/screen_support/button_support_form_confirm.png"
+    image = cv2.resize(cv2.imread(str(fixture), 0), (868, 440))
+    marker = image[52:72, 650:670].copy()
+    assert cv2.imwrite(str(templates / "preview-support.png"), marker)
+    image[:, :] = 24
+    image[52:72, 650:670] = marker
+    image[160:184, 695:744] = cv2.resize(cv2.imread(str(anchor), 0), (49, 24), interpolation=cv2.INTER_AREA)
+    image[135:166, 785:789] = 230
+    assert cv2.imwrite(str(prefix / "list.png"), image)
+    # The same list after it moved by itself: the scrollbar thumb is 40 px lower.
+    image[135:166, 785:789] = 24
+    image[175:206, 785:789] = 230
+    assert cv2.imwrite(str(prefix / "list-scrolled.png"), image)
+    noise = np.random.default_rng(33)
+    for name in ["attack", "cards", "hud", "master-cooldown", "master", "menu", "party",
+                 "refresh-dialog", "refresh-yes", "refresh", "start", "turn-1", "wave-1"]:
+        patch = noise.integers(0, 256, (20, 24, 3), dtype=np.uint8)
+        assert cv2.imwrite(str(templates / f"preview-{name}.png"), patch)
+    library = prefix / "support-library/new"
+    library.mkdir(parents=True)
+    portrait = noise.integers(0, 256, (68, 85, 3), dtype=np.uint8)
+    assert cv2.imwrite(str(library / "portrait-noise.png"), portrait)
+
+
+def exercise(binary: str, case: str, monitor: str | None = None,
+             fast: bool = False) -> tuple[list[str], list[str], bool] | None:
+    """Run one fake-MCP case and return what the CLI sent.
+
+    With ``fast`` the same stub is also installed as the fast transport, so the
+    CLI takes its fast input path under the same scenario. The generic run cases
+    return ``(events, tap arguments, failed)``; other cases return ``None``.
+    """
     base = Path.cwd()
     with TemporaryDirectory() as directory:
         root = Path(directory)
@@ -108,7 +182,7 @@ echo 1
         (prefix / "templates").mkdir()
         for file in ["templates/selected-1.png", "templates/selected-2.png"]:
             (prefix / file).symlink_to(fixture)
-        if case.startswith("gui-") or case in {"recovered", "moved", "changed-dialog"}:
+        if case.startswith("gui-") or case in TRANSPORT_CASES:
             for file, png in [
                 ("support.png", fixture),
                 ("p.png", fixture.parent.parent / "team/confirm.png"),
@@ -117,8 +191,16 @@ echo 1
                 assert cv2.imwrite(str(prefix / file), image)
         else:
             (prefix / "p.png").symlink_to(fixture)
+        if case in MIRRORED_CASES:
+            write_mirrored_list(prefix, fixture)
+            yaml = yaml.replace("support: {}", "mirrored: true\nsupport: {images: {portrait: new}}")
+            (root / "q.yaml").write_text(yaml)
         stub.write_text('#!/bin/sh\nexec "' + sys.executable + '" "' + str(Path(__file__).resolve()) + '" server ' + case + '\n')
         stub.chmod(0o755)
+        if fast:
+            fast_stub = prefix / "mirroir-mcp-fast"
+            fast_stub.write_text(stub.read_text().replace("server " + case, "server " + case + " fast"))
+            fast_stub.chmod(0o755)
         if case == "crops-iphone":
             # Use the JP button as a stand-in for a locally registered English
             # anchor. Only the party folder has it; there is no default library.
@@ -222,14 +304,15 @@ echo 1
         if case.startswith("gui-"):
             exercise_monitor(root, binary, monitor, case)
             return
+        env = {key: value for key, value in os.environ.items() if key != "FGO_STOCK_MIRROR"}
         run = subprocess.run([binary, "inspect" if case == "readonly" else "run", "q.yaml"],
-                             cwd=root, timeout=90, env={**os.environ, "HOME": directory},
+                             cwd=root, timeout=90, env={**env, "HOME": directory},
                              capture_output=True, text=True)
         events = (root / "events").read_text().splitlines()
         allowed = {"initialize", "notifications/initialized", "status", "screenshot"}
         if case != "readonly":
             allowed.add("tools/list")
-        if case in {"recovered", "moved", "changed-dialog"}:
+        if case in TRANSPORT_CASES | MIRRORED_CASES:
             allowed.add("tap")
         assert set(events) <= allowed, events
         if case == "recovered":
@@ -244,12 +327,43 @@ echo 1
         elif case == "moved":
             assert events.count("tap") == 1 and run.returncode != 0, (events, run.stderr)
             assert "window changed" in run.stderr, run.stderr
+        elif case == "disconnected":
+            # The final status before the second tap is a disconnect: no image, no input.
+            assert events.count("tap") == 1 and run.returncode != 0, (events, run.stderr)
+            assert events[-1] == "status" and "ミラーリング未接続" in run.stderr, (events, run.stderr)
+            # Stopped by the pre-dispatch window check, not by a capture diagnostic.
+            assert "[MIRROR_CONNECTION]" not in run.stderr, run.stderr
+        elif case == "lost":
+            # The server keeps recording without replying. The unanswered tap is
+            # neither sent again nor followed by another capture.
+            assert events.count("tap") == 1 and events[-1] == "tap", events
+            assert run.returncode != 0 and "timed out" in run.stderr, run.stderr
+        elif case == "mirrored-sent":
+            assert events.count("tap") == 1 and run.returncode != 0, (events, run.stderr)
+            assert "一時停止" in run.stderr, run.stderr
+        elif case in MIRRORED_CASES:
+            # The routine scrollbar tap is prepared, then the final check stops it.
+            assert "tap" not in events and run.returncode != 0, (events, run.stderr)
+            reason = {"mirrored-moved": "window changed", "mirrored-disconnected": "ミラーリング未接続",
+                      "mirrored-changed": "直前の画面"}[case]
+            assert reason in run.stderr, run.stderr
+            if case == "mirrored-disconnected":
+                assert events[-1] == "status", events
+                # Not a capture retry: the pre-dispatch window check stops at once.
+                assert "[MIRROR_CONNECTION]" not in run.stderr and "ミラーリングを再確認" not in run.stderr
         elif case == "readonly":
             assert run.returncode == 0 and events.count("screenshot") == 1, run.stderr
         elif case == "interrupt":
             assert run.returncode != 0 and "手動停止" in run.stderr, run.stderr
         else:
             assert events.count("screenshot") == 3 and "直前の画面" in run.stderr, (events, run.stderr)
+        if case == "readonly":
+            return None
+        transport = "fast" if fast else "stock"
+        assert (root / "transport").read_text().split() == [transport], transport
+        assert ("座標タップ 高速版" if fast else "座標タップ 標準版") in run.stderr, run.stderr
+        taps = (root / "taps").read_text().splitlines() if (root / "taps").exists() else []
+        return events, taps, run.returncode != 0
 
 
 def exercise_monitor(root, binary, monitor, case):
@@ -347,6 +461,9 @@ def exercise_monitor(root, binary, monitor, case):
 
 if __name__ == "__main__":
     if sys.argv[1] == "server":
-        server(sys.argv[2])
+        server(*sys.argv[2:])
+    elif sys.argv[2].startswith("parity-"):
+        from transport_parity import compare_transports
+        compare_transports(exercise, sys.argv[1], sys.argv[2].removeprefix("parity-"))
     else:
         exercise(sys.argv[1], sys.argv[2], *sys.argv[3:])

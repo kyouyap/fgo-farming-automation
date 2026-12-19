@@ -39,9 +39,12 @@ compile_test FgaStore scripts/monitor/{FgaModels,FgaStore}.swift
 "$scratch/FgaStore"
 compile_test FgaSkillCommand scripts/monitor/FgaSkillCommand.swift
 "$scratch/FgaSkillCommand"
-compile_test FgaYamlCompiler scripts/monitor/{FgaModels,FgaStore,FgaSkillCommand,FgaYamlCompiler}.swift
-FGA_TEST_CARD_YAML="$scratch/card-policy.yaml" "$scratch/FgaYamlCompiler" "$bin/fgo" "$bin/panel-action"
-compile_test FgaLootSettings scripts/monitor/{FgaModels,FgaStore,FgaSkillCommand,FgaYamlCompiler}.swift
+compile_test FgaFineTune scripts/monitor/{FgaModels,FgaFineTune}.swift
+"$scratch/FgaFineTune" "$bin/fgo"
+compile_test FgaYamlCompiler scripts/monitor/{FgaModels,FgaStore,FgaSkillCommand,FgaFineTune,FgaYamlCompiler}.swift
+FGA_TEST_CARD_YAML="$scratch/card-policy.yaml" FGA_TEST_FINE_TUNE_YAML="$scratch/fine-tune.yaml" \
+    "$scratch/FgaYamlCompiler" "$bin/fgo" "$bin/panel-action"
+compile_test FgaLootSettings scripts/monitor/{FgaModels,FgaStore,FgaSkillCommand,FgaFineTune,FgaYamlCompiler}.swift
 "$scratch/FgaLootSettings" "$bin/fgo"
 compile_test FgaStoppedRecovery scripts/monitor/MonitorStart.swift
 "$scratch/FgaStoppedRecovery"
@@ -52,9 +55,10 @@ compile_test FgaSetupChecklist scripts/monitor/{FgaModels,FgaOverlayController,M
 "$scratch/FgaSetupChecklist"
 compile_test SupportImages scripts/monitor/SupportImages.swift
 "$scratch/SupportImages" --mock-only
-echo "Monitor native checks passed (14 harnesses)"
+echo "Monitor native checks passed (15 harnesses)"
 if ! "$native_only"; then
     FGA_TEST_CARD_YAML="$scratch/card-policy.yaml" cargo test --offline --locked --test card_order fga_compiled_card_policy_selects_differently_by_wave
+    FGA_TEST_FINE_TUNE_YAML="$scratch/fine-tune.yaml" cargo test --offline --locked --test fine_tune
     # These harnesses launch Python stand-ins for services or helpers.
     /usr/bin/python3 tests/data/panel_mcp.py "$bin/panel-action" "$scratch/PanelTaskEditor" skill-ui
     .venv/bin/python tests/data/offline_mcp.py "$bin/fgo" crops-ui "$scratch/SupportImages"
