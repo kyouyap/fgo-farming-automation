@@ -112,14 +112,6 @@ enum FgaYamlCompiler {
             ))
         }
 
-        if !config.materials.isEmpty && !hasTopLevelBlock("loot", in: baseYamlText) {
-            gates.append(FgaCompileGateItem(
-                kind: .missingCalibrationBlock,
-                title: "素材認識テンプレート（loot.templates）未設定",
-                detail: "素材追跡には loot.templates を含むベース YAML の紐付けが必要です。"
-            ))
-        }
-
         let activeSpamEntries = collectActiveSpam(config: config)
         if !activeSpamEntries.isEmpty {
             let missingActors = activeSpamEntries.filter { binding?.actorIdMap[$0.slot]?.isEmpty ?? true }
@@ -137,6 +129,37 @@ enum FgaYamlCompiler {
         }
 
         let fgoURL = fgoBinary ?? workspaceRoot.appendingPathComponent("target/debug/fgo")
+        let lootYaml: String
+        if config.materials.isEmpty && !serverPrefs.refill.shouldLimitMats
+            && !serverPrefs.refill.shouldLimitCEs && !prefs.screenshotDrops {
+            lootYaml = ""
+        } else {
+            do {
+                struct Request: Encodable {
+                    var base_yaml: String?
+                    var materials: [String]
+                    var material_limit: Int?
+                    var ce_limit: Int?
+                    var save_png: Bool
+                    var unmodified: Bool
+                }
+                let request = Request(
+                    base_yaml: baseYamlText, materials: config.materials,
+                    material_limit: serverPrefs.refill.shouldLimitMats ? serverPrefs.refill.limitMats : nil,
+                    ce_limit: serverPrefs.refill.shouldLimitCEs ? serverPrefs.refill.limitCEs : nil,
+                    save_png: prefs.screenshotDrops, unmodified: prefs.screenshotDropsUnmodified
+                )
+                lootYaml = try runProcess(fgoURL, arguments: ["fga-loot-policy"], cwd: workspaceRoot,
+                                         stdinData: JSONEncoder().encode(request))
+            } catch {
+                return .gated([FgaCompileGateItem(
+                    kind: .missingCalibrationBlock,
+                    title: "戦利品の設定・手本を確認してください",
+                    detail: error.localizedDescription
+                )])
+            }
+        }
+
         let turnsYaml: String
         if !config.skillCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             do {
@@ -350,12 +373,13 @@ enum FgaYamlCompiler {
         }
 
         // Inherit calibrated blocks from baseYamlPath when present
-        for blockName in ["flow", "skill_choice_dialogs", "command_spell", "loot", "mirror_canvas"] {
+        for blockName in ["flow", "skill_choice_dialogs", "command_spell", "mirror_canvas"] {
             if let block = extractTopLevelBlock(blockName, from: baseYamlText) {
                 lines.append(block.trimmingCharacters(in: .newlines))
             }
         }
 
+        if !lootYaml.isEmpty { lines.append(lootYaml.trimmingCharacters(in: .newlines)) }
         lines.append(turnsYaml.trimmingCharacters(in: .newlines))
         let yamlText = lines.joined(separator: "\n") + "\n"
 

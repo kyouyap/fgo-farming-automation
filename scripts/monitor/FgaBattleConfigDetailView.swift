@@ -180,6 +180,9 @@ struct FgaBattleConfigDetailView: View {
                     Spacer()
                     Button("素材を選択…") { showMaterialsSheet = true }
                 }
+                Text("選んだ素材だけを集計します。素材の画像・数量の手本はベースYAMLに登録してください。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
             }
         }
         .formStyle(.grouped)
@@ -338,20 +341,38 @@ private struct FgaMaterialsPickerSheet: View {
                 Button("完了", action: onDone).buttonStyle(.borderedProminent)
             }
             TextField("素材名で絞り込み", text: $query).textFieldStyle(.roundedBorder)
-            List(filtered, id: \.self) { mat in
-                Toggle(mat, isOn: Binding(
-                    get: { selected.contains(mat) },
-                    set: { on in
-                        if on {
-                            if !selected.contains(mat) { selected.append(mat) }
-                        } else {
-                            selected.removeAll { $0 == mat }
+            List {
+                Section("選択済み（\(selected.count)種）") {
+                    ForEach(Array(Set(selected)).sorted(), id: \.self) { name in
+                        HStack {
+                            Text(name)
+                            Spacer()
+                            Button("外す") { selected.removeAll { $0 == name } }
+                                .buttonStyle(.borderless)
                         }
                     }
-                ))
+                    if !selected.isEmpty {
+                        Button("すべて外す") { selected.removeAll() }
+                            .buttonStyle(.borderless)
+                    }
+                }
+                Section("素材の候補") {
+                    ForEach(filtered, id: \.self) { mat in
+                        Toggle(mat, isOn: Binding(
+                            get: { selected.contains(mat) },
+                            set: { on in
+                                if on {
+                                    if !selected.contains(mat) { selected.append(mat) }
+                                } else {
+                                    selected.removeAll { $0 == mat }
+                                }
+                            }
+                        ))
+                    }
+                }
             }
             HStack {
-                TextField("その他 MaterialEnum 名を直接追加", text: $customMaterial)
+                TextField("登録済みのYAMLキーまたはFGA素材名", text: $customMaterial)
                     .textFieldStyle(.roundedBorder)
                 Button("追加") {
                     let t = customMaterial.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -76,7 +76,7 @@ struct FgaStartDialogView: View {
                     startSelectedMode()
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(selectedMode == .battle && activeBattleConfig == nil)
+                .disabled(selectedMode == .battle && (activeBattleConfig == nil || missingMaterialSelection))
             }
             .padding(14)
         }
@@ -88,6 +88,11 @@ struct FgaStartDialogView: View {
 
     private var activeBattleConfig: FgaBattleConfig? {
         serverConfigs.first { $0.id == selectedConfigId } ?? serverConfigs.first
+    }
+
+    private var missingMaterialSelection: Bool {
+        coordinator.prefs.serverPrefs(for: server).refill.shouldLimitMats
+            && (activeBattleConfig?.materials.isEmpty ?? true)
     }
 
     @ViewBuilder
@@ -195,7 +200,7 @@ struct FgaStartDialogView: View {
                 }
             }
             HStack {
-                Toggle("素材ドロップ数上限", isOn: refillBinding(\.shouldLimitMats))
+                Toggle("追跡素材の合計で停止", isOn: refillBinding(\.shouldLimitMats))
                 Spacer()
                 if coordinator.prefs.serverPrefs(for: server).refill.shouldLimitMats {
                     Stepper("\(coordinator.prefs.serverPrefs(for: server).refill.limitMats)個", value: refillBinding(\.limitMats), in: 1...999)
@@ -203,13 +208,21 @@ struct FgaStartDialogView: View {
                 }
             }
             HStack {
-                Toggle("礼装ドロップ数上限", isOn: refillBinding(\.shouldLimitCEs))
+                Toggle("星5礼装の枚数で停止", isOn: refillBinding(\.shouldLimitCEs))
                 Spacer()
                 if coordinator.prefs.serverPrefs(for: server).refill.shouldLimitCEs {
                     Stepper("\(coordinator.prefs.serverPrefs(for: server).refill.limitCEs)枚", value: refillBinding(\.limitCEs), in: 1...99)
                         .frame(width: 140)
                 }
             }
+            if missingMaterialSelection {
+                Text("「本体で編集」から追跡素材を1つ以上選んでください。")
+                    .font(.caption)
+                    .foregroundColor(.orange)
+            }
+            Text("ここで選んだ上限だけが新しい実行に適用されます。ベースYAMLからは画像照合用の設定・ページ位置のみを使い、停止上限や撮影設定は引き継ぎません。礼装ドロップの詳細通知で停止する設定は別項目です。")
+                .font(.caption)
+                .foregroundColor(.secondary)
         }
     }
 

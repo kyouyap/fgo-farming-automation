@@ -1,5 +1,6 @@
 //! All input paths converge here. Read-only inspection never calls send.
 pub mod confirmation;
+mod fga_loot;
 mod import_turns;
 mod migrate;
 pub mod monitor_pause;
@@ -52,6 +53,8 @@ pub enum Command {
     MaterialCandidates { image: PathBuf, drawable: PathBuf },
     /// Convert an FGA skillCommand string to a quest turns YAML fragment offline
     ImportTurns { skill_command: String },
+    /// Compile monitor reward settings from stdin JSON without touching a device
+    FgaLootPolicy,
     /// Print the quest notes exactly as parsed from the YAML
     Notes { yaml: PathBuf },
     /// Read one frame, or classify a saved PNG offline
@@ -1448,6 +1451,11 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         Command::MaterialCandidates { image, drawable } => {
             let result = crate::native_vision::material_candidates(image, drawable)?;
             println!("{result}");
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::FgaLootPolicy => {
+            let yaml = fga_loot::yaml(std::io::stdin().lock())?;
+            std::io::Write::write_all(&mut std::io::stdout().lock(), yaml.as_bytes())?;
             return Ok(ExitCode::SUCCESS);
         }
         Command::ImportTurns { skill_command } => {

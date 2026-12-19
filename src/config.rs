@@ -972,6 +972,8 @@ impl<'de> Deserialize<'de> for Runs {
 pub struct LootPolicy {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scroll_pages: Vec<crate::loot_pages::PageSpec>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_complete_grid: bool,
     #[serde(default)]
     pub templates: std::collections::BTreeMap<String, Vec<std::num::NonZeroU32>>,
     #[serde(default)]
@@ -1011,7 +1013,10 @@ pub struct MaterialGoal {
 
 impl LootPolicy {
     pub(crate) fn complete_grid(&self) -> bool {
-        self.five_star_ce || self.stop_at_materials.is_some() || !self.scroll_pages.is_empty()
+        self.require_complete_grid
+            || self.five_star_ce
+            || self.stop_at_materials.is_some()
+            || !self.scroll_pages.is_empty()
     }
 }
 
