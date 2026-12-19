@@ -219,8 +219,9 @@ enum FgaFineTuneTest {
         for (key, caption) in FgaFineTuneSettings.fixed {
             try expect(caption.category != .effective && !caption.text.isEmpty, "\(key) must explain why it is not effective")
         }
-        let labels = [FgaFineTuneCategory.effective, .noEffect, .compatOnly, .osReplaced, .unsupported, .displayOnly].map(\.label)
-        try expect(labels == ["実行に効く", "効果なし", "互換保存のみ", "OS置換", "非対応", "表示のみ"], "labels: \(labels)")
+        let labels = [FgaFineTuneCategory.effective, .noEffect, .compatOnly, .osReplaced, .unsupported, .displayOnly, .reference]
+            .map(\.label)
+        try expect(labels == ["実行に効く", "効果なし", "互換保存のみ", "OS置換", "非対応", "表示のみ", "参考"], "labels: \(labels)")
     }
 
     /// An effect this monitor does not know is never shown as effective.
@@ -473,9 +474,17 @@ enum FgaFineTuneTest {
         }
         try expect(base.caption { $0.recordingCaption } == baseReport.recordingCaption, "a report passes through")
         try expect(base.calibratedMargins == [76, 32, 80, 40], "base margins: \(String(describing: base.calibratedMargins))")
-        try expect(base.calibrationCaption == baseReport.gameAreaCaption()
-                   && base.calibrationCaption.text.hasPrefix("ベースYAMLのキャリブレーション: ")
-                   && base.calibrationCaption.text.contains("1024×512"), "base calibration: \(base.calibrationCaption)")
+        // Beside custom margins the base calibration is only where they load from.
+        let reference = base.calibrationCaption
+        try expect(reference.category == .reference && reference.text.contains("ベースYAMLのキャリブレーション")
+                   && reference.text.contains("現在のキャリブレーションから読み込む") && reference.text.contains("周回には使いません")
+                   && reference.text.contains("1024×512") && reference.text.contains("(76, 32)") && reference.text.contains("868×440")
+                   && reference.text.contains("左76・上32・右80・下40") && !reference.text.contains("使用"),
+                   "base calibration as reference: \(reference)")
+        // In the automatic area the same base crop is what runs.
+        let automatic = baseReport.gameAreaCaption()
+        try expect(automatic.category == .effective && automatic.text.contains("ゲーム画面として使用"),
+                   "automatic area: \(automatic)")
 
         let none = try settled()
         try expect(none.calibratedMargins == nil && none.calibrationCaption.category == .unsupported

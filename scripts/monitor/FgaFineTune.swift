@@ -1,9 +1,10 @@
 import Combine
 import Foundation
 
-/// How a Fine-Tune setting reaches the run (spec 4.1).
+/// How a Fine-Tune setting reaches the run (spec 4.1). `reference` marks
+/// information the run does not use.
 enum FgaFineTuneCategory: String {
-    case effective, noEffect, compatOnly, osReplaced, unsupported, displayOnly
+    case effective, noEffect, compatOnly, osReplaced, unsupported, displayOnly, reference
 
     var label: String {
         switch self {
@@ -13,6 +14,7 @@ enum FgaFineTuneCategory: String {
         case .osReplaced: return "OS置換"
         case .unsupported: return "非対応"
         case .displayOnly: return "表示のみ"
+        case .reference: return "参考"
         }
     }
 }
@@ -365,26 +367,42 @@ extension FgaFineTuneReport {
         }
     }
 
+    /// The reported window, crop and margins, when all three are complete.
+    private var areaGeometry: (window: [Int], crop: [Int], margins: String)? {
+        guard let window = gameArea.window, window.count == 2,
+              let crop = gameArea.crop, crop.count == 4,
+              let margins = gameArea.margins, margins.count == 4 else { return nil }
+        return (window, crop, "余白 左\(margins[0])・上\(margins[1])・右\(margins[2])・下\(margins[3])")
+    }
+
     func gameAreaCaption() -> FgaFineTuneCaption {
         switch gameArea.source {
         case "custom", "base":
-            guard let window = gameArea.window, window.count == 2,
-                  let crop = gameArea.crop, crop.count == 4,
-                  let margins = gameArea.margins, margins.count == 4 else {
+            guard let (window, crop, margins) = areaGeometry else {
                 return FgaFineTuneSettings.unavailableCaption
             }
             let origin = gameArea.source == "custom" ? "カスタムの余白" : "ベースYAMLのキャリブレーション"
             return FgaFineTuneCaption(
                 category: .effective,
                 text: "\(origin): ウインドウ \(window[0])×\(window[1]) の (\(crop[0]), \(crop[1])) から"
-                    + " \(crop[2])×\(crop[3]) をゲーム画面として使用"
-                    + "（余白 左\(margins[0])・上\(margins[1])・右\(margins[2])・下\(margins[3])）"
+                    + " \(crop[2])×\(crop[3]) をゲーム画面として使用（\(margins)）"
             )
         case "none":
             return FgaFineTuneCaption(category: .effective, text: "画像全体を使用（キャリブレーションなし）")
         default:
             return Self.rejected(rejection("game_area") ?? "ゲーム領域を適用できません")
         }
+    }
+
+    /// A base calibration that the run does not use: the source of
+    /// 「現在のキャリブレーションから読み込む」 beside custom margins.
+    var calibrationReference: FgaFineTuneCaption? {
+        guard gameArea.source == "base", let (window, crop, margins) = areaGeometry else { return nil }
+        return FgaFineTuneCaption(
+            category: .reference,
+            text: "ベースYAMLのキャリブレーション（「現在のキャリブレーションから読み込む」の読み込み元で、周回には使いません）:"
+                + " ウインドウ \(window[0])×\(window[1]) の (\(crop[0]), \(crop[1])) から \(crop[2])×\(crop[3])（\(margins)）"
+        )
     }
 
     var recordingCaption: FgaFineTuneCaption {
@@ -550,11 +568,13 @@ extension FgaFineTunePreviewModel {
     }
 
     /// The base calibration shown beside custom margins, or why they cannot
-    /// be entered.
+    /// be entered. The custom crop is what runs, so the base is a reference.
     var calibrationCaption: FgaFineTuneCaption {
         caption { report in
             switch report.gameArea.source {
-            case "base", "rejected":
+            case "base":
+                return report.calibrationReference ?? FgaFineTuneSettings.unavailableCaption
+            case "rejected":
                 return report.gameAreaCaption()
             case "none":
                 return FgaFineTuneCaption(
