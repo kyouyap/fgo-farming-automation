@@ -35,9 +35,11 @@ macro_rules! conflict {
     };
 }
 
-pub(crate) const NOT_DEPARTED: &str =
+const NOT_DEPARTED: &str =
     unread!("この実行が記録した出撃の直後ではないため、最初のWave・ターンとして扱いません");
 pub(crate) const RESUMED: &str = unread!("再開では出撃直後の推定を使いません");
+const OPENING: &str = unread!("出撃直後の戦闘画面が操作できる状態にそろいません");
+const TRACKING: &str = unread!("戦闘の途中でWave・ターンを確定できません");
 const STALE: &str = unread!("出撃を送信する前の画面です");
 const NO_COUNTER: &str = unread!("Wave表示が見えません");
 const NO_BASE: &str = unread!("追跡の基準となるWave表示がありません");
@@ -57,6 +59,15 @@ const STAGE_DIGITS: &str = conflict!(
     "BATTLE_STAGE_CONFLICT",
     "読めたWave・ターンの数字と追跡したWave・ターンが一致しません"
 );
+
+/// Why an unread frame that never reached the battle could not be used.
+pub(super) fn waiting_reason(s: &Battle) -> &'static str {
+    match (s.turn, s.opening_after) {
+        (0, None) => NOT_DEPARTED,
+        (0, Some(_)) => OPENING,
+        _ => TRACKING,
+    }
+}
 
 /// The frame as an ordinary battle at the attributed stage, or the decision
 /// when it cannot be attributed. Waiting keeps the reason for a timeout.
@@ -114,12 +125,12 @@ pub(super) fn attribute(
             STAGE_DIGITS
         }));
     }
-    if advance
-        && !s
-            .candidate
+    // The first frame of an advance waits for an identical second one.
+    let agreed = advance
+        && s.candidate
             .take()
-            .is_some_and(|first| crate::mirror::same_target(&first, o).is_ok())
-    {
+            .is_some_and(|first| crate::mirror::same_target(&first, o).is_ok());
+    if advance && !agreed {
         s.candidate = Some(o.clone());
         return wait(s, SETTLING);
     }

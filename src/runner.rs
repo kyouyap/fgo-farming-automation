@@ -970,8 +970,10 @@ impl Runner {
         Ok(d)
     }
     fn decide(&mut self, o: &Observation, j: &mut Journal, elapsed: Duration) -> Result<Decision> {
-        // Outside a departure this run recorded, unread digits never start a battle.
-        self.unread = (o.screen == battle::stage::UNREAD).then_some(battle::stage::NOT_DEPARTED);
+        // Unread digits never start a battle outside a departure this run
+        // recorded. Keep why, in case the wait ends in a timeout.
+        self.unread =
+            (o.screen == battle::stage::UNREAD).then(|| self.battle.unread_waiting_reason());
         if self.support_refresh_view.as_ref().is_some_and(|view| {
             !matches!(
                 o.screen.as_str(),

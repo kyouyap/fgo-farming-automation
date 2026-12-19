@@ -19,7 +19,7 @@ use std::{
 };
 
 enum Step {
-    Seen(Observation),
+    Seen(Box<Observation>),
     Png(Frame),
 }
 
@@ -31,16 +31,21 @@ struct Replay {
     sent: Vec<(String, serde_json::Value)>,
     now: Instant,
     pause: Duration,
+    /// Each pause after the departure lasts this long, to reach the timeout.
+    slow_after_start: Option<Duration>,
 }
 
 impl Device for Replay {
     fn observe(&mut self) -> Result<Observation> {
         match self.steps.pop_front().context("out of frames")? {
-            Step::Seen(o) => Ok(o),
+            Step::Seen(o) => Ok(*o),
             Step::Png(frame) => self.vision.observe(&frame, &self.catalog),
         }
     }
     fn send(&mut self, input: CheckedIntent) -> Result<()> {
+        if input.description() == "Start" {
+            self.pause = self.slow_after_start.unwrap_or(self.pause);
+        }
         self.sent
             .push((input.description(), input.arguments().clone()));
         Ok(())
@@ -48,8 +53,14 @@ impl Device for Replay {
     fn now(&self) -> Instant {
         self.now
     }
+    // Stretch only the polling pause between frames (250 ms). Waits for the
+    // feedback of an input come in chunks of at most 100 ms and keep their length.
     fn pause(&mut self, duration: Duration) {
-        self.now += duration.max(self.pause);
+        self.now += if duration >= Duration::from_millis(250) {
+            duration.max(self.pause)
+        } else {
+            duration
+        };
     }
     fn exhausted(&self) -> bool {
         self.steps.is_empty()
@@ -99,12 +110,12 @@ fn departure() -> Vec<Step> {
         ..Default::default()
     };
     vec![
-        Step::Seen(support(1)),
-        Step::Seen(support(2)),
-        Step::Seen(screen(3, "loading")),
-        Step::Seen(screen(4, "party")),
-        Step::Seen(screen(5, "party")),
-        Step::Seen(screen(6, "loading")),
+        Step::Seen(Box::new(support(1))),
+        Step::Seen(Box::new(support(2))),
+        Step::Seen(Box::new(screen(3, "loading"))),
+        Step::Seen(Box::new(screen(4, "party"))),
+        Step::Seen(Box::new(screen(5, "party"))),
+        Step::Seen(Box::new(screen(6, "loading"))),
     ]
 }
 
@@ -132,6 +143,7 @@ fn device(scene: &Scene, steps: Vec<Step>) -> Result<Replay> {
         sent: Vec::new(),
         now: Instant::now(),
         pause: Duration::ZERO,
+        slow_after_start: None,
     })
 }
 
@@ -190,10 +202,10 @@ fn unread_battles_outside_a_recorded_departure_never_send() -> Result<()> {
         &scene,
         (1..=6)
             .map(|id| {
-                Step::Seen(Observation {
+                Step::Seen(Box::new(Observation {
                     id,
                     ..unread.clone()
-                })
+                }))
             })
             .collect(),
     )?;
@@ -290,12 +302,12 @@ fn an_unread_battle_continues_after_its_own_input() -> Result<()> {
         },
     )?;
     let battle = |id, ready: &[u8], spent: &[u8]| {
-        Step::Seen(Observation {
+        Step::Seen(Box::new(Observation {
             id,
             ready: ready.to_vec(),
             spent: spent.to_vec(),
             ..unread.clone()
-        })
+        }))
     };
     let mut steps = departure();
     steps.extend([
@@ -330,5 +342,53 @@ fn an_unread_battle_continues_after_its_own_input() -> Result<()> {
         intents,
         ["PickFirst(0)", "Start", "Skill(1, 1)", "Skill(1, 2)"]
     );
+    Ok(())
+}
+
+#[test]
+fn an_opening_without_its_target_marker_times_out_with_the_reason() -> Result<()> {
+    let scene = scene();
+    let Step::Png(frame) = png(7, &scene.live) else {
+        unreachable!()
+    };
+    let unread = Vision::open()?.observe(
+        &frame,
+        &Catalog {
+            templates: scene.templates.path().into(),
+            mirrored: true,
+            ..Default::default()
+        },
+    )?;
+    assert!(unread.enemy_target.is_none());
+    let mut steps = departure();
+    steps.extend((7..=12).map(|id| {
+        Step::Seen(Box::new(Observation {
+            id,
+            ..unread.clone()
+        }))
+    }));
+    let mut device = device(&scene, steps)?;
+    device.slow_after_start = Some(Duration::from_secs(30));
+    let tmp = tempfile::tempdir()?;
+    let mut journal = Journal::open(tmp.path())?;
+    let run = journal.start(Path::new("q.yaml"), "digest")?;
+    let quest = QUEST.replace("actions: [{", "actions: [{enemy_target: 2}, {");
+    let mut runner = Runner::new(config::parse(&quest)?, run, None);
+    let error = drive(
+        &mut device,
+        &mut runner,
+        &mut journal,
+        &AtomicBool::new(false),
+    )
+    .unwrap_err()
+    .to_string();
+    let intents: Vec<_> = device
+        .sent
+        .iter()
+        .map(|(intent, _)| intent.as_str())
+        .collect();
+    assert_eq!(intents, ["PickFirst(0)", "Start"]);
+    assert!(error.starts_with("[BATTLE_STAGE_UNREAD]"), "{error}");
+    assert!(error.contains("そろいません"), "{error}");
     Ok(())
 }

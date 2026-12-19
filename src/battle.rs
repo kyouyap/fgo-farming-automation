@@ -176,6 +176,11 @@ impl Battle {
         self.unread
     }
 
+    /// The stop reason for an unread frame that the battle has not seen.
+    pub fn unread_waiting_reason(&self) -> &'static str {
+        stage::waiting_reason(self)
+    }
+
     pub(crate) fn skill_choice_pending(&self) -> bool {
         self.skill_choice.is_some()
     }
