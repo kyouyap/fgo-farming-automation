@@ -686,6 +686,8 @@ enum FgaSetupProbe {
               let windows = value as? [AXUIElement] else { return nil }
         var answer: Bool?
         for window in windows {
+            // The timeout is per element; a window element starts with the default (about 6 s).
+            AXUIElementSetMessagingTimeout(window, 0.5)
             var flag: CFTypeRef?
             guard AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute as CFString, &flag) == .success,
                   let minimized = flag as? Bool else { continue }
