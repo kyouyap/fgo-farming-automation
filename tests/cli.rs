@@ -640,3 +640,16 @@ fn live_support_crops_are_read_only_and_reject_changes() {
     offline_bridge("crops");
     offline_bridge("crops-iphone");
 }
+
+#[test]
+fn refill_only_is_an_explicit_repeat_refill_cli_option() {
+    let tool = env!("CARGO_BIN_EXE_fgo");
+    let help = std::process::Command::new(tool).args(["run", "--help"]).output().unwrap();
+    assert!(help.status.success());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("--stop-after-refill"));
+    let missing_context = std::process::Command::new(tool)
+        .args(["run", "untouched.yaml", "--stop-after-refill"])
+        .output().unwrap();
+    assert!(!missing_context.status.success());
+    assert!(String::from_utf8_lossy(&missing_context.stderr).contains("--repeat-refill"));
+}
