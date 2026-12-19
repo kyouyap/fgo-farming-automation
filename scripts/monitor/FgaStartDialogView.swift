@@ -76,7 +76,7 @@ struct FgaStartDialogView: View {
                     startSelectedMode()
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(selectedMode == .battle && activeBattleConfig == nil)
+                .disabled(selectedMode == .battle && (activeBattleConfig == nil || missingMaterialSelection))
             }
             .padding(14)
         }
@@ -88,6 +88,12 @@ struct FgaStartDialogView: View {
 
     private var activeBattleConfig: FgaBattleConfig? {
         serverConfigs.first { $0.id == selectedConfigId } ?? serverConfigs.first
+    }
+
+    private var missingMaterialSelection: Bool {
+        activeBattleConfig?.lootSource != .legacy
+            && coordinator.prefs.serverPrefs(for: server).refill.shouldLimitMats
+            && (activeBattleConfig?.materials.isEmpty ?? true)
     }
 
     @ViewBuilder
@@ -195,20 +201,43 @@ struct FgaStartDialogView: View {
                 }
             }
             HStack {
-                Toggle("素材ドロップ数上限", isOn: refillBinding(\.shouldLimitMats))
+                Toggle("追跡素材の合計で停止", isOn: refillBinding(\.shouldLimitMats))
                 Spacer()
                 if coordinator.prefs.serverPrefs(for: server).refill.shouldLimitMats {
                     Stepper("\(coordinator.prefs.serverPrefs(for: server).refill.limitMats)個", value: refillBinding(\.limitMats), in: 1...999)
                         .frame(width: 140)
                 }
             }
+            .disabled(activeBattleConfig?.lootSource == .legacy)
             HStack {
-                Toggle("礼装ドロップ数上限", isOn: refillBinding(\.shouldLimitCEs))
+                Toggle("星5礼装の枚数で停止", isOn: refillBinding(\.shouldLimitCEs))
                 Spacer()
                 if coordinator.prefs.serverPrefs(for: server).refill.shouldLimitCEs {
                     Stepper("\(coordinator.prefs.serverPrefs(for: server).refill.limitCEs)枚", value: refillBinding(\.limitCEs), in: 1...99)
                         .frame(width: 140)
                 }
+            }
+            .disabled(activeBattleConfig?.lootSource == .legacy)
+            if missingMaterialSelection {
+                Text("「本体で編集」から追跡素材を1つ以上選んでください。")
+                    .font(.caption)
+                    .foregroundColor(.orange)
+            }
+            let mode = activeBattleConfig?.lootSource ?? .automatic
+            Text("戦利品の設定元：\(mode.label)")
+                .font(.caption)
+            if mode == .legacy {
+                Text("選択中の周回はベースYAMLの追跡・上限・撮影で動きます。GUIの戦利品設定は適用されません。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            } else if mode == .automatic && activeBattleConfig?.macBinding?.baseYamlPath != nil {
+                Text("既存のYAMLにも戦利品設定がある場合は保護します。両方に設定がある場合は、周回設定で設定元を選ぶまで開始しません。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            } else {
+                Text("GUIの素材・上限・撮影を使い、基礎YAMLからは照合用の設定だけ引き継ぎます。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
             }
         }
     }
@@ -470,6 +499,14 @@ struct FgaUnresolvedRunModal: View {
     @State private var departed: Bool?
     @State private var victory: Bool?
     @State private var stock: String = ""
+    @State private var addedFruit: String = ""
+    @State private var addedCount: String = ""
+    @State private var approveBudget = false
+    @State private var outsideBattle = false
+    @State private var chosenPosition: String = ""
+    @State private var sameQuestVerified = false
+
+    private var busy: Bool { coordinator.settlingRun || coordinator.checkingResultsResume }
 
     private var stockNumber: Int? {
         let text = stock.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -477,6 +514,7 @@ struct FgaUnresolvedRunModal: View {
     }
 
     var body: some View {
+        ScrollView {
         VStack(alignment: .leading, spacing: 12) {
             if let item = coordinator.pendingUnresolved {
                 let open = item.snapshot.unresolved
@@ -486,6 +524,34 @@ struct FgaUnresolvedRunModal: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
                 Text(item.snapshot.detail).font(.callout)
+                Text(RecoveryGuidance.next(item.snapshot.stopKind ?? "")).font(.caption)
+                if let screen = item.snapshot.stoppedScreen {
+                    Text("停止時に記録した画面: \(screen == "refill" ? "連続出撃のAP不足" : "経験値リザルト")").font(.caption)
+                }
+                ForEach(item.snapshot.budgets ?? []) { budget in
+                    Text("\(budget.label)：消費確定 \(budget.confirmed.map { String($0) } ?? "—") / 予約 \(budget.reserved.map { String($0) } ?? "—") / 残り \(budget.left) / 上限 \(budget.limit)")
+                        .font(.caption.monospacedDigit())
+                }
+                if let kinds = item.snapshot.extendableFruits, !kinds.isEmpty {
+                    Picker("追加するリンゴの種類", selection: $addedFruit) {
+                        Text("選択してください").tag("")
+                        ForEach(kinds, id: \.self) { kind in
+                            Text(Budget(kind: kind, left: 0, limit: 0).label).tag(kind)
+                        }
+                    }
+                    TextField("追加する個数（1〜999、所持数ではありません）", text: $addedCount)
+                        .textFieldStyle(.roundedBorder)
+                    Toggle("表示の上限とは別に、この個数までの追加を許可する", isOn: $approveBudget)
+                    Button("追加予算を保存（ここでは操作しない）") {
+                        if let count = UInt32(addedCount) {
+                            coordinator.editStoppedRun(snapshot: item.snapshot, selection: item.selection,
+                                                       fruit: addedFruit, count: count)
+                        }
+                        approveBudget = false
+                    }
+                    .disabled(busy || !approveBudget || !kinds.contains(addedFruit)
+                              || !(1...999).contains(UInt32(addedCount) ?? 0))
+                }
 
                 if let fruit = open?.fruitLabel {
                     Text("同じ回復を二度押さないよう、ゲームに表示された残数を入力してください。ここで回復は行いません。")
@@ -506,6 +572,40 @@ struct FgaUnresolvedRunModal: View {
                         Text("勝利した").tag(true as Bool?)
                         Text("中断・敗北した").tag(false as Bool?)
                     }
+                }
+                if open?.battle == true && open?.support == false && open?.loot == false
+                    && open?.spell == false && open?.fruit == nil && victory == nil {
+                    Toggle("実機で戦闘画面を抜けたことを確認した", isOn: $outsideBattle)
+                    Button("勝敗不明のまま終了") {
+                        coordinator.editStoppedRun(snapshot: item.snapshot, selection: item.selection, closeUnknown: true)
+                    }.disabled(!outsideBattle || busy)
+                }
+                if !item.snapshot.recoveryOptions.isEmpty && open?.fruit == nil && open?.spell != true {
+                    let candidates = item.snapshot.recoveryOptions.filter { mode in
+                        open?.needsInput != true || (open?.battle == true && mode == "results")
+                            || ((open?.battle == true || open?.support == true) && mode == "battle")
+                    }
+                    if !candidates.isEmpty {
+                        Picker("今表示している、同じクエストの画面", selection: $chosenPosition) {
+                            Text("選択してください").tag("")
+                            ForEach(candidates, id: \.self) { mode in
+                                Text(RecoveryGuidance.modeLabel(mode)).tag(mode)
+                            }
+                        }
+                        if chosenPosition == "refill" {
+                            Toggle("同じクエストの連続出撃で出たAP不足画面だと確認した", isOn: $sameQuestVerified)
+                            Text("AP不足ダイアログだけではクエスト名を判別できません。").font(.caption)
+                        }
+                        Text("連続サポートは選ぶと即出撃する場合があります。起動時に現在画面を再確認します。")
+                            .font(.caption)
+                        Button("選んだ位置から再開") {
+                            coordinator.resumePosition(chosenPosition, snapshot: item.snapshot, selection: item.selection)
+                        }.disabled(!candidates.contains(chosenPosition) || busy
+                                   || (chosenPosition == "refill" && !sameQuestVerified))
+                    }
+                }
+                if let open, !open.closingNote.isEmpty {
+                    Text(open.closingNote).font(.caption).foregroundColor(.orange)
                 }
                 if !coordinator.settlementError.isEmpty {
                     Text(coordinator.settlementError).font(.caption).foregroundColor(.red)
@@ -532,16 +632,12 @@ struct FgaUnresolvedRunModal: View {
                                 departed: departed, victory: victory, stock: stockNumber, close: true)
                         }
                         .disabled(coordinator.settlingRun)
-                    } else if item.snapshot.canCheckResume {
-                        Button("リザルトから再開") {
-                            coordinator.resumeResults(snapshot: item.snapshot, selection: item.selection)
-                        }
-                        .disabled(coordinator.checkingResultsResume || coordinator.settlingRun)
-                        Button("サポート選択から再開") {
-                            coordinator.resumeSupport(snapshot: item.snapshot, selection: item.selection)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(coordinator.checkingResultsResume || coordinator.settlingRun)
+                    } else if open != nil {
+                        Button("この実行を終了", role: .destructive) {
+                            coordinator.settleUnresolvedRun(snapshot: item.snapshot, selection: item.selection,
+                                departed: nil, victory: nil, stock: nil, close: true)
+                        }.disabled(busy)
+
                     }
                 }
                 if open?.canSettleStockAndResume == true {
@@ -552,6 +648,7 @@ struct FgaUnresolvedRunModal: View {
             }
         }
         .padding(18)
+        }
     }
 }
 

@@ -26,6 +26,32 @@ enum FgaStoreTest {
 
         let store = FgaStore(dirRoot: tmp)
 
+        // Malformed Android card fields must not turn into defaults.
+        let invalidFields: [(String, String)] = [
+            ("card_priority", "[]"), ("card_priority", "null"),
+            ("servant_priority", "{}"), ("chain_priority", "null"),
+            ("use_servant_priority", "1"), ("use_chain_priority", "\"true\""),
+            ("use_chain_priority", "null"), ("shuffle_cards_wave", "true"),
+            ("shuffle_cards_wave", "3.5"), ("shuffle_cards_wave", "\"3\""),
+            ("shuffle_cards_wave", "0"), ("shuffle_cards_wave", "256")
+        ]
+        for (key, raw) in invalidFields {
+            let json = "{\"\(key)\":\(raw)}"
+            var errorText: String?
+            do {
+                _ = try store.importAndroidFgaJSON(Data(json.utf8))
+            } catch {
+                errorText = error.localizedDescription
+            }
+            try expect(errorText?.contains(key) == true, "expected field-specific rejection for \(json)")
+        }
+        let emptyCardFields = #"{"card_priority":"","servant_priority":"","chain_priority":"","use_servant_priority":false,"use_chain_priority":true,"shuffle_cards_wave":1}"#
+        let emptyDefaults = try store.importAndroidFgaJSON(Data(emptyCardFields.utf8))[0]
+        try expect(emptyDefaults.cardPriority == "WB, WA, WQ, B, A, Q, RB, RA, RQ", "missing Android affinity fallback")
+        try expect(emptyDefaults.servantPriority == "1,2,3,4,5,6" && emptyDefaults.chainPriority == FgaBattleConfig().chainPriority
+                   && !emptyDefaults.useServantPriority && emptyDefaults.useChainPriority
+                   && emptyDefaults.shuffleCardsWave == 1, "valid card defaults/typed settings were not retained")
+
         // 1. All 113 prefs keys round-trip
         var prefs = store.loadPrefs()
         prefs.onboardingCompletedVersion = 2

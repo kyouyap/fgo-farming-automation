@@ -53,6 +53,8 @@ enum Action {
         process_token: Option<String>,
         #[arg(long)]
         pause_epoch: Option<u64>,
+        #[arg(long)]
+        revision: Option<i64>,
     },
     Departure {
         run_id: String,
@@ -85,6 +87,16 @@ enum Action {
         slot: u8,
         #[arg(value_parser = ["approve", "reject"])]
         answer: String,
+    },
+    /// Extend a stopped run's existing ordinary apple budget; does not connect or start.
+    ExtendAppleBudget {
+        run_id: String,
+        #[arg(long)]
+        revision: i64,
+        #[arg(long, value_enum)]
+        fruit: Fruit,
+        #[arg(long)]
+        additional: u32,
     },
     Preflight,
     ResumeOptions,
@@ -150,7 +162,26 @@ struct Run {
     finished: bool,
     usage: Usage,
     #[serde(default)]
+    apple_extensions: Vec<(Fruit, u32)>,
+    #[serde(default)]
     reason: String,
+}
+
+impl Run {
+    fn origin_can_extend(&self, config: Option<&config::Quest>) -> bool {
+        config.is_some_and(|q| {
+            q.mirrored
+                && !q.confirm_departure
+                && (matches!(q.runs, Runs::Unlimited)
+                    || fgo::runner::bounded_exp_resume_profile(q, self.wins))
+                && q.repeat_slot_allowed(self.verified_party_slot)
+        }) && self.loot_progress.is_none()
+            && self.spell_slot.is_none()
+            && self.flow_reserved.is_empty()
+            && !self.party_switch_reserved
+            && !self.manual_party_pending
+            && (self.departure == 0 || self.last_victory == Some(self.departure))
+    }
 }
 
 #[derive(Serialize)]
@@ -197,6 +228,10 @@ struct Snapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     can_start: Option<bool>,
     can_check_resume: bool,
+    stop_kind: &'static str,
+    stopped_screen: Option<&'static str>,
+    resume_candidates: Vec<&'static str>,
+    extendable_fruits: Vec<Fruit>,
     #[serde(skip_serializing_if = "Option::is_none")]
     unresolved: Option<Unresolved>,
 }
@@ -228,6 +263,8 @@ struct Budget {
     kind: Fruit,
     left: u32,
     limit: u32,
+    confirmed: u32,
+    reserved: u32,
 }
 
 #[derive(Serialize)]
@@ -307,12 +344,20 @@ impl Selection {
 fn budgets(apples: &[Apple], usage: &Usage) -> Vec<Budget> {
     apples
         .iter()
-        .map(|apple| Budget {
-            kind: apple.kind,
-            limit: apple.limit,
-            left: apple
-                .limit
-                .saturating_sub(usage.counts.get(&apple.kind).copied().unwrap_or_default()),
+        .map(|apple| {
+            let debited = usage.counts.get(&apple.kind).copied().unwrap_or_default();
+            let reserved = if usage.pending == Some(apple.kind) {
+                usage.pending_quantity.unwrap_or(1)
+            } else {
+                0
+            };
+            Budget {
+                kind: apple.kind,
+                limit: apple.limit,
+                left: apple.limit.saturating_sub(debited),
+                confirmed: debited.saturating_sub(reserved),
+                reserved,
+            }
         })
         .collect()
 }
@@ -779,7 +824,16 @@ fn read_snapshot(
         (
             "終了",
             failed.map_or_else(
-                || "この周回は終了しました".into(),
+                || {
+                    if events.first().is_some_and(|e| {
+                        e.name.starts_with("Finish") || e.name == "CloseUnknownBattle"
+                    }) && !run.reason.is_empty()
+                    {
+                        run.reason.clone()
+                    } else {
+                        "この周回は終了しました".into()
+                    }
+                },
                 |error| format!("新しい周回を開始できませんでした。{error}"),
             ),
         )
@@ -842,9 +896,9 @@ fn read_snapshot(
         };
         (state, format!("{detail}  ·  ログ更新{age}秒前"))
     } else {
-        let stopped = events
-            .first()
-            .filter(|event| event.name.starts_with("Stop("));
+        let stopped = events.first().filter(|event| {
+            event.name.starts_with("Stop(") || event.name.starts_with("ExtendAppleBudget(")
+        });
         let newer = stopped.zip(start).is_some_and(|(event, start)| {
             start
                 .duration_since(UNIX_EPOCH)
@@ -962,15 +1016,21 @@ fn read_snapshot(
             }
             modes.retain(|mode| match *mode {
                 "support" | "party" => true,
-                "repeat" => (mirrored_resume
-                    || (run.repeat_support_pending
-                        && fgo::runner::bounded_exp_resume_profile(config, run.wins)))
-                    && config.repeat_slot_allowed(run.verified_party_slot),
+                "repeat" => {
+                    (mirrored_resume
+                        || (run.repeat_support_pending
+                            && fgo::runner::bounded_exp_resume_profile(config, run.wins)))
+                        && config.repeat_slot_allowed(run.verified_party_slot)
+                }
                 "refill" => {
                     automatic_repeat
                         && config.repeat_slot_allowed(run.verified_party_slot)
                         && (config.natural_ap_wait_secs.is_some()
                             || config.apples.iter().any(|apple| apple.limit > 0))
+                        || (!config.confirm_departure
+                            && !run.apple_extensions.is_empty()
+                            && fgo::runner::bounded_exp_resume_profile(config, run.wins)
+                            && config.repeat_slot_allowed(run.verified_party_slot))
                 }
                 "battle" => {
                     mirrored_resume
@@ -1047,6 +1107,7 @@ fn read_snapshot(
         detail = format!("{message}。{detail}");
     }
     let can_check_resume = !modes.is_empty();
+    let resume_candidates = modes.clone();
     if !verify_resume {
         modes.clear();
     }
@@ -1059,7 +1120,88 @@ fn read_snapshot(
         None if !live => config.as_ref().ok().map(|config| config.apples.as_slice()),
         None => None,
     };
-    let budget = apples.map(|apples| budgets(apples, &run.usage));
+    let budget = apples.map(|apples| {
+        budgets(
+            &fgo::journal::extended_apples(apples, &run.apple_extensions),
+            &run.usage,
+        )
+    });
+    let short_fruit = fgo::recovery::short_budget_fruit(&detail);
+    let just_extended = events
+        .first()
+        .is_some_and(|event| event.name.starts_with("ExtendAppleBudget("));
+    let stop_kind = if live {
+        "running"
+    } else if run.finished {
+        "finished"
+    } else if run.usage.pending.is_some() || run.usage.selection.is_some() {
+        "refill_unconfirmed"
+    } else if run.initial_support_pending {
+        "support_unconfirmed"
+    } else if run.active {
+        "battle_unconfirmed"
+    } else if detail.starts_with("[AP_NO_BUDGET]") || short_fruit.is_some() {
+        if just_extended {
+            "budget_extended"
+        } else if apples.is_none_or(|items| items.iter().all(|a| a.limit == 0)) {
+            "refill_disabled"
+        } else {
+            "budget_exhausted"
+        }
+    } else if detail.starts_with("[AP_STOCK_INSUFFICIENT]") {
+        "stock_insufficient"
+    } else if detail.starts_with("[AP_BATCH_TOO_SMALL]") {
+        "batch_too_small"
+    } else if detail.starts_with("AP不足・りんご上限") {
+        "refill_cause_unknown"
+    } else if detail.contains("ミラーリング接続") || detail.contains("ミラーリング未接続")
+    {
+        "mirror_disconnected"
+    } else if detail.contains("権限") || detail.contains("permission") {
+        "permission_missing"
+    } else if state == "設定を確認" {
+        "settings_mismatch"
+    } else if detail.contains("画面") || detail.contains("表示サイズ") {
+        "screen_mismatch"
+    } else if !run.id.is_empty() {
+        "stopped"
+    } else {
+        "ready"
+    };
+    let stopped_screen = match stop_kind {
+        "budget_exhausted"
+        | "budget_extended"
+        | "refill_disabled"
+        | "stock_insufficient"
+        | "batch_too_small"
+        | "refill_cause_unknown" => Some("refill"),
+        _ if detail.starts_with("[RESULT_EXP_STALLED]") => Some("exp"),
+        _ => None,
+    };
+    let extendable_fruits = if !busy
+        && stop_kind == "budget_exhausted"
+        && events
+            .first()
+            .is_some_and(|event| event.name.starts_with("Stop("))
+        && run.origin_can_extend(config.ok())
+        && (short_fruit.is_some()
+            || budget
+                .as_ref()
+                .is_some_and(|items| items.iter().all(|a| a.left == 0)))
+    {
+        apples
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|a| {
+                (a.kind != Fruit::Quartz
+                    && a.limit > 0
+                    && short_fruit.is_none_or(|kind| kind == a.kind))
+                .then_some(a.kind)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let legacy = |field: fn(&Budget) -> u32| {
         budget.as_ref().map(|budget| {
             [Fruit::Bronze, Fruit::Silver].map(|kind| {
@@ -1131,6 +1273,10 @@ fn read_snapshot(
         budgets: budget,
         can_start: selection.explicit.then_some(can_start),
         can_check_resume,
+        stop_kind,
+        stopped_screen,
+        resume_candidates,
+        extendable_fruits,
         unresolved,
     })
 }
@@ -1209,6 +1355,7 @@ fn control(
     digest: Option<&str>,
     process_token: Option<&str>,
     pause_epoch: Option<u64>,
+    revision: Option<i64>,
 ) -> Result<()> {
     use std::os::unix::process::CommandExt;
 
@@ -1311,6 +1458,15 @@ fn control(
             _ => bail!("再開位置を選択してください"),
         };
         command.args(["resume", id]).args(flag);
+        if let Some(revision) = revision {
+            ensure!(
+                snapshot
+                    .unresolved
+                    .is_some_and(|item| item.revision == revision),
+                "表示後に台帳が変わりました。再開位置を選び直してください"
+            );
+            command.args(["--expected-revision", &revision.to_string()]);
+        }
     }
 
     let folder = selection
@@ -1378,6 +1534,7 @@ fn control(
     _: Option<&str>,
     _: Option<&str>,
     _: Option<u64>,
+    _: Option<i64>,
 ) -> Result<()> {
     bail!("この環境ではモニターから操作できません")
 }
@@ -1454,6 +1611,7 @@ fn main() -> Result<()> {
             digest,
             process_token,
             pause_epoch,
+            revision,
         }) => control(
             &selection,
             &run_id,
@@ -1462,6 +1620,7 @@ fn main() -> Result<()> {
             digest.as_deref(),
             process_token.as_deref(),
             pause_epoch,
+            revision,
         ),
         Some(Action::Quartz {
             run_id,
@@ -1554,6 +1713,30 @@ fn main() -> Result<()> {
                 close,
             },
         ),
+        Some(Action::ExtendAppleBudget {
+            run_id,
+            revision,
+            fruit,
+            additional,
+        }) => {
+            ensure!(
+                selection.explicit && selection.run_id.as_deref() == Some(run_id.as_str()),
+                "対象の設定と実行IDを選んでください"
+            );
+            let snapshot = read_snapshot(&selection, true, false)?;
+            ensure!(
+                snapshot.run_id == run_id
+                    && snapshot.extendable_fruits.contains(&fruit)
+                    && snapshot
+                        .unresolved
+                        .is_some_and(|item| item.revision == revision),
+                "停止時の台帳または回復上限を確認してください"
+            );
+            let digest = check_profile(&selection, &selection.profile)?;
+            fgo::journal::Journal::open(&selection.root.join(".local"))?
+                .extend_apple_budget(&run_id, revision, &digest, fruit, additional)?;
+            Ok(())
+        }
         Some(Action::Preflight) => {
             println!("{}", serde_json::to_string(&preflight(&selection)?)?);
             Ok(())

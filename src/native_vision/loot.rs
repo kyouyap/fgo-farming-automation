@@ -5,6 +5,35 @@ use crate::{catalog::Catalog, config::FIVE_STAR_CE};
 use anyhow::{Context, Result};
 use std::{collections::BTreeMap, fs::File};
 
+pub(crate) fn material_key(name: &str) -> Option<&'static str> {
+    let name = match name {
+        "Lantern" => "GhostLantern",
+        "Crystal" => "OctupletCrystal",
+        "Jewel" => "SerpentJewel",
+        "Baby" => "HomunculusBaby",
+        "Shell" => "ShellOfReminiscence",
+        "Ice" => "EternalIce",
+        "Ring" => "GiantRing",
+        "Steel" => "AuroraSteel",
+        "Scale" => "DragonScale",
+        "Root" => "SpiritRoot",
+        "Horn" => "YoungHorn",
+        "Tear" => "TearStone",
+        "Lamp" => "LampOfEvilSealing",
+        "Wine" => "MysteriousWine",
+        "Mirror" => "TsukumoMirror",
+        "Egg" => "EggOfTruth",
+        "Fruit" => "FruitOfEternity",
+        _ => name,
+    };
+    pins::PINS.lines().find_map(|line| {
+        let mut parts = line.split_ascii_whitespace();
+        let official = parts.next()?;
+        let key = parts.next()?;
+        official.eq_ignore_ascii_case(name).then_some(key)
+    })
+}
+
 const COLUMNS: [usize; 7] = [232, 438, 644, 851, 1057, 1263, 1469];
 const ROWS: [usize; 2] = [131, 344];
 const MATCH: f64 = 0.98;

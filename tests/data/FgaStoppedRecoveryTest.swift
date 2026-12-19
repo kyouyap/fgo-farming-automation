@@ -14,6 +14,13 @@ struct FgaStoppedRecoveryTest {
             Data(#"{"support":false,"battle":true,"loot":false,"spell":false,"revision":15}"#.utf8))
         precondition(uncertainBattle.needsInput && !uncertainBattle.canSettleStockAndResume)
         precondition(uncertainBattle.arguments(run: "one", stock: nil, departed: nil, victory: nil, close: true) == nil)
+        let explanations = ["permission_missing", "mirror_disconnected", "battle_unconfirmed",
+                            "refill_unconfirmed", "screen_mismatch", "finished"].map(RecoveryGuidance.next)
+        precondition(Set(explanations).count == explanations.count)
+        precondition(RecoveryGuidance.extensionArguments(run: "one", revision: 14, offered: ["bronze"], fruit: "bronze", count: 0) == nil)
+        precondition(RecoveryGuidance.extensionArguments(run: "one", revision: 14, offered: ["quartz"], fruit: "quartz", count: 4) == nil)
+        precondition(RecoveryGuidance.extensionArguments(run: "one", revision: 14, offered: ["bronze"], fruit: "bronze", count: 4)
+            == ["extend-apple-budget", "one", "--revision", "14", "--fruit", "bronze", "--additional", "4"])
         print("Stopped recovery form: explicit stock, pinned revision, no automatic win or close")
     }
 }

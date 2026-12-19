@@ -1,5 +1,6 @@
 //! All input paths converge here. Read-only inspection never calls send.
 pub mod confirmation;
+mod fga_loot;
 mod import_turns;
 mod migrate;
 pub mod monitor_pause;
@@ -52,6 +53,8 @@ pub enum Command {
     MaterialCandidates { image: PathBuf, drawable: PathBuf },
     /// Convert an FGA skillCommand string to a quest turns YAML fragment offline
     ImportTurns { skill_command: String },
+    /// Compile monitor reward settings from stdin JSON without touching a device
+    FgaLootPolicy,
     /// Print the quest notes exactly as parsed from the YAML
     Notes { yaml: PathBuf },
     /// Read one frame, or classify a saved PNG offline
@@ -117,6 +120,8 @@ pub enum Command {
     /// Resume a stopped run with the same settings and remaining limits
     Resume {
         id: String,
+        #[arg(long, conflicts_with = "close")]
+        expected_revision: Option<i64>,
         #[arg(long)]
         close: bool,
         /// Confirm the same account, quest and party on turn one. A pending support pick will count as one departure after verification.
@@ -1450,6 +1455,11 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
             println!("{result}");
             return Ok(ExitCode::SUCCESS);
         }
+        Command::FgaLootPolicy => {
+            let yaml = fga_loot::yaml(std::io::stdin().lock())?;
+            std::io::Write::write_all(&mut std::io::stdout().lock(), yaml.as_bytes())?;
+            return Ok(ExitCode::SUCCESS);
+        }
         Command::ImportTurns { skill_command } => {
             let yaml = import_turns::yaml(skill_command)?;
             std::io::Write::write_all(&mut std::io::stdout().lock(), yaml.as_bytes())?;
@@ -1494,7 +1504,25 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         }
     };
     let yaml = fs::read_to_string(&path).with_context(|| path.display().to_string())?;
-    let (q, cat, digest) = load_yaml(&yaml, root, matches!(cmd, Command::Inspect { .. }))?;
+    let (mut q, cat, digest) = load_yaml(&yaml, root, matches!(cmd, Command::Inspect { .. }))?;
+    let mut expanded_ap_budget = false;
+    if let Command::Resume {
+        id,
+        expected_revision,
+        ..
+    } = &cmd
+    {
+        let ledger = journal.as_ref().context("台帳がありません")?;
+        if let Some(revision) = expected_revision {
+            ledger.verify_revision(id, *revision)?;
+        }
+        let previous = ledger.get(id)?;
+        ensure!(previous.digest == digest, "設定・手本が変更されています");
+        if !previous.apple_extensions.is_empty() {
+            q.apples = crate::journal::extended_apples(&q.apples, &previous.apple_extensions);
+            expanded_ap_budget = true;
+        }
+    }
     if let Command::Run {
         expected_digest: Some(expected),
         previous_run,
@@ -1624,7 +1652,14 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
             q.mirrored
                 && !q.confirm_departure
                 && (q.apples.iter().any(|a| a.limit > 0) || q.natural_ap_wait_secs.is_some())
-                && matches!(q.runs, config::Runs::Unlimited)
+                && (matches!(q.runs, config::Runs::Unlimited)
+                    || (expanded_ap_budget
+                        && match &cmd {
+                            Command::Resume { id, .. } => {
+                                crate::runner::bounded_exp_resume_profile(&q, j.get(id)?.wins)
+                            }
+                            _ => false,
+                        }))
                 && first.capture_origins.is_some()
                 && matches!(first.screen.as_str(), "refill_top" | "refill"),
             "連続出撃のAP不足画面が必要です"

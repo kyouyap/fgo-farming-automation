@@ -332,8 +332,8 @@ def test_select_profile_and_history_with_separate_budgets(repo, profiles):
     assert current['modes'] == [] and current['canCheckResume']
     assert invoke('resume-options')['modes'] == ['support']
     assert current['budgets'] == [
-        {'kind': 'gold', 'left': 3, 'limit': 4},
-        {'kind': 'blue', 'left': 0, 'limit': 6},
+        {'kind': 'gold', 'left': 3, 'limit': 4, 'confirmed': 1, 'reserved': 0},
+        {'kind': 'blue', 'left': 0, 'limit': 6, 'confirmed': 8, 'reserved': 0},
     ]
     assert [run['id'] for run in current['runs']] == ['current', 'older']
 
@@ -362,7 +362,7 @@ def test_yaml_edits_keep_original_budget_and_identity(repo, profiles):
             profile.write_text(edited)
         status = invoke()
         assert status['quest'] == '三波テスト'
-        assert status['budgets'][0] == {'kind': 'gold', 'left': 3, 'limit': 4}
+        assert status['budgets'][0] == {'kind': 'gold', 'left': 3, 'limit': 4, 'confirmed': 1, 'reserved': 0}
         assert not status['canCheckResume'] and status['modes'] == []
         assert invoke('resume-options')['modes'] == []
         assert invoke(run='old')['state'] == '終了'
@@ -1112,3 +1112,57 @@ def test_close_unknown_battle_refuses_other_pending_records(repo, profiles, pend
     assert not launches.exists()
     with sqlite3.connect(repo / '.local/runs.sqlite3') as db:
         assert not db.execute("select finished from runs where id='abcd01'").fetchone()[0]
+
+
+def test_budget_stop_extension_revision_and_recovery_options(repo, default_profile, binary, native_runner):
+    # The legacy fixture already has 11 wins. Preserve them and all 10 debits.
+    profile = repo / 'examples/lancer-vi.yaml'
+    profile.write_text(re.sub(r"^apples: .*$", "apples: [{type: bronze, limit: 10}]", profile.read_text(), flags=re.M))
+    db = repo / '.local/runs.sqlite3'
+    with sqlite3.connect(db) as con:
+        data = json.loads(con.execute("select state from runs where id='test'").fetchone()[0])
+        data.update(profile=run_profile(profile), digest='a' * 64, reason='[AP_NO_BUDGET] AP不足',
+                    active=False, finished=False, wins=11, departure=11, last_victory=11,
+                    repeat_support_pending=True, usage={'counts': {'bronze': 10}})
+        con.execute("update runs set state=?,finished=0 where id='test'", (json.dumps(data),))
+        con.execute("insert into events(id,departure,event) values ('test',11,'Stop(AP_NO_BUDGET)')")
+    exe = repo / 'target/debug/fgo'
+    exe.parent.mkdir(parents=True)
+    shutil.copy(native_runner, exe)
+    (repo / '.local/digest').write_text('a' * 64 + '\n')
+    base = [binary, '--root', repo, '--profile', profile, '--run', 'test']
+    read = lambda: json.loads(subprocess.check_output(base, text=True))
+    shown = read()
+    assert shown['stopKind'] == 'budget_exhausted'
+    assert shown['budgets'][0] == {'kind': 'bronze', 'limit': 10, 'left': 0, 'confirmed': 10, 'reserved': 0}
+    old = shown['unresolved']['revision']
+    change = lambda revision, fruit, count: subprocess.run(
+        [*base, 'extend-apple-budget', 'test', '--revision', str(revision), '--fruit', fruit, '--additional', str(count)],
+        capture_output=True)
+    for fruit, count in [('bronze', 0), ('quartz', 4), ('silver', 4), ('bronze', 1000)]:
+        assert change(old, fruit, count).returncode != 0
+    assert change(old, 'bronze', 4).returncode == 0
+    after = read()
+    assert after['wins'] == after['departures'] == 11
+    assert after['budgets'][0] == {'kind': 'bronze', 'limit': 14, 'left': 4, 'confirmed': 10, 'reserved': 0}
+    assert change(old, 'bronze', 4).returncode != 0
+    assert change(after['unresolved']['revision'], 'bronze', 4).returncode != 0
+    options = json.loads(subprocess.check_output([*base, 'resume-options'], text=True))
+    assert 'refill' in options['modes'] and 'repeat' in options['modes']
+    # Budget mutation only changes ledger. A second, deliberately selected
+    # control operation may launch the fixture runner but must pin revision.
+    launched = repo / '.local/mock-launches'
+    assert not launched.exists()
+    resume = lambda revision: subprocess.run(
+        [*base, 'control', 'test', str(options['pid']), 'refill', '--revision', str(revision)],
+        capture_output=True, text=True, timeout=5)
+    assert resume(old).returncode != 0
+    assert not launched.exists()
+    result = resume(after['unresolved']['revision'])
+    assert result.returncode == 0, result.stderr
+    for _ in range(100):
+        if launched.exists():
+            break
+        time.sleep(.01)
+    assert launched.read_text().splitlines() == [
+        'resume', 'test', '--repeat-refill', '--expected-revision', str(after['unresolved']['revision'])]

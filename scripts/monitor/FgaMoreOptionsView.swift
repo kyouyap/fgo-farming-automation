@@ -33,7 +33,11 @@ struct FgaMoreOptionsView: View {
                 }
 
                 Toggle("ドロップ画面をスクリーンショット保存 (screenshotDrops)", isOn: binding(\.screenshotDrops))
-                Toggle("未加工のフルスクリーンで保存 (screenshotDropsUnmodified)", isOn: binding(\.screenshotDropsUnmodified))
+                Toggle("ウインドウ全体を未加工で保存 (screenshotDropsUnmodified)", isOn: binding(\.screenshotDropsUnmodified))
+                    .disabled(!coordinator.prefs.screenshotDrops)
+                Text("未加工を選ばない場合は照合に使ったゲーム領域だけを保存します。戦利品撮影と絆の撮影は別設定です。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
                 Toggle("絆レベルアップ演出を保存 (screenshotBond)", isOn: binding(\.screenshotBond))
                 Toggle("周回中の画面を録画 (recordScreen)", isOn: binding(\.recordScreen))
             }

@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 final class FgaStore {
     let dirRoot: URL
@@ -132,52 +133,81 @@ final class FgaStore {
     private func decodeConfigObject(_ dict: [String: Any], rawData: Data) throws -> FgaBattleConfig {
         let isAndroidWire = dict.keys.contains { key in
             key.hasPrefix("autoskill_") || key.hasPrefix("support_") || key.hasPrefix("battle_config_") ||
-            key == "spam_x" || key == "auto_skill_rearrange_cards" || key == "auto_skill_brave_chains"
+            key == "spam_x" || [
+                "card_priority", "servant_priority", "chain_priority", "shuffle_cards", "shuffle_cards_wave",
+                "use_servant_priority", "use_chain_priority", "use_servant_priority_per_wave",
+                "use_chain_priority_per_wave", "auto_skill_rearrange_cards", "auto_skill_brave_chains"
+            ].contains(key)
         }
         if !isAndroidWire, let internalCfg = try? decoder.decode(FgaBattleConfig.self, from: rawData) {
             var copy = internalCfg
             if copy.id.isEmpty { copy.id = UUID().uuidString }
             return copy
         }
-        return decodeAndroidFgaMap(dict)
+        return try decodeAndroidFgaMap(dict)
     }
 
-    private func decodeAndroidFgaMap(_ map: [String: Any]) -> FgaBattleConfig {
+    private func decodeAndroidFgaMap(_ map: [String: Any]) throws -> FgaBattleConfig {
+        func invalid(_ key: String) -> NSError {
+            NSError(domain: "FgaStore", code: 11, userInfo: [NSLocalizedDescriptionKey: "カード設定 \(key) の値に未対応です。設定を破棄せず取込を中止しました。"])
+        }
+        func optionalText(_ key: String) throws -> String? {
+            guard let raw = map[key] else { return nil }
+            guard let value = raw as? String else { throw invalid(key) }
+            return value.isEmpty ? nil : value
+        }
+        func optionalBoolean(_ key: String) throws -> Bool? {
+            guard let raw = map[key] else { return nil }
+            guard let value = raw as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID() else { throw invalid(key) }
+            return value.boolValue
+        }
+        func optionalWave(_ key: String) throws -> Int? {
+            guard let raw = map[key] else { return nil }
+            guard let value = raw as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(),
+                  let wave = Int(exactly: value.doubleValue), (1...255).contains(wave) else { throw invalid(key) }
+            return wave
+        }
+        func flags(_ key: String) throws -> [Bool] {
+            guard let raw = map[key] else { return [] }
+            guard let text = raw as? String else { throw invalid(key) }
+            if text.isEmpty { return [] }
+            return try text.split(separator: ",", omittingEmptySubsequences: false).map { value in
+                guard value == "T" || value == "F" else { throw invalid(key) }
+                return value == "T"
+            }
+        }
         var cfg = FgaBattleConfig()
         cfg.id = UUID().uuidString
         cfg.name = stringValue(map["autoskill_name"]) ?? "--"
         cfg.skillCommand = stringValue(map["autoskill_cmd"]) ?? ""
         cfg.notes = stringValue(map["autoskill_notes"]) ?? ""
-        if let cp = stringValue(map["card_priority"]), !cp.isEmpty {
-            cfg.cardPriority = cp
-        }
-        if let rawRearrange = stringValue(map["auto_skill_rearrange_cards"]), !rawRearrange.isEmpty {
-            cfg.rearrangeCards = rawRearrange.split(separator: ",").map { $0 == "T" }
-        }
-        if let rawBrave = stringValue(map["auto_skill_brave_chains"]), !rawBrave.isEmpty {
-            cfg.braveChains = rawBrave.split(separator: ",").map {
-                FgaBraveChain(rawValue: String($0)) ?? .none
+        // Preserve the Android defaults when these settings are absent.
+        cfg.cardPriority = try optionalText("card_priority")
+            ?? "WB, WA, WQ, B, A, Q, RB, RA, RQ"
+        cfg.rearrangeCards = try flags("auto_skill_rearrange_cards")
+        if let rawBrave = map["auto_skill_brave_chains"] {
+            guard let text = rawBrave as? String else { throw invalid("auto_skill_brave_chains") }
+            if !text.isEmpty {
+                cfg.braveChains = try text.split(separator: ",", omittingEmptySubsequences: false).map { raw in
+                    if raw == "Avoid" { return .avoidEnding }
+                    guard let value = FgaBraveChain(rawValue: String(raw)) else { throw invalid("auto_skill_brave_chains") }
+                    return value
+                }
             }
         }
-        if let rawShuffle = stringValue(map["shuffle_cards"]),
-           let parsed = FgaShuffleCards(rawValue: rawShuffle) {
+        if let rawShuffle = map["shuffle_cards"] {
+            guard let text = rawShuffle as? String, let parsed = FgaShuffleCards(rawValue: text) else {
+                throw invalid("shuffle_cards")
+            }
             cfg.shuffleCards = parsed
         }
-        cfg.shuffleCardsWave = intValue(map["shuffle_cards_wave"]) ?? 3
-        cfg.useServantPriority = boolValue(map["use_servant_priority"]) ?? false
-        if let rawPerWave = stringValue(map["use_servant_priority_per_wave"]), !rawPerWave.isEmpty {
-            cfg.useServantPriorityPerWave = rawPerWave.split(separator: ",").map { $0 == "T" }
-        }
-        if let sp = stringValue(map["servant_priority"]), !sp.isEmpty {
-            cfg.servantPriority = sp
-        }
-        cfg.useChainPriority = boolValue(map["use_chain_priority"]) ?? false
-        if let rawChainWave = stringValue(map["use_chain_priority_per_wave"]), !rawChainWave.isEmpty {
-            cfg.useChainPriorityPerWave = rawChainWave.split(separator: ",").map { $0 == "T" }
-        }
-        if let cp = stringValue(map["chain_priority"]), !cp.isEmpty {
-            cfg.chainPriority = cp
-        }
+        cfg.shuffleCardsWave = try optionalWave("shuffle_cards_wave") ?? 3
+        cfg.useServantPriority = try optionalBoolean("use_servant_priority") ?? false
+        cfg.useServantPriorityPerWave = try flags("use_servant_priority_per_wave")
+        cfg.servantPriority = try optionalText("servant_priority") ?? "1,2,3,4,5,6"
+        cfg.useChainPriority = try optionalBoolean("use_chain_priority") ?? false
+        cfg.useChainPriorityPerWave = try flags("use_chain_priority_per_wave")
+        if let value = try optionalText("chain_priority") { cfg.chainPriority = value }
         if let spamRaw = stringValue(map["spam_x"]),
            let spamData = spamRaw.data(using: .utf8),
            let decodedSpam = try? decoder.decode([FgaServantSpamConfig].self, from: spamData),
@@ -236,7 +266,7 @@ final class FgaStore {
             "autoskill_notes": cfg.notes,
             "card_priority": cfg.cardPriority,
             "auto_skill_rearrange_cards": cfg.rearrangeCards.map { $0 ? "T" : "F" }.joined(separator: ","),
-            "auto_skill_brave_chains": cfg.braveChains.map(\.rawValue).joined(separator: ","),
+            "auto_skill_brave_chains": cfg.braveChains.map { $0 == .avoidEnding ? "Avoid" : $0.rawValue }.joined(separator: ","),
             "shuffle_cards": cfg.shuffleCards.rawValue,
             "shuffle_cards_wave": cfg.shuffleCardsWave,
             "use_servant_priority": cfg.useServantPriority,

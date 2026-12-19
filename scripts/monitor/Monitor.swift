@@ -18,6 +18,9 @@ struct Snapshot: Decodable {
     let budgets: [Budget]?
     let canStart, canCheckResume: Bool
     let unresolved: UnresolvedRun?
+    let stopKind, stoppedScreen: String?
+    let resumeCandidates, extendableFruits: [String]?
+    var recoveryOptions: [String] { resumeCandidates ?? modes }
     let events: [String]
     var tone: Color {
         switch state {

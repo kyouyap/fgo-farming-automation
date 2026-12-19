@@ -1,5 +1,111 @@
 import Foundation
 
+extension FgaYamlCompilerTest {
+    static func cardPolicyRoundTrip(fgoBin: URL) throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("fga-card-policy-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let store = FgaStore(dirRoot: tmp)
+        try store.ensureDirectories()
+        let android: [String: Any] = [
+            "autoskill_name": "カード", "autoskill_cmd": "n14,#,5",
+            "card_priority": "A,Q,B\nQ,B,A",
+            "auto_skill_rearrange_cards": "F,T",
+            "auto_skill_brave_chains": "Always,Avoid",
+            "use_chain_priority": true, "use_chain_priority_per_wave": "F,T",
+            "chain_priority": "Arts,Quick\nMighty,!Buster,Avoid",
+            "use_servant_priority": true, "use_servant_priority_per_wave": "T,F",
+            "servant_priority": "2,1,3\n3,2,1",
+            "shuffle_cards": "NoMatching", "shuffle_cards_wave": 2
+        ]
+        func compiled(_ input: [String: Any], base: URL? = nil) throws -> FgaBattleCompileResult {
+            var cfg = try store.importAndroidFgaJSON(JSONSerialization.data(withJSONObject: input))[0]
+            cfg.macBinding = FgaMacBinding(baseYamlPath: base?.path, partyKey: "fixture", apCost: nil)
+            try store.saveConfig(cfg)
+            guard let saved = store.loadConfig(id: cfg.id) else { throw CocoaError(.fileReadCorruptFile) }
+            return try FgaYamlCompiler.compileBattleYAML(
+                config: saved, prefs: FgaPrefs(), serverPrefs: FgaServerPrefs(),
+                dirRoot: tmp, workspaceRoot: tmp, fgoBinary: fgoBin
+            )
+        }
+        guard case let .ready(_, yaml, _) = try compiled(android) else {
+            try expect(false, "Two distinct Android waves must compile with actual Rust validator")
+            return
+        }
+        for part in ["card_order: fga", "card_priority: [Arts, Quick, Buster]", "card_priority: [Quick, Buster, Arts]",
+                     "brave_chain: always", "brave_chain: avoid", "rearrange_cards: false", "rearrange_cards: true",
+                     "chain_priority: []", "chain_priority: [Mighty, Avoid]",
+                     "fga_chain_priority_enabled: false", "fga_chain_priority_enabled: true",
+                     "servant_priority: [2, 1, 3]", "servant_priority: []",
+                     "when: no_np_matching", "cards_before_np: 1"] {
+            try expect(yaml.contains(part), "Missing card policy fragment: " + part)
+        }
+        if let destination = ProcessInfo.processInfo.environment["FGA_TEST_CARD_YAML"] {
+            try yaml.write(to: URL(fileURLWithPath: destination), atomically: true, encoding: .utf8)
+        }
+        var unreachableShuffle = android
+        unreachableShuffle["shuffle_cards_wave"] = 3
+        if case let .gated(gates) = try compiled(unreachableShuffle) {
+            try expect(gates.contains(where: { $0.detail.contains("シャッフル") && $0.detail.contains("Wave 3") }),
+                       "Out-of-range shuffle gate should identify the setting and wave")
+        } else {
+            try expect(false, "Shuffle on Wave 3 of a two-wave command silently has no effect")
+        }
+        unreachableShuffle["shuffle_cards"] = "None"
+        if case .ready = try compiled(unreachableShuffle) {} else {
+            try expect(false, "Dormant shuffle wave must not gate an otherwise valid quest")
+        }
+        let base = tmp.appendingPathComponent("inherited.yaml")
+        try """
+        turns:
+        - wave: 1
+          actions: []
+        - wave: 2
+          actions: []
+        """.write(to: base, atomically: true, encoding: .utf8)
+        var inherited = android
+        inherited["autoskill_cmd"] = ""
+        if case .ready = try compiled(inherited, base: base) {} else {
+            try expect(false, "Blank command must validate active shuffle against inherited Wave 2")
+        }
+        inherited["shuffle_cards_wave"] = 3
+        if case let .gated(gates) = try compiled(inherited, base: base) {
+            try expect(gates.contains(where: { $0.detail.contains("シャッフル") && $0.detail.contains("Wave 3") }),
+                       "Inherited waves must gate only an unreachable active shuffle")
+        } else {
+            try expect(false, "Inherited Wave 3 should not be accepted")
+        }
+        var unsupported = android
+        unsupported["auto_skill_brave_chains"] = "Always,FutureMode"
+        do {
+            _ = try store.importAndroidFgaJSON(JSONSerialization.data(withJSONObject: unsupported))
+            try expect(false, "Unsupported imported mode must be disclosed")
+        } catch let error as NSError {
+            try expect(error.domain == "FgaStore" && error.localizedDescription.contains("auto_skill_brave_chains"),
+                       "Unsupported imported mode must report its field")
+        }
+        var swap = android
+        swap["autoskill_cmd"] = "x115,#,5"
+        guard case let .gated(gates) = try compiled(swap),
+              gates.contains(where: { $0.detail.contains("actor ID") }) else {
+            try expect(false, "Original position priority with an order change needs an actor binding")
+            return
+        }
+        var affinity = android
+        affinity["card_priority"] = "WB,WA,WQ,B,A,Q,RB,RA,RQ"
+        guard case .gated = try compiled(affinity) else {
+            try expect(false, "Missing affinity images must block without silent three-color downgrade")
+            return
+        }
+        var excessive = android
+        excessive["autoskill_cmd"] = "n245"
+        excessive["shuffle_cards"] = "None"
+        guard case .gated = try compiled(excessive) else {
+            try expect(false, "Four planned taps must be blocked by the Rust validator")
+            return
+        }
+    }
+}
+
 @main
 enum FgaYamlCompilerTest {
     static func main() {
@@ -12,6 +118,7 @@ enum FgaYamlCompilerTest {
             let fgoBin = URL(fileURLWithPath: CommandLine.arguments[1])
             let panelBin = URL(fileURLWithPath: CommandLine.arguments[2])
             try runAll(fgoBin: fgoBin, panelBin: panelBin)
+            try cardPolicyRoundTrip(fgoBin: fgoBin)
             print("FgaYamlCompilerTest passed")
         } catch {
             fputs("FgaYamlCompilerTest failed: \(error)\n", stderr)
