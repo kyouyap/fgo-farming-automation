@@ -379,6 +379,10 @@ private struct PanelOfferDetails: View {
                 Text("確認画面を開き、対象と消費条件を再照合してから決定します。1回の処理につき2回タップします。").foregroundStyle(.orange)
             }
             PanelConfirmationDetails(confirmation: offer.confirmation)
+            if let review = offer.giftReview {
+                Text("受取の内訳").font(.headline)
+                PanelFields(fields: review.fields)
+            }
             Divider()
             PanelBudgetView(summary: offer.summary, projected: offer.projected,
                             projectionLabel: offer.run == .once ? "実行後の見込み" : "初回実行後の見込み")

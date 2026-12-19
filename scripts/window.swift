@@ -1,9 +1,12 @@
 // Read only the visible mirroring window identity. No device input or capture.
 import AppKit
 import CoreGraphics
+// Exit codes: 75 Mission Control, 76 mirroring not running or hidden,
+// 77 no phone-sized window, 78 more than one candidate, 1 anything else.
 let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.ScreenContinuity")
-guard apps.count == 1, !apps[0].isHidden,
-      let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String:Any]]
+guard apps.count <= 1 else {exit(78)}
+guard apps.count == 1, !apps[0].isHidden else {exit(76)}
+guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String:Any]]
 else {exit(1)}
 // On Mission Control the same window ID denotes a scaled thumbnail.
 // Detect the paired full-display Dock surfaces even during entry and exit.
@@ -30,5 +33,7 @@ let rows = list.filter {
     else { return false }
     return min(width, height) >= 100
 }
-guard rows.count == 1, let number = rows[0][kCGWindowNumber as String] as? UInt32 else {exit(1)}
+guard !rows.isEmpty else {exit(77)}
+guard rows.count == 1 else {exit(78)}
+guard let number = rows[0][kCGWindowNumber as String] as? UInt32 else {exit(1)}
 print(number)

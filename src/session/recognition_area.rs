@@ -108,11 +108,12 @@ impl RecognitionArea {
             | "master_up" | "repeat" | "friend_request" | "first_clear_reward" | "withdraw_end" => {
                 true
             }
-            "battle" | "support" | "party" | "refresh_confirm" | "refill_top" | "refill" => false,
+            "battle" | "battle_unread" | "support" | "party" | "refresh_confirm" | "refill_top"
+            | "refill" => false,
             _ if observation.flow_button.is_some() => true,
             _ => return None,
         };
-        let is_battle = observation.screen == "battle";
+        let is_battle = matches!(observation.screen.as_str(), "battle" | "battle_unread");
         let [w, h] = g.pixels;
         let mut area = Self {
             captured_at_ms: epoch_ms(captured_at)?,

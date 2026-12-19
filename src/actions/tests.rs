@@ -1500,3 +1500,87 @@ fn skill_lock_evidence_cannot_override_prior_levels_or_be_reinterpreted_as_a_lev
     );
     assert_eq!(usage, stale);
 }
+
+#[test]
+fn gift_review_lists_planned_excluded_and_remaining() {
+    use serde_json::json;
+    let mixed: Policy = serde_json::from_value(json!({
+        "mode":"gifts", "select_gifts":true, "max_gift_rows":3, "max_total":12,
+        "items":[
+            {"item":"gold_xp", "min_stack":2, "max_stack":4, "max_total":6},
+            {"item":"silver_xp", "max_stack":5, "max_total":5}
+        ]
+    }))
+    .unwrap();
+    let gold = GiftRow {
+        row: "r2".into(),
+        item: "gold_xp".into(),
+        quantity: 3,
+    };
+    let excluded = gifts::ExcludedGift {
+        row: "r1".into(),
+        item: "fou".into(),
+        quantity: 3,
+        reason: "受取対象が一致しません".into(),
+    };
+    let received = BTreeMap::from([("silver_xp".to_owned(), 2)]);
+    let review = mixed.gift_plan().unwrap().review(
+        9,
+        2,
+        &received,
+        std::slice::from_ref(&gold),
+        vec![excluded],
+        1,
+    );
+    assert_eq!(
+        serde_json::to_value(&review).unwrap(),
+        json!({
+            "free_slots": 9,
+            "planned": [gold],
+            "planned_total": 3,
+            "remaining_slots": 6,
+            "excluded": [{"row":"r1","item":"fou","quantity":3,"reason":"受取対象が一致しません"}],
+            "unregistered": 1,
+            "limits": [
+                {"item":"gold_xp","min_stack":2,"max_stack":4,"received":0,"planned":3,"max_total":6},
+                {"item":"silver_xp","min_stack":1,"max_stack":5,"received":2,"planned":0,"max_total":5}
+            ],
+            "total": {"received":2,"planned":3,"max_total":12}
+        })
+    );
+    let single: Policy =
+        serde_json::from_value(json!({"mode":"gifts","item":"ember","max_stack":5,"max_total":10}))
+            .unwrap();
+    let review = single
+        .gift_plan()
+        .unwrap()
+        .review(7, 5, &BTreeMap::new(), &[], vec![], 0);
+    assert_eq!(
+        serde_json::to_value(&review.limits).unwrap(),
+        json!([{"item":"ember","min_stack":1,"max_stack":5,"received":5,"planned":0,"max_total":10}])
+    );
+    assert_eq!((review.remaining_slots, review.total.received), (7, 5));
+}
+
+#[test]
+fn gift_budget_shortage_names_each_limit() {
+    use serde_json::json;
+    let mixed: Policy = serde_json::from_value(json!({
+        "mode":"gifts", "select_gifts":true, "max_gift_rows":3, "max_total":12,
+        "items":[
+            {"item":"gold_xp", "min_stack":2, "max_stack":4, "max_total":6},
+            {"item":"silver_xp", "max_stack":5, "max_total":5}
+        ]
+    }))
+    .unwrap();
+    let used = BTreeMap::from([("gold_xp".to_owned(), 6), ("silver_xp".to_owned(), 5)]);
+    let budget = mixed.gift_plan().unwrap().budget(9, 11, &used).unwrap();
+    assert!(!budget.has_space());
+    let message = budget.shortage();
+    for part in ["gold_xp 6/6", "silver_xp 5/5", "合計 11/12", "空き枠 9"] {
+        assert!(message.contains(part), "{message}");
+    }
+    let silver = BTreeMap::from([("silver_xp".to_owned(), 5)]);
+    let room = mixed.gift_plan().unwrap().budget(1, 5, &silver).unwrap();
+    assert!(!room.has_space() && room.shortage().contains("空き枠 1"));
+}

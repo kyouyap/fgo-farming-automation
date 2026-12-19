@@ -14,6 +14,7 @@ pub(super) struct Cast {
     choices: Vec<SkillChoice>,
     compact_target: Option<SkillChoice>,
     picked: usize,
+    settle_reads_left: u8,
     wave: u8,
     turn: u32,
     geometry: Geometry,
@@ -30,6 +31,7 @@ impl Cast {
             choices: skill.choices.clone(),
             compact_target: None,
             picked: 0,
+            settle_reads_left: 0,
             wave,
             turn,
             geometry: o.geometry.clone(),
@@ -60,6 +62,7 @@ impl Cast {
             wave,
             turn,
         )?;
+        cast.settle_reads_left = 2;
         cast.compact_target = compact_target(o, slot)
             .filter(|choice| q.skill_choice_dialogs.contains_key(choice.dialog()));
         Some(cast)
@@ -78,6 +81,7 @@ impl Cast {
             choices: vec![choice],
             compact_target: None,
             picked: 0,
+            settle_reads_left: 0,
             wave,
             turn,
             geometry: o.geometry.clone(),
@@ -125,7 +129,32 @@ impl Cast {
                 }
             }
             "skill_choice" | "target" => Some(self.pick(q, o)),
-            _ => Some(Stop("選択式スキルの画面を照合できません")),
+            "skill_choice_uncertain"
+                if self.picked == 0
+                    && self.settle_reads_left > 0
+                    && o.skill_choice.is_none()
+                    && o.skill_target.is_none() =>
+            {
+                // A newly opened standard recipient picker can still be drawing.
+                // Do not consume, replay or advance either action on this read.
+                self.settle_reads_left -= 1;
+                Some(Wait)
+            }
+            _ => {
+                eprintln!(
+                    "[SKILL_PICKER_UNVERIFIED] screen={} expected_wave={} observed_wave={:?} expected_turn={} observed_turn={:?} target_proof={} option_proof={} picked={} settle_reads_left={}",
+                    o.screen,
+                    self.wave,
+                    o.wave,
+                    self.turn,
+                    o.turn,
+                    o.skill_target.is_some(),
+                    o.skill_choice.is_some(),
+                    self.picked,
+                    self.settle_reads_left,
+                );
+                Some(Stop("選択式スキルの画面を照合できません"))
+            }
         }
     }
 

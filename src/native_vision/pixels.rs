@@ -199,6 +199,15 @@ impl Pixels {
         })
     }
 
+    // Suppress the darker HUD background without discarding the digit's
+    // antialiased edges. Use the same transform for reference and frame.
+    pub(super) fn hud_digit_contrast(mut self) -> Self {
+        for value in &mut self.data {
+            *value = (u16::from(value.saturating_sub(105)) * 255 / 150) as u8;
+        }
+        self
+    }
+
     pub(super) fn dimmed(mut self, percent: u16) -> Self {
         for value in &mut self.data {
             *value = ((u16::from(*value) * percent + 50) / 100) as u8;
@@ -413,6 +422,10 @@ impl Template {
 
     pub(super) fn read(file: std::fs::File) -> Result<Option<Self>> {
         Ok(Self::new(&Pixels::read(file)?))
+    }
+
+    pub(super) fn size(&self) -> [usize; 2] {
+        self.size
     }
 
     pub(super) fn fits(&self, Rect(_, _, width, height): Rect) -> bool {

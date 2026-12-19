@@ -7,7 +7,7 @@ pub(crate) mod enhancement;
 mod gifts;
 mod journal;
 pub mod operation;
-pub use gifts::{GiftItemLimit, GiftPlan};
+pub use gifts::{ExcludedGift, GiftItemLimit, GiftPlan, GiftReview};
 pub use journal::{Journal, Reservation};
 
 #[derive(Debug, Serialize, Deserialize)]

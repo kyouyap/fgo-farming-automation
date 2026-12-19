@@ -771,3 +771,40 @@ fn solo_target_needs_a_unique_modal_and_the_same_surviving_slot() {
     assert!(matches!(next(&other, &mut state, &modal), Stop(_)));
     assert!(parse(&text.replace("2: [330", "1: [330")).is_err());
 }
+
+#[test]
+fn ordinary_target_picker_rereads_uncertain_frames_without_replaying_input() {
+    let q = parse(&format!("{HEAD}  single-target: {{title: [200,110,32,12], targets: {{2: [220,205,32,12]}}}}\nturns: [{{wave: 1, actions: [{{skill: {{servant: 1, slot: 2, target: 2}}}}]}}]")).unwrap();
+    let open = Act(fgo::Intent::Skill(1, 2));
+    let uncertain = |id| {
+        let mut o = hud(id);
+        o.screen = "skill_choice_uncertain".into();
+        o.wave = None;
+        o.turn = None;
+        o
+    };
+    let target = |id| targets(id, "single-target", &[(2, [236, 211])]);
+
+    let mut b = Battle::default();
+    assert_eq!(next(&q, &mut b, &hud(1)), open);
+    assert_eq!(next(&q, &mut b, &uncertain(2)), Wait);
+    assert_eq!(next(&q, &mut b, &uncertain(3)), Wait);
+    assert_eq!(
+        next(&q, &mut b, &target(4)),
+        Act(SkillChoiceTarget("single-target".into(), 2))
+    );
+    assert_eq!(next(&q, &mut b, &target(5)), Wait);
+    assert!(matches!(next(&q, &mut b, &uncertain(6)), Stop(_)));
+
+    let mut b = Battle::default();
+    assert_eq!(next(&q, &mut b, &hud(1)), open);
+    assert_eq!(next(&q, &mut b, &uncertain(2)), Wait);
+    assert_eq!(next(&q, &mut b, &uncertain(3)), Wait);
+    assert!(matches!(next(&q, &mut b, &uncertain(4)), Stop(_)));
+
+    let mut b = Battle::default();
+    assert_eq!(next(&q, &mut b, &hud(1)), open);
+    let mut different_window = uncertain(2);
+    different_window.geometry.window += 1;
+    assert!(matches!(next(&q, &mut b, &different_window), Stop(_)));
+}

@@ -310,6 +310,19 @@ struct Roundtrip {
                 "--challenge", "ask-current", answer,
             ])
         }
+        // A run started from the app's start dialog has no run id: its answer is sent
+        // only after FgaRunControls.controlRun adopts the prompt's run.
+        let unbound = Selection(profile: profile)
+        let adopted = Selection(profile: profile, run: FgaRunControls.controlRun(
+            selectionRun: nil, selectionProfile: profile.path,
+            snapshotRun: pending.runId, snapshotProfile: pending.profile))
+        for (mode, answer) in [("approve-departure", "approve"), ("reject-departure", "reject")] {
+            precondition(Monitor.controlArguments(mode, pending, unbound) == nil)
+            precondition(Monitor.controlArguments(mode, pending, adopted) == target.arguments + [
+                "departure", "fixture", "123", "--process-token", "stop-test",
+                "--challenge", "ask-current", answer,
+            ])
+        }
         precondition(Monitor.controlArguments("approve-departure", pending,
                      Selection(profile: profile, run: "old-run")) == nil)
         precondition(Monitor.controlArguments("stop", pending, target) == target.arguments + [

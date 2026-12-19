@@ -1,4 +1,7 @@
+import CoreGraphics
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 extension FgaYamlCompilerTest {
     static func cardPolicyRoundTrip(fgoBin: URL) throws {
@@ -256,6 +259,8 @@ enum FgaYamlCompilerTest {
             let fgoBin = URL(fileURLWithPath: CommandLine.arguments[1])
             let panelBin = URL(fileURLWithPath: CommandLine.arguments[2])
             try runAll(fgoBin: fgoBin, panelBin: panelBin)
+            try giftBoxLimits(panelBin: panelBin)
+            try derivedJobsStayGiftOnly(panelBin: panelBin)
             try cardPolicyRoundTrip(fgoBin: fgoBin)
             try fineTuneRoundTrip(fgoBin: fgoBin)
             print("FgaYamlCompilerTest passed")
@@ -391,5 +396,129 @@ enum FgaYamlCompilerTest {
         } else {
             try expect(false, "expected lottery without on_full to gate")
         }
+    }
+}
+
+extension FgaYamlCompilerTest {
+    static func noisePNG(seed: UInt64) -> Data {
+        let context = CGContext(data: nil, width: 320, height: 180, bitsPerComponent: 8, bytesPerRow: 320,
+                                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+        let pixels = context.data!.assumingMemoryBound(to: UInt8.self)
+        var state = seed
+        for index in 0..<(320 * 180) {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            pixels[index] = UInt8(truncatingIfNeeded: state >> 56)
+        }
+        let png = NSMutableData()
+        let destination = CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(destination, context.makeImage()!, nil)
+        precondition(CGImageDestinationFinalize(destination))
+        return png as Data
+    }
+
+    /// FGA's two gift box inputs reach the base YAML through panel-action,
+    /// including a flow-style policy, or the start is gated with the reason.
+    static func giftBoxLimits(panelBin: URL) throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fga-gift-limits-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try noisePNG(seed: 1).write(to: tmp.appendingPathComponent("before"))
+        try noisePNG(seed: 2).write(to: tmp.appendingPathComponent("success"))
+        let listing = try String(contentsOf: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().appendingPathComponent("gift-list.yaml"), encoding: .utf8)
+        let base = tmp.appendingPathComponent("gift.yaml")
+        try Data(listing.utf8).write(to: base)
+        let dirRoot = tmp.appendingPathComponent("fga", isDirectory: true)
+        var prefs = FgaPrefs()
+        prefs.panelBindings["giftBox"] = base.path
+
+        prefs.maxGoldEmberSetSize = 2
+        prefs.maxGoldEmberTotalCount = 100
+        let minted = try FgaYamlCompiler.compilePanelYAML(mode: .giftBox, prefs: prefs, dirRoot: dirRoot, panelActionBinary: panelBin)
+        guard case .ready(let url, true) = minted else {
+            try expect(false, "expected a derived gift job from a flow-style policy, got \(minted)")
+            return
+        }
+        let text = try String(contentsOf: url, encoding: .utf8)
+        try expect(text.contains("max_stack: 2") && text.contains("max_total: 100") && text.contains("job: \"sorted-"),
+                   "FGA gift limits were not applied: \(text)")
+
+        prefs.maxGoldEmberSetSize = 5
+        prefs.maxGoldEmberTotalCount = 10
+        let same = try FgaYamlCompiler.compilePanelYAML(mode: .giftBox, prefs: prefs, dirRoot: dirRoot, panelActionBinary: panelBin)
+        try expect(same == .ready(yamlURL: base, mintedNewJob: false), "unchanged limits must run the base YAML, got \(same)")
+
+        let mixed = listing.replacingOccurrences(
+            of: "policy: {mode: gifts, item: ember, max_stack: 5, max_total: 10}",
+            with: "policy: {mode: gifts, select_gifts: true, max_gift_rows: 2, max_total: 10, items: [{item: silver_xp, max_stack: 4}, {item: ember, max_stack: 5}]}")
+        try expect(mixed != listing, "mixed fixture was not built")
+        try Data(mixed.utf8).write(to: base)
+        let gated = try FgaYamlCompiler.compilePanelYAML(mode: .giftBox, prefs: prefs, dirRoot: dirRoot, panelActionBinary: panelBin)
+        guard case .gated(let items) = gated else {
+            try expect(false, "a mixed policy without gold_xp must gate, got \(gated)")
+            return
+        }
+        try expect(items.contains { $0.kind == .missingCalibrationBlock && $0.detail.contains("gold_xp") },
+                   "gate must name the missing gold_xp rule: \(items)")
+    }
+}
+
+extension FgaYamlCompilerTest {
+    /// A valid block-style base with ascend_to: changing the redirect while
+    /// ascension is off must not mint a job that still ascends (#36 scope).
+    static func derivedJobsStayGiftOnly(panelBin: URL) throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fga-derived-scope-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try noisePNG(seed: 3).write(to: tmp.appendingPathComponent("before"))
+        let base = tmp.appendingPathComponent("enhance.yaml")
+        try Data("""
+        job: enhance
+        policy:
+          mode: enhance
+          target:
+            kind: servant
+            id: base
+          goal: 70
+          max_qp: 100
+          materials:
+            material: 2
+          redirect: ascension
+          ascend_to: 2
+        profile:
+          size: [320, 180]
+          panels:
+            - screen: redirect
+              title:
+                image: before
+                rect: [0, 0, 40, 32]
+              button:
+                image: before
+                rect: [200, 120, 60, 25]
+              fields:
+                current: !choices
+                  - image: before
+                    rect: [10, 40, 20, 20]
+                    value: 60
+
+        """.utf8).write(to: base)
+        let dirRoot = tmp.appendingPathComponent("fga", isDirectory: true)
+        var prefs = FgaPrefs()
+        prefs.panelBindings["servantEnhancement"] = base.path
+        prefs.servantEnhancement.shouldRedirectAscension = false
+        prefs.servantEnhancement.shouldRedirectGrail = true
+        prefs.servantEnhancement.shouldPerformAscension = false
+        let result = try FgaYamlCompiler.compilePanelYAML(mode: .servantEnhancement, prefs: prefs, dirRoot: dirRoot,
+                                                          panelActionBinary: panelBin)
+        guard case .gated(let items) = result else {
+            try expect(false, "only the gift box may mint a derived panel job, got \(result)")
+            return
+        }
+        try expect(items.contains { $0.kind == .panelValidationFailed && $0.title.contains("派生ジョブに反映できません") },
+                   "the gate must say the dialog values are not applied: \(items)")
+        let jobs = (try? FileManager.default.contentsOfDirectory(atPath: dirRoot.appendingPathComponent("panel_jobs").path)) ?? []
+        try expect(jobs.isEmpty, "no derived job may be written: \(jobs)")
     }
 }

@@ -22,12 +22,17 @@ const SIMILARITY: [(&str, &[(&str, f64)]); 5] = [
         "stage_counter",
         &[
             ("ミラーリングのWave・ターン数字", 0.985),
+            ("初回数字の背景補正後の照合", 0.975),
+            ("初回数字の補正前の照合", 0.965),
+            ("Wave 2・3の背景補正後の照合", 0.985),
+            ("Wave 2・3の補正前の照合", 0.972),
             ("演出中のWave数字", 0.93),
             ("演出中のターン数字", 0.85),
             ("演出中の戦闘表示", 0.94),
             ("演出中のターン文字", 0.98),
             ("通常表示のWave文字", 0.95),
             ("通常表示のターン文字", 0.90),
+            ("数字が読めない戦闘のWave表示の追跡", 0.85),
         ],
     ),
     (
@@ -629,7 +634,9 @@ mod tests {
     const DEFAULTS: [&[f64]; 5] = [
         &[0.98, 0.85],
         &[0.70],
-        &[0.985, 0.93, 0.85, 0.94, 0.98, 0.95, 0.90],
+        &[
+            0.985, 0.975, 0.965, 0.985, 0.972, 0.93, 0.85, 0.94, 0.98, 0.95, 0.90, 0.85,
+        ],
         &[0.95, 0.97],
         &[0.86, 0.94],
     ];
@@ -931,6 +938,7 @@ mod tests {
                 "通常・報酬礼装の識別",
                 "礼装の最大解放マーク",
                 "演出中のターン数字",
+                "数字が読めない戦闘のWave表示の追跡",
                 "ミラーリングの宝具"
             ]
         );
@@ -1179,6 +1187,7 @@ mod tests {
         assert_eq!(SIMILARITY.map(|(key, _)| key), KEYS);
         assert_eq!((MASTER_SKILL_MS, servant_skill_ms(true)), (2300, 100));
         assert_eq!(servant_skill_ms(false), 450);
+        assert_eq!(crate::native_vision::STAGE_SAME, 0.85);
 
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         for (file, literal, count) in [
@@ -1195,6 +1204,17 @@ mod tests {
             ("src/native_vision/rows.rs", "similarity.minimum(0.85)", 1),
             ("src/native_vision/rows.rs", "similarity.mlb(0.70)", 1),
             ("src/native_vision/mod.rs", "threshold: 0.985,", 2),
+            (
+                "src/native_vision/mod.rs",
+                "thresholds.map(|n| similarity.stage_counter(n))",
+                1,
+            ),
+            ("src/native_vision/combat.rs", "[0.965, 0.975]", 2),
+            (
+                "src/native_vision/combat.rs",
+                "[0.972, super::WAVE.threshold]",
+                1,
+            ),
             (
                 "src/native_vision/mod.rs",
                 "similarity.stage_counter(anchor.threshold)",
@@ -1255,6 +1275,11 @@ mod tests {
                 "similarity.np_card_detection(0.94)",
                 1,
             ),
+            (
+                "src/battle/stage.rs",
+                "similarity.stage_counter(crate::native_vision::STAGE_SAME)",
+                1,
+            ),
             ("src/session.rs", "timing.skill_ms.unwrap_or(2300)", 1),
             (
                 "src/session.rs",
@@ -1292,6 +1317,6 @@ mod tests {
                     .sum::<usize>()
             })
             .sum();
-        assert_eq!(calls, 15);
+        assert_eq!(calls, 17);
     }
 }
