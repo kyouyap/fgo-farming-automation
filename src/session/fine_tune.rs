@@ -24,6 +24,8 @@ const SIMILARITY: [(&str, &[(&str, f64)]); 5] = [
             ("ミラーリングのWave・ターン数字", 0.985),
             ("初回数字の背景補正後の照合", 0.975),
             ("初回数字の補正前の照合", 0.965),
+            ("Wave 2・3の背景補正後の照合", 0.985),
+            ("Wave 2・3の補正前の照合", 0.972),
             ("演出中のWave数字", 0.93),
             ("演出中のターン数字", 0.85),
             ("演出中の戦闘表示", 0.94),
@@ -631,7 +633,9 @@ mod tests {
     const DEFAULTS: [&[f64]; 5] = [
         &[0.98, 0.85],
         &[0.70],
-        &[0.985, 0.975, 0.965, 0.93, 0.85, 0.94, 0.98, 0.95, 0.90],
+        &[
+            0.985, 0.975, 0.965, 0.985, 0.972, 0.93, 0.85, 0.94, 0.98, 0.95, 0.90,
+        ],
         &[0.95, 0.97],
         &[0.86, 0.94],
     ];
@@ -1197,8 +1201,17 @@ mod tests {
             ("src/native_vision/rows.rs", "similarity.minimum(0.85)", 1),
             ("src/native_vision/rows.rs", "similarity.mlb(0.70)", 1),
             ("src/native_vision/mod.rs", "threshold: 0.985,", 2),
-            ("src/native_vision/mod.rs", "similarity.stage_counter(0.975)", 1),
-            ("src/native_vision/mod.rs", "similarity.stage_counter(0.965)", 1),
+            (
+                "src/native_vision/mod.rs",
+                "thresholds.map(|n| similarity.stage_counter(n))",
+                1,
+            ),
+            ("src/native_vision/combat.rs", "[0.965, 0.975]", 2),
+            (
+                "src/native_vision/combat.rs",
+                "[0.972, super::WAVE.threshold]",
+                1,
+            ),
             (
                 "src/native_vision/mod.rs",
                 "similarity.stage_counter(anchor.threshold)",
@@ -1296,6 +1309,6 @@ mod tests {
                     .sum::<usize>()
             })
             .sum();
-        assert_eq!(calls, 17);
+        assert_eq!(calls, 16);
     }
 }
