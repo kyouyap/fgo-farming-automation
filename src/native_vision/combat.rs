@@ -573,7 +573,7 @@ fn digits_below_the_floor_leave_an_operable_unread_battle() {
     assert_eq!(one.master_open, Some(false));
     assert!(one.ready.contains(&1) && one.spent.is_empty());
     let stage = one.stage.clone().unwrap();
-    assert!(stage.visible());
+    assert!(stage.visible() && stage.placed());
     assert_eq!(
         read.stage.as_ref().unwrap().compare(&stage, SAME),
         StageChange::Same
@@ -591,8 +591,9 @@ fn digits_below_the_floor_leave_an_operable_unread_battle() {
         .observe(&frame(4, &scene.third_stage), &catalog)
         .unwrap();
     assert_eq!(third.screen, "battle_unread");
+    // Compared in the digit region of the opening, which the battle keeps.
     assert_eq!(
-        stage.compare(third.stage.as_ref().unwrap(), SAME),
+        third.stage.as_ref().unwrap().compare(&stage, SAME),
         StageChange::Changed
     );
     assert_ne!(third.stage, one.stage);

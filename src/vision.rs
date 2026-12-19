@@ -159,6 +159,11 @@ pub enum CardWidget {
 pub struct Observation {
     #[serde(skip)]
     pub pause_epoch: u64,
+    /// How many times the mirroring window was acquired again (Mission
+    /// Control, hidden or missing) before this frame. Like `pause_epoch`,
+    /// it is not part of the pre-send comparison.
+    #[serde(skip)]
+    pub window_gap: u64,
     #[serde(skip)]
     pub detail_slot: Option<u8>,
     #[serde(skip)]

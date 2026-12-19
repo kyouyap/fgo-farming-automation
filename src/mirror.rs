@@ -396,6 +396,7 @@ fn check_target(before: &Observation, now: &Observation, action: Option<&Intent>
     let mut prev = before.clone();
     prev.id = now.id;
     prev.pause_epoch = now.pause_epoch;
+    prev.window_gap = now.window_gap;
     // A cooldown expiring does not move the scrollbar. Never allow the
     // reverse transition (a refresh starting), or apply this to selection.
     if matches!(action, Some(Intent::Scroll | Intent::ScrollBack(_)))
@@ -487,6 +488,7 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
         rows,
         wave,
         turn,
+        stage,
         ready,
         spent,
         spell,
@@ -1245,6 +1247,8 @@ pub struct Mirror {
     seq: u64,
     allow_input: bool,
     fast: bool,
+    /// Times the window was acquired again. Copied to every observation.
+    window_gaps: u64,
 }
 
 #[derive(serde::Deserialize)]
@@ -1299,6 +1303,7 @@ impl Mirror {
             seq: 0,
             allow_input,
             fast,
+            window_gaps: 0,
         };
         m.request("initialize",json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fgo","version":"0.1.0"}}))?;
         writeln!(
@@ -1483,6 +1488,7 @@ impl Mirror {
             }
             let ((status, id), waited) = status.inspect_err(|_| vision.observation_gap())?;
             if waited {
+                self.window_gaps += 1;
                 vision.observation_gap();
             }
             check(&status, id, waited).inspect_err(|_| vision.observation_gap())?;
@@ -1497,7 +1503,7 @@ impl Mirror {
                 vision.observation_gap();
                 continue;
             }
-            let o = match result {
+            let mut o = match result {
                 Err(err)
                     if catalog.mirrored
                         && calibration_retry < CALIBRATION_RETRIES.len()
@@ -1515,10 +1521,11 @@ impl Mirror {
                 other => other?,
             };
             calibration_retry = 0;
+            o.window_gap = self.window_gaps;
             // TARGET pulses. Read another entire frame, never merge detections.
             if target_retry == 5
                 || !catalog.mirrored
-                || o.screen != "battle"
+                || !matches!(o.screen.as_str(), "battle" | "battle_unread")
                 || o.enemies.is_empty()
                 || o.enemy_target.is_some()
             {

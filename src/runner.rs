@@ -100,6 +100,8 @@ pub struct Runner {
     natural_wait: recovery::NaturalWait,
     /// Why the latest frame, a battle with unread digits, was not used.
     unread: Option<&'static str>,
+    /// Pause epoch and window reacquisitions of the latest planned frame.
+    last_marks: (u64, u64),
 }
 impl Runner {
     // step marks the page before the independent pre-send checks. If the
@@ -163,6 +165,7 @@ impl Runner {
             empty_upper: vec![],
             natural_wait: Default::default(),
             unread: None,
+            last_marks: (0, 0),
         }
     }
     pub(crate) fn finished_batch_witness(q: &Quest, o: &Observation) -> bool {
@@ -874,7 +877,8 @@ impl Runner {
         if departs {
             // Only a departure this run recorded and sent may start an
             // unread battle. Its frames are newer than the planning frame.
-            self.battle.arm_opening(self.last_id.unwrap_or(0));
+            self.battle
+                .arm_opening(self.last_id.unwrap_or(0), self.last_marks);
         }
         Ok(())
     }
@@ -929,6 +933,7 @@ impl Runner {
             }
         } else {
             self.last_id = Some(o.id);
+            self.last_marks = (o.pause_epoch, o.window_gap);
             self.decide(o, j, elapsed)?
         };
         match &d {

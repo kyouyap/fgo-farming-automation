@@ -107,11 +107,24 @@ impl StageCounter {
         self.ink_in(self.region(self.focus)) >= MIN_INK
     }
 
+    /// The registered Wave template was placed on this counter, so it has a
+    /// digit region to follow.
+    pub fn placed(&self) -> bool {
+        self.focus.is_some()
+    }
+
     /// Compare with the copy of the current stage, inside its digit region.
     /// `same` is the configured correlation for an unchanged counter, never
-    /// below [`SAME`].
+    /// below [`SAME`]. Without a digit region, static marks beside the digits
+    /// dominate the area and hide a change, so the result is unclear.
     pub fn compare(&self, stage: &Self, same: f64) -> StageChange {
-        let region = stage.region(stage.focus.or(self.focus));
+        match stage.focus {
+            Some(region) => self.classify(stage, region, same),
+            None => StageChange::Unclear,
+        }
+    }
+
+    fn classify(&self, stage: &Self, region: [usize; 4], same: f64) -> StageChange {
         if (self.width, self.height) != (stage.width, stage.height)
             || self.ink_in(region) < MIN_INK
             || stage.ink_in(region) < MIN_INK
@@ -119,7 +132,10 @@ impl StageCounter {
             return StageChange::Unclear;
         }
         let score = self.correlation(stage, region);
-        if score >= same.max(SAME) {
+        if !score.is_finite() {
+            // A flat region has no correlation at any displacement.
+            StageChange::Unclear
+        } else if score >= same.max(SAME) {
             StageChange::Same
         } else if score <= CHANGED {
             StageChange::Changed
@@ -162,11 +178,16 @@ impl StageCounter {
 
 /// Equal when both show no counter, or when the counters are the same stage.
 /// The pre-send comparison therefore refuses a frame whose counter changed.
+/// Without a digit region the whole area is compared: this only keeps frames
+/// apart and never attributes a stage.
 impl PartialEq for StageCounter {
     fn eq(&self, other: &Self) -> bool {
         match (self.visible(), other.visible()) {
             (false, false) => true,
-            (true, true) => self.compare(other, SAME) == StageChange::Same,
+            (true, true) => {
+                let region = other.region(other.focus.or(self.focus));
+                self.classify(other, region, SAME) == StageChange::Same
+            }
             _ => false,
         }
     }
@@ -213,42 +234,50 @@ mod tests {
 
     #[test]
     fn one_pixel_displacement_and_background_are_the_same_stage() {
-        let focus = Some([2, 6, 22, 18]);
-        let one = counter(1, 4, 40, focus);
-        assert_eq!(
-            one.compare(&counter(1, 5, 40, None), SAME),
-            StageChange::Same
-        );
-        assert_eq!(
-            one.compare(&counter(1, 4, 110, None), SAME),
-            StageChange::Same
-        );
+        let one = counter(1, 4, 40, Some(FOCUS));
+        let same = |digit, x, background| counter(digit, x, background, None).compare(&one, SAME);
+        assert_eq!(same(1, 5, 40), StageChange::Same);
+        assert_eq!(same(1, 4, 110), StageChange::Same);
         assert_eq!(one, counter(1, 5, 40, None));
-        let three = counter(3, 4, 40, None);
-        assert_eq!(three.compare(&one, SAME), StageChange::Changed);
-        assert_ne!(one, three);
+        assert_eq!(same(3, 4, 40), StageChange::Changed);
+        assert_ne!(one, counter(3, 4, 40, None));
         // A stricter configured similarity can only turn a match into a doubt.
+        let shifted = counter(1, 5, 40, None);
+        assert_eq!(shifted.compare(&one, 1.01), StageChange::Unclear);
+        assert_eq!(shifted.compare(&one, 0.10), StageChange::Same);
+    }
+
+    const FOCUS: [usize; 4] = [2, 6, 22, 18];
+
+    #[test]
+    fn without_the_digit_region_a_stage_is_never_decided() {
+        // A wide static block (a chest count) dilutes a change of the digit,
+        // so the whole area would call 1 and 3 the same stage.
+        let (one, three) = (counter(1, 4, 40, None), counter(3, 4, 40, None));
+        assert!(!one.placed());
         assert_eq!(
-            one.compare(&counter(1, 5, 40, None), 1.01),
-            StageChange::Unclear
-        );
-        assert_eq!(
-            one.compare(&counter(1, 5, 40, None), 0.10),
+            three.classify(&one, one.region(None), SAME),
             StageChange::Same
         );
+        assert_eq!(three.compare(&one, SAME), StageChange::Unclear);
+        assert_eq!(one.compare(&one.clone(), SAME), StageChange::Unclear);
+        let one = counter(1, 4, 40, Some(FOCUS));
+        assert!(one.placed());
+        assert_eq!(three.compare(&one, SAME), StageChange::Changed);
+        // The region of the compared stage is kept for the next copy.
+        assert_eq!(three.with_focus_of(&one).focus, Some(FOCUS));
+        let outside = StageCounter::new(85, 30, &[40; 85 * 30], Some([80, 0, 10, 10])).unwrap();
+        assert_eq!(outside.focus, None);
     }
 
     #[test]
-    fn the_stage_region_ignores_static_marks_beside_the_digits() {
-        // A wide static block (a chest count) dilutes a change of the digit.
-        let (one, three) = (counter(1, 4, 40, None), counter(3, 4, 40, None));
-        assert_ne!(three.compare(&one, SAME), StageChange::Changed);
-        let focus = Some([2, 6, 22, 18]);
-        let one = counter(1, 4, 40, focus);
-        assert_eq!(three.compare(&one, SAME), StageChange::Changed);
-        // The region of the compared stage is kept for the next copy.
-        assert_eq!(three.with_focus_of(&one).focus, focus);
-        let outside = StageCounter::new(85, 30, &[40; 85 * 30], Some([80, 0, 10, 10])).unwrap();
-        assert_eq!(outside.focus, None);
+    fn a_flat_digit_region_is_unclear_not_changed() {
+        // Bright but without any variance: no correlation at any displacement.
+        let flat = StageCounter::new(85, 30, &[250; 85 * 30], Some(FOCUS)).unwrap();
+        assert!(flat.visible());
+        assert_eq!(flat.compare(&flat, SAME), StageChange::Unclear);
+        let digit = counter(1, 4, 40, Some(FOCUS));
+        assert_eq!(digit.compare(&flat, SAME), StageChange::Unclear);
+        assert_eq!(flat.compare(&digit, SAME), StageChange::Unclear);
     }
 }

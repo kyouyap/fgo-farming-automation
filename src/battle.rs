@@ -143,8 +143,12 @@ pub struct Battle {
     skill_uses: std::collections::HashSet<SkillUse>,
     /// The Wave counter of the current stage, to follow unread digits.
     stage: Option<crate::native_vision::StageCounter>,
-    /// Set by the runner once it recorded and sent a departure.
-    opening_after: Option<u64>,
+    /// Set by the runner once it recorded and sent a departure: the frame it
+    /// planned on, with its pause epoch and window reacquisitions.
+    opening_after: Option<(u64, (u64, u64))>,
+    /// The pause epoch and window reacquisitions when this turn was
+    /// established or last read. An unread frame needs the same.
+    marks: Option<(u64, u64)>,
     /// The first of two identical frames before an unread advance.
     candidate: Option<Observation>,
     /// The frame id and stage attributed to the last unread frame.
@@ -155,8 +159,10 @@ impl Battle {
     /// Allow the first operable battle after frame `after` to start at Wave 1,
     /// turn 1 even when its digits stay below the template floor. Only the
     /// runner calls this, right after it recorded and sent a departure.
-    pub fn arm_opening(&mut self, after: u64) {
-        self.opening_after = Some(after);
+    /// `after` is the frame the departure was planned on, and `marks` its
+    /// pause epoch and window reacquisitions.
+    pub fn arm_opening(&mut self, after: u64, marks: (u64, u64)) {
+        self.opening_after = Some((after, marks));
     }
 
     /// No turn of this battle has started yet.
@@ -228,6 +234,7 @@ impl Battle {
             wave: 1,
             turn: 1,
             stage: o.stage.clone(),
+            marks: Some(stage::marks(o)),
             ..Default::default()
         })
     }
@@ -290,6 +297,7 @@ impl Battle {
             wave: 1,
             turn: 1,
             stage: o.stage.clone(),
+            marks: Some(stage::marks(o)),
             ..Default::default()
         })
     }
@@ -304,6 +312,7 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
     s.last_id = Some(o.id);
     // Unread digits become an ordinary battle at the attributed stage. Every
     // check below then compares that stage. Pre-send checks use raw frames.
+    let read_digits = o.screen == "battle";
     let attributed;
     let o = if o.screen == stage::UNREAD {
         match stage::attribute(q, s, o) {
@@ -455,10 +464,14 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
                 last_id: Some(o.id),
                 stage: stage::baseline(o, s.stage.as_ref()),
                 attributed: s.attributed,
+                marks: Some(stage::marks(o)),
                 ..Default::default()
             };
         } else if wave != s.wave || turn == 0 {
             return Stop("Wave不一致");
+        } else if read_digits {
+            // Read digits confirm the turn again, also after a pause.
+            s.marks = Some(stage::marks(o));
         }
     } else if o.screen != "cards" || s.attack.is_none() {
         return Stop("予期しない戦闘画面");

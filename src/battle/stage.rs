@@ -43,10 +43,11 @@ const TRACKING: &str = unread!("戦闘の途中でWave・ターンを確定で�
 const STALE: &str = unread!("出撃を送信する前の画面です");
 const NO_COUNTER: &str = unread!("Wave表示が見えません");
 const NO_BASE: &str = unread!("追跡の基準となるWave表示がありません");
+const NOT_PLACED: &str = unread!("登録したWave手本の位置を画面で確認できません");
 const MENU: &str = unread!("マスタースキルが閉じていることを確認できません");
 const TRANSITION: &str = unread!("Wave表示の変化を確定できません");
 const SETTLING: &str = unread!("同じ画面を2回確認できません");
-const DETAILS: &str = unread!("サーヴァント詳細の確認を使う設定には対応していません");
+const UNSUPPORTED: &str = unread!("令呪やサーヴァント詳細の確認を使う設定には対応していません");
 const OPENING_SPENT: &str = conflict!(
     "BATTLE_OPENING_CONFLICT",
     "出撃直後の戦闘画面に使用済みのスキルがあります"
@@ -55,10 +56,17 @@ const OPENING_DIGITS: &str = conflict!(
     "BATTLE_OPENING_CONFLICT",
     "出撃直後の戦闘画面で読めた数字が Wave 1・ターン1 と一致しません"
 );
+const PAUSED: &str = "[BATTLE_STAGE_UNREAD] 一時停止またはミラーリング画面の再取得の後は、数字が読めない戦闘のWave・ターンを推定しません。入力は送っていません。次: 戦闘画面を確認し、手動で進めた場合は出撃結果を照合してください。Wave・ターンの数字が読めれば、その画面から続けられます。";
 const STAGE_DIGITS: &str = conflict!(
     "BATTLE_STAGE_CONFLICT",
     "読めたWave・ターンの数字と追跡したWave・ターンが一致しません"
 );
+
+/// The pause epoch and window reacquisitions of a frame. An unread battle is
+/// followed only while both stay the same; read digits establish them again.
+pub(super) fn marks(o: &Observation) -> (u64, u64) {
+    (o.pause_epoch, o.window_gap)
+}
 
 /// Why an unread frame that never reached the battle could not be used.
 pub(super) fn waiting_reason(s: &Battle) -> &'static str {
@@ -80,8 +88,9 @@ pub(super) fn attribute(
         s.unread = Some(why);
         Err(Wait)
     };
-    if q.detail_scan().is_some() {
-        return Err(Stop(DETAILS));
+    // Their own checks compare read digits frame by frame.
+    if q.detail_scan().is_some() || q.command_spell.is_some() {
+        return Err(Stop(UNSUPPORTED));
     }
     let Some(counter) = o.stage.as_ref().filter(|counter| counter.visible()) else {
         return wait(s, NO_COUNTER);
@@ -90,11 +99,18 @@ pub(super) fn attribute(
         return wait(s, NO_COUNTER);
     }
     let (wave, turn, advance) = if s.turn == 0 {
-        let Some(after) = s.opening_after else {
+        let Some((after, armed)) = s.opening_after else {
             return wait(s, NOT_DEPARTED);
         };
         if o.id <= after {
             return wait(s, STALE);
+        }
+        // The battle may have been advanced by hand during a pause.
+        if marks(o) != armed {
+            return Err(Stop(PAUSED));
+        }
+        if !counter.placed() {
+            return wait(s, NOT_PLACED);
         }
         if o.master_open != Some(false) {
             return wait(s, MENU);
@@ -104,9 +120,15 @@ pub(super) fn attribute(
         }
         (1, 1, true)
     } else {
+        if s.marks != Some(marks(o)) {
+            return Err(Stop(PAUSED));
+        }
         let Some(base) = &s.stage else {
             return wait(s, NO_BASE);
         };
+        if !base.placed() {
+            return wait(s, NOT_PLACED);
+        }
         let change = counter.compare(
             base,
             q.similarity.stage_counter(crate::native_vision::STAGE_SAME),

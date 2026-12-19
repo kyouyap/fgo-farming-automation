@@ -848,7 +848,7 @@ mod unread_stage {
         }
         assert!(s.unread_reason().unwrap().contains("出撃の直後ではない"));
         // A frame captured before the departure was sent is stale.
-        s.arm_opening(10);
+        s.arm_opening(10, (0, 0));
         assert_eq!(next(&q, &mut s, &opening(10)), Decision::Wait);
         assert!(s.unread_reason().unwrap().contains("送信する前"));
         assert_eq!(next(&q, &mut s, &opening(11)), Decision::Wait);
@@ -861,7 +861,7 @@ mod unread_stage {
         assert!(!s.awaiting_opening());
         // A frame that differs from the candidate restarts the two-frame check.
         let mut s = Battle::default();
-        s.arm_opening(0);
+        s.arm_opening(0, (0, 0));
         assert_eq!(next(&q, &mut s, &opening(1)), Decision::Wait);
         let mut moved = opening(2);
         moved.geometry.origin = [10, 0];
@@ -884,7 +884,7 @@ mod unread_stage {
         ];
         for change in changes {
             let mut s = Battle::default();
-            s.arm_opening(0);
+            s.arm_opening(0, (0, 0));
             let mut o = unread(1, 1, &[1], &[]);
             change(&mut o);
             let Decision::Stop(why) = next(&q, &mut s, &o) else {
@@ -894,7 +894,7 @@ mod unread_stage {
         }
         // Read digits that agree with the opening are fine.
         let mut s = Battle::default();
-        s.arm_opening(0);
+        s.arm_opening(0, (0, 0));
         let mut o = unread(1, 1, &[1], &[]);
         o.wave = Some(1);
         assert_eq!(next(&q, &mut s, &o), Decision::Wait);
@@ -906,7 +906,7 @@ mod unread_stage {
     fn unread_turns_follow_the_cards_and_the_wave_counter() {
         let q = quest();
         let mut s = Battle::default();
-        s.arm_opening(0);
+        s.arm_opening(0, (0, 0));
         let id = turn(&mut s, &q, 1, 1, Intent::Skill(1, 1), 1);
         // The same counter after three cards: the second turn of Wave 1.
         let start = id;
@@ -931,7 +931,7 @@ mod unread_stage {
     fn a_transition_or_an_invisible_counter_sends_nothing() {
         let q = quest();
         let mut s = Battle::default();
-        s.arm_opening(0);
+        s.arm_opening(0, (0, 0));
         let id = turn(&mut s, &q, 1, 1, Intent::Skill(1, 1), 1);
         // Half way between two counters: no input, however long it lasts.
         let mut mixed = unread(id, 1, &[2], &[]);
@@ -956,7 +956,7 @@ mod unread_stage {
     fn read_digits_must_agree_with_the_tracked_stage() {
         let q = quest();
         let mut s = Battle::default();
-        s.arm_opening(0);
+        s.arm_opening(0, (0, 0));
         let id = turn(&mut s, &q, 1, 1, Intent::Skill(1, 1), 1);
         let mut o = unread(id, 1, &[2], &[]);
         o.turn = Some(3);
@@ -966,7 +966,7 @@ mod unread_stage {
         assert!(why.starts_with("[BATTLE_STAGE_CONFLICT]"), "{why}");
         // A digit that agrees corroborates the tracked stage.
         let mut s = Battle::default();
-        s.arm_opening(0);
+        s.arm_opening(0, (0, 0));
         let id = turn(&mut s, &q, 1, 1, Intent::Skill(1, 1), 1);
         let mut o = unread(id, 2, &[4], &[]);
         o.wave = Some(2);
@@ -1008,17 +1008,142 @@ mod unread_stage {
         turn(&mut s, &q, 10, 2, Intent::Skill(2, 1), 4);
     }
 
+    /// The counter of `digit` without the region of the registered template.
+    fn unplaced(digit: u8) -> StageCounter {
+        StageCounter::new(85, 30, &gray(digit), None).unwrap()
+    }
+
     #[test]
-    fn the_details_scan_needs_read_digits() {
-        let q = parse(
-            "version: 1\nquest: q\nparty: p\nruns: 1\nmirrored: true\nsupport: {}\nservant_details:\n  open: [[34,368,82,12],[207,368,82,12],[378,368,82,12]]\n  identity: [300,40,82,12]\n  close: [595,220,24,24]\n  tab: [112,50,25,20]\n  info: [112,50,25,20]\n  face: [142,150]\nturns: [{wave: 1, actions: []}]\n",
-        )
-        .unwrap();
+    fn a_counter_without_the_digit_region_never_starts_or_changes_a_stage() {
+        let q = quest();
+        // The opening needs the region where the Wave template fits.
         let mut s = Battle::default();
-        s.arm_opening(0);
-        let Decision::Stop(why) = next(&q, &mut s, &unread(1, 1, &[1], &[])) else {
-            panic!("details need read digits")
+        s.arm_opening(0, (0, 0));
+        for id in 1..=4 {
+            let mut o = unread(id, 1, &[1], &[]);
+            o.stage = Some(unplaced(1));
+            assert_eq!(next(&q, &mut s, &o), Decision::Wait);
+            assert!(s.unread_reason().unwrap().contains("手本の位置"));
+        }
+        // A read first turn whose counter has no region: the next unread
+        // turn is not attributed, although the whole areas of 1 and 2 match.
+        let mut s = Battle::default();
+        let read = Observation {
+            screen: "battle".into(),
+            wave: Some(1),
+            turn: Some(1),
+            stage: Some(unplaced(1)),
+            ..unread(1, 1, &[1], &[])
         };
-        assert!(why.starts_with("[BATTLE_STAGE_UNREAD]"), "{why}");
+        assert_eq!(next(&q, &mut s, &read), Decision::Act(Intent::Skill(1, 1)));
+        let spent = Observation {
+            id: 2,
+            ready: vec![],
+            spent: vec![1],
+            ..read
+        };
+        assert_eq!(next(&q, &mut s, &spent), Decision::Act(Intent::Attack));
+        let mut hand = Observation {
+            id: 3,
+            screen: "cards".into(),
+            cards: [Some(Color::Arts); 5],
+            ..spent
+        };
+        for i in 0..3 {
+            hand.id += 1;
+            hand.picks = i;
+            assert_eq!(next(&q, &mut s, &hand), Decision::Act(Intent::Card(i + 1)));
+        }
+        for id in 10..14 {
+            assert_eq!(
+                next(&q, &mut s, &unread(id, 2, &[2, 4], &[])),
+                Decision::Wait
+            );
+            assert!(s.unread_reason().unwrap().contains("手本の位置"));
+        }
+    }
+
+    #[test]
+    fn a_flat_counter_after_the_cards_sends_nothing() {
+        let q = quest();
+        let mut s = Battle::default();
+        s.arm_opening(0, (0, 0));
+        let id = turn(&mut s, &q, 1, 1, Intent::Skill(1, 1), 1);
+        let mut flat = unread(id, 1, &[2], &[]);
+        flat.stage = Some(StageCounter::new(85, 30, &[250; 85 * 30], Some(FOCUS)).unwrap());
+        for k in 0..4 {
+            flat.id = id + k;
+            assert_eq!(next(&q, &mut s, &flat), Decision::Wait);
+            assert!(s.unread_reason().unwrap().contains("変化を確定できません"));
+        }
+    }
+
+    #[test]
+    fn a_pause_or_a_reacquired_window_stops_an_unread_battle() {
+        let q = quest();
+        let paused: [fn(&mut Observation); 2] = [|o| o.pause_epoch = 1, |o| o.window_gap = 1];
+        for change in paused {
+            // Skill(1, 1) was sent on Wave 1, turn 1. During a pause the turn
+            // was finished by hand. The same counter must not be turn 1 again.
+            let mut s = Battle::default();
+            s.arm_opening(0, (0, 0));
+            assert_eq!(
+                next(&q, &mut s, &unread(1, 1, &[1, 2], &[])),
+                Decision::Wait
+            );
+            assert_eq!(
+                next(&q, &mut s, &unread(2, 1, &[1, 2], &[])),
+                Decision::Act(Intent::Skill(1, 1))
+            );
+            let mut later = unread(3, 1, &[2], &[1]);
+            change(&mut later);
+            let Decision::Stop(why) = next(&q, &mut s, &later) else {
+                panic!("an unread frame after a pause must stop")
+            };
+            assert!(why.starts_with("[BATTLE_STAGE_UNREAD]") && why.contains("一時停止"));
+            // Nor may a departure that was planned before the pause start.
+            let mut s = Battle::default();
+            s.arm_opening(0, (0, 0));
+            let mut opening = unread(1, 1, &[1], &[]);
+            change(&mut opening);
+            assert!(matches!(next(&q, &mut s, &opening), Decision::Stop(_)));
+        }
+        // Read digits confirm the turn after a pause; unread frames continue.
+        let mut s = Battle::default();
+        s.arm_opening(0, (0, 0));
+        assert_eq!(next(&q, &mut s, &unread(1, 1, &[1], &[])), Decision::Wait);
+        assert_eq!(
+            next(&q, &mut s, &unread(2, 1, &[1], &[])),
+            Decision::Act(Intent::Skill(1, 1))
+        );
+        let read = Observation {
+            screen: "battle".into(),
+            wave: Some(1),
+            turn: Some(1),
+            pause_epoch: 1,
+            ..unread(3, 1, &[1], &[])
+        };
+        assert_eq!(next(&q, &mut s, &read), Decision::Wait);
+        let mut spent = unread(4, 1, &[], &[1]);
+        spent.pause_epoch = 1;
+        assert_eq!(next(&q, &mut s, &spent), Decision::Act(Intent::Attack));
+    }
+
+    #[test]
+    fn details_or_command_spells_need_read_digits() {
+        let details = "servant_details:\n  open: [[34,368,82,12],[207,368,82,12],[378,368,82,12]]\n  identity: [300,40,82,12]\n  close: [595,220,24,24]\n  tab: [112,50,25,20]\n  info: [112,50,25,20]\n  face: [142,150]\nturns: [{wave: 1, actions: []}]\n";
+        let spell = "confirm_departure: true\nturns: [{wave: 1, actions: [{command_spell_np: 2}, {np: 2}]}]\ncommand_spell:\n  limit: 1\n  before_count: 3\n  slot: 2\n  open: {anchor: [4,20,32,12], proof: [4,50,32,12], button: [4,80,32,12]}\n  charge: {anchor: [4,100,32,12], proof: [4,130,32,12], button: [4,160,32,12]}\n  confirm: {anchor: [4,190,32,12], proof: [4,220,32,12], button: [4,250,32,12]}\n  target: {anchor: [4,280,32,12], proof: [330,173,32,12], button: [330,240,32,12]}\n  spent: {anchor: [4,50,32,12], proof: [280,300,32,12]}\n";
+        for tail in [details, spell] {
+            let q = parse(&format!(
+                "version: 1\nquest: q\nparty: p\nruns: 1\nmirrored: true\nsupport: {{}}\n{tail}"
+            ))
+            .unwrap();
+            let mut s = Battle::default();
+            s.arm_opening(0, (0, 0));
+            let Decision::Stop(why) = next(&q, &mut s, &unread(1, 1, &[1, 2], &[])) else {
+                panic!("details and spells need read digits")
+            };
+            assert!(why.starts_with("[BATTLE_STAGE_UNREAD]"), "{why}");
+        }
     }
 }
