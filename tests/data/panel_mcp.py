@@ -69,9 +69,14 @@ def server():
                 {"mimeType": "image/png", "data": base64.b64encode(Path(file).read_bytes()).decode()},
             ]}
         elif name == "swipe":
-            assert case.startswith(("scroll", "checkbox-scroll"))
+            assert case.startswith(("scroll", "checkbox-scroll", "gift-"))
             with open("touches","a") as f:
                 print(json.dumps(msg["params"]["arguments"]),file=f)
+            if case.startswith("gift-"):
+                frame = Path("screen").read_text()
+                Path("screen").write_text(json.loads(Path("transitions").read_text())[frame])
+                print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"content": []}}), flush=True)
+                continue
             destinations = {"scroll-wrong": "last", "checkbox-scroll": "checkbox-base",
                             "checkbox-scroll-prechecked": "checkbox-checked"}
             Path("screen").write_text(destinations.get(case, "before"))
@@ -85,6 +90,12 @@ def server():
                 print(json.dumps(msg["params"]["arguments"]), file=f)
             if Path("next-screen").is_file():
                 Path("screen").write_text(Path("next-screen").read_text())
+            elif case.startswith("gift-"):
+                # Each fixture names the screen that a tap on the current one shows.
+                frame = Path("screen").read_text()
+                Path("screen").write_text(json.loads(Path("transitions").read_text())[frame])
+                if case == "gift-lost":
+                    return
             elif case == "skill-batch":
                 frame = Path("screen").read_text()
                 Path("screen").write_text({
@@ -1122,6 +1133,356 @@ def exercise_checkboxes(root, run, *, boundary_only=False):
             assert run("normal", check=True, cwd=cwd)["usage"]["count"] == 0
             assert len(touches(cwd)) == 1
     print("Checked gift flow preserved the reserved row, rejected multiple/unknown selections, and received only after approval")
+
+
+def exercise_gift_embers(root, run):
+    """Three-row ember lists composed from small image tokens (Issue #36)."""
+    rng = random.Random(36)
+    tokens_dir = root / "embers"
+    tokens_dir.mkdir()
+
+    def gray(path, width, height, pixels):
+        def chunk(tag, data):
+            return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+        rows = b"".join(b"\0" + pixels[y * width:(y + 1) * width] for y in range(height))
+        path.write_bytes(b"\x89PNG\r\n\x1a\n"
+                         + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0))
+                         + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+    free_rect, total_rect, receive_rect = [90, 5, 40, 22], [138, 5, 25, 22], [268, 5, 42, 25]
+    thumb_rect, end_rect = [296, 140, 14, 20], [296, 100, 14, 20]
+    tops = [36, 84, 132]
+
+    def cell(column, top):
+        return [10 + 40 * column, top + 12, 30, 20]
+
+    def box(top):
+        return [200, top + 12, 40, 20]
+
+    tokens = {}
+
+    def token(name, rect):
+        tokens[name] = rng.randbytes(rect[2] * rect[3])
+        gray(tokens_dir / name, rect[2], rect[3], tokens[name])
+
+    row_ids = [f"r{n}" for n in range(1, 27)]
+    items = ["gold_xp", "silver_xp", "fou"]
+    quantities = list(range(1, 7))
+    frees = [1, 3, 8, 9, 12]
+    for kind, values, rect in [("row", row_ids, cell(0, 36)), ("item", items + ["gem"], cell(1, 36)),
+                               ("qty", quantities, cell(2, 36)), ("free", frees, free_rect),
+                               ("total", range(4), total_rect)]:
+        for value in values:
+            token(f"{kind}-{value}", rect)
+    for name, rect in [("box-off", box(36)), ("box-on", box(36)), ("recv", receive_rect),
+                       ("thumb", thumb_rect), ("end", end_rect)]:
+        token(name, rect)
+    base = rng.randbytes(320 * 180)
+    gray(tokens_dir / "base", 320, 180, base)
+
+    def choices(kind, values, rect):
+        return json.dumps([dict(image=f"tok/{kind}-{value}", rect=rect, value=value) for value in values])
+
+    listing = [
+        "    - screen: gift_list",
+        "      title: {image: tok/base, rect: [0,0,40,32]}",
+        "      button: {image: tok/base, rect: [200,5,60,25]}",
+        "      fields:",
+        f"        free_slots: !choices {choices('free', frees, free_rect)}",
+        f"        selected_total: !choices {choices('total', list(range(4)), total_rect)}",
+        f"      receive_button: {{image: tok/recv, rect: {receive_rect}}}",
+        f"      scroll: {{x: 300, thumb: {{image: tok/thumb, rect: {thumb_rect}}}}}",
+        f"      end_mark: {{image: tok/end, rect: {end_rect}}}",
+        "      gift_rows:",
+    ]
+    for top in tops:
+        listing += [
+            f"        - band: [{top},{top + 44}]",
+            f"          button: {{image: tok/box-off, rect: {box(top)}}}",
+            f"          checked_button: {{image: tok/box-on, rect: {box(top)}}}",
+            "          fields:",
+            f"            row: !choices {choices('row', row_ids, cell(0, top))}",
+            f"            item: !choices {choices('item', items, cell(1, top))}",
+            f"            quantity: !choices {choices('qty', quantities, cell(2, top))}",
+        ]
+    listing = "\n".join(listing) + "\n"
+
+    def g(row, item, quantity, checked=False):
+        return dict(row=row, item=item, quantity=quantity, checked=checked)
+
+    def plain(*rows):
+        return [{key: row[key] for key in ("row", "item", "quantity")} for row in rows]
+
+    def screen(name, rows, free, *, thumb=False, end=False):
+        image = bytearray(base)
+
+        def paint(rect, data):
+            x, y, width, height = rect
+            for line in range(height):
+                start = (y + line) * 320 + x
+                image[start:start + width] = data[line * width:(line + 1) * width]
+
+        checked = sum(row["checked"] for row in rows)
+        paint(free_rect, tokens[f"free-{free}"])
+        paint(total_rect, tokens[f"total-{checked}"])
+        if checked:
+            paint(receive_rect, tokens["recv"])
+        if thumb:
+            paint(thumb_rect, tokens["thumb"])
+        if end:
+            paint(end_rect, tokens["end"])
+        for top, row in zip(tops, rows):
+            paint(cell(0, top), tokens[f"row-{row['row']}"])
+            paint(cell(1, top), tokens[f"item-{row['item']}"])
+            paint(cell(2, top), tokens[f"qty-{row['quantity']}"])
+            paint(box(top), tokens["box-on" if row["checked"] else "box-off"])
+        gray(tokens_dir / name, 320, 180, bytes(image))
+        return "tok/" + name
+
+    results = ""
+
+    def result(name, *rows):
+        nonlocal results
+        gray(tokens_dir / name, 320, 180, rng.randbytes(320 * 180))
+        rows = plain(*rows)
+        results += panel("gift_result", "tok/" + name,
+                         rows[0] if len(rows) == 1 else dict(row_count=len(rows), rows=rows))
+        return "tok/" + name
+
+    policy = dict(mode="gifts", select_gifts=True, max_gift_rows=3, max_total=12, max_scrolls=1,
+                  items=[dict(item="gold_xp", min_stack=2, max_stack=4, max_total=6),
+                         dict(item="silver_xp", max_stack=5, max_total=5)])
+
+    def workspace(name, transitions):
+        cwd = root / name
+        local = cwd / ".local"
+        local.mkdir(parents=True)
+        (local / "upstream").symlink_to(root / ".local/upstream", target_is_directory=True)
+        (local / "window-id").symlink_to(root / ".local/window-id")
+        (cwd / "upstream.lock.json").symlink_to(root / "upstream.lock.json")
+        (cwd / "tok").symlink_to(tokens_dir, target_is_directory=True)
+        (cwd / "touches").touch()
+        (cwd / "transitions").write_text(json.dumps(transitions))
+        (cwd / "task.yaml").write_text(f"job: {name}\npolicy: {json.dumps(policy)}\nprofile:\n"
+                                       "  size: [320,180]\n  panels:\n" + listing + results)
+        return cwd
+
+    def touches(cwd):
+        return [json.loads(line) for line in (cwd / "touches").read_text().splitlines()]
+
+    def show(cwd, frame):
+        (cwd / "screen").write_text(frame)
+
+    def tap(index):
+        return {"x": 220, "y": tops[index] + 22}
+
+    receive = {"x": 289, "y": 17.5}
+
+    def limits(gold, silver):
+        return [dict(item="gold_xp", min_stack=2, max_stack=4, received=gold[0], planned=gold[1], max_total=6),
+                dict(item="silver_xp", min_stack=1, max_stack=5, received=silver[0], planned=silver[1], max_total=5)]
+
+    def excluded(row, reason):
+        return dict(plain(row)[0], reason=reason)
+
+    # Rows: r1..r26. Each scenario builds its screens before the job YAML,
+    # because every planned receipt needs its result template.
+    fou, gold5, silver2 = g("r1", "fou", 3), g("r2", "gold_xp", 5), g("r3", "silver_xp", 2)
+    mixed = screen("a1", [fou, gold5, silver2], 9, end=True)
+    mixed_checked = screen("a1c", [fou, gold5, dict(silver2, checked=True)], 9, end=True)
+    checked_out_of_range = screen("a2", [fou, dict(gold5, checked=True), silver2], 9, end=True)
+    mixed_result = result("res-r3", silver2)
+
+    r4, r5, r6 = g("r4", "gold_xp", 3), g("r5", "silver_xp", 3), g("r6", "gold_xp", 2)
+
+    def on(row):
+        return dict(row, checked=True)
+
+    ordered = screen("b1", [r4, r5, r6], 9, end=True)
+    shifted = screen("b1s", [g("r7", "silver_xp", 1), r4, r5], 9, end=True)
+    fewer_slots = screen("b1f", [r4, r5, r6], 8, end=True)
+    reordered = screen("b1r", [on(r4), r6, r5], 9, end=True)
+    reordered_one = screen("b1r6", [on(r4), on(r6), r5], 9, end=True)
+    reordered_all = screen("b1r65", [on(r4), on(r6), on(r5)], 9, end=True)
+    ordered_one = screen("b1c4", [on(r4), r5, r6], 9, end=True)
+    ordered_two = screen("b1c45", [on(r4), on(r5), r6], 9, end=True)
+    swapped_checked = screen("b1x45", [on(r5), on(r4), r6], 9, end=True)
+    ordered_result = result("res-456", r4, r5, r6)
+    reordered_result = result("res-465", r4, r6, r5)
+    r19, r20 = g("r19", "gold_xp", 2), g("r20", "silver_xp", 2)
+    gold_spent = screen("b9", [r19, r20], 9, end=True)
+    result("res-r20", r20)
+
+    r8, r9 = g("r8", "gold_xp", 4), g("r9", "silver_xp", 5)
+    first_pair = screen("c1", [r8, r9], 12, end=True)
+    first_pair_one = screen("c1a", [on(r8), r9], 12, end=True)
+    first_pair_two = screen("c1b", [on(r8), on(r9)], 12, end=True)
+    first_pair_result = result("res-89", r8, r9)
+    r10, r11, r12 = g("r10", "silver_xp", 1), g("r11", "gold_xp", 2), g("r12", "gold_xp", 3)
+    one_slot = screen("c2s", [r10, r11, r12], 1, thumb=True)
+    silver_spent = screen("c2", [r10, r11, r12], 12, end=True)
+    silver_spent_one = screen("c2a", [r10, on(r11), r12], 12, end=True)
+    silver_spent_result = result("res-r11", r11)
+    both_spent = screen("c3", [g("r13", "silver_xp", 1), g("r14", "gold_xp", 2), g("r18", "gold_xp", 3)], 9, thumb=True)
+
+    r15, r16, gem = g("r15", "silver_xp", 2), g("r16", "gold_xp", 3), g("r26", "gem", 1)
+    tight = screen("d1", [r15, r16, gem], 3, end=True)
+    result("res-r15", r15)
+
+    r21, r22, r23 = g("r21", "fou", 2), g("r22", "gold_xp", 5), g("r23", "silver_xp", 6)
+    r24, r25 = g("r24", "gold_xp", 2), g("r25", "silver_xp", 1)
+    upper = screen("e1", [r21, r22, r23], 9, thumb=True)
+    lower = screen("e2", [r23, r24, r25], 9, end=True)
+    lower_one = screen("e2a", [r23, on(r24), r25], 9, end=True)
+    lower_two = screen("e2b", [r23, on(r24), on(r25)], 9, end=True)
+    lower_result = result("res-2425", r24, r25)
+
+    # Mixed list: a registered item outside the policy and a gold stack above
+    # max_stack are listed with their reasons and never tapped.
+    cwd = workspace("gift-mixed", {mixed: mixed_checked, mixed_checked: mixed_result})
+    show(cwd, mixed)
+    review = dict(free_slots=9, planned=plain(silver2), planned_total=2, remaining_slots=7,
+                  excluded=[excluded(fou, "受取対象が一致しません"), excluded(gold5, "1行の受取個数が範囲外です")],
+                  unregistered=0, limits=limits((0, 0), (0, 2)), total=dict(received=0, planned=2, max_total=12))
+    once = run("preview", cwd=cwd)
+    assert once["confirmation"]["gift"] == plain(silver2)[0] and "gift_plan" not in once["confirmation"]
+    assert once["gift_review"] == review, once["gift_review"]
+    offer = run("preview", limit=3, cwd=cwd)
+    assert offer["confirmation"]["gift_plan"] == plain(silver2) and offer["gift_review"] == review
+    done = run("gift-run", offer["approve_batch"], limit=3, cwd=cwd)
+    assert done["completed"] == 2 and done["usage"]["count"] == 2, done
+    assert done["usage"]["received_items"] == {"silver_xp": 2}
+    assert touches(cwd) == [tap(2), receive]
+    show(cwd, checked_out_of_range)
+    run("preview", ok=False, cwd=cwd, error="条件外の受取行が選択されています")
+    assert touches(cwd) == [tap(2), receive]
+
+    # The rows change after the preview: no input is sent with the old approval.
+    cwd = workspace("gift-order", {ordered: reordered, reordered: reordered_one,
+                                   reordered_one: reordered_all, reordered_all: reordered_result})
+    show(cwd, ordered)
+    offer = run("preview", limit=3, cwd=cwd)
+    assert offer["confirmation"]["gift_plan"] == plain(r4, r5, r6)
+    assert offer["gift_review"]["remaining_slots"] == 1 and offer["gift_review"]["excluded"] == []
+    show(cwd, shifted)
+    run("gift-run", offer["approve_batch"], limit=3, ok=False, cwd=cwd)
+    show(cwd, fewer_slots)
+    run("gift-run", offer["approve_batch"], limit=3, ok=False, cwd=cwd, error="承認時の画面")
+    assert touches(cwd) == []
+    # The unchecked rows are sorted differently after the first pick. The
+    # batch ends before the next tap, and the new order needs a new approval.
+    show(cwd, ordered)
+    offer = run("preview", limit=3, cwd=cwd)
+    done = run("gift-run", offer["approve_batch"], limit=3, cwd=cwd)
+    assert done["completed"] == 1 and done["usage"]["selected_gift"] == plain(r4)[0], done
+    assert touches(cwd) == [tap(0)]
+    # Restart between the picks: each run is a new process. A checked row is never tapped again.
+    step = run("preview", cwd=cwd)
+    assert step["confirmation"]["previous_gifts"] == plain(r4) and step["confirmation"]["gift"] == plain(r6)[0]
+    assert step["gift_review"]["planned"] == plain(r4, r6, r5)
+    run("gift-run", step["approve_once"], cwd=cwd)
+    step = run("preview", cwd=cwd)
+    assert step["confirmation"]["gift"] == plain(r5)[0]
+    run("gift-run", step["approve_once"], cwd=cwd)
+    assert touches(cwd) == [tap(0), tap(1), tap(2)]
+    step = run("preview", cwd=cwd)
+    assert step["confirmation"]["screen"] == "receive_gift" and step["projected"]["count"] == 8
+    assert step["projected"]["received_items"] == {"gold_xp": 5, "silver_xp": 3}
+    # The reply to the receive tap is lost. Only the result may be checked afterwards.
+    run("gift-lost", step["approve_once"], ok=False, cwd=cwd)
+    assert touches(cwd) == [tap(0), tap(1), tap(2), receive]
+    show(cwd, reordered_all)
+    run("preview", ok=False, cwd=cwd, error="結果未確認")
+    run("gift-run", step["approve_once"], ok=False, cwd=cwd, error="結果確認のみ")
+    show(cwd, reordered_result)
+    settled = run("gift-run", check=True, cwd=cwd)
+    assert settled["confirmed"] and not settled["sent"] and settled["usage"]["count"] == 8
+    assert settled["usage"]["received_items"] == {"gold_xp": 5, "silver_xp": 3}
+    # After the confirmation, neither the stale list nor a repeat of the old
+    # approval sends the receipt again.
+    for frame in [reordered_all, ordered]:
+        show(cwd, frame)
+        run("gift-run", step["approve_once"], ok=False, cwd=cwd)
+    assert touches(cwd) == [tap(0), tap(1), tap(2), receive]
+    assert run("ledger", cwd=cwd)["usage"]["count"] == 8
+    # Gold has one left, below its min_stack of 2: only silver is planned.
+    show(cwd, gold_spent)
+    step = run("preview", cwd=cwd)
+    assert step["confirmation"]["gift"] == plain(r20)[0]
+    assert step["gift_review"]["excluded"] == [excluded(r19, "品目別の累積上限")]
+    assert step["gift_review"]["limits"] == limits((5, 0), (3, 2))
+
+    # The checked rows change order: the pick stays unconfirmed until the
+    # original order returns, and nothing else is tapped meanwhile.
+    cwd = workspace("gift-shift", {ordered: ordered_one, ordered_one: swapped_checked})
+    show(cwd, ordered)
+    offer = run("preview", limit=3, cwd=cwd)
+    run("gift-run", offer["approve_batch"], limit=3, ok=False, cwd=cwd, error="結果未確認")
+    assert touches(cwd) == [tap(0), tap(1)]
+    # The swapped list cannot prove the reserved order, so the pick stays open.
+    run("gift-run", check=True, ok=False, cwd=cwd)
+    show(cwd, ordered_two)
+    settled = run("gift-run", check=True, cwd=cwd)
+    assert settled["confirmed"] and not settled["sent"]
+    assert settled["usage"]["previous_gifts"] == plain(r4) and settled["usage"]["selected_gift"] == plain(r5)[0]
+    step = run("preview", cwd=cwd)
+    assert step["confirmation"]["previous_gifts"] == plain(r4, r5) and step["confirmation"]["gift"] == plain(r6)[0]
+    assert touches(cwd) == [tap(0), tap(1)]
+
+    # Silver reaches its own limit first, then gold. Slots that cannot hold
+    # any item's smallest stack, or exhausted limits, stop without scrolling.
+    cwd = workspace("gift-limits", {first_pair: first_pair_one, first_pair_one: first_pair_two,
+                                    first_pair_two: first_pair_result,
+                                    silver_spent: silver_spent_one, silver_spent_one: silver_spent_result})
+    show(cwd, first_pair)
+    offer = run("preview", limit=3, cwd=cwd)
+    done = run("gift-run", offer["approve_batch"], limit=3, cwd=cwd)
+    assert done["completed"] == 3 and done["usage"]["received_items"] == {"gold_xp": 4, "silver_xp": 5}
+    show(cwd, one_slot)
+    for part in ["受け取れる残りの上限または空き枠がありません", "silver_xp 5/5", "空き枠 1"]:
+        run("preview", ok=False, cwd=cwd, error=part)
+    show(cwd, silver_spent)
+    offer = run("preview", limit=3, cwd=cwd)
+    assert offer["confirmation"]["gift_plan"] == plain(r11)
+    # After r11, r12 is over the shared total first (11 + 3 > 12).
+    assert offer["gift_review"]["excluded"] == [excluded(r10, "品目別の累積上限"), excluded(r12, "数量または累積上限")]
+    assert offer["gift_review"]["limits"] == limits((4, 2), (5, 0))
+    assert offer["gift_review"]["total"] == dict(received=9, planned=2, max_total=12)
+    done = run("gift-run", offer["approve_batch"], limit=3, cwd=cwd)
+    assert done["usage"]["count"] == 11 and done["usage"]["received_items"] == {"gold_xp": 6, "silver_xp": 5}
+    show(cwd, both_spent)
+    for part in ["gold_xp 6/6", "silver_xp 5/5", "合計 11/12", "空き枠 9"]:
+        run("preview", ok=False, cwd=cwd, error=part)
+    assert touches(cwd) == [tap(0), tap(1), receive, tap(1), receive]
+
+    # Too few slots for the next row, and a row whose item is not registered.
+    cwd = workspace("gift-room", {})
+    show(cwd, tight)
+    step = run("preview", cwd=cwd)
+    assert step["gift_review"] == dict(
+        free_slots=3, planned=plain(r15), planned_total=2, remaining_slots=1,
+        excluded=[excluded(r16, "受取の空き枠が不足しています")], unregistered=1,
+        limits=limits((0, 0), (0, 2)), total=dict(received=0, planned=2, max_total=12)), step["gift_review"]
+
+    # Nothing on the first page fits: only the scroll is approved. The rows
+    # revealed below need their own approval.
+    cwd = workspace("gift-scroll", {upper: lower, lower: lower_one, lower_one: lower_two, lower_two: lower_result})
+    show(cwd, upper)
+    offer = run("preview", limit=3, cwd=cwd)
+    assert offer["confirmation"]["screen"] == "scroll_gifts" and offer["projected"]["scrolls"] == 1
+    assert offer["gift_review"]["planned"] == [] and [row["reason"] for row in offer["gift_review"]["excluded"]] == [
+        "受取対象が一致しません", "1行の受取個数が範囲外です", "1行の受取個数が範囲外です"]
+    done = run("gift-run", offer["approve_batch"], limit=3, cwd=cwd)
+    gesture = dict(from_x=300, from_y=154, to_x=300, to_y=58, duration_ms=470, expect_change=True)
+    assert done["completed"] == 1 and done["usage"]["count"] == 0 and done["usage"]["scrolls"] == 1, done
+    assert touches(cwd) == [gesture], touches(cwd)
+    offer = run("preview", limit=3, cwd=cwd)
+    assert offer["confirmation"]["gift_plan"] == plain(r24, r25)
+    done = run("gift-run", offer["approve_batch"], limit=3, cwd=cwd)
+    assert done["completed"] == 3 and done["usage"]["received_items"] == {"gold_xp": 2, "silver_xp": 1}
+    assert touches(cwd) == [gesture, tap(1), tap(2), receive]
+    print("Mixed ember lists received only approved in-range rows and stopped on reorder, limits and lost replies")
 
 
 def verify_ce_page_replay(cwd, profile, steps, legacy_digest):
@@ -2525,6 +2886,9 @@ def exercise(binary, root, *, only=None):
         return
     if only == "lottery":
         exercise_lottery_and_enhancement(root, run, only_lottery=True)
+        return
+    if only == "gift-embers":
+        exercise_gift_embers(root, run)
         return
     if only in ("checkbox", "checkbox-bound"):
         exercise_checkboxes(root, run, boundary_only=only == "checkbox-bound")

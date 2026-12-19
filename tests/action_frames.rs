@@ -139,6 +139,11 @@ fn ce_material_pages_replay_a_verified_return_to_the_same_pixels() {
 }
 
 #[test]
+fn gift_embers_mixed_lists_stop_before_unapproved_or_out_of_range_rows() {
+    mock_panel_actions(Some("gift-embers"));
+}
+
+#[test]
 fn skill_locks_require_positive_registration_and_survive_interrupted_selection() {
     mock_panel_actions(Some("locked-skills"));
 }
