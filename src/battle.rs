@@ -9,6 +9,7 @@ use crate::{
 mod cards;
 mod shuffle;
 mod skill_choices;
+pub(crate) mod stage;
 
 struct SwapWitness {
     view: crate::vision::TurnView,
@@ -140,8 +141,41 @@ pub struct Battle {
     details: Option<DetailScan>,
     skill_choice: Option<skill_choices::Cast>,
     skill_uses: std::collections::HashSet<SkillUse>,
+    /// The Wave counter of the current stage, to follow unread digits.
+    stage: Option<crate::native_vision::StageCounter>,
+    /// Set by the runner once it recorded and sent a departure.
+    opening_after: Option<u64>,
+    /// The first of two identical frames before an unread advance.
+    candidate: Option<Observation>,
+    /// The frame id and stage attributed to the last unread frame.
+    attributed: Option<(u64, u8, u32)>,
+    unread: Option<&'static str>,
 }
 impl Battle {
+    /// Allow the first operable battle after frame `after` to start at Wave 1,
+    /// turn 1 even when its digits stay below the template floor. Only the
+    /// runner calls this, right after it recorded and sent a departure.
+    pub fn arm_opening(&mut self, after: u64) {
+        self.opening_after = Some(after);
+    }
+
+    /// No turn of this battle has started yet.
+    pub fn awaiting_opening(&self) -> bool {
+        self.turn == 0
+    }
+
+    /// The Wave and turn attributed to frame `id`, if it had unread digits.
+    pub fn attributed(&self, id: u64) -> Option<(u8, u32)> {
+        self.attributed
+            .filter(|(frame, _, _)| *frame == id)
+            .map(|(_, wave, turn)| (wave, turn))
+    }
+
+    /// Why the last frame with unread digits was not attributed.
+    pub fn unread_reason(&self) -> Option<&'static str> {
+        self.unread
+    }
+
     pub(crate) fn skill_choice_pending(&self) -> bool {
         self.skill_choice.is_some()
     }
@@ -188,6 +222,7 @@ impl Battle {
             locked_enemy: Some(n),
             wave: 1,
             turn: 1,
+            stage: o.stage.clone(),
             ..Default::default()
         })
     }
@@ -249,6 +284,7 @@ impl Battle {
             locked_enemy,
             wave: 1,
             turn: 1,
+            stage: o.stage.clone(),
             ..Default::default()
         })
     }
@@ -261,6 +297,21 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
         return Wait;
     }
     s.last_id = Some(o.id);
+    // Unread digits become an ordinary battle at the attributed stage. Every
+    // check below then compares that stage. Pre-send checks use raw frames.
+    let attributed;
+    let o = if o.screen == stage::UNREAD {
+        match stage::attribute(q, s, o) {
+            Ok(frame) => {
+                attributed = frame;
+                &attributed
+            }
+            Err(decision) => return decision,
+        }
+    } else {
+        s.unread = None;
+        o
+    };
     // A verified cooldown proves a cast, not who now occupies the slot.
     // Bind all remaining actions in this turn to the replacement's nameplate.
     if let Some(witness) = &mut s.swapped {
@@ -397,6 +448,8 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
                 turn,
                 within,
                 last_id: Some(o.id),
+                stage: stage::baseline(o, s.stage.as_ref()),
+                attributed: s.attributed,
                 ..Default::default()
             };
         } else if wave != s.wave || turn == 0 {

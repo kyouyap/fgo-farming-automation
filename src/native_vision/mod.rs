@@ -16,7 +16,7 @@ pub mod party_selection;
 mod rows;
 pub mod skill_choices;
 mod stage;
-pub use stage::{StageChange, StageCounter};
+pub use stage::{SAME as STAGE_SAME, StageChange, StageCounter};
 #[cfg(test)]
 pub(crate) mod opening_fixture;
 pub(crate) use rows::{validate_bond_effect_template, validate_ce_template};

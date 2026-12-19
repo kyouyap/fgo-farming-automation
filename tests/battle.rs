@@ -724,3 +724,301 @@ turns: [{wave: 1, cards_before_np: 1, actions: [{np: 3}, {np: 1}]}]",
         Decision::Act(Intent::Np(3))
     );
 }
+
+// #46: a battle whose Wave and turn digits stay below the template floor.
+mod unread_stage {
+    use fgo::{
+        battle::*,
+        config::*,
+        mirror::Geometry,
+        native_vision::StageCounter,
+        vision::{CaptureOrigins, Observation},
+        *,
+    };
+
+    /// The digit region of the counter. A wide static mark sits outside it.
+    const FOCUS: [usize; 4] = [2, 4, 20, 22];
+
+    /// A counter showing an eight-pixel "1", "2" or "3", plus the static mark.
+    fn gray(digit: u8) -> Vec<u8> {
+        let mut gray = vec![40u8; 85 * 30];
+        let mut ink = |x: usize, y: usize| gray[y * 85 + x] = 250;
+        let (x0, top, bottom) = (5, 8, 22);
+        let bars = |rows: &[usize], ink: &mut dyn FnMut(usize, usize)| {
+            for &y in rows {
+                (x0..x0 + 8).for_each(|x| ink(x, y));
+            }
+        };
+        match digit {
+            1 => (top..bottom).for_each(|y| ink(x0 + 4, y)),
+            2 => {
+                bars(&[top, bottom - 1], &mut ink);
+                (0..13).for_each(|k| ink(x0 + 7 - (k * 7 + 6) / 12, top + k));
+            }
+            _ => {
+                bars(&[top, bottom - 1], &mut ink);
+                (top..bottom).for_each(|y| ink(x0 + 7, y));
+                (x0 + 3..x0 + 8).for_each(|x| ink(x, 15));
+            }
+        }
+        for x in 40..70 {
+            for y in 10..20 {
+                ink(x, y);
+            }
+        }
+        gray
+    }
+
+    fn counter(digit: u8) -> StageCounter {
+        StageCounter::new(85, 30, &gray(digit), Some(FOCUS)).unwrap()
+    }
+
+    /// A fading counter: `a` and `b` mixed `percent` to `100 - percent`.
+    fn fading(a: u8, b: u8, percent: u16) -> StageCounter {
+        let mixed: Vec<u8> = gray(a)
+            .iter()
+            .zip(gray(b))
+            .map(|(&x, y)| ((u16::from(x) * percent + u16::from(y) * (100 - percent)) / 100) as u8)
+            .collect();
+        StageCounter::new(85, 30, &mixed, Some(FOCUS)).unwrap()
+    }
+
+    fn unread(id: u64, digit: u8, ready: &[u8], spent: &[u8]) -> Observation {
+        Observation {
+            id,
+            screen: "battle_unread".into(),
+            geometry: Geometry {
+                window: 1,
+                points_size: [868, 440],
+                pixels: [868, 440],
+                rect: [98, 39, 697, 392],
+                ..Default::default()
+            },
+            capture_origins: Some(CaptureOrigins {
+                skills: 43,
+                master: 117,
+                cards: 86,
+            }),
+            stage: Some(counter(digit)),
+            ready: ready.to_vec(),
+            spent: spent.to_vec(),
+            master_open: Some(false),
+            ..Default::default()
+        }
+    }
+
+    fn quest() -> Quest {
+        parse(
+            "version: 1\nquest: q\nparty: p\nsupport: {}\nruns: 1\nturns:\n  - wave: 1\n    actions: [{skill: {servant: 1, slot: 1}}]\n  - wave: 1\n    actions: [{skill: {servant: 1, slot: 2}}]\n  - wave: 2\n    actions: [{skill: {servant: 2, slot: 1}}]\n  - wave: 3\n    actions: [{skill: {servant: 3, slot: 1}}]\n",
+        )
+        .unwrap()
+    }
+
+    /// Two identical frames start the turn, then the skill is acknowledged,
+    /// Attack is sent and three cards are picked. Returns the next frame id.
+    fn turn(s: &mut Battle, q: &Quest, id: u64, digit: u8, skill: Intent, key: u8) -> u64 {
+        let frame = unread(id, digit, &[key], &[]);
+        assert_eq!(next(q, s, &frame), Decision::Wait, "first of two frames");
+        assert!(s.attributed(id).is_none());
+        let second = unread(id + 1, digit, &[key], &[]);
+        assert_eq!(next(q, s, &second), Decision::Act(skill));
+        let spent = unread(id + 2, digit, &[], &[key]);
+        assert_eq!(next(q, s, &spent), Decision::Act(Intent::Attack));
+        let mut hand = Observation {
+            id: id + 3,
+            screen: "cards".into(),
+            cards: [Some(Color::Arts); 5],
+            ..spent
+        };
+        for i in 0..3 {
+            hand.id += 1;
+            hand.picks = i;
+            assert_eq!(next(q, s, &hand), Decision::Act(Intent::Card(i + 1)));
+        }
+        hand.id + 1
+    }
+
+    #[test]
+    fn only_a_recorded_departure_starts_an_unread_battle() {
+        let q = quest();
+        let mut s = Battle::default();
+        let opening = |id| unread(id, 1, &[1], &[]);
+        for id in [1, 2, 3] {
+            assert_eq!(next(&q, &mut s, &opening(id)), Decision::Wait);
+        }
+        assert!(s.unread_reason().unwrap().contains("出撃の直後ではない"));
+        // A frame captured before the departure was sent is stale.
+        s.arm_opening(10);
+        assert_eq!(next(&q, &mut s, &opening(10)), Decision::Wait);
+        assert!(s.unread_reason().unwrap().contains("送信する前"));
+        assert_eq!(next(&q, &mut s, &opening(11)), Decision::Wait);
+        assert!(s.unread_reason().unwrap().contains("2回"));
+        assert_eq!(
+            next(&q, &mut s, &opening(12)),
+            Decision::Act(Intent::Skill(1, 1))
+        );
+        assert_eq!(s.attributed(12), Some((1, 1)));
+        assert!(!s.awaiting_opening());
+        // A frame that differs from the candidate restarts the two-frame check.
+        let mut s = Battle::default();
+        s.arm_opening(0);
+        assert_eq!(next(&q, &mut s, &opening(1)), Decision::Wait);
+        let mut moved = opening(2);
+        moved.geometry.origin = [10, 0];
+        assert_eq!(next(&q, &mut s, &moved), Decision::Wait);
+        assert_eq!(next(&q, &mut s, &opening(3)), Decision::Wait);
+        assert_eq!(
+            next(&q, &mut s, &opening(4)),
+            Decision::Act(Intent::Skill(1, 1))
+        );
+    }
+
+    #[test]
+    fn an_opening_that_contradicts_a_fresh_battle_stops_without_input() {
+        let q = quest();
+        let changes: [fn(&mut Observation); 4] = [
+            |o| o.spent = vec![2],
+            |o| o.master_spent = vec![1],
+            |o| o.wave = Some(2),
+            |o| o.turn = Some(2),
+        ];
+        for change in changes {
+            let mut s = Battle::default();
+            s.arm_opening(0);
+            let mut o = unread(1, 1, &[1], &[]);
+            change(&mut o);
+            let Decision::Stop(why) = next(&q, &mut s, &o) else {
+                panic!("an opening conflict must stop")
+            };
+            assert!(why.starts_with("[BATTLE_OPENING_CONFLICT]"), "{why}");
+        }
+        // Read digits that agree with the opening are fine.
+        let mut s = Battle::default();
+        s.arm_opening(0);
+        let mut o = unread(1, 1, &[1], &[]);
+        o.wave = Some(1);
+        assert_eq!(next(&q, &mut s, &o), Decision::Wait);
+        o.id = 2;
+        assert_eq!(next(&q, &mut s, &o), Decision::Act(Intent::Skill(1, 1)));
+    }
+
+    #[test]
+    fn unread_turns_follow_the_cards_and_the_wave_counter() {
+        let q = quest();
+        let mut s = Battle::default();
+        s.arm_opening(0);
+        let id = turn(&mut s, &q, 1, 1, Intent::Skill(1, 1), 1);
+        // The same counter after three cards: the second turn of Wave 1.
+        let start = id;
+        let id = turn(&mut s, &q, id, 1, Intent::Skill(1, 2), 2);
+        assert_eq!(s.attributed(start + 2), Some((1, 2)));
+        // The counter changed: the first turn of Wave 2, then of Wave 3.
+        let start = id;
+        let id = turn(&mut s, &q, id, 2, Intent::Skill(2, 1), 4);
+        assert_eq!(s.attributed(start + 2), Some((2, 3)));
+        let start = id;
+        let id = turn(&mut s, &q, id, 3, Intent::Skill(3, 1), 7);
+        assert_eq!(s.attributed(start + 2), Some((3, 4)));
+        let win = Observation {
+            id,
+            screen: "win".into(),
+            ..Default::default()
+        };
+        assert_eq!(next(&q, &mut s, &win), Decision::Done);
+    }
+
+    #[test]
+    fn a_transition_or_an_invisible_counter_sends_nothing() {
+        let q = quest();
+        let mut s = Battle::default();
+        s.arm_opening(0);
+        let id = turn(&mut s, &q, 1, 1, Intent::Skill(1, 1), 1);
+        // Half way between two counters: no input, however long it lasts.
+        let mut mixed = unread(id, 1, &[2], &[]);
+        mixed.stage = Some(fading(1, 2, 55));
+        for k in 0..3 {
+            mixed.id = id + k;
+            assert_eq!(next(&q, &mut s, &mixed), Decision::Wait);
+            assert!(s.unread_reason().unwrap().contains("変化を確定できません"));
+        }
+        let mut dark = unread(id + 3, 1, &[2], &[]);
+        dark.stage = Some(StageCounter::new(85, 30, &[40; 85 * 30], Some(FOCUS)).unwrap());
+        assert_eq!(next(&q, &mut s, &dark), Decision::Wait);
+        dark.id += 1;
+        dark.stage = None;
+        assert_eq!(next(&q, &mut s, &dark), Decision::Wait);
+        assert!(s.unread_reason().unwrap().contains("見えません"));
+        // Once the counter settles, the turn continues on the same Wave.
+        turn(&mut s, &q, id + 5, 1, Intent::Skill(1, 2), 2);
+    }
+
+    #[test]
+    fn read_digits_must_agree_with_the_tracked_stage() {
+        let q = quest();
+        let mut s = Battle::default();
+        s.arm_opening(0);
+        let id = turn(&mut s, &q, 1, 1, Intent::Skill(1, 1), 1);
+        let mut o = unread(id, 1, &[2], &[]);
+        o.turn = Some(3);
+        let Decision::Stop(why) = next(&q, &mut s, &o) else {
+            panic!("a contradicting digit must stop")
+        };
+        assert!(why.starts_with("[BATTLE_STAGE_CONFLICT]"), "{why}");
+        // A digit that agrees corroborates the tracked stage.
+        let mut s = Battle::default();
+        s.arm_opening(0);
+        let id = turn(&mut s, &q, 1, 1, Intent::Skill(1, 1), 1);
+        let mut o = unread(id, 2, &[4], &[]);
+        o.wave = Some(2);
+        assert_eq!(next(&q, &mut s, &o), Decision::Wait);
+        o.id += 1;
+        assert_eq!(next(&q, &mut s, &o), Decision::Act(Intent::Skill(2, 1)));
+    }
+
+    #[test]
+    fn a_read_turn_sets_the_counter_for_later_unread_turns() {
+        let q = quest();
+        let mut s = Battle::default();
+        // Turn 1 is read normally. Read digits need no departure record.
+        let read = Observation {
+            screen: "battle".into(),
+            wave: Some(1),
+            turn: Some(1),
+            ..unread(1, 1, &[1], &[])
+        };
+        assert_eq!(next(&q, &mut s, &read), Decision::Act(Intent::Skill(1, 1)));
+        let spent = Observation {
+            id: 2,
+            ready: vec![],
+            spent: vec![1],
+            ..read
+        };
+        assert_eq!(next(&q, &mut s, &spent), Decision::Act(Intent::Attack));
+        let mut hand = Observation {
+            id: 3,
+            screen: "cards".into(),
+            cards: [Some(Color::Arts); 5],
+            ..spent
+        };
+        for i in 0..3 {
+            hand.id += 1;
+            hand.picks = i;
+            assert_eq!(next(&q, &mut s, &hand), Decision::Act(Intent::Card(i + 1)));
+        }
+        turn(&mut s, &q, 10, 2, Intent::Skill(2, 1), 4);
+    }
+
+    #[test]
+    fn the_details_scan_needs_read_digits() {
+        let q = parse(
+            "version: 1\nquest: q\nparty: p\nruns: 1\nmirrored: true\nsupport: {}\nservant_details:\n  open: [[34,368,82,12],[207,368,82,12],[378,368,82,12]]\n  identity: [300,40,82,12]\n  close: [595,220,24,24]\n  tab: [112,50,25,20]\n  info: [112,50,25,20]\n  face: [142,150]\nturns: [{wave: 1, actions: []}]\n",
+        )
+        .unwrap();
+        let mut s = Battle::default();
+        s.arm_opening(0);
+        let Decision::Stop(why) = next(&q, &mut s, &unread(1, 1, &[1], &[])) else {
+            panic!("details need read digits")
+        };
+        assert!(why.starts_with("[BATTLE_STAGE_UNREAD]"), "{why}");
+    }
+}
