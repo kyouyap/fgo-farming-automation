@@ -33,6 +33,12 @@ pub(super) struct RowSpec {
     pub(super) fields: BTreeMap<String, Field>,
 }
 
+impl RowSpec {
+    pub(super) fn fields(&self) -> &BTreeMap<String, Field> {
+        &self.fields
+    }
+}
+
 impl Panel {
     pub(super) fn validate_rows<'a>(
         &'a self,

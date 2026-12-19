@@ -205,3 +205,114 @@ fn resumed_frame_review_selects_with_the_original_remaining_budget() {
         assert!(run(job).contains("抽選・受取数 10"));
     }
 }
+
+#[test]
+fn gift_limits_follow_fga_inputs_or_name_the_missing_setting() {
+    use std::{io::Write, process::Stdio};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for (name, seed) in [("before", 1), ("success", 2)] {
+        sample_png(&root.join(name), seed);
+    }
+    let run = |yaml: &str, update: &str| {
+        let path = root.join("task.yaml");
+        fs::write(&path, yaml).unwrap();
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_panel-action"))
+            .current_dir(root)
+            .args(["task.yaml", "--set-gift-limits", update])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(yaml.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        let json = out
+            .status
+            .success()
+            .then(|| serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap());
+        (json, stderr)
+    };
+    let policy = |yaml: &str| -> serde_yaml_ng::Value {
+        serde_yaml_ng::from_str::<serde_yaml_ng::Value>(yaml).unwrap()["policy"].clone()
+    };
+    let legacy = include_str!("data/gift-list.yaml");
+    let (out, err) = run(legacy, r#"{"max_stack":2,"max_total":100}"#);
+    let out = out.unwrap_or_else(|| panic!("{err}"));
+    assert_eq!(out["changed"], true);
+    assert_eq!(out["item"], "ember");
+    let patched = out["yaml"].as_str().unwrap();
+    assert_eq!(policy(patched)["max_stack"], 2);
+    assert_eq!(policy(patched)["max_total"], 100);
+    assert_eq!(policy(patched)["item"], "ember");
+    let (again, err) = run(patched, r#"{"max_stack":2,"max_total":100}"#);
+    assert_eq!(again.unwrap_or_else(|| panic!("{err}"))["changed"], false);
+    assert_eq!(
+        run(legacy, r#"{"max_stack":5,"max_total":10}"#).0.unwrap()["changed"],
+        false
+    );
+    for invalid in [
+        r#"{"max_stack":0,"max_total":10}"#,
+        r#"{"max_stack":2,"max_total":0}"#,
+        r#"{"max_stack":2,"max_total":10,"other":1}"#,
+    ] {
+        assert!(run(legacy, invalid).0.is_none(), "{invalid}");
+    }
+
+    let checkbox = legacy
+        .replace(
+            "      gift_rows:",
+            "        selected_total: !choices [{image: before, rect: [138,5,25,22], value: 0}]\n      receive_button: {image: success, rect: [268,5,42,25]}\n      gift_rows:",
+        )
+        .replace(
+            "          button: {image: before, rect: [200,50,60,25]}",
+            "          button: {image: before, rect: [200,50,60,25]}\n          checked_button: {image: success, rect: [200,50,60,25]}",
+        )
+        .replace(
+            "          button: {image: before, rect: [200,120,60,25]}",
+            "          button: {image: before, rect: [200,120,60,25]}\n          checked_button: {image: success, rect: [200,120,60,25]}",
+        )
+        .replace(
+            "item: !choices [{image: before, rect: [90,48,40,30], value: ember}]",
+            "item: !choices [{image: before, rect: [90,48,40,30], value: gold_xp}, {image: success, rect: [90,48,40,30], value: silver_xp}]",
+        );
+    let mixed = checkbox.replace(
+        "policy: {mode: gifts, item: ember, max_stack: 5, max_total: 10}",
+        "policy: {mode: gifts, select_gifts: true, max_gift_rows: 2, max_total: 30, items: [{item: silver_xp, max_stack: 4, max_total: 9}, {item: gold_xp, min_stack: 2, max_stack: 5}]}",
+    );
+    let gold = r#"{"max_stack":3,"max_total":20,"gold_item":"gold_xp"}"#;
+    let (out, err) = run(&mixed, gold);
+    let out = out.unwrap_or_else(|| panic!("{err}"));
+    assert_eq!(
+        (out["changed"].clone(), out["item"].clone()),
+        (true.into(), "gold_xp".into())
+    );
+    let patched = policy(out["yaml"].as_str().unwrap());
+    let before = policy(&mixed);
+    assert_eq!(patched["max_total"], 30);
+    assert_eq!(patched["items"][0], before["items"][0]);
+    assert_eq!(patched["items"][1]["max_stack"], 3);
+    assert_eq!(patched["items"][1]["max_total"], 20);
+    assert_eq!(patched["items"][1]["min_stack"], 2);
+    let (_, err) = run(&mixed, r#"{"max_stack":3,"max_total":20}"#);
+    assert!(err.contains("gold_item"), "{err}");
+    let (_, err) = run(&mixed.replace("item: gold_xp", "item: bronze_xp"), gold);
+    assert!(err.contains("gold_xp"), "{err}");
+    let unregistered = mixed.replace("value: gold_xp}", "value: bronze_xp}");
+    let (_, err) = run(&unregistered, gold);
+    assert!(err.contains("手本"), "{err}");
+    let (_, err) = run(
+        &legacy.replace(
+            "policy: {mode: gifts, item: ember, max_stack: 5, max_total: 10}",
+            "policy: {mode: lottery, event: winter, first_box: 1, max_boxes: 1, max_draws: 10, max_currency: 20, on_full: {item: ember, max_stack: 5, max_total: 5}}",
+        ),
+        gold,
+    );
+    assert!(err.contains("mode: gifts"), "{err}");
+}
