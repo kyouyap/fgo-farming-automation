@@ -443,6 +443,9 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
         let (Some(wave), Some(turn)) = (o.wave, o.turn) else {
             return Stop("Waveまたはターン不明");
         };
+        if let Some(stop) = stage::contradicts(q, s, o, wave) {
+            return stop;
+        }
         if turn != s.turn {
             if turn != s.turn + 1
                 || wave == 0

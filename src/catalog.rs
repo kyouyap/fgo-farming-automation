@@ -855,6 +855,19 @@ impl Catalog {
             let key = format!("{:?}", apple.kind).to_lowercase();
             if q.mirrored {
                 add(&format!("preview-kind-{key}"));
+                // Keep previously registered slider profiles valid, but never
+                // accept a partial compact-dialog registration.
+                let compact_gold = ["preview-gold-compact-title", "preview-gold-compact-decide"];
+                if apple.kind == crate::config::Fruit::Gold
+                    && compact_gold.iter().any(|name| {
+                        self.templates.join(format!("{name}.png")).exists()
+                            || self.templates.join(format!("{name}-2x.png")).exists()
+                    })
+                {
+                    for name in compact_gold {
+                        add(name);
+                    }
+                }
             }
             add(&format!("item-{key}"));
             add(&format!("confirm-{key}-one"));

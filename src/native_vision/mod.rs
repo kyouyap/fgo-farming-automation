@@ -58,6 +58,8 @@ pub struct Recognition {
     pub after_ap: Option<u32>,
     pub quantity: Option<u32>,
     pub quantity_max: Option<u32>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub compact_gold: bool,
     pub selected: Option<Fruit>,
     pub bronze_required: Option<u32>,
     pub confirm_at: Option<[f64; 2]>,
@@ -124,6 +126,16 @@ const WIN: Anchor = Anchor {
     ..anchor("upstream-jp-bond", 38, 82, 175, 40)
 };
 const CONFIRM_BUTTON: Anchor = anchor("confirm-ok", 370, 294, 148, 43);
+// Spending dialogs use a fixed identity threshold, not stage-counter tuning.
+const COMPACT_GOLD_MIN_SCORE: f64 = 0.985;
+const COMPACT_GOLD_TITLE: Anchor = Anchor {
+    threshold: COMPACT_GOLD_MIN_SCORE,
+    ..anchor("preview-gold-compact-title", 198, 89, 280, 54)
+};
+const COMPACT_GOLD_DECIDE: Anchor = Anchor {
+    threshold: COMPACT_GOLD_MIN_SCORE,
+    ..anchor("preview-gold-compact-decide", 358, 280, 184, 52)
+};
 const CONFIRM_KINDS: [(Anchor, Fruit, &str); 5] = [
     (
         anchor("preview-kind-bronze", 145, 53, 192, 80),
@@ -165,6 +177,8 @@ const GOLD: Anchor = anchor("item-gold", 148, GOLD_Y - 34, 184, 69);
 pub(crate) fn validate_mirrored_template(path: &Path) -> Result<()> {
     let ap_anchors = [
         CONFIRM_BUTTON,
+        COMPACT_GOLD_TITLE,
+        COMPACT_GOLD_DECIDE,
         FRUIT_DIALOG,
         REFILL_TOP,
         REFILL_LIST,
@@ -247,6 +261,7 @@ pub struct Recognizer {
     root: std::path::PathBuf,
     origins: Option<CaptureOrigins>,
     templates: BTreeMap<String, Template>,
+    hud_digit_templates: BTreeMap<String, Template>,
     count_regions: Option<CountRegions>,
 }
 
@@ -270,6 +285,7 @@ impl Recognizer {
             );
         }
         let mut templates = BTreeMap::new();
+        let mut hud_digit_templates = BTreeMap::new();
         for entry in fs::read_dir(root)? {
             let path = entry?.path();
             let Some(name) = path.file_stem().and_then(|stem| stem.to_str()) else {
@@ -283,8 +299,14 @@ impl Recognizer {
             {
                 continue;
             }
-            if let Some(template) = Template::read(File::open(&path)?)? {
+            let image = Pixels::read(File::open(&path)?)?;
+            if let Some(template) = Template::new(&image) {
                 templates.insert(name.to_owned(), template);
+                if (name.starts_with(WAVE.label) || name.starts_with(TURN.label))
+                    && let Some(template) = Template::new(&image.hud_digit_contrast())
+                {
+                    hud_digit_templates.insert(name.to_owned(), template);
+                }
             }
         }
         let path = server.localized(root, "battle-result/text_battle_result_bond.png");
@@ -308,6 +330,7 @@ impl Recognizer {
             server,
             origins: calibration.battle,
             templates,
+            hud_digit_templates,
             count_regions,
         })
     }
@@ -355,6 +378,63 @@ impl Recognizer {
             "HUD digits below the configured similarity"
         );
         Ok(found)
+    }
+
+    // A secondary reading from the calibrated HUD, not an inference from the
+    // script's expected wave or turn. Both renderings must agree on the same
+    // glyph location; plausible competing digits veto.
+    fn verified_hud_digit(
+        &self,
+        frame: &Pixels,
+        anchor: &Anchor,
+        expected: u8,
+        thresholds: [f64; 2],
+        similarity: crate::config::Similarity,
+    ) -> bool {
+        let Some(crop) = frame.patch(anchor.area) else {
+            return false;
+        };
+        let area = Rect(0, 0, crop.width, crop.height);
+        let Some(normalized) = frame.patch(anchor.area).map(Pixels::hud_digit_contrast) else {
+            return false;
+        };
+        let [raw_required, required] = thresholds.map(|n| similarity.stage_counter(n));
+        let mut accepted: Option<[usize; 2]> = None;
+        for (name, raw) in &self.templates {
+            let Some(suffix) = name.strip_prefix(anchor.label) else {
+                continue;
+            };
+            let number = suffix.strip_suffix("-2x").unwrap_or(suffix);
+            let Ok(value) = number.parse::<u8>() else {
+                continue;
+            };
+            if value == 0 || value.to_string() != number {
+                continue;
+            }
+            let normalized_template = self.hud_digit_templates.get(name);
+            if value != expected {
+                if raw.locate_best(&crop, area, 0.95).is_some()
+                    || normalized_template
+                        .is_some_and(|t| t.locate_best(&normalized, area, 0.95).is_some())
+                {
+                    return false;
+                }
+                continue;
+            }
+            let (Some(a), Some(b)) = (
+                raw.locate(&crop, area, raw_required),
+                normalized_template.and_then(|t| t.locate(&normalized, area, required)),
+            ) else {
+                continue;
+            };
+            let same =
+                |p: [usize; 2], q: [usize; 2]| p[0].abs_diff(q[0]) <= 1 && p[1].abs_diff(q[1]) <= 1;
+            if !same(a.point, b.point) || accepted.is_some_and(|p| !same(p, a.point)) {
+                return false;
+            }
+            accepted = Some(a.point);
+        }
+        accepted.is_some()
     }
 
     pub fn recognize(&self, file: &Path) -> Result<Recognition> {
@@ -406,7 +486,8 @@ impl Recognizer {
         let loot = has(&LOOT);
         let win = has(&WIN);
         let result = has(&RESULT) || win;
-        let fruit = has(&FRUIT_DIALOG);
+        let compact_gold = has(&COMPACT_GOLD_TITLE);
+        let fruit = has(&FRUIT_DIALOG) || compact_gold;
         let top = has(&REFILL_TOP) && has(&REFILL_LIST);
         let bottom = has(&REFILL_BOTTOM);
         let support_only = support && !refresh;
@@ -454,7 +535,7 @@ impl Recognizer {
                 (false, false, true) => "win",
                 _ => return None,
             },
-            _ if fruit => return self.read_confirmation(frame),
+            _ if fruit => return self.read_refill_confirmation(frame, compact_gold),
             _ if top => return Some(self.read_refill_top(frame)),
             _ if bottom => return self.read_refill(frame),
             _ => return None,
@@ -548,6 +629,49 @@ impl Recognizer {
         ocr::ap(&frame.patch(Rect(left.checked_sub(20)?, top, width + 35, height))?)
     }
 
+    fn read_refill_confirmation(&self, frame: &Pixels, compact_gold: bool) -> Option<Recognition> {
+        if !compact_gold {
+            return self.read_confirmation(frame);
+        }
+        let decision = self.locate(frame, &COMPACT_GOLD_DECIDE)?;
+        let [x, y] = confirmation_button_center(frame, decision.point, COMPACT_GOLD_DECIDE.area)?;
+        let read_line = |region, label| {
+            ocr::japanese_at_scales(&frame.patch(region)?, &[2, 3, 4, 5, 7], |text| {
+                let normalized = text.replace(' ', "");
+                let digits = normalized.strip_prefix(label)?;
+                ocr::ap_ratio(digits)
+            })
+        };
+        ocr::japanese_at_scales(&frame.patch(Rect(209, 105, 260, 24))?, &[2, 3, 4, 5, 7], |text| {
+            (text.replace(' ', "") == "黄金の果実を1個消費して").then_some(())
+        })?;
+        let (ap, cap) = read_line(Rect(226, 186, 238, 23), "現在のAP:")?;
+        let (after_ap, after_cap) = read_line(Rect(210, 208, 258, 23), "回復後のAP:")?;
+        let gain = ocr::japanese_at_scales(
+            &frame.patch(Rect(173, 128, 330, 22))?,
+            &[2, 3, 4, 5, 7],
+            |text| {
+                let text = text.replace(' ', "").replace('（', "(").replace('）', ")")
+                    .replace('＋', "+").replace('％', "%");
+                ocr::count(text.strip_prefix("APを100%(+")?.strip_suffix(")回復します")?)
+            },
+        )?;
+        if !(1..=999).contains(&cap) || ap >= cap || gain != cap || after_cap != cap || after_ap != ap + cap {
+            return None;
+        }
+        Some(Recognition {
+            screen: "confirm",
+            ap: Some(ap),
+            ap_cap: Some(cap),
+            after_ap: Some(after_ap),
+            quantity: Some(1),
+            compact_gold: true,
+            selected: Some(Fruit::Gold),
+            confirm_at: Some([x as f64 / 697., y as f64 / 392.]),
+            ..Default::default()
+        })
+    }
+
     fn read_confirmation(&self, frame: &Pixels) -> Option<Recognition> {
         let button = self.locate(frame, &CONFIRM_BUTTON)?;
         let [x, y] = confirm_button_center(frame, button.point)?;
@@ -601,7 +725,10 @@ impl Recognizer {
 }
 
 fn confirm_button_center(frame: &Pixels, [x, y]: [usize; 2]) -> Option<[usize; 2]> {
-    let area = CONFIRM_BUTTON.area;
+    confirmation_button_center(frame, [x, y], CONFIRM_BUTTON.area)
+}
+
+fn confirmation_button_center(frame: &Pixels, [x, y]: [usize; 2], area: Rect) -> Option<[usize; 2]> {
     let (right, _) = area.end();
     let light = |column| frame.pixel(column, y) >= 120;
     let (left_face, right_face) = (x - 32, x + 32);

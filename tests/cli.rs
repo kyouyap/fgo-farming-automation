@@ -130,6 +130,19 @@ fn mission_control_requires_a_fresh_capture_without_resending() {
     offline_bridge("recovered");
 }
 #[test]
+fn unavailable_window_probe_never_reuses_an_uncertain_target_or_resends() {
+    for case in [
+        "window-id-transient",
+        "window-id-persistent",
+        "window-id-replaced",
+        "window-id-moved",
+        "window-id-startup",
+    ] {
+        offline_bridge(case);
+    }
+}
+
+#[test]
 fn changed_dialog_at_final_status_blocks_a_prepared_tap() {
     offline_bridge("changed-dialog");
 }
@@ -145,11 +158,16 @@ fn disconnect_at_the_final_status_blocks_a_prepared_tap() {
 fn lost_tap_reply_is_never_resent() {
     offline_bridge("lost");
 }
-// #46: tell a hidden, missing or ambiguous mirroring window apart. Only the
-// screen is acquired again, and a prepared tap is verified afresh.
+// #46: the stop names a hidden, missing or ambiguous mirroring window. The
+// probe is re-read exactly like a missing window, and nothing is resent.
 #[test]
-fn hidden_or_ambiguous_window_never_resends() {
-    for case in ["hidden", "hidden-recovered", "ambiguous"] {
+fn window_probe_reasons_never_change_the_recheck() {
+    for case in [
+        "window-id-hidden",
+        "window-id-nowindow",
+        "window-id-ambiguous",
+        "window-id-hidden-transient",
+    ] {
         offline_bridge(case);
     }
 }
@@ -634,4 +652,17 @@ fn support_scroll_wait_depends_on_the_verified_gesture() {
 fn live_support_crops_are_read_only_and_reject_changes() {
     offline_bridge("crops");
     offline_bridge("crops-iphone");
+}
+
+#[test]
+fn refill_only_is_an_explicit_repeat_refill_cli_option() {
+    let tool = env!("CARGO_BIN_EXE_fgo");
+    let help = std::process::Command::new(tool).args(["run", "--help"]).output().unwrap();
+    assert!(help.status.success());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("--stop-after-refill"));
+    let missing_context = std::process::Command::new(tool)
+        .args(["run", "untouched.yaml", "--stop-after-refill"])
+        .output().unwrap();
+    assert!(!missing_context.status.success());
+    assert!(String::from_utf8_lossy(&missing_context.stderr).contains("--repeat-refill"));
 }

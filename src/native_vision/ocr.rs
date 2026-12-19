@@ -190,7 +190,7 @@ fn after_colon(image: &Pixels) -> Option<Pixels> {
     image.patch(Rect(start, 0, image.width - start, image.height))
 }
 
-fn ap_ratio(text: &str) -> Option<(u32, u32)> {
+pub(super) fn ap_ratio(text: &str) -> Option<(u32, u32)> {
     let (current, capacity) = text.split_once('/')?;
     if capacity.starts_with('0') || capacity.len() > 3 || current.len() > 4 {
         return None;

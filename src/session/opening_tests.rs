@@ -184,6 +184,27 @@ fn a_recorded_departure_sends_the_first_skill_once_at_one_x_and_retina() -> Resu
 }
 
 #[test]
+fn a_settled_opening_sends_the_same_first_skill_without_the_tracking() -> Result<()> {
+    // Main's calibrated Wave 1 reading settles terrain behind the digits.
+    // The same plan follows, from the first battle frame on.
+    let scene = scene();
+    let (settled, runner, _) = run_departure(&scene, &scene.recovered, 4)?;
+    let intents: Vec<_> = settled
+        .sent
+        .iter()
+        .map(|(intent, _)| intent.as_str())
+        .collect();
+    assert_eq!(intents, ["PickFirst(0)", "Start", "Skill(1, 1)"]);
+    assert_eq!(runner.run.departure, 1);
+    let (unread, _, _) = run_departure(&scene, &scene.live, 6)?;
+    assert_eq!(
+        unread.sent, settled.sent,
+        "the same taps at the same points"
+    );
+    Ok(())
+}
+
+#[test]
 fn unread_battles_outside_a_recorded_departure_never_send() -> Result<()> {
     let scene = scene();
     let mut vision = Vision::open()?;

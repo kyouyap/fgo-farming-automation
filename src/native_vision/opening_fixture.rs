@@ -130,6 +130,22 @@ impl Rgb {
         }
     }
 
+    /// Moving terrain behind the translucent counter band: a texture in the
+    /// pixels darker than 100, which the background-suppressed reading ignores.
+    fn terrain(&mut self, [x, y, w, h]: [usize; 4], strength: u32) {
+        for dy in 0..h {
+            for dx in 0..w {
+                let lift = ((dx * 7 + dy * 13) % 11) as u32 * strength / 10;
+                let i = ((y + dy) * self.width + x + dx) * 3;
+                for value in &mut self.data[i..i + 3] {
+                    if *value < 100 {
+                        *value = (u32::from(*value) + lift).min(100) as u8;
+                    }
+                }
+            }
+        }
+    }
+
     /// A Retina capture of the same window: every point becomes 2x2 pixels.
     pub(crate) fn retina(&self) -> Self {
         let mut out = Self::filled(self.width * 2, self.height * 2, 0);
@@ -164,8 +180,12 @@ pub(crate) struct Scene {
     pub(crate) templates: tempfile::TempDir,
     /// The rendering the templates were cut from. Its digits read normally.
     pub(crate) registered: Rgb,
-    /// The opening as captured live: digits slightly blurred.
+    /// The opening as captured live: digits slightly blurred. Neither the
+    /// template floor nor the calibrated opening reading settles them.
     pub(crate) live: Rgb,
+    /// The opening with terrain behind the digits: below the template floor,
+    /// but settled by the calibrated Wave 1 opening reading.
+    pub(crate) recovered: Rgb,
     /// The same frame after the counter changed from 1/3 to 3/3.
     pub(crate) third_stage: Rgb,
 }
@@ -215,8 +235,10 @@ pub(crate) fn scene() -> Scene {
             .save(&root.join(format!("ready-{}.png", i + 1)));
     }
     let mut live = registered.clone();
+    let mut recovered = registered.clone();
     for rect in [WAVE_DIGITS, TURN_DIGITS] {
         live.blur(rect);
+        recovered.terrain(rect, 40);
     }
     // Replace the numerator with the denominator glyph: 1/3 becomes 3/3.
     let mut third_stage = live.clone();
@@ -227,6 +249,7 @@ pub(crate) fn scene() -> Scene {
         templates,
         registered,
         live,
+        recovered,
         third_stage,
     }
 }

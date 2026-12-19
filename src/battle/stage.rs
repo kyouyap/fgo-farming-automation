@@ -57,10 +57,20 @@ const OPENING_DIGITS: &str = conflict!(
     "出撃直後の戦闘画面で読めた数字が Wave 1・ターン1 と一致しません"
 );
 const PAUSED: &str = "[BATTLE_STAGE_UNREAD] 一時停止またはミラーリング画面の再取得の後は、数字が読めない戦闘のWave・ターンを推定しません。入力は送っていません。次: 戦闘画面を確認し、手動で進めた場合は出撃結果を照合してください。Wave・ターンの数字が読めれば、その画面から続けられます。";
+const SECONDARY_DIGITS: &str = conflict!(
+    "BATTLE_STAGE_CONFLICT",
+    "補助判定で読めたWaveと、追跡しているWave表示の比較が一致しません"
+);
 const STAGE_DIGITS: &str = conflict!(
     "BATTLE_STAGE_CONFLICT",
     "読めたWave・ターンの数字と追跡したWave・ターンが一致しません"
 );
+
+/// The correlation at which the Wave counter is the same stage. A higher
+/// `stage_counter` or `minimum` only makes it stricter.
+fn same_stage(q: &Quest) -> f64 {
+    q.similarity.stage_counter(crate::native_vision::STAGE_SAME)
+}
 
 /// The pause epoch and window reacquisitions of a frame. An unread battle is
 /// followed only while both stay the same; read digits establish them again.
@@ -129,10 +139,7 @@ pub(super) fn attribute(
         if !base.placed() {
             return wait(s, NOT_PLACED);
         }
-        let change = counter.compare(
-            base,
-            q.similarity.stage_counter(crate::native_vision::STAGE_SAME),
-        );
+        let change = counter.compare(base, same_stage(q));
         match (s.picked.len() == 3, change) {
             (true, StageChange::Same) => (s.wave, s.turn + 1, true),
             (true, StageChange::Changed) => (s.wave.saturating_add(1), s.turn + 1, true),
@@ -163,6 +170,25 @@ pub(super) fn attribute(
     attributed.wave = Some(wave);
     attributed.turn = Some(turn);
     Ok(attributed)
+}
+
+/// A secondary digit reading (calibrated opening or Wave 2/3 fallback) that
+/// contradicts a definite comparison of the tracked Wave counter. Both are
+/// evidence for the same frame, so a disagreement means no input. Unclear
+/// comparisons and the regular 0.985 reading are not second-guessed.
+pub(super) fn contradicts(q: &Quest, s: &Battle, o: &Observation, wave: u8) -> Option<Decision> {
+    if !o.stage_secondary || s.turn == 0 {
+        return None;
+    }
+    let (Some(base), Some(counter)) = (s.stage.as_ref(), o.stage.as_ref()) else {
+        return None;
+    };
+    let tracked = match counter.compare(base, same_stage(q)) {
+        StageChange::Same => s.wave,
+        StageChange::Changed => s.wave.saturating_add(1),
+        StageChange::Unclear => return None,
+    };
+    (tracked != wave).then_some(Stop(SECONDARY_DIGITS))
 }
 
 /// The counter to follow from this frame on, keeping the region of the

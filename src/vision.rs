@@ -196,6 +196,11 @@ pub struct Observation {
     /// The Wave counter of a battle screen, to track stages without digits.
     #[serde(skip)]
     pub stage: Option<crate::native_vision::StageCounter>,
+    /// The digits of this battle came from a calibrated secondary reading
+    /// (the Wave 1 opening, or Wave 2/3 with a read turn). Like
+    /// `pause_epoch`, it is not part of the pre-send comparison.
+    #[serde(skip)]
+    pub stage_secondary: bool,
     pub ready: Vec<u8>,
     pub spent: Vec<u8>,
     pub spam_ready: Vec<u8>,
@@ -242,6 +247,7 @@ pub struct Observation {
     pub quantity: Option<u32>,
     pub after_ap: Option<u32>,
     pub quantity_max: Option<u32>,
+    pub compact_gold: bool,
     pub bronze_required: Option<u32>,
     pub confirm_at: Option<[f64; 2]>,
 }

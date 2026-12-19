@@ -1129,6 +1129,69 @@ mod unread_stage {
         assert_eq!(next(&q, &mut s, &spent), Decision::Act(Intent::Attack));
     }
 
+    /// A frame whose digits main's calibrated reading settled.
+    fn settled(id: u64, digit: u8, wave: u8, turn: u32, ready: &[u8]) -> Observation {
+        Observation {
+            screen: "battle".into(),
+            wave: Some(wave),
+            turn: Some(turn),
+            stage_secondary: true,
+            ..unread(id, digit, ready, &[])
+        }
+    }
+
+    #[test]
+    fn a_settled_opening_never_waits_for_the_tracking() {
+        // Main's Wave 1 opening reading is the first path: no departure
+        // record, no second frame, nothing attributed.
+        let q = quest();
+        let mut s = Battle::default();
+        assert_eq!(
+            next(&q, &mut s, &settled(1, 1, 1, 1, &[1])),
+            Decision::Act(Intent::Skill(1, 1))
+        );
+        assert_eq!(s.attributed(1), None);
+    }
+
+    #[test]
+    fn a_secondary_reading_that_contradicts_the_counter_sends_nothing() {
+        let q = quest();
+        let after_first_turn = || {
+            let mut s = Battle::default();
+            s.arm_opening(0, (0, 0));
+            let id = turn(&mut s, &q, 1, 1, Intent::Skill(1, 1), 1);
+            (s, id)
+        };
+        // Wave 2 by the secondary reading, but the counter is unchanged.
+        let (mut s, id) = after_first_turn();
+        let Decision::Stop(why) = next(&q, &mut s, &settled(id, 1, 2, 2, &[4])) else {
+            panic!("two paths that disagree must stop")
+        };
+        assert!(why.starts_with("[BATTLE_STAGE_CONFLICT]"), "{why}");
+        // Wave 1 by the secondary reading, but the counter changed.
+        let (mut s, id) = after_first_turn();
+        assert!(matches!(
+            next(&q, &mut s, &settled(id, 2, 1, 2, &[2])),
+            Decision::Stop(_)
+        ));
+        // Agreement keeps the secondary reading.
+        let (mut s, id) = after_first_turn();
+        assert_eq!(
+            next(&q, &mut s, &settled(id, 2, 2, 2, &[4])),
+            Decision::Act(Intent::Skill(2, 1))
+        );
+        // The regular 0.985 reading is not second-guessed.
+        let (mut s, id) = after_first_turn();
+        let regular = Observation {
+            stage_secondary: false,
+            ..settled(id, 1, 2, 2, &[4])
+        };
+        assert_eq!(
+            next(&q, &mut s, &regular),
+            Decision::Act(Intent::Skill(2, 1))
+        );
+    }
+
     #[test]
     fn details_or_command_spells_need_read_digits() {
         let details = "servant_details:\n  open: [[34,368,82,12],[207,368,82,12],[378,368,82,12]]\n  identity: [300,40,82,12]\n  close: [595,220,24,24]\n  tab: [112,50,25,20]\n  info: [112,50,25,20]\n  face: [142,150]\nturns: [{wave: 1, actions: []}]\n";

@@ -91,6 +91,9 @@ pub enum Command {
         /// Begin on a verified AP shortage after choosing repeat.
         #[arg(long)]
         repeat_refill: bool,
+        /// Confirm one precisely configured fruit, then stop before selecting support.
+        #[arg(long, requires = "repeat_refill")]
+        stop_after_refill: bool,
         /// Attest the same existing battle, party and targets for all known opening buffs. Do not send a new departure.
         #[arg(long, requires = "expected_digest", conflicts_with = "repeat_refill")]
         adopt_verified_opening: bool,
@@ -737,11 +740,59 @@ impl SkillAftermath {
 }
 const SKILL_ANIMATION_OBSERVE_LIMIT: Duration = Duration::from_millis(3200);
 
+fn settle_first_support_replan(
+    d: &mut impl Device,
+    runner: &Runner,
+    change: &crate::mirror::SupportHeadChanged,
+    cancel: &AtomicBool,
+) -> Result<Observation> {
+    let mut anchor: Option<(Observation, usize)> = None;
+    let mut count = 0;
+    let mut last_id = None;
+    for _ in 0..4 {
+        wait_for_feedback(d, Duration::from_millis(120), cancel)?;
+        let live = d.observe()?;
+        ensure!(
+            change.permits_fresh_read(&live) && last_id.is_none_or(|prev| live.id > prev),
+            "サポートの再判定中に画面・寸法が変わりました（未送信）"
+        );
+        last_id = Some(live.id);
+        let Some(support::Choice::PickFirst(index)) = runner.visible_support(&live) else {
+            count = 0;
+            anchor = None;
+            continue;
+        };
+        // Compare to the same anchor throughout, not a drifting chain.
+        if anchor.as_ref().is_some_and(|(first, i)| {
+            crate::mirror::matching_pick_first(first, &live, *i) == Some(index)
+        }) {
+            count += 1;
+            if count == 3 {
+                return Ok(live);
+            }
+        } else {
+            anchor = Some((live, index));
+            count = 1;
+        }
+    }
+    bail!("サポートの先頭候補が3回一致しません（未送信）")
+}
+
 pub fn drive(
     d: &mut impl Device,
     r: &mut Runner,
     j: &mut Journal,
     cancel: &AtomicBool,
+) -> Result<()> {
+    drive_inner(d, r, j, cancel, None)
+}
+
+fn drive_inner(
+    d: &mut impl Device,
+    r: &mut Runner,
+    j: &mut Journal,
+    cancel: &AtomicBool,
+    refill_only: Option<config::Fruit>,
 ) -> Result<()> {
     let mut last = d.now();
     let mut entering = false;
@@ -758,9 +809,14 @@ pub fn drive(
     let mut final_card: Option<Observation> = None;
     let clear_skip =
         r.q.mirrored && timing.skip_clear && std::env::var_os("FGO_NO_CLEAR_SKIP").is_none();
-    while !d.exhausted() {
+    let mut fresh_first_support = None;
+    while !d.exhausted() || fresh_first_support.is_some() {
         ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
-        let before = d.observe()?;
+        let replanning_support = fresh_first_support.is_some();
+        let before = match fresh_first_support.take() {
+            Some(snapshot) => snapshot,
+            None => d.observe()?,
+        };
         let request = d.stop_request()?;
         ensure!(request != Some(Request::Immediate), "手動停止");
         if let Some(card) = final_card.take()
@@ -825,7 +881,11 @@ pub fn drive(
             && (before.scroll_position.is_some() || empty_support);
         let verify_list_or_opening = (opening || support_list)
             && r.q.mirrored
-            && d.now().duration_since(last) < Duration::from_secs(120);
+            && (replanning_support || d.now().duration_since(last) < Duration::from_secs(120));
+        ensure!(
+            !replanning_support || verify_list_or_opening,
+            "サポート再判定後に再照合できません（未送信）"
+        );
         // Refreshing the list can change a row even when the scrollbar is still.
         // Verify before step() commits a pick, scroll or refresh to the runner.
         let verified_list_or_opening = if verify_list_or_opening {
@@ -844,6 +904,13 @@ pub fn drive(
                     }
                     _ => false,
                 };
+            if replanning_support {
+                ensure!(
+                    stable_pick
+                        && matches!(r.visible_support(&check), Some(support::Choice::PickFirst(_))),
+                    "サポート再判定後の新しい先頭候補が変わりました（未送信）"
+                );
+            }
             if !stable_pick && let Err(e) = crate::mirror::same_target(&before, &check) {
                 if support_list {
                     ensure!(
@@ -946,7 +1013,27 @@ pub fn drive(
                 "手動停止"
             );
         }
-        let action = match r.plan(&before, d.now().duration_since(last), j)? {
+        let decision = r.plan(&before, d.now().duration_since(last), j)?;
+        if let Some(fruit) = refill_only {
+            if r.run.usage.counts.get(&fruit) == Some(&1)
+                && r.run.usage.pending.is_none()
+                && r.run.usage.selection.is_none()
+            {
+                r.record(j, Event::Finish)?;
+                println!("[AP_REFILL_ONLY_COMPLETE] {:?}を1個使用しました。サポート選択・出撃は行っていません。", fruit);
+                return Ok(());
+            }
+            match &decision {
+                Decision::Act(Intent::RefillTop | Intent::RefillBottom) | Decision::Wait | Decision::Stop(_) => {}
+                Decision::Act(Intent::Apple(kind) | Intent::Confirm(kind)) if *kind == fruit => {}
+                _ => bail!("[AP_REFILL_ONLY_STOP] 回復以外の操作は送信しません。消費状況を確認してください。"),
+            }
+        }
+        ensure!(
+            !replanning_support || matches!(decision, Decision::Act(Intent::PickFirst(_))),
+            "サポート再判定後に候補を選べません（未送信）"
+        );
+        let action = match decision {
             Decision::Stop(why) => bail!("{why}"),
             Decision::Done => {
                 if terminal_reward {
@@ -1091,7 +1178,9 @@ pub fn drive(
             );
         }
         let pause = gesture_wait(&checked);
+        let mut admission_started = false;
         let sent = d.send_guarded(checked, stop_reason.is_some() || guarded_cost, |request| {
+            admission_started = true;
             ensure!(
                 !cancel.load(Ordering::SeqCst) && request != Some(Request::Immediate),
                 "手動停止"
@@ -1134,6 +1223,17 @@ pub fn drive(
             Ok(())
         });
         if let Err(err) = sent {
+            if let Some(change) = err.downcast_ref::<crate::mirror::SupportHeadChanged>()
+                && matches!(action, Intent::PickFirst(_))
+                && !replanning_support
+                && !admission_started
+                && r.first_pick_not_sent()
+            {
+                fresh_first_support = Some(settle_first_support_replan(d, r, change, cancel)?);
+                entering = false;
+                eprintln!("[SUPPORT_PICK_REPLAN] 新しい先頭候補を3回確認。未送信の操作は破棄");
+                continue;
+            }
             if let Some(stop) = err.downcast_ref::<DeferredStop>() {
                 r.record(j, Event::Stop(stop.0.into()))?;
                 return Ok(());
@@ -1522,7 +1622,6 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
     };
     let yaml = fs::read_to_string(&path).with_context(|| path.display().to_string())?;
     let (mut q, cat, digest) = load_yaml(&yaml, root, matches!(cmd, Command::Inspect { .. }))?;
-    let mut expanded_ap_budget = false;
     if let Command::Resume {
         id,
         expected_revision,
@@ -1537,9 +1636,28 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         ensure!(previous.digest == digest, "設定・手本が変更されています");
         if !previous.apple_extensions.is_empty() {
             q.apples = crate::journal::extended_apples(&q.apples, &previous.apple_extensions);
-            expanded_ap_budget = true;
         }
     }
+    let refill_only = if matches!(cmd, Command::Run { stop_after_refill: true, .. }) {
+        let [apple] = q.apples.as_slice() else {
+            bail!("--stop-after-refill は1種類・1個だけ指定してください");
+        };
+        ensure!(
+            q.mirrored
+                && !q.allow_quartz
+                && !q.batch_refill
+                && !q.initial_refill
+                && q.natural_ap_wait_secs.is_none()
+                && q.command_spell.is_none()
+                && apple.kind != config::Fruit::Quartz
+                && apple.limit == 1
+                && apple.batch_max.is_none(),
+            "--stop-after-refill は聖晶石・まとめ使用・自然回復・令呪なしの1種類1個のみ対応します"
+        );
+        Some(apple.kind)
+    } else {
+        None
+    };
     if let Command::Run {
         expected_digest: Some(expected),
         previous_run,
@@ -1665,19 +1783,22 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         }
     );
     if refill {
+        let previous = match &cmd {
+            Command::Resume { id, .. } => Some(j.get(id)?),
+            _ => None,
+        };
+        let unused = crate::recovery::Usage::default();
         ensure!(
-            q.mirrored
-                && !q.confirm_departure
-                && (q.apples.iter().any(|a| a.limit > 0) || q.natural_ap_wait_secs.is_some())
-                && (matches!(q.runs, config::Runs::Unlimited)
-                    || (expanded_ap_budget
-                        && match &cmd {
-                            Command::Resume { id, .. } => {
-                                crate::runner::bounded_exp_resume_profile(&q, j.get(id)?.wins)
-                            }
-                            _ => false,
-                        }))
-                && first.capture_origins.is_some()
+            crate::runner::repeat_refill_available(
+                &q,
+                previous.as_ref().map_or(0, |r| r.wins),
+                previous.as_ref().is_some_and(|r| {
+                    r.repeat_support_pending && r.wins > 0 && r.just_won()
+                }),
+                previous.as_ref().is_some_and(|r| !r.apple_extensions.is_empty()),
+                &q.apples,
+                previous.as_ref().map_or(&unused, |r| &r.usage),
+            ) && first.capture_origins.is_some()
                 && matches!(first.screen.as_str(), "refill_top" | "refill"),
             "連続出撃のAP不足画面が必要です"
         );
@@ -1837,7 +1958,7 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
     live.vision.capture_diagnostics |= diagnostics.is_some();
     live.diagnostics = diagnostics;
     live.vision.screen_movie = screen_movie;
-    let outcome = drive(&mut live, &mut runner, &mut j, &cancel);
+    let outcome = drive_inner(&mut live, &mut runner, &mut j, &cancel, refill_only);
     if let Some(area) = live.vision.recognition_area.as_mut() {
         area.clear();
     }
@@ -1863,6 +1984,89 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refill_only_finishes_on_first_debit_without_sending_support_action() -> Result<()> {
+        struct Frames {
+            pending: std::collections::VecDeque<Observation>,
+            sent: Vec<String>,
+        }
+        impl Device for Frames {
+            fn observe(&mut self) -> Result<Observation> {
+                self.pending.pop_front().context("no more saved observations")
+            }
+            fn send(&mut self, input: CheckedIntent) -> Result<()> {
+                self.sent.push(input.description());
+                Ok(())
+            }
+            fn pause(&mut self, _: Duration) {}
+            fn exhausted(&self) -> bool { self.pending.is_empty() }
+        }
+        let make = |id, screen: &str| Observation {
+            id,
+            screen: screen.into(),
+            capture_origins: Some(crate::vision::CaptureOrigins { skills: 43, master: 117, cards: 86 }),
+            geometry: crate::mirror::Geometry {
+                window: 1, pixels: [868, 440], points_size: [868, 440],
+                rect: [98, 39, 697, 392], ..Default::default()
+            },
+            ..Default::default()
+        };
+        for (fruit, yaml_kind, after_ap) in [
+            (config::Fruit::Silver, "silver", 101),
+            (config::Fruit::Gold, "gold", 172),
+        ] {
+            for with_receipt in [true, false] {
+                let q = config::parse(&format!(
+                    "version: 1\nquest: q\nparty: p\nruns: unlimited\nmirrored: true\nap_cost: 40\nsupport: {{mode: first}}\nturns: [{{wave: 1, actions: []}}]\napples: [{{type: {yaml_kind}, limit: 1}}]"
+                ))?;
+                let tmp = tempfile::tempdir()?;
+                let mut journal = Journal::open(tmp.path())?;
+                let run = journal.start(Path::new("q.yaml"), "digest")?;
+                let mut runner = Runner::new(q, run, None);
+                runner.enter_refill()?;
+                runner.record(&mut journal, Event::PrepareRepeat)?;
+                let mut frames = Vec::new();
+                if with_receipt {
+                    runner.record(&mut journal, Event::Select(fruit, None, 20))?;
+                    frames.push(Observation {
+                        selected: Some(fruit),
+                        ap: Some(30), ap_cap: Some(142), after_ap: Some(after_ap),
+                        quantity: Some(1), quantity_max: Some(1), confirm_at: Some([0.64, 0.81]),
+                        stock: [(fruit, 20)].into(),
+                        ..make(1, "confirm")
+                    });
+                    frames.push(Observation { id: 2, ..frames[0].clone() });
+                }
+                let support = Observation {
+                    scroll_position: Some(96),
+                    rows: vec![crate::vision::Row {
+                        y: 0.41, fingerprint: Some("unambiguous-row".into()),
+                        header_pixels: vec![123; 64].into(), ..Default::default()
+                    }],
+                    ..make(3, "support")
+                };
+                frames.push(support.clone());
+                frames.push(Observation { id: 4, ..support.clone() });
+                frames.push(Observation { id: 5, ..support });
+                let mut device = Frames { pending: frames.into(), sent: Vec::new() };
+                let outcome = drive_inner(&mut device, &mut runner, &mut journal, &AtomicBool::new(false), Some(fruit));
+                if with_receipt {
+                    outcome?;
+                    assert_eq!(device.sent.len(), 1);
+                    assert!(device.sent[0].starts_with("Confirm("));
+                    assert_eq!(runner.run.usage.counts.get(&fruit), Some(&1));
+                    assert!(runner.run.finished);
+                } else {
+                    assert!(outcome.unwrap_err().to_string().contains("[AP_REFILL_ONLY_STOP]"));
+                    assert!(device.sent.is_empty());
+                    assert!(runner.run.usage.counts.is_empty());
+                }
+                assert_eq!(runner.run.departure, 0);
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn pending_routed_support_checks_battle_before_recording_departure() -> Result<()> {
@@ -2409,6 +2613,101 @@ turns: [{wave: 1, actions: []}]
         drive(&mut device, &mut runner, &mut journal, &cancel)?;
         assert_eq!(device.sent, vec!["PickFirst(0)", "Start"]);
         assert!(runner.run.active);
+        Ok(())
+    }
+
+    #[test]
+    fn replan_first_support_from_three_fresh_eligible_frames_without_replaying_tap() -> Result<()> {
+        struct Scripted {
+            frames: std::collections::VecDeque<Observation>,
+            sends: Vec<String>,
+            admissions: usize,
+            now: Instant,
+        }
+        impl Device for Scripted {
+            fn observe(&mut self) -> Result<Observation> {
+                self.frames.pop_front().context("out of frames")
+            }
+            fn send(&mut self, input: CheckedIntent) -> Result<()> {
+                self.sends.push(input.description());
+                Ok(())
+            }
+            fn send_guarded(
+                &mut self,
+                input: CheckedIntent,
+                _: bool,
+                admit: impl FnOnce(Option<Request>) -> Result<()>,
+            ) -> Result<()> {
+                ensure!(input.verify_for_send(|| self.observe())?.is_some(), "no frame");
+                admit(None)?;
+                self.admissions += 1;
+                self.send(input)
+            }
+            fn now(&self) -> Instant { self.now }
+            fn pause(&mut self, duration: Duration) { self.now += duration; }
+            fn exhausted(&self) -> bool { self.frames.is_empty() }
+        }
+        let frame = |id, mark, same_window, friend, scroll_position| Observation {
+            id,
+            screen: "support".into(),
+            scroll_position,
+            capture_origins: Some(crate::vision::CaptureOrigins { skills: 43, master: 117, cards: 86 }),
+            geometry: crate::mirror::Geometry {
+                window: if same_window { 1 } else { 2 },
+                points_size: [868, 440],
+                pixels: [868, 440],
+                rect: [98, 39, 697, 392],
+                ..Default::default()
+            },
+            rows: vec![crate::vision::Row {
+                y: 0.41,
+                fingerprint: Some(format!("row-{mark}")),
+                header_pixels: vec![mark; 64].into(),
+                friend: Some(friend),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        for case in ["stable", "alternating", "moved", "scrolled", "ineligible", "changed-again"] {
+            let first = |id, mark| frame(id, mark, true, true, Some(96));
+            let mut frames = vec![first(1, 100), first(2, 100), first(3, 120)];
+            let tail = match case {
+                "stable" => vec![first(4, 120), first(5, 120), first(6, 120), first(7, 120), first(8, 120)],
+                "alternating" => vec![first(4, 120), first(5, 140), first(6, 120), first(7, 140)],
+                "moved" => vec![frame(4, 120, false, true, Some(96))],
+                "scrolled" => vec![frame(4, 120, true, true, Some(128))],
+                "ineligible" => vec![frame(4, 120, true, false, Some(96)); 4]
+                    .into_iter().enumerate().map(|(i, mut f)| { f.id += i as u64; f }).collect(),
+                "changed-again" => vec![first(4, 120), first(5, 120), first(6, 120), first(7, 120), first(8, 140)],
+                _ => unreachable!(),
+            };
+            frames.extend(tail);
+            let quest = config::parse(
+                "version: 1\nquest: q\nparty: p\nruns: 1\nmirrored: true\nconfirm_departure: false\nsupport: {mode: first, friends_only: true, max_refreshes: 0}\nturns: [{wave: 1, actions: []}]",
+            )?;
+            let tmp = tempfile::tempdir()?;
+            let mut journal = Journal::open(tmp.path())?;
+            let run = journal.start(Path::new("q.yaml"), "digest")?;
+            let mut runner = Runner::new(quest, run, None);
+            let mut device = Scripted {
+                frames: frames.into(),
+                sends: Vec::new(),
+                admissions: 0,
+                now: Instant::now(),
+            };
+            let outcome = drive(&mut device, &mut runner, &mut journal, &AtomicBool::new(false));
+            if case == "stable" {
+                assert!(outcome.is_ok(), "{case}: {outcome:?}");
+                assert_eq!(device.sends, ["PickFirst(0)"]);
+                assert_eq!(device.admissions, 1);
+                assert!(runner.run.initial_support_pending);
+            } else {
+                assert!(outcome.is_err(), "{case}");
+                assert_eq!(device.admissions, 0, "{case}");
+                assert!(device.sends.is_empty(), "{case}");
+                assert!(!runner.run.initial_support_pending, "{case}");
+            }
+        }
         Ok(())
     }
 
