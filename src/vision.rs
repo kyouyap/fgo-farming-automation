@@ -188,6 +188,9 @@ pub struct Observation {
     pub rows: Vec<Row>,
     pub wave: Option<u8>,
     pub turn: Option<u32>,
+    /// The Wave counter of a battle screen, to track stages without digits.
+    #[serde(skip)]
+    pub stage: Option<crate::native_vision::StageCounter>,
     pub ready: Vec<u8>,
     pub spent: Vec<u8>,
     pub spam_ready: Vec<u8>,
@@ -603,7 +606,7 @@ impl Observation {
         // Animated borders can hide unused icons. Keep every cooldown and
         // every planned skill in the three-frame pre-tap comparison.
         if catalog.battle_templates.is_some()
-            && self.screen == "battle"
+            && matches!(self.screen.as_str(), "battle" | "battle_unread")
             && !catalog.planned_skills.is_empty()
         {
             self.ready

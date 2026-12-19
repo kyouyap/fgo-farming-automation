@@ -415,6 +415,10 @@ impl Template {
         Ok(Self::new(&Pixels::read(file)?))
     }
 
+    pub(super) fn size(&self) -> [usize; 2] {
+        self.size
+    }
+
     pub(super) fn fits(&self, Rect(_, _, width, height): Rect) -> bool {
         self.size[0] <= width && self.size[1] <= height
     }

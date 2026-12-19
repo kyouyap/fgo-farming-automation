@@ -15,6 +15,10 @@ pub mod panel;
 pub mod party_selection;
 mod rows;
 pub mod skill_choices;
+mod stage;
+pub use stage::{StageChange, StageCounter};
+#[cfg(test)]
+pub(crate) mod opening_fixture;
 pub(crate) use rows::{validate_bond_effect_template, validate_ce_template};
 mod text;
 pub(crate) use live::{Analysis, AnchorCheck, CalibratedLoot, LiveReader};

@@ -186,7 +186,7 @@ impl LiveReader {
                 choices.observe(&dialog, &mut out);
             }
 
-            if out.screen == "battle"
+            if matches!(out.screen.as_str(), "battle" | "battle_unread")
                 && out.master_open == Some(false)
                 && !catalog.transformation_forms.is_empty()
             {
