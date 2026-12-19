@@ -628,6 +628,19 @@ struct FgaRunControls: Equatable {
     static func overlayState(snapshotState: String) -> FgaOverlayState {
         snapshotState == "一時停止" ? .paused : .running
     }
+
+    /// How a polled snapshot changes the floating button. Running and paused share
+    /// the button's size and visibility, so switching between them only changes the
+    /// face and must not close an open dialog such as the status or safety modal.
+    static func faceUpdate(current: FgaOverlayState, next: FgaOverlayState) -> FgaOverlayFaceUpdate {
+        let live: [FgaOverlayState] = [.running, .paused]
+        if current == next { return .none }
+        return live.contains(current) && live.contains(next) ? .keepDialog : .reset
+    }
+}
+
+enum FgaOverlayFaceUpdate: Equatable {
+    case none, keepDialog, reset
 }
 
 /// Reads the environment. Safe to call off the main thread: no NSScreen, no

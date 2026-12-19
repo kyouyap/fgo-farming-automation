@@ -248,6 +248,18 @@ enum FgaSetupChecklistTest {
         precondition(FgaRunControls.overlayState(snapshotState: "一時停止") == .paused)
         precondition(FgaRunControls.overlayState(snapshotState: "実行中") == .running)
         precondition(FgaRunControls.overlayState(snapshotState: "応答確認") == .running)
+
+        // A pause or resume only changes the face; the open status or safety modal stays.
+        let faces: [(FgaOverlayState, FgaOverlayState, FgaOverlayFaceUpdate)] = [
+            (.running, .paused, .keepDialog), (.paused, .running, .keepDialog),
+            (.running, .running, .none), (.paused, .paused, .none),
+            (.idle, .running, .reset), (.showingDialog, .running, .reset),
+            (.summary, .running, .reset), (.detecting, .paused, .reset),
+        ]
+        for (current, next, expected) in faces {
+            let actual = FgaRunControls.faceUpdate(current: current, next: next)
+            precondition(actual == expected, "face \(current)→\(next): expected \(expected), got \(actual)")
+        }
     }
 
     static func controlRun() {

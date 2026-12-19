@@ -840,6 +840,22 @@ final class FgaAppCoordinator: ObservableObject {
         }
         activeSnapshot = snap
 
+        // Before the safety block, so a modal presented in this call is never closed by this call.
+        if lifecycleEvent == .active {
+            let next = FgaRunControls.overlayState(snapshotState: snap.state)
+            switch FgaRunControls.faceUpdate(current: overlay.state, next: next) {
+            case .none:
+                break
+            case .keepDialog:
+                // Changes the button face without FgaOverlayController.setState's dialog dismissal;
+                // the overlay's 0.25 s refresh re-syncs the panel, and running/paused share the
+                // same size and visibility.
+                overlay.state = next
+            case .reset:
+                overlay.setState(next)
+            }
+        }
+
         if let prompt = snap.confirmation {
             if pendingSafetyPrompt?.snapshot.confirmation?.challenge != prompt.challenge {
                 pendingSafetyPrompt = (snap, selection)
@@ -851,11 +867,7 @@ final class FgaAppCoordinator: ObservableObject {
 
         switch lifecycleEvent {
         case .active:
-            // setState dismisses open dialogs, so the 1 s poll changes it only when the face changes.
-            let next = FgaRunControls.overlayState(snapshotState: snap.state)
-            if overlay.state != next {
-                overlay.setState(next)
-            }
+            break  // The face was updated before the safety block.
         case .finished where wasRunning:
             lastRunSummary = snap
             if snap.unresolved != nil || snap.canCheckResume {
