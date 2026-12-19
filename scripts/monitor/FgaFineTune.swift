@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 /// How a Fine-Tune setting reaches the run (spec 4.1).
@@ -102,6 +103,18 @@ struct FgaFineTuneRequest: Encodable, Equatable {
             : nil
         recordScreen = prefs.recordScreen
         baseYaml = baseYamlText
+    }
+}
+
+extension FgaFineTuneRequest {
+    /// The request the compiler sends for `config`, for the settings screen:
+    /// its base YAML and raid wait with the current prefs.
+    init(prefs: FgaPrefs, config: FgaBattleConfig?) {
+        self.init(
+            prefs: prefs,
+            baseYamlText: config?.macBinding?.baseYamlPath.flatMap { try? String(contentsOfFile: $0, encoding: .utf8) },
+            raidTurnDelaySecs: config.map { $0.addRaidTurnDelay ? $0.raidTurnDelaySeconds : 0 } ?? 0
+        )
     }
 }
 
@@ -384,7 +397,7 @@ enum FgaFineTuneSettings {
         "swipeDuration": FgaFineTuneCaption(
             category: .osReplaced, text: "スワイプは用途ごとに Rust が470msで送るため、時間は指定できません"),
         "debugMode": FgaFineTuneCaption(
-            category: .displayOnly, text: "表示のみ。周回中の認識範囲をミラーリング上に枠で表示し、画像・ログの保存は増えません")
+            category: .displayOnly, text: "周回中の認識範囲をミラーリング上に枠で表示し、画像・ログの保存は増えません")
     ]
 
     static let unavailableCaption = FgaFineTuneCaption(
@@ -409,6 +422,67 @@ enum FgaFineTuneSettings {
         case "timing.raid_turn_delay_secs": return "レイドのターン待機 (raidTurnDelaySeconds)"
         case "game_area": return "ゲーム領域 (gameAreaMode)"
         default: return field
+        }
+    }
+}
+
+/// A setting that stays at the engine default until its 「上書き」 toggle is on.
+struct FgaFineTuneOverride {
+    /// The adapter field, such as `similarity.minimum`.
+    let field: String
+    let keyPath: WritableKeyPath<FgaFineTunePrefs, Int?>
+    /// Where the override starts: the FGA default.
+    let fgaValue: Int
+    let range: ClosedRange<Int>
+    let step: Int
+    let unit: String
+
+    static let similarity = [
+        FgaFineTuneOverride(field: "similarity.minimum", keyPath: \.minSimilarity, fgaValue: 80,
+                            range: 50...99, step: 1, unit: "%"),
+        FgaFineTuneOverride(field: "similarity.mlb", keyPath: \.mlbSimilarity, fgaValue: 70,
+                            range: 50...99, step: 1, unit: "%"),
+        FgaFineTuneOverride(field: "similarity.stage_counter", keyPath: \.stageCounterSimilarity, fgaValue: 85,
+                            range: 50...99, step: 1, unit: "%"),
+        FgaFineTuneOverride(field: "similarity.np_card_type", keyPath: \.npCardTypeSimilarity, fgaValue: 70,
+                            range: 50...99, step: 1, unit: "%"),
+        FgaFineTuneOverride(field: "similarity.np_card_detection", keyPath: \.npCardDetectionSimilarity, fgaValue: 80,
+                            range: 50...99, step: 1, unit: "%")
+    ]
+
+    static let skillDelay = FgaFineTuneOverride(
+        field: "timing.skill_ms", keyPath: \.skillDelay, fgaValue: 500, range: 0...5000, step: 50, unit: "ms")
+
+    var title: String { FgaFineTuneSettings.title(for: field) }
+
+    /// On keeps a set value or starts from the FGA value; off is the engine default.
+    func set(_ on: Bool, in prefs: inout FgaFineTunePrefs) {
+        prefs[keyPath: keyPath] = on ? prefs[keyPath: keyPath] ?? fgaValue : nil
+    }
+
+    func caption(in report: FgaFineTuneReport) -> FgaFineTuneCaption {
+        let key = String(field.drop { $0 != "." }.dropFirst())
+        return field.hasPrefix("similarity.") ? report.similarityCaption(key) : report.timingCaption(key)
+    }
+}
+
+/// Runs the adapter off the main thread for the settings screen. Call
+/// `refresh` on the main queue; only the latest request's result is shown.
+final class FgaFineTunePreviewModel: ObservableObject {
+    @Published private(set) var report: FgaFineTuneReport?
+    @Published private(set) var failed = false
+    private var latest = 0
+
+    func refresh(request: FgaFineTuneRequest, fgoBinary: URL, workspaceRoot: URL) {
+        latest += 1
+        let generation = latest
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let report = try? FgaFineTuneAdapter.run(request, fgoBinary: fgoBinary, workspaceRoot: workspaceRoot)
+            DispatchQueue.main.async {
+                guard let self, self.latest == generation else { return }
+                self.report = report
+                self.failed = report == nil
+            }
         }
     }
 }

@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 
@@ -6,6 +7,8 @@ enum FgaOverlayLogicTest {
     static func main() {
         do {
             try runAll()
+            try debugBoxesUseTheCaptureWidth()
+            try debugModeOffHidesThePanel()
             print("FgaOverlayLogicTest passed")
         } catch {
             fputs("FgaOverlayLogicTest failed: \(error)\n", stderr)
@@ -77,5 +80,54 @@ enum FgaOverlayLogicTest {
         fastLifecycle.begin(after: "previous-run")
         try expect(fastLifecycle.observe(runID: "fast-run", snapshotState: "終了", overlayState: .running) == .finished,
                    "a short run that finishes between polls must still be recognized")
+    }
+
+    /// Capture pixels scale by the capture width on both axes, as
+    /// `FarmRecognitionArea.position` does.
+    static func debugBoxesUseTheCaptureWidth() throws {
+        let width: CGFloat = 1736
+        let viewport = CGRect(x: 196, y: 78, width: 1394, height: 784)
+        let boxes = FgaDebugBox.boxes(pixelWidth: width, regions: [
+            (id: "viewport", label: "ゲーム領域", rect: viewport, matched: nil),
+            (id: "check.support", label: "サポート選択", rect: CGRect(x: 0, y: 0, width: 868, height: 434), matched: true),
+            (id: "check.loot", label: "戦利品", rect: CGRect(x: 10, y: 20, width: 30, height: 40), matched: false)
+        ])
+        try expect(boxes.map(\.id) == ["viewport", "check.support", "check.loot"], "box ids: \(boxes.map(\.id))")
+        try expect(boxes[0].label == "ゲーム領域", "box label: \(boxes[0].label)")
+        let expected = CGRect(x: CGFloat(196) / 1736, y: CGFloat(78) / 1736,
+                              width: CGFloat(1394) / 1736, height: CGFloat(784) / 1736)
+        try expect(boxes[0].normalizedRect == expected, "width-based rect: \(boxes[0].normalizedRect)")
+        try expect(boxes[1].normalizedRect == CGRect(x: 0, y: 0, width: 0.5, height: 0.25),
+                   "the height also divides by the width: \(boxes[1].normalizedRect)")
+        try expect(boxes[0].color == .systemBlue, "an unchecked region is blue")
+        try expect(boxes[1].color == .systemGreen, "a matched check is green")
+        try expect(boxes[2].color == .systemRed, "an unmatched check is red")
+        try expect(FgaDebugBox.boxes(pixelWidth: width, regions: []).isEmpty, "no regions, no boxes")
+        try expect(FgaDebugBox.boxes(pixelWidth: 0, regions: [(id: "viewport", label: "ゲーム領域", rect: viewport, matched: nil)]).isEmpty,
+                   "a zero capture width draws nothing")
+        try expect(FgaDebugBox.boxes(pixelWidth: -1, regions: [(id: "viewport", label: "ゲーム領域", rect: viewport, matched: nil)]).isEmpty,
+                   "a negative capture width draws nothing")
+    }
+
+    static func debugModeOffHidesThePanel() throws {
+        let overlay = FgaOverlayController()
+        let box = FgaDebugBox.boxes(pixelWidth: 100, regions: [
+            (id: "viewport", label: "ゲーム領域", rect: CGRect(x: 10, y: 10, width: 50, height: 25), matched: nil)
+        ])
+        overlay.state = .running
+        overlay.mirrorFrame = CGRect(x: 400, y: 200, width: 868, height: 440)
+        overlay.debugMode = false
+        overlay.setDebugBoxes(box)
+        try expect(!overlay.isShowingDebugPanel, "debug mode off must not show the recognition area")
+        // Checked without syncing, so no window opens in the harness.
+        overlay.debugMode = true
+        try expect(overlay.isShowingDebugPanel, "debug mode on shows the boxes over the mirroring window")
+        overlay.mirrorFrame = nil
+        try expect(!overlay.isShowingDebugPanel, "no mirroring window, no panel")
+        overlay.debugMode = false
+        overlay.setDebugBoxes([])
+        overlay.debugMode = true
+        overlay.mirrorFrame = CGRect(x: 400, y: 200, width: 868, height: 440)
+        try expect(!overlay.isShowingDebugPanel, "no boxes, no panel")
     }
 }

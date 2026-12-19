@@ -18,6 +18,8 @@ enum FgaFineTuneTest {
             try unknownEffectIsNeverEffective()
             try missingBinaryShowsNothingAsEffective()
             try failingAdapterExplainsItself()
+            try overridesStartAtTheFgaValues(fgo)
+            try previewKeepsOnlyTheLatestResult(fgo)
             print("FgaFineTuneTest passed")
         } catch {
             fputs("FgaFineTuneTest failed: \(error)\n", stderr)
@@ -273,5 +275,86 @@ enum FgaFineTuneTest {
         let caption = FgaFineTuneSettings.unavailableCaption
         try expect(caption.category == .unsupported && caption.text == "実効値を確認できません（fgo を確認してください）",
                    "unavailable caption: \(caption)")
+    }
+
+    /// Switching an override on starts from the FGA value unless one is set;
+    /// off returns to the engine default. The stepper's ends are accepted.
+    static func overridesStartAtTheFgaValues(_ fgo: URL) throws {
+        let rows = FgaFineTuneOverride.similarity + [FgaFineTuneOverride.skillDelay]
+        try expect(rows.map(\.field) == ["similarity.minimum", "similarity.mlb", "similarity.stage_counter",
+                                         "similarity.np_card_type", "similarity.np_card_detection", "timing.skill_ms"],
+                   "override fields: \(rows.map(\.field))")
+        try expect(rows.map(\.fgaValue) == [80, 70, 85, 70, 80, 500], "FGA values: \(rows.map(\.fgaValue))")
+        for row in rows {
+            try expect(row.title == FgaFineTuneSettings.title(for: row.field) && row.title != row.field, "title of \(row.field)")
+            var prefs = FgaFineTunePrefs()
+            row.set(true, in: &prefs)
+            try expect(prefs[keyPath: row.keyPath] == row.fgaValue, "\(row.field) starts at the FGA value")
+            row.set(false, in: &prefs)
+            try expect(prefs[keyPath: row.keyPath] == nil, "\(row.field) off is the engine default")
+            prefs[keyPath: row.keyPath] = row.range.lowerBound
+            row.set(true, in: &prefs)
+            try expect(prefs[keyPath: row.keyPath] == row.range.lowerBound, "\(row.field) keeps a set value")
+        }
+        for end in [\ClosedRange<Int>.lowerBound, \.upperBound] {
+            var prefs = FgaPrefs()
+            for row in rows {
+                prefs.fineTune[keyPath: row.keyPath] = row.range[keyPath: end]
+            }
+            let ends = try report(prefs, fgo)
+            try expect(ends.rejections.isEmpty, "the stepper's ends must be accepted: \(ends.rejections)")
+            for row in rows {
+                let caption = row.caption(in: ends)
+                try expect(caption != FgaFineTuneSettings.unavailableCaption && caption.category != .unsupported,
+                           "\(row.field) at its end: \(caption)")
+            }
+        }
+        let unset = try report(FgaPrefs(), fgo)
+        try expect(FgaFineTuneOverride.similarity[0].caption(in: unset) == unset.similarityCaption("minimum")
+                   && FgaFineTuneOverride.skillDelay.caption(in: unset) == unset.timingCaption("skill_ms"),
+                   "override captions come from the report")
+    }
+
+    /// Runs the main queue until `condition` holds or the timeout passes.
+    static func wait(seconds: TimeInterval = 20, until condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !condition() && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        return condition()
+    }
+
+    static func previewKeepsOnlyTheLatestResult(_ fgo: URL) throws {
+        let request = FgaFineTuneRequest(prefs: FgaPrefs(), baseYamlText: nil, raidTurnDelaySecs: 0)
+        let root = FileManager.default.temporaryDirectory
+        let preview = FgaFineTunePreviewModel()
+        try expect(preview.report == nil && !preview.failed, "nothing before the first refresh")
+
+        let missing = root.appendingPathComponent("missing-\(UUID().uuidString)/fgo")
+        preview.refresh(request: request, fgoBinary: missing, workspaceRoot: root)
+        try expect(wait { preview.failed }, "a missing fgo marks the preview failed")
+        try expect(preview.report == nil, "a failed preview has no report")
+
+        preview.refresh(request: request, fgoBinary: fgo, workspaceRoot: root)
+        try expect(wait { preview.report != nil }, "a working fgo fills the report")
+        let direct = try report(FgaPrefs(), fgo)
+        try expect(!preview.failed && preview.report == direct, "the report is the adapter's")
+
+        // An older request that ends later must not replace the newer result.
+        let dir = root.appendingPathComponent("fga-slow-fgo-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let slow = dir.appendingPathComponent("fgo")
+        try "#!/bin/sh\ncat >/dev/null\nsleep 1\nexit 1\n".write(to: slow, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: slow.path)
+        var recorded = FgaPrefs()
+        recorded.recordScreen = true
+        let newer = FgaFineTuneRequest(prefs: recorded, baseYamlText: nil, raidTurnDelaySecs: 0)
+        preview.refresh(request: request, fgoBinary: slow, workspaceRoot: root)
+        preview.refresh(request: newer, fgoBinary: fgo, workspaceRoot: root)
+        try expect(wait { preview.report?.recording.enabled == true }, "the newer request's report is shown")
+        _ = wait(seconds: 2.5) { false }
+        try expect(!preview.failed && preview.report?.recording.enabled == true,
+                   "the older, slower failure must not replace it: failed=\(preview.failed)")
     }
 }
