@@ -130,6 +130,19 @@ fn mission_control_requires_a_fresh_capture_without_resending() {
     offline_bridge("recovered");
 }
 #[test]
+fn unavailable_window_probe_never_reuses_an_uncertain_target_or_resends() {
+    for case in [
+        "window-id-transient",
+        "window-id-persistent",
+        "window-id-replaced",
+        "window-id-moved",
+        "window-id-startup",
+    ] {
+        offline_bridge(case);
+    }
+}
+
+#[test]
 fn changed_dialog_at_final_status_blocks_a_prepared_tap() {
     offline_bridge("changed-dialog");
 }

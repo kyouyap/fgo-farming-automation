@@ -13,7 +13,8 @@ import numpy as np
 
 
 # Cases that start on the support list and move to the party screen after a tap.
-TRANSPORT_CASES = {"recovered", "moved", "changed-dialog", "disconnected", "lost"}
+WINDOW_ID_CASES = {f"window-id-{mode}" for mode in ("transient", "persistent", "replaced", "moved", "startup")}
+TRANSPORT_CASES = {"recovered", "moved", "changed-dialog", "disconnected", "lost"} | WINDOW_ID_CASES
 # Cases on a calibrated 868x440 mirror whose first input is a routine scrollbar tap,
 # which the fast transport sends with "fgo_skip_report". The 4th status is the final
 # check before that tap.
@@ -54,6 +55,7 @@ def server(case: str, transport: str = "stock") -> None:
             if case == "mirrored-changed" and statuses >= 4:
                 image = cv2.imread(".local/list-scrolled.png")
             moved = ((case == "moved" and statuses >= 7)
+                     or (case == "window-id-moved" and statuses >= 8)
                      or (case == "mirrored-moved" and statuses >= 4)
                      or (case == "gui-geometry" and Path("changed").exists()))
             x = 100 if moved else 20
@@ -169,6 +171,16 @@ if [ "$(grep -c '^status$' events)" -eq 7 ]; then
 fi
 echo 1
 """
+        if case in WINDOW_ID_CASES:
+            window_probe = """#!/bin/sh
+n="$(grep -c '^status$' events)"
+case "%s:$n" in
+window-id-startup:1|window-id-*:7) exit 1 ;;
+window-id-persistent:*) if [ "$n" -gt 7 ]; then exit 1; fi ;;
+window-id-replaced:8) echo 2; exit 0 ;;
+esac
+echo 1
+""" % case
         (prefix / "window-id").write_text(window_probe)
         (prefix / "window-id").chmod(0o755)
         (prefix / "catalog.json").write_text(json.dumps({"parties": {"p": "p.png"}}))
@@ -321,6 +333,23 @@ echo 1
             assert events[second_tap - 4:second_tap] == ["status", "screenshot"] * 2, events
             assert "Mission Control終了 画面を再確認" in run.stderr, run.stderr
             assert "ミラーリング未接続" in run.stderr, run.stderr
+        elif case in WINDOW_ID_CASES:
+            assert run.returncode != 0, (events, run.stderr)
+            if case == "window-id-transient":
+                assert events.count("tap") == 2, (events, run.stderr)
+                second_tap = len(events) - 1 - events[::-1].index("tap")
+                assert events[second_tap - 5:second_tap] == ["status", "status", "screenshot", "status", "screenshot"], events
+                assert "同じミラーリングウインドウを再確認" in run.stderr, run.stderr
+                assert "ミラーリング未接続" in run.stderr, run.stderr
+            elif case == "window-id-startup":
+                assert events.count("tap") == 0 and events.count("status") == 1, (events, run.stderr)
+                assert "ミラーリングウインドウを特定できません" in run.stderr, run.stderr
+            else:
+                assert events.count("tap") == 1, (events, run.stderr)
+                assert events[-1] == "status", (events, run.stderr)
+                assert events.count("status") == (10 if case == "window-id-persistent" else 8), (events, run.stderr)
+                expected = "ミラーリングウインドウを特定できません" if case == "window-id-persistent" else "再確認中にミラーリングウインドウが変更されました"
+                assert expected in run.stderr, run.stderr
         elif case == "changed-dialog":
             assert events.count("tap")==1 and run.returncode!=0, (events,run.stderr)
             assert events[-2:]==["status","screenshot"] and "直前の画面" in run.stderr, (events,run.stderr)

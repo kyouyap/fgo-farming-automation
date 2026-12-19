@@ -1287,6 +1287,61 @@ fn wait_for_window<T>(
     unreachable!()
 }
 
+// A watchdog can re-read the CG identity probe, not reuse its previous
+// answer. The independent MCP geometry only limits when re-reading is safe;
+// it does not itself identify the CG window or approve any input.
+#[derive(Clone, Copy)]
+struct WindowWitness {
+    id: u32,
+    points: [u32; 2],
+    origin: [i32; 2],
+}
+impl WindowWitness {
+    fn matches_status(self, status: &str) -> bool {
+        Geometry::window(status, self.id).is_ok_and(|geometry| geometry == (self.points, self.origin))
+    }
+}
+enum WindowProbe {
+    Found(u32),
+    Missing,
+    Dock,
+}
+const WINDOW_ID_RECHECKS: usize = 3;
+
+fn recheck_window_identity(
+    previous: Option<WindowWitness>,
+    mut read: impl FnMut() -> Result<(String, WindowProbe)>,
+    mut pause: impl FnMut() -> Result<()>,
+) -> Result<(Option<(String, u32)>, bool)> {
+    for attempt in 0..=WINDOW_ID_RECHECKS {
+        let (status, probe) = read()?;
+        if attempt > 0 {
+            let known = previous.expect("first attempt required a window witness");
+            ensure!(
+                known.matches_status(&status)
+                    && match probe {
+                        WindowProbe::Found(id) => id == known.id,
+                        WindowProbe::Missing => true,
+                        WindowProbe::Dock => false,
+                    },
+                "再確認中にミラーリングウインドウが変更されました"
+            );
+        }
+        match probe {
+            WindowProbe::Dock => return Ok((None, false)),
+            WindowProbe::Found(id) => return Ok((Some((status, id)), attempt > 0)),
+            WindowProbe::Missing => {
+                ensure!(
+                    attempt < WINDOW_ID_RECHECKS && previous.is_some_and(|w| w.matches_status(&status)),
+                    "ミラーリングウインドウを特定できません"
+                );
+                pause()?;
+            }
+        }
+    }
+    unreachable!()
+}
+
 pub struct Mirror {
     pub(crate) cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(crate) pause: Option<Gate>,
@@ -1294,6 +1349,7 @@ pub struct Mirror {
     child: Child,
     rx: Receiver<String>,
     seq: u64,
+    last_window: Option<WindowWitness>,
     allow_input: bool,
     fast: bool,
 }
@@ -1348,6 +1404,7 @@ impl Mirror {
             child,
             rx,
             seq: 0,
+            last_window: None,
             allow_input,
             fast,
         };
@@ -1422,32 +1479,44 @@ impl Mirror {
     }
     fn status(&mut self) -> Result<((String, u32), bool)> {
         let cancel = self.cancel.clone();
-        wait_for_window(
-            || self.sample_window(),
+        let last_window = self.last_window;
+        let mut id_recovered = false;
+        let wait = |millis| {
+            ensure!(
+                !cancel.load(std::sync::atomic::Ordering::SeqCst),
+                "手動停止"
+            );
+            std::thread::sleep(Duration::from_millis(millis));
+            ensure!(
+                !cancel.load(std::sync::atomic::Ordering::SeqCst),
+                "手動停止"
+            );
+            Ok(())
+        };
+        let (sample, dock_waited) = wait_for_window(
             || {
-                ensure!(
-                    !cancel.load(std::sync::atomic::Ordering::SeqCst),
-                    "手動停止"
-                );
-                std::thread::sleep(Duration::from_millis(400));
-                Ok(())
+                let (sample, recovered) =
+                    recheck_window_identity(last_window, || self.sample_window(), || wait(120))?;
+                if recovered {
+                    eprintln!("同じミラーリングウインドウを再確認（読み取りのみ）");
+                    id_recovered = true;
+                }
+                Ok(sample)
             },
-        )
+            || wait(400),
+        )?;
+        Ok((sample, dock_waited || id_recovered))
     }
-    fn sample_window(&mut self) -> Result<Option<(String, u32)>> {
+    fn sample_window(&mut self) -> Result<(String, WindowProbe)> {
         let status = self.tool("status", json!({}))?;
         let id = Command::new(".local/window-id").output()?;
-        if id.status.code() == Some(75) {
-            return Ok(None);
-        }
-        ensure!(
-            id.status.success(),
-            "ミラーリングウインドウを特定できません"
-        );
-        Ok(Some((
-            status[0]["text"].as_str().context("status")?.into(),
-            std::str::from_utf8(&id.stdout)?.trim().parse()?,
-        )))
+        let probe = match id.status.code() {
+            Some(75) => WindowProbe::Dock,
+            Some(1) => WindowProbe::Missing,
+            Some(0) => WindowProbe::Found(std::str::from_utf8(&id.stdout)?.trim().parse()?),
+            _ => bail!("ミラーリングウインドウを特定できません"),
+        };
+        Ok((status[0]["text"].as_str().context("status")?.into(), probe))
     }
     pub fn capture(&mut self) -> Result<Frame> {
         self.capture_for(false)
@@ -1477,11 +1546,13 @@ impl Mirror {
             window,
         )?;
         ensure!(content[1]["mimeType"] == "image/png", "PNG missing");
-        Ok(Frame {
-            id: self.seq,
-            png: STANDARD.decode(content[1]["data"].as_str().context("no image")?)?,
-            geometry,
-        })
+        let png = STANDARD.decode(content[1]["data"].as_str().context("no image")?)?;
+        self.last_window = Some(WindowWitness {
+            id: geometry.window,
+            points: geometry.points_size,
+            origin: geometry.origin,
+        });
+        Ok(Frame { id: self.seq, png, geometry })
     }
     pub fn observe_live(
         &mut self,
@@ -1664,11 +1735,11 @@ impl Mirror {
             };
             if interrupted {
                 if animation {
-                    eprintln!("演出タップ見送り Mission Control待機後");
+                    eprintln!("演出タップ見送り ウインドウ再確認後");
                     return Ok(None);
                 }
-                // The previous verification frame predates Mission Control.
-                ensure!(!rechecked, "Mission Controlが再度開きました");
+                // Re-validate after a Dock overlay or identity-probe interruption.
+                ensure!(!rechecked, "ウインドウの再確認が続いています");
                 rechecked = true;
                 continue;
             }
