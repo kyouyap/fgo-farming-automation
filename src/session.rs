@@ -120,6 +120,8 @@ pub enum Command {
     /// Resume a stopped run with the same settings and remaining limits
     Resume {
         id: String,
+        #[arg(long, conflicts_with = "close")]
+        expected_revision: Option<i64>,
         #[arg(long)]
         close: bool,
         /// Confirm the same account, quest and party on turn one. A pending support pick will count as one departure after verification.
@@ -1502,7 +1504,25 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         }
     };
     let yaml = fs::read_to_string(&path).with_context(|| path.display().to_string())?;
-    let (q, cat, digest) = load_yaml(&yaml, root, matches!(cmd, Command::Inspect { .. }))?;
+    let (mut q, cat, digest) = load_yaml(&yaml, root, matches!(cmd, Command::Inspect { .. }))?;
+    let mut expanded_ap_budget = false;
+    if let Command::Resume {
+        id,
+        expected_revision,
+        ..
+    } = &cmd
+    {
+        let ledger = journal.as_ref().context("台帳がありません")?;
+        if let Some(revision) = expected_revision {
+            ledger.verify_revision(id, *revision)?;
+        }
+        let previous = ledger.get(id)?;
+        ensure!(previous.digest == digest, "設定・手本が変更されています");
+        if !previous.apple_extensions.is_empty() {
+            q.apples = crate::journal::extended_apples(&q.apples, &previous.apple_extensions);
+            expanded_ap_budget = true;
+        }
+    }
     if let Command::Run {
         expected_digest: Some(expected),
         previous_run,
@@ -1632,7 +1652,14 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
             q.mirrored
                 && !q.confirm_departure
                 && (q.apples.iter().any(|a| a.limit > 0) || q.natural_ap_wait_secs.is_some())
-                && matches!(q.runs, config::Runs::Unlimited)
+                && (matches!(q.runs, config::Runs::Unlimited)
+                    || (expanded_ap_budget
+                        && match &cmd {
+                            Command::Resume { id, .. } => {
+                                crate::runner::bounded_exp_resume_profile(&q, j.get(id)?.wins)
+                            }
+                            _ => false,
+                        }))
                 && first.capture_origins.is_some()
                 && matches!(first.screen.as_str(), "refill_top" | "refill"),
             "連続出撃のAP不足画面が必要です"

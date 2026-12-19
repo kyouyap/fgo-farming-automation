@@ -830,3 +830,29 @@ fn silver_rounds_half_ap_up_and_requires_matching_preview() {
     o.after_ap = Some(63);
     assert_eq!(next(&q, &u, &o), Decision::Act(Intent::Confirm(Silver)));
 }
+
+#[test]
+fn recognizes_budget_stock_and_single_refill_shortage_separately() {
+    let (_, mut o) = input();
+    let mut q = parse(include_str!("../examples/lancer-vi.yaml")).unwrap();
+    q.apples.truncate(1);
+    q.apples[0].limit = 10;
+    o.bronze_required = Some(4);
+    o.ap = Some(0);
+    o.ap_cap = Some(142);
+    o.stock.insert(Bronze, 50);
+    let mut used = Usage::default();
+    used.counts.insert(Bronze, 9);
+    assert!(
+        matches!(next(&q, &used, &o), Decision::Stop(reason) if reason.starts_with("[AP_REMAINDER_BRONZE]"))
+    );
+    o.stock.insert(Bronze, 2);
+    assert!(
+        matches!(next(&q, &used, &o), Decision::Stop(reason) if reason.starts_with("[AP_STOCK_INSUFFICIENT]"))
+    );
+    o.stock.insert(Bronze, 50);
+    q.apples[0].batch_max = std::num::NonZeroU32::new(2);
+    assert!(
+        matches!(next(&q, &used, &o), Decision::Stop(reason) if reason.starts_with("[AP_BATCH_TOO_SMALL]"))
+    );
+}

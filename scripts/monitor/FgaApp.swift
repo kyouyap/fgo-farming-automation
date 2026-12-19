@@ -371,6 +371,10 @@ final class FgaAppCoordinator: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [weak self, workspaceRoot] in
             let result = Result {
                 var checkedArgs = args
+                if ["results", "repeat", "refill", "support", "party", "battle"].contains(mode),
+                   let revision = snapshot.unresolved?.revision {
+                    checkedArgs += ["--revision", String(revision)]
+                }
                 if mode == "start" {
                     let data = try Monitor.request(root: workspaceRoot, arguments: selection.arguments + ["preflight"])
                     checkedArgs += ["--digest", try Preflight.read(data).digest]
@@ -388,13 +392,13 @@ final class FgaAppCoordinator: ObservableObject {
                         self.pollActiveStatus()
                     }
                 case .failure(let error):
-                    guard mode == "start" || mode == "results" || mode == "repeat" else { return }
+                    guard mode == "start" || ["results", "repeat", "refill", "support", "party", "battle"].contains(mode) else { return }
                     self.resumingPreviousPID = nil
                     let operation = mode == "start" ? "周回を開始" : "周回を再開"
                     self.statusBanner = "\(operation)できませんでした: \(error.localizedDescription)"
                     self.overlay.setState(.idle)
                     self.showMainWindow()
-                    if mode == "repeat" || mode == "results" {
+                    if mode != "start" {
                         self.activeSelection = nil
                         self.discoveredStop = false
                         self.discoverStoppedRun()
@@ -510,7 +514,7 @@ final class FgaAppCoordinator: ObservableObject {
         }
     }
 
-    private func launchRepeatResume(_ snapshot: Snapshot, _ target: Selection) {
+    private func launchRepeatResume(_ snapshot: Snapshot, _ target: Selection, mode: String = "repeat") {
         activeSelection = target
         pendingUnresolved = nil
         overlay.dismissDialog()
@@ -519,7 +523,7 @@ final class FgaAppCoordinator: ObservableObject {
         if snapshot.pid > 0 { resumingPreviousPID = snapshot.pid }
         overlay.setState(.running)
         startStatusPolling()
-        sendFarmControl("repeat", snapshot: snapshot, selection: target)
+        sendFarmControl(mode, snapshot: snapshot, selection: target)
     }
 
     func reopenStoppedRun() {
@@ -528,8 +532,8 @@ final class FgaAppCoordinator: ObservableObject {
         discoverStoppedRun()
     }
 
-    func resumeSupport(snapshot: Snapshot, selection: Selection) {
-        guard !settlingRun, snapshot.canCheckResume else { return }
+    func resumePosition(_ mode: String, snapshot: Snapshot, selection: Selection) {
+        guard !settlingRun, snapshot.canCheckResume, snapshot.recoveryOptions.contains(mode) else { return }
         if let problem = Self.startPermissionProblem(screenCapture: CGPreflightScreenCaptureAccess(),
                                                      accessibility: AXIsProcessTrusted()) {
             settlementError = problem
@@ -547,12 +551,63 @@ final class FgaAppCoordinator: ObservableObject {
                 guard let self else { return }
                 self.settlingRun = false
                 switch value {
-                case .success(let checked) where checked.runId == snapshot.runId && checked.modes.contains("repeat"):
-                    self.launchRepeatResume(checked, target)
+                case .success(let checked) where checked.runId == snapshot.runId
+                    && checked.unresolved?.revision == snapshot.unresolved?.revision && checked.modes.contains(mode):
+                    self.launchRepeatResume(checked, target, mode: mode)
                 case .success:
-                    self.settlementError = "この停止位置ではサポート選択から再開できません。"
+                    self.settlementError = "台帳または許可された再開位置が変わりました。同じクエストの画面と停止理由を読み直してください。"
                 case .failure(let error):
                     self.settlementError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func editStoppedRun(snapshot: Snapshot, selection: Selection,
+                        fruit: String? = nil, count: UInt32? = nil, closeUnknown: Bool = false) {
+        guard !settlingRun, let item = snapshot.unresolved else { return }
+        let command: [String]?
+        if closeUnknown {
+            command = item.battle && !item.support && !item.loot && !item.spell && item.fruit == nil
+                ? ["close-unknown-battle", snapshot.runId, "--revision", String(item.revision),
+                   "--confirmed-outside-battle"] : nil
+        } else if let fruit, let count {
+            command = RecoveryGuidance.extensionArguments(run: snapshot.runId, revision: item.revision,
+                offered: snapshot.extendableFruits ?? [], fruit: fruit, count: count)
+        } else {
+            command = nil
+        }
+        guard let command else { return }
+        let target = Selection(profile: selection.profile, run: snapshot.runId)
+        settlingRun = true
+        settlementError = ""
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, workspaceRoot] in
+            let result: Result<Snapshot, Error> = Result {
+                _ = try Monitor.request(root: workspaceRoot, arguments: target.arguments + command)
+                let data = try Monitor.request(root: workspaceRoot, arguments: target.arguments)
+                return try JSONDecoder().decode(Snapshot.self, from: data)
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.settlingRun = false
+                switch result {
+                case .success(let updated):
+                    self.lastRunSummary = updated
+                    if closeUnknown {
+                        self.pendingUnresolved = nil
+                        self.activeSelection = nil
+                        self.overlay.dismissDialog()
+                        self.overlay.setState(.idle)
+                    } else {
+                        self.pendingUnresolved = (updated, target)
+                        self.settlementError = "追加予算を保存しました。まだ回復や出撃はしていません。該当する開始位置を選んでください。"
+                    }
+                case .failure(let error):
+                    if let updated = Self.fetchSnapshot(root: workspaceRoot, selection: target) {
+                        self.lastRunSummary = updated
+                        self.pendingUnresolved = updated.unresolved == nil ? nil : (updated, target)
+                    }
+                    self.settlementError = "台帳の状態を再確認してください。再送はしていません。\(error.localizedDescription)"
                 }
             }
         }
@@ -569,7 +624,7 @@ final class FgaAppCoordinator: ObservableObject {
             DispatchQueue.main.async {
                 guard let self, self.activeSelection == nil, self.pendingUnresolved == nil else { return }
                 self.lastRunSummary = snapshot
-                guard snapshot.unresolved?.needsInput == true || snapshot.canCheckResume else { return }
+                guard snapshot.unresolved != nil || snapshot.canCheckResume else { return }
                 self.pendingUnresolved = (snapshot, target)
                 self.presentUnresolvedModal()
             }
@@ -644,7 +699,7 @@ final class FgaAppCoordinator: ObservableObject {
             }
         case .finished where wasRunning:
             lastRunSummary = snap
-            if snap.unresolved?.needsInput == true || snap.canCheckResume {
+            if snap.unresolved != nil || snap.canCheckResume {
                 pendingUnresolved = (snap, Selection(profile: selection.profile, run: snap.runId))
                 presentUnresolvedModal()
                 return

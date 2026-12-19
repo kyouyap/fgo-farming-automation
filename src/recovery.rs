@@ -195,6 +195,16 @@ pub(crate) fn confirm_amounts(o: &Observation, cost: u32) -> Option<(u32, u32, u
     .then_some((n, minimum, max))
 }
 
+pub fn short_budget_fruit(reason: &str) -> Option<Fruit> {
+    [
+        ("[AP_REMAINDER_BRONZE]", Fruit::Bronze),
+        ("[AP_REMAINDER_BLUE]", Fruit::Blue),
+        ("[AP_REMAINDER_SILVER]", Fruit::Silver),
+    ]
+    .into_iter()
+    .find_map(|(prefix, kind)| reason.starts_with(prefix).then_some(kind))
+}
+
 pub fn next(q: &Quest, used: &Usage, o: &Observation) -> Decision {
     choose(q, used, o, &[])
 }
@@ -280,18 +290,25 @@ pub(crate) fn choose(q: &Quest, used: &Usage, o: &Observation, empty: &[Fruit]) 
     // A rounded bronze count can straddle the boundary between one and two
     // silver apples. Keep the uncertain dialog as a last resort on this page.
     let mut tentative = None;
+    let mut short_budget = None;
+    let mut short_stock = false;
+    let mut short_batch = false;
     for a in q.apples.iter().filter(|a| remaining(a, used) > 0) {
         if let Some((bronze, shortage, cap, cost)) = refill_need {
             let required = match a.kind {
                 Fruit::Bronze => bronze,
                 Fruit::Silver => match cap.map(|cap| gain(Fruit::Silver, cap)) {
-                    Some(0) => continue,
+                    Some(0) => {
+                        short_stock = true;
+                        continue;
+                    }
                     Some(gain) => shortage.div_ceil(gain),
                     None => 1,
                 },
                 Fruit::Blue => shortage.div_ceil(40),
                 Fruit::Gold | Fruit::Quartz => {
                     if empty.contains(&a.kind) {
+                        short_stock = true;
                         continue;
                     }
                     return tentative.unwrap_or(Act(Intent::RefillTop));
@@ -303,10 +320,24 @@ pub(crate) fn choose(q: &Quest, used: &Usage, o: &Observation, empty: &[Fruit]) 
                 }
                 return Stop("りんご在庫不明");
             };
-            let available = stock
-                .min(remaining(a, used))
-                .min(a.batch_max.map_or(u32::MAX, |n| n.get()));
+            let remaining = remaining(a, used);
+            let batch_limit = a.batch_max.map_or(u32::MAX, |n| n.get());
+            let available = stock.min(remaining).min(batch_limit);
             if required > available {
+                // Offer a budget extension only when the stock covers the full
+                // need, the row is identified, and the per-refill cap allows it.
+                // Rounded or unknown AP can leave the exact silver need unclear.
+                if stock < required {
+                    short_stock = true;
+                } else if batch_limit < required {
+                    short_batch = true;
+                } else if required > remaining
+                    && o.items.contains_key(&a.kind)
+                    && (a.kind == Fruit::Bronze || o.ap.is_some())
+                    && (a.kind != Fruit::Silver || cap.is_some())
+                {
+                    short_budget.get_or_insert(a.kind);
+                }
                 continue;
             }
             if a.kind == Fruit::Silver
@@ -331,5 +362,12 @@ pub(crate) fn choose(q: &Quest, used: &Usage, o: &Observation, empty: &[Fruit]) 
             _ => return Stop("りんご在庫・対象不明"),
         }
     }
-    tentative.unwrap_or(Stop("AP不足・りんご上限"))
+    tentative.unwrap_or_else(|| Stop(match short_budget {
+        Some(Fruit::Bronze) => "[AP_REMAINDER_BRONZE] 所持数は足りますが、赤銅リンゴの残り予算だけでは次の1周分を回復できません。",
+        Some(Fruit::Blue) => "[AP_REMAINDER_BLUE] 所持数は足りますが、青銅リンゴの残り予算だけでは次の1周分を回復できません。",
+        Some(Fruit::Silver) => "[AP_REMAINDER_SILVER] 所持数は足りますが、白銀リンゴの残り予算だけでは次の1周分を回復できません。",
+        _ if short_stock => "[AP_STOCK_INSUFFICIENT] 設定した回復手段では所持数が足りません。",
+        _ if short_batch => "[AP_BATCH_TOO_SMALL] 次の周回に必要な個数が、1回の回復上限を超えています。",
+        _ => "AP不足・りんご上限",
+    }))
 }

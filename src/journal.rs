@@ -13,6 +13,18 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub fn extended_apples(base: &[Apple], extensions: &[(Fruit, u32)]) -> Vec<Apple> {
+    base.iter()
+        .cloned()
+        .map(|mut apple| {
+            if let Some((_, amount)) = extensions.iter().find(|(kind, _)| *kind == apple.kind) {
+                apple.limit = apple.limit.saturating_add(*amount);
+            }
+            apple
+        })
+        .collect()
+}
+
 pub const MANUAL_SUPPORT: &str = "サポートを手動で選択してください";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -91,6 +103,8 @@ pub struct Run {
     pub active: bool,
     pub finished: bool,
     pub usage: Usage,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apple_extensions: Vec<(Fruit, u32)>,
     pub reason: String,
 }
 impl Run {
@@ -172,6 +186,7 @@ pub enum Event {
     Confirmed,
     Reconcile(u32),
     Stop(String),
+    ExtendAppleBudget(Fruit, u32),
     Finish,
     CloseUnknownBattle,
     FinishFirstClear,
@@ -259,9 +274,13 @@ impl Journal {
         )?;
         let run = self.get(id)?;
         ensure!(
-            latest == id && run.finished && run.just_won()
-                && run.usage.pending.is_none() && run.usage.selection.is_none()
-                && !run.repeat_support_pending && !run.initial_support_pending,
+            latest == id
+                && run.finished
+                && run.just_won()
+                && run.usage.pending.is_none()
+                && run.usage.selection.is_none()
+                && !run.repeat_support_pending
+                && !run.initial_support_pending,
             "直前の完了した勝利記録だけを引き継げます"
         );
         Ok(run)
@@ -318,6 +337,36 @@ impl Journal {
         );
         Ok(r)
     }
+    pub fn verify_revision(&self, id: &str, revision: i64) -> Result<()> {
+        ensure!(
+            record_revision(&self.db, id)? == revision,
+            "表示後に台帳が変わりました。再開位置を選び直してください"
+        );
+        Ok(())
+    }
+
+    pub fn extend_apple_budget(
+        &mut self,
+        id: &str,
+        revision: i64,
+        digest: &str,
+        kind: Fruit,
+        additional: u32,
+    ) -> Result<Run> {
+        self.resume(id, digest)?;
+        let latest: (String, String) = self.db.query_row(
+            "SELECT runs.id, COALESCE((SELECT event FROM events WHERE id=runs.id ORDER BY rowid DESC LIMIT 1),'') FROM runs ORDER BY runs.rowid DESC LIMIT 1",
+            [], |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        ensure!(
+            latest.0 == id
+                && latest.1.starts_with("Stop(")
+                && record_revision(&self.db, id)? == revision,
+            "停止時の状態から台帳が変わりました。再確認してください"
+        );
+        self.apply(id, Event::ExtendAppleBudget(kind, additional))
+    }
+
     /// Record what the operator saw in the game for every open question of a
     /// stopped run. A missing or unasked answer means the record changed.
     /// The revision ties them to the record that was shown.
@@ -722,6 +771,56 @@ impl Journal {
                 // Once a confirmation may have left the process, retain the debit.
                 u.pending = None;
                 u.selection = None;
+            }
+            Event::ExtendAppleBudget(kind, additional) => {
+                let short_fruit = crate::recovery::short_budget_fruit(&r.reason);
+                ensure!(
+                    (r.reason.starts_with("[AP_NO_BUDGET]") || short_fruit == Some(kind))
+                        && (1..=999).contains(&additional)
+                        && kind != Fruit::Quartz
+                        && !r.active
+                        && !r.initial_support_pending
+                        && !r.party_switch_reserved
+                        && r.flow_reserved.is_empty()
+                        && !r.manual_party_pending
+                        && r.spell_slot.is_none()
+                        && r.loot_progress.is_none()
+                        && u.pending.is_none()
+                        && u.selection.is_none()
+                        && (r.departure == 0 || won),
+                    "回復上限で停止した、照合済みの実行だけを増枠できます"
+                );
+                let profile = r.profile.as_ref().context("開始時の予算が不明です")?;
+                let base = profile
+                    .apples
+                    .iter()
+                    .find(|a| a.kind == kind && a.limit > 0)
+                    .context("元の設定で有効なりんごだけを増枠できます")?;
+                ensure!(
+                    profile.target_wins.is_none_or(|wins| r.wins < wins)
+                        && (short_fruit == Some(kind)
+                            || !extended_apples(&profile.apples, &r.apple_extensions)
+                                .iter()
+                                .any(|apple| crate::recovery::remaining(apple, u) > 0)),
+                    "目標に到達したか、まだ回復予算が残っています"
+                );
+                let total = r
+                    .apple_extensions
+                    .iter()
+                    .find(|(fruit, _)| *fruit == kind)
+                    .map_or(0, |(_, n)| *n)
+                    .checked_add(additional)
+                    .context("追加予算上限")?;
+                base.limit.checked_add(total).context("合計の予算上限")?;
+                if let Some((_, amount)) = r
+                    .apple_extensions
+                    .iter_mut()
+                    .find(|(fruit, _)| *fruit == kind)
+                {
+                    *amount = total;
+                } else {
+                    r.apple_extensions.push((kind, total));
+                }
             }
             Event::Stop(reason) => {
                 r.reason = reason;
