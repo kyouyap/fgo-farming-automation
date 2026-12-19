@@ -138,6 +138,44 @@ fn moving_the_window_blocks_a_prepared_tap() {
     offline_bridge("moved");
 }
 #[test]
+fn disconnect_at_the_final_status_blocks_a_prepared_tap() {
+    offline_bridge("disconnected");
+}
+#[test]
+fn lost_tap_reply_is_never_resent() {
+    offline_bridge("lost");
+}
+// Uncalibrated taps (Pick, Start) are identical on both transports.
+#[test]
+fn fast_transport_matches_standard_on_uncalibrated_taps() {
+    for case in [
+        "scale",
+        "moved",
+        "changed-dialog",
+        "recovered",
+        "disconnected",
+    ] {
+        offline_bridge(&format!("parity-{case}"));
+    }
+}
+#[test]
+fn fast_transport_never_resends_a_lost_tap() {
+    offline_bridge("parity-lost");
+}
+// A calibrated scrollbar tap is the input the fast transport changes. It must
+// carry "fgo_skip_report" when sent and stop at the same final checks.
+#[test]
+fn fast_routine_taps_keep_the_final_check_on_a_calibrated_mirror() {
+    for case in [
+        "mirrored-sent",
+        "mirrored-moved",
+        "mirrored-disconnected",
+        "mirrored-changed",
+    ] {
+        offline_bridge(&format!("parity-{case}"));
+    }
+}
+#[test]
 fn inspect_over_stdio_is_readonly() {
     offline_bridge("readonly")
 }

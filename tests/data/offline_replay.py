@@ -105,6 +105,21 @@ def exercise(binary):
         expected = ("Pick(0)", "Start", "Attack", "Bond", "Exp", "Loot", "Repeat", "Pick(0)")
         actions = [entry["intent"] for entry in output[:-1]]
         assert tuple(actions) == expected, actions
+        # The same saved route captured at Retina. The registered party image is
+        # bound to its capture pixels (README: 拡大縮小せず), so the 1x one stops
+        # before Start instead of guessing a scale.
+        retina_route = [frame(png) for png in route for _ in range(3)]
+        result, stopped = replay(retina_route)
+        assert result.returncode != 0 and "画面・編成・進行が一致しません" in result.stderr, result.stderr
+        assert [entry["intent"] for entry in stopped] == ["Pick(0)"], stopped
+        # Registered at Retina, every scale-independent target and window point is unchanged.
+        (local / "party.png").unlink()
+        (local / "party.png").symlink_to(party)
+        result, retina = replay(retina_route)
+        assert result.returncode == 0, result.stderr
+        assert retina == output, (retina, output)
+        (local / "party.png").unlink()
+        (local / "party.png").symlink_to(party_one_x)
 
         # Composite sequence. Keep the real JP hand and HUD layout, synthesise
         # selection tokens and later counters because the upstream capture stops at 1/3.

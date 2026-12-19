@@ -400,3 +400,64 @@ fn swipe_uses_the_validated_loot_track_on_the_cards_origin_at_both_scales() {
         assert!(guard(&o, &check, Intent::LootScroll).is_err());
     }
 }
+
+#[test]
+fn calibrated_mirror_selects_the_same_window_point_at_one_x_and_retina() {
+    use serde_json::{Value, json};
+    // The same 868x440 pt mirroring window, captured at 1x and 2x pixels.
+    let frame = |scale: u32, screen: &str, extra: &Value| {
+        let mut o = json!({
+            "id": 1,
+            "screen": screen,
+            "capture_origins": {"skills": 43 * scale, "master": 117 * scale, "cards": 86 * scale},
+            "geometry": {
+                "window": 1,
+                "points_size": [868, 440],
+                "pixels": [868 * scale, 440 * scale],
+                "rect": [98 * scale, 39 * scale, 697 * scale, 392 * scale],
+            },
+        });
+        let fields = o.as_object_mut().unwrap();
+        fields.extend(extra.as_object().unwrap().clone());
+        serde_json::from_value::<Observation>(o).unwrap()
+    };
+    let tap = |scale: u32, screen: &str, extra: &Value, intent: Intent| {
+        let before = frame(scale, screen, extra);
+        let mut now = before.clone();
+        now.id += 1;
+        let checked = guard(&before, &now, intent).unwrap();
+        (checked.method().to_string(), checked.arguments().clone())
+    };
+    let list = json!({"scroll_position": 200});
+    let battle = json!({"master_open": false, "enemies": [1, 2, 3], "enemy_target": 3});
+    let hand = json!({"nps": [1]});
+    for (screen, extra, intent) in [
+        ("support", &list, Intent::ScrollTop),
+        ("support", &list, Intent::Scroll),
+        (
+            "support",
+            &json!({"scroll_position": 96, "refresh_ready": true}),
+            Intent::Refresh,
+        ),
+        (
+            "support",
+            &json!({"scroll_position": 200, "rows": [{"y": 0.47, "fingerprint": "row"}]}),
+            Intent::Pick(0),
+        ),
+        ("party", &json!({"party_ok": true}), Intent::Start),
+        ("battle", &battle, Intent::Skill(2, 3)),
+        ("battle", &battle, Intent::MasterMenu(true)),
+        ("battle", &battle, Intent::EnemyTarget(2)),
+        ("battle", &battle, Intent::Attack),
+        ("cards", &hand, Intent::Card(1)),
+        ("cards", &hand, Intent::Np(1)),
+        ("win", &json!({}), Intent::Bond),
+        ("exp", &json!({"exp_prompt": true}), Intent::Exp),
+        ("loot", &json!({}), Intent::Loot),
+        ("repeat", &json!({}), Intent::Repeat),
+    ] {
+        let one_x = tap(1, screen, extra, intent.clone());
+        let retina = tap(2, screen, extra, intent.clone());
+        assert_eq!(one_x, retina, "{screen} {intent:?}");
+    }
+}
