@@ -10,6 +10,7 @@ struct FgaCompileGateItem: Equatable, Identifiable {
         case missingSpamActorMapping
         case fgoCheckFailed
         case panelValidationFailed
+        case fineTuneRejected
     }
 
     let id: String
@@ -59,7 +60,7 @@ enum FgaYamlCompiler {
         }
 
         let binding = config.macBinding
-        let baseYamlText: String? = binding?.baseYamlPath.flatMap { try? String(contentsOfFile: $0, encoding: .utf8) }
+        let baseYamlText = FgaFineTuneRequest.baseYamlText(for: config)
 
         let resolvedPartyKey = binding?.partyKey?.trimmingCharacters(in: .whitespacesAndNewlines)
             .nilIfEmpty ?? extractTopLevelScalar("party", from: baseYamlText)
@@ -169,6 +170,26 @@ enum FgaYamlCompiler {
             }
         }
 
+        // Similarity, timing, a custom canvas and recording, as the engine reads them.
+        let fineTune: FgaFineTuneReport
+        do {
+            fineTune = try FgaFineTuneAdapter.run(
+                FgaFineTuneRequest(prefs: prefs, config: config, baseYamlText: baseYamlText),
+                fgoBinary: fgoURL, workspaceRoot: workspaceRoot
+            )
+        } catch {
+            return .gated([FgaCompileGateItem(
+                kind: .fgoCheckFailed,
+                title: "Fine-Tune の設定を変換できません",
+                detail: error.localizedDescription
+            )])
+        }
+        if !fineTune.rejections.isEmpty {
+            return .gated(fineTune.rejections.map {
+                FgaCompileGateItem(kind: .fineTuneRejected, title: FgaFineTuneSettings.title(for: $0.field), detail: $0.message)
+            })
+        }
+
         let turnsYaml: String
         if !config.skillCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             do {
@@ -230,7 +251,6 @@ enum FgaYamlCompiler {
         if serverPrefs.waitAPRegen {
             lines.append("natural_ap_wait_secs: 300")
         }
-        if prefs.recordScreen { lines.append("record_screen: true") }
         if prefs.withdrawEnabled { lines.append("withdraw_on_defeat: true") }
         if prefs.stopOnFirstClearRewards { lines.append("stop_on_first_clear_rewards: true") }
         if prefs.stopOnCEGet { lines.append("stop_on_ce_get: true") }
@@ -346,43 +366,16 @@ enum FgaYamlCompiler {
             }
         }
 
-        // Similarity (emit only non-default overrides so Rust doesn't demand unused optional templates)
-        let ft = prefs.fineTune
-        let def = FgaFineTunePrefs.defaults
-        var simLines: [String] = []
-        if ft.minSimilarity != def.minSimilarity { simLines.append("  minimum: \(clamp(ft.minSimilarity, 50, 99))") }
-        if ft.mlbSimilarity != def.mlbSimilarity { simLines.append("  mlb: \(clamp(ft.mlbSimilarity, 50, 99))") }
-        if ft.stageCounterSimilarity != def.stageCounterSimilarity { simLines.append("  stage_counter: \(clamp(ft.stageCounterSimilarity, 50, 99))") }
-        if ft.npCardTypeSimilarity != def.npCardTypeSimilarity { simLines.append("  np_card_type: \(clamp(ft.npCardTypeSimilarity, 50, 99))") }
-        if ft.npCardDetectionSimilarity != def.npCardDetectionSimilarity { simLines.append("  np_card_detection: \(clamp(ft.npCardDetectionSimilarity, 50, 99))") }
-        if !simLines.isEmpty {
-            lines.append("similarity:")
-            lines.append(contentsOf: simLines)
+        if !fineTune.yaml.isEmpty {
+            lines.append(fineTune.yaml.trimmingCharacters(in: .newlines))
         }
 
-        var timingLines: [String] = []
-        if ft.waitMultiplier != def.waitMultiplier { timingLines.append("  wait_percent: \(clamp(ft.waitMultiplier, 50, 300))") }
-        if ft.skillDelay != def.skillDelay { timingLines.append("  skill_ms: \(clamp(ft.skillDelay, 0, 5000))") }
-        if ft.waitBeforeTurn != def.waitBeforeTurn { timingLines.append("  before_turn_ms: \(clamp(ft.waitBeforeTurn, 0, 5000))") }
-        if ft.waitBeforeCards != def.waitBeforeCards { timingLines.append("  before_cards_ms: \(clamp(ft.waitBeforeCards, 0, 5000))") }
-        if ft.waitAfterOrderChange != def.waitAfterOrderChange { timingLines.append("  after_swap_ms: \(clamp(ft.waitAfterOrderChange, 0, 5000))") }
-        if ft.servantDetailsWait != def.servantDetailsWait { timingLines.append("  servant_details_wait_ms: \(clamp(ft.servantDetailsWait, 0, 5000))") }
-        if ft.clickWaitTime != def.clickWaitTime || ft.swipeWaitTime != def.swipeWaitTime {
-            timingLines.append("  gestures:")
-            if ft.clickWaitTime != def.clickWaitTime { timingLines.append("    tap_ms: \(clamp(ft.clickWaitTime, 0, 5000))") }
-            if ft.swipeWaitTime != def.swipeWaitTime { timingLines.append("    swipe_ms: \(clamp(ft.swipeWaitTime, 0, 5000))") }
-        }
-        if config.addRaidTurnDelay && config.raidTurnDelaySeconds > 0 {
-            timingLines.append("  raid_turn_delay_secs: \(clamp(config.raidTurnDelaySeconds, 0, 60))")
-        }
-        if !timingLines.isEmpty {
-            lines.append("timing:")
-            lines.append(contentsOf: timingLines)
-        }
-
-        // Inherit calibrated blocks from baseYamlPath when present
+        // Inherit calibrated blocks from baseYamlPath when present. A custom
+        // game area uses the adapter's canvas instead of the base one.
         for blockName in ["flow", "skill_choice_dialogs", "command_spell", "loot", "mirror_canvas"] {
-            if blockName == "loot" {
+            if blockName == "mirror_canvas" && prefs.fineTune.gameAreaMode == .custom {
+                continue
+            } else if blockName == "loot" {
                 if !lootYaml.isEmpty { lines.append(lootYaml.trimmingCharacters(in: .newlines)) }
             } else if let block = extractTopLevelBlock(blockName, from: baseYamlText) {
                 lines.append(block.trimmingCharacters(in: .newlines))
@@ -787,10 +780,6 @@ enum FgaYamlCompiler {
             .replacingOccurrences(of: "\"", with: "\\\"")
             .replacingOccurrences(of: "\n", with: "\\n")
         return "\"\(escaped)\""
-    }
-
-    private static func clamp(_ v: Int, _ lo: Int, _ hi: Int) -> Int {
-        max(lo, min(hi, v))
     }
 
     static func shortHash(_ text: String) -> String {
