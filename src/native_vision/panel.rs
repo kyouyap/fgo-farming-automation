@@ -381,6 +381,27 @@ fn fields(reader: &mut Reader, image: &Pixels, spec: &BTreeMap<String, Field>) -
     Ok(Value::Object(result))
 }
 impl Profile {
+    /// Item names registered on gift rows, or on the single-row gift panel.
+    pub(crate) fn gift_items(&self) -> std::collections::BTreeSet<String> {
+        let rows = self
+            .panels
+            .iter()
+            .flat_map(|panel| panel.gift_rows.iter().map(|row| &row.fields))
+            .chain(
+                self.panels
+                    .iter()
+                    .filter(|panel| panel.screen == "gift")
+                    .map(|panel| &panel.fields),
+            );
+        rows.filter_map(|fields| match fields.get("item") {
+            Some(Field::Choices(choices)) => Some(choices),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|choice| choice.value.as_str().map(str::to_owned))
+        .collect()
+    }
+
     fn viewport(&self, size: [usize; 2]) -> Result<Rect> {
         let [w, h] = self.size;
         ensure!(
@@ -1073,6 +1094,10 @@ impl Reading {
 
     pub(crate) fn gift_plan(&self) -> &[crate::actions::GiftRow] {
         &self.gift_page.plan
+    }
+
+    pub(crate) fn gift_review(&self) -> Option<&crate::actions::GiftReview> {
+        self.gift_page.review.as_ref()
     }
 
     pub fn checked(&self) -> Result<crate::actions::Screen> {

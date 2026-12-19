@@ -458,9 +458,48 @@ enum FgaYamlCompiler {
             break
         }
 
-        let patched = patchPanelYAML(baseText: baseText, baseDir: baseDir, mode: mode, prefs: prefs)
+        var patched = patchPanelYAML(baseText: baseText, baseDir: baseDir, mode: mode, prefs: prefs)
+        if mode == .giftBox {
+            // panel-action edits the policy tree (flow style or items) and
+            // checks the gold ember template; a line rewrite could miss both.
+            // Its block-style output keeps one image path per line, which
+            // patchPanelYAML then resolves (it no longer rewrites gift limits).
+            let limits = "{\"max_stack\":\(max(1, prefs.maxGoldEmberSetSize)),"
+                + "\"max_total\":\(max(1, prefs.maxGoldEmberTotalCount)),\"gold_item\":\"gold_xp\"}"
+            do {
+                let output = try runProcess(
+                    panelActionBinary,
+                    arguments: [baseURL.path, "--set-gift-limits", limits],
+                    cwd: baseDir,
+                    stdinData: Data(baseText.utf8)
+                )
+                guard let result = try JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any],
+                      let yaml = result["yaml"] as? String, let changed = result["changed"] as? Bool else {
+                    throw NSError(domain: "FgaYamlCompiler", code: 1, userInfo: [
+                        NSLocalizedDescriptionKey: "panel-action の応答を読めません: \(output)"
+                    ])
+                }
+                patched = (patchPanelYAML(baseText: yaml, baseDir: baseDir, mode: mode, prefs: prefs).text, changed)
+            } catch {
+                return .gated([FgaCompileGateItem(
+                    kind: .missingCalibrationBlock,
+                    title: "本家の金種火の上限をベース YAML に反映できません",
+                    detail: error.localizedDescription
+                )])
+            }
+        }
         if !patched.changed {
             return .ready(yamlURL: baseURL, mintedNewJob: false)
+        }
+        // Only the gift box has a reviewed path from dialog values to a derived
+        // job (#36). Other modes keep base keys the dialog turned off (such as
+        // ascend_to), so they stay gated until their own issues fix the patch.
+        guard mode == .giftBox else {
+            return .gated([FgaCompileGateItem(
+                kind: .panelValidationFailed,
+                title: "\(mode.label) のダイアログの値はまだ派生ジョブに反映できません",
+                detail: "ダイアログの値がベースパネル YAML と異なります。ベースパネル YAML を編集して値を合わせてから開始してください。"
+            )])
         }
 
         let jobHash = shortHash(patched.text)
@@ -470,7 +509,7 @@ enum FgaYamlCompiler {
         do {
             _ = try runProcess(
                 panelActionBinary,
-                arguments: ["--validate-stdin"],
+                arguments: [baseURL.path, "--validate-stdin"],
                 cwd: baseDir,
                 stdinData: Data(derivedText.utf8)
             )
@@ -538,9 +577,6 @@ enum FgaYamlCompiler {
             if prefs.shouldLimitFP {
                 replaceScalar(named: "max_summons", newValue: "\(max(1, prefs.limitFP))")
             }
-        case .giftBox:
-            replaceScalar(named: "max_stack", newValue: "\(max(1, prefs.maxGoldEmberSetSize))")
-            replaceScalar(named: "max_total", newValue: "\(max(1, prefs.maxGoldEmberTotalCount))")
         case .servantEnhancement:
             // Mutually exclusive redirect: Ascension takes precedence over Grail
             if prefs.servantEnhancement.shouldRedirectAscension {
