@@ -3,7 +3,7 @@ use crate::{
     Intent,
     mash::*,
     session::monitor_pause::{Gate, Reason, State},
-    vision::{Frame, Observation},
+    vision::{Frame, Observation, Row},
 };
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -30,12 +30,62 @@ fn pair(s: &str) -> Result<[u32; 2]> {
     Ok([w, h])
 }
 
+fn mirror_geometry_diagnostic(status: &str, window: u32, cause: &str) -> String {
+    let health = status
+        .lines()
+        .next()
+        .filter(|line| !line.is_empty())
+        .unwrap_or("(no status)");
+    let (code, summary, next) = if health.starts_with("No window") {
+        (
+            "MIRROR_WINDOW",
+            "ミラーリング補助がウィンドウを認識できません",
+            "ミラーリングを前面に表示。映っている場合は現在の周回モニターのアクセシビリティ許可を確認し、モニターだけを開き直してください。",
+        )
+    } else if health.starts_with("Window minimized") || health.contains("app is hidden") {
+        (
+            "MIRROR_HIDDEN",
+            "ミラーリングが隠れています",
+            "Dockからミラーリングを表示して、横向きのFGO画面が見える状態で再試行してください。",
+        )
+    } else if health.starts_with("Connected") && health.contains(", portrait)") {
+        (
+            "MIRROR_ORIENTATION",
+            "縦向きの画面を検出しました",
+            "ミラーリングに横向きのFGO画面を表示して再試行してください。",
+        )
+    } else if health.starts_with("Disconnected") || health.starts_with("Not running") {
+        (
+            "MIRROR_CONNECTION",
+            "ミラーリングの接続を確認できません",
+            "iPhoneをロックし、MacのiPhoneミラーリングで再接続してください。",
+        )
+    } else if health.starts_with("Paused") {
+        (
+            "MIRROR_PAUSED",
+            "ミラーリングが一時停止しています",
+            "Macのミラーリング画面に出ている案内を確認し、再接続してください。",
+        )
+    } else {
+        (
+            "MIRROR_GEOMETRY",
+            "ミラーリングの表示位置または大きさを確認できません",
+            "横向きのFGO画面を前面に表示。続く場合はログの状態と表示サイズを添えてください。",
+        )
+    };
+    format!(
+        "[{code}] 画面確認で停止: {summary}。次: {next} (window={window}; helper={health}; cause={cause})"
+    )
+}
+
 fn transient_calibration_error(error: &anyhow::Error) -> bool {
-    let message = error.to_string();
-    matches!(
-        message.as_str(),
-        "寸法変更" | "ミラーリング未接続・非表示・縦向き" | "ミラーリング未接続（接続断）"
-    ) || message.contains("mirroring calibration")
+    error.chain().any(|cause| {
+        let message = cause.to_string();
+        matches!(
+            message.as_str(),
+            "寸法変更" | "ミラーリング未接続・非表示・縦向き" | "ミラーリング未接続（接続断）"
+        ) || message.contains("mirroring calibration")
+    })
 }
 
 // A cost approval is valid only for the pause revision on which it was shown.
@@ -184,6 +234,22 @@ pub(crate) fn bond_transition(old: &Observation, new: &Observation) -> bool {
         && old.capture_origins == new.capture_origins
         && new.id > old.id
 }
+#[derive(Debug)]
+pub(crate) struct ExpTransition;
+impl std::fmt::Display for ExpTransition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("経験値画面のタッチ案内を再確認")
+    }
+}
+pub(crate) fn exp_transition(old: &Observation, new: &Observation) -> bool {
+    old.screen == "exp"
+        && old.exp_prompt
+        && new.screen == "exp"
+        && !new.exp_prompt
+        && new.id > old.id
+        && crate::vision::CaptureView::capture(old).is_some_and(|view| view.continues(new))
+}
+const MAX_REREADS: usize = 4;
 pub struct CheckedIntent {
     method: &'static str,
     args: Value,
@@ -192,10 +258,17 @@ pub struct CheckedIntent {
     intent: Option<Intent>,
 }
 impl CheckedIntent {
+    fn matching_pick_for(&self, live: &Observation) -> Option<usize> {
+        match self.intent {
+            Some(Intent::Pick(index)) => matching_pick(&self.snapshot, live, index),
+            Some(Intent::PickFirst(index)) => matching_pick_first(&self.snapshot, live, index),
+            _ => None,
+        }
+    }
     fn pick_thumb_flicker(&self, live: &Observation) -> bool {
-        let Some(Intent::Pick(index)) = self.intent else {
+        if !matches!(self.intent, Some(Intent::Pick(_) | Intent::PickFirst(_))) {
             return false;
-        };
+        }
         if !matches!((self.snapshot.scroll_position, live.scroll_position),
             (Some(a), Some(b)) if a.abs_diff(b) == 1)
         {
@@ -203,7 +276,26 @@ impl CheckedIntent {
         }
         let mut probe = live.clone();
         probe.scroll_position = self.snapshot.scroll_position;
-        matching_pick(&self.snapshot, &probe, index).is_some()
+        self.matching_pick_for(&probe).is_some()
+    }
+    // The approved row is still there, but this frame could not read some of its
+    // values. Only another read can tell; never send on the partial one.
+    fn pick_unread(&self, live: &Observation) -> bool {
+        let Some(Intent::Pick(index) | Intent::PickFirst(index)) = self.intent else {
+            return false;
+        };
+        let Some(row) = self.snapshot.rows.get(index) else {
+            return false;
+        };
+        let mut probe = live.clone();
+        let mut lost = false;
+        for r in &mut probe.rows {
+            if (r.y - row.y).abs() < 0.06 && row_lost_reads(row, r) {
+                r.clone_from(row);
+                lost = true;
+            }
+        }
+        lost && self.matching_pick_for(&probe).is_some()
     }
     fn missing_cutoff_only(&self, live: &Observation) -> bool {
         let old = &self.snapshot;
@@ -222,17 +314,13 @@ impl CheckedIntent {
             return false;
         }
         let mut expected = (**old).clone();
-        expected.id = live.id;
-        expected.pause_epoch = live.pause_epoch;
         expected.last_level = None;
         expected.end = false;
         expected.refresh_ready = false;
-        expected == *live
+        same_target(&expected, live).is_ok()
     }
     pub fn verify_latest(&self, live: &Observation) -> Result<()> {
-        if let Some(Intent::Pick(i)) = self.intent.as_ref()
-            && matching_pick(&self.snapshot, live, *i).is_some()
-        {
+        if self.matching_pick_for(live).is_some() {
             return Ok(());
         }
         check_target(&self.snapshot, live, self.intent.as_ref())
@@ -249,8 +337,11 @@ impl CheckedIntent {
         mut observe: impl FnMut() -> Result<Observation>,
     ) -> Result<Option<Observation>> {
         let mut latest = observe()?;
-        for _ in 0..2 {
-            if !self.missing_cutoff_only(&latest) && !self.pick_thumb_flicker(&latest) {
+        for _ in 0..MAX_REREADS {
+            if !self.missing_cutoff_only(&latest)
+                && !self.pick_thumb_flicker(&latest)
+                && !self.pick_unread(&latest)
+            {
                 break;
             }
             latest = observe()?;
@@ -258,6 +349,9 @@ impl CheckedIntent {
         if let Err(error) = self.verify_latest(&latest) {
             if bond_transition(&self.snapshot, &latest) {
                 return Err(anyhow::Error::msg(BondTransition));
+            }
+            if self.intent == Some(Intent::Exp) && exp_transition(&self.snapshot, &latest) {
+                return Err(anyhow::Error::msg(ExpTransition));
             }
             if self.animation() {
                 eprintln!("演出タップ見送り 送信直前に変化 {error}");
@@ -320,6 +414,44 @@ fn check_target(before: &Observation, now: &Observation, action: Option<&Intent>
     {
         prev.scroll_position = now.scroll_position;
     }
+    // Header noise never makes another row. A value that one frame could not
+    // read is tolerated only for list gestures, whose targets do not depend on
+    // the row. Picking, and the passive recheck, re-read instead.
+    if prev.screen == "support"
+        && !matches!(action, Some(Intent::Pick(_) | Intent::PickFirst(_)))
+        && prev.rows.len() == now.rows.len()
+        && prev
+            .rows
+            .iter()
+            .zip(&now.rows)
+            .all(|(a, b)| same_row(a, b) || (action.is_some() && row_reads(a, b).is_some()))
+    {
+        prev.rows.clone_from(&now.rows);
+    }
+    // The 1st-card bonus aura pulses across the NP row while choosing command
+    // cards. Card taps never target an NP slot, and an NP tap only depends on
+    // its own slot staying verified; picks, selected widgets and cards remain exact.
+    if prev.screen == "cards" && prev.capture_origins.is_some() {
+        match action {
+            Some(Intent::Card(_)) => {
+                prev.nps.clone_from(&now.nps);
+                prev.spam_nps.clone_from(&now.spam_nps);
+                prev.np_colors = now.np_colors;
+            }
+            Some(Intent::Np(slot))
+                if (1..=3).contains(slot)
+                    && (!prev.nps.contains(slot) || now.nps.contains(slot))
+                    && (!prev.spam_nps.contains(slot) || now.spam_nps.contains(slot))
+                    && prev.np_colors[usize::from(*slot - 1)]
+                        == now.np_colors[usize::from(*slot - 1)] =>
+            {
+                prev.nps.clone_from(&now.nps);
+                prev.spam_nps.clone_from(&now.spam_nps);
+                prev.np_colors = now.np_colors;
+            }
+            _ => {}
+        }
+    }
     ensure!(
         prev == *now && now.geometry.window != 0,
         "直前の画面・候補・寸法が変わりました [{}] ({}/{:?}/{:?}/{} → {}/{:?}/{:?}/{})",
@@ -345,6 +477,7 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
     }
     changed_if!(
         bond_prompt,
+        exp_prompt,
         flow_button,
         capture_origins,
         mirror_canvas,
@@ -414,8 +547,93 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
     );
     changed
 }
+/// How two reads of the same physical row differ in the values they could read.
+#[derive(Default)]
+struct Reads {
+    /// `now` could not read a value that `before` read.
+    lost: bool,
+    /// `now` read a value that `before` could not.
+    gained: bool,
+}
+
+fn compare_reads(before: &Value, now: &Value, reads: &mut Reads) -> bool {
+    match (before, now) {
+        _ if before == now => true,
+        (Value::Null, _) => {
+            reads.gained = true;
+            true
+        }
+        (_, Value::Null) => {
+            reads.lost = true;
+            true
+        }
+        (Value::Array(a), Value::Array(b)) if a.len() == b.len() => {
+            a.iter().zip(b).all(|(a, b)| compare_reads(a, b, reads))
+        }
+        _ => false,
+    }
+}
+
+// The same mirrored header can vary by a few luminance values per pixel.
+// A row is the same physical row only when its position and header crop agree.
+fn same_header(before: &Row, now: &Row) -> bool {
+    let (Some(a), Some(b)) = (&before.fingerprint, &now.fingerprint) else {
+        return false;
+    };
+    before.y == now.y
+        && (a == b
+            || (!before.header_pixels.is_empty()
+                && before.header_pixels.len() == now.header_pixels.len()
+                && before
+                    .header_pixels
+                    .iter()
+                    .zip(now.header_pixels.iter())
+                    .all(|(a, b)| a.abs_diff(*b) <= 3)))
+}
+
+/// Compare two reads of one row. `None` means another row or a read value that
+/// changed; otherwise only values that were unread in one of the frames differ.
+fn row_reads(before: &Row, now: &Row) -> Option<Reads> {
+    if before == now {
+        return Some(Reads::default());
+    }
+    if !same_header(before, now) {
+        return None;
+    }
+    let (Value::Object(a), Value::Object(b)) = (
+        serde_json::to_value(before).ok()?,
+        serde_json::to_value(now).ok()?,
+    ) else {
+        return None;
+    };
+    let mut reads = Reads::default();
+    for key in a.keys().chain(b.keys()) {
+        if matches!(key.as_str(), "y" | "fingerprint") {
+            continue;
+        }
+        let missing = Value::Null;
+        if !compare_reads(
+            a.get(key).unwrap_or(&missing),
+            b.get(key).unwrap_or(&missing),
+            &mut reads,
+        ) {
+            return None;
+        }
+    }
+    Some(reads)
+}
+
+fn same_row(before: &Row, now: &Row) -> bool {
+    row_reads(before, now).is_some_and(|reads| !reads.lost && !reads.gained)
+}
+
+// `now` is the approved row with some values unreadable in this frame only.
+fn row_lost_reads(before: &Row, now: &Row) -> bool {
+    row_reads(before, now).is_some_and(|reads| reads.lost && !reads.gained)
+}
+
 // Row indices can shift when OCR loses an unrelated row. Require one
-// identical, fingerprinted row at exactly the same physical location.
+// matching, fingerprinted row at exactly the same physical location.
 pub(crate) fn matching_pick(
     before: &Observation,
     now: &Observation,
@@ -434,7 +652,7 @@ pub(crate) fn matching_pick(
     let mut matched = None;
     for (i, r) in now.rows.iter().enumerate() {
         if (r.y - row.y).abs() < 0.06 {
-            if r != row || matched.is_some() {
+            if !same_row(row, r) || matched.is_some() {
                 return None;
             }
             matched = Some(i);
@@ -449,11 +667,37 @@ pub(crate) fn matching_pick(
     if prev == *now { matched } else { None }
 }
 
-pub fn guard(before: &Observation, now: &Observation, intent: Intent) -> Result<CheckedIntent> {
-    if let Intent::Pick(index) = intent
-        && let Some(i) = matching_pick(before, now, index)
+pub(crate) fn matching_pick_first(
+    before: &Observation,
+    now: &Observation,
+    index: usize,
+) -> Option<usize> {
+    let calibrated = before.capture_origins.is_some();
+    if !crate::support::at_top(before.scroll_position, calibrated)
+        || !crate::support::at_top(now.scroll_position, calibrated)
+        || crate::support::first_row(&before.rows).is_none_or(|(first, _)| first != index)
     {
-        return prepare(now, Intent::Pick(i));
+        return None;
+    }
+    let matched = matching_pick(before, now, index)?;
+    crate::support::first_row(&now.rows)
+        .is_some_and(|(first, _)| first == matched)
+        .then_some(matched)
+}
+
+pub fn guard(before: &Observation, now: &Observation, intent: Intent) -> Result<CheckedIntent> {
+    match intent {
+        Intent::Pick(index) => {
+            if let Some(i) = matching_pick(before, now, index) {
+                return prepare(now, Intent::Pick(i));
+            }
+        }
+        Intent::PickFirst(index) => {
+            if let Some(i) = matching_pick_first(before, now, index) {
+                return prepare(now, Intent::PickFirst(i));
+            }
+        }
+        _ => {}
     }
     check_target(before, now, Some(&intent))?;
     prepare(now, intent)
@@ -519,7 +763,6 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
                 | Scroll
                 | ScrollBack(_)
                 | Bond
-                | Exp
                 | Loot
         );
     let pt = match (now.screen.as_str(), intent.clone()) {
@@ -590,7 +833,10 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
                     (91..=360).contains(&previous) && y > previous + 12,
                     "一覧の補正範囲外"
                 );
-                previous + 10
+                // The tap-to-thumb-top offset grows linearly down the track as the
+                // thumb shifts from the top cap. Keep previous=96 exact (106) and
+                // compensate further down so ScrollBack still makes forward progress.
+                (previous + 10 + previous.saturating_sub(96) / 10).min(384)
             } else {
                 ensure!(!now.end, "一覧末尾");
                 (y + 40).min(384)
@@ -752,6 +998,12 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
             NOBLE_PHANTASMS[n as usize - 1]
         }
         ("win" | "bond_up", Bond) => BATTLE_RESULT_BOND_NEXT,
+        // JP mirrored EXP results show a touch prompt in the lower center.
+        // The upstream lower-left arrow lies over the HUD on this layout.
+        ("exp", Exp) if calibrated && now.geometry.calibrated_viewport(now.mirror_canvas) => {
+            ensure!(now.exp_prompt, "経験値のタッチ案内が未確認です");
+            Point(0.50, 0.90)
+        }
         ("exp" | "master_up" | "exp_up", Exp) => BATTLE_RESULT_EXP_NEXT,
         ("loot", LootScroll)
             if calibrated && now.geometry.calibrated_viewport(now.mirror_canvas) =>
@@ -1111,7 +1363,12 @@ impl Mirror {
         self.capture_at(status, window, mirrored)
     }
     fn capture_at(&mut self, status: String, window: u32, mirrored: bool) -> Result<Frame> {
-        Geometry::window(&status, window)?;
+        if let Err(error) = Geometry::window(&status, window) {
+            // Add the observed state and remedy without weakening the geometry
+            // gate or changing the original cause used by bounded retries.
+            let hint = mirror_geometry_diagnostic(&status, window, &error.to_string());
+            return Err(error.context(hint));
+        }
         // Animated scenes rarely settle. Keep the independent frame and
         // window checks, but avoid waiting for static pixels on every read.
         let args = if mirrored {
@@ -1390,6 +1647,21 @@ mod report_tests {
     use crate::vision::Row;
 
     #[test]
+    fn mirror_diagnostic_preserves_observed_state_and_next_step() {
+        let inspect = |status| mirror_geometry_diagnostic(status, 17, "shape");
+        let missing = inspect("No window — app is running but no mirroring window found");
+        assert!(missing.contains("[MIRROR_WINDOW]") && missing.contains("window=17"));
+        assert!(missing.contains("アクセシビリティ") && missing.contains("次:"));
+        assert!(!missing.contains("権限が未許可です"));
+        let minimized = inspect("Window minimized —");
+        assert!(minimized.contains("[MIRROR_HIDDEN]") && minimized.contains("Dock"));
+        let portrait =
+            inspect("Connected — mirroring active (window: 440x868 pt, pos=(0, 0), portrait)");
+        assert!(portrait.contains("[MIRROR_ORIENTATION]") && portrait.contains("横向き"));
+        assert!(inspect("unrecognized state").contains("[MIRROR_GEOMETRY]"));
+    }
+
+    #[test]
     fn stop_while_arming_prevents_dispatch() {
         use std::sync::atomic::{AtomicBool, Ordering};
         let cancel = AtomicBool::new(false);
@@ -1517,7 +1789,17 @@ mod report_tests {
         frame.card_affinities[0] = Some(crate::config::Affinity::Weak);
         assert!(last.verify_latest(&frame).is_err());
         frame.card_affinities[0] = None;
+        // Pulsing 1st-bonus glow over an unselected NP does not invalidate a normal card tap.
+        frame.nps.clear();
         assert!(last.verify_latest(&frame).is_ok());
+        frame.nps = vec![1, 2];
+        let np_tap = prepare_card(&frame, Intent::Np(1)).unwrap();
+        frame.id += 1;
+        // Another servant's NP flickering does not invalidate Np(1), but losing Np(1) does.
+        frame.nps = vec![1];
+        assert!(np_tap.verify_latest(&frame).is_ok());
+        frame.nps.clear();
+        assert!(np_tap.verify_latest(&frame).is_err());
         frame.picks = 3;
         assert!(last.verify_latest(&frame).is_err());
         assert!(prepare_card(&frame, Intent::Card(1)).is_err());
@@ -1540,6 +1822,230 @@ mod report_tests {
         assert!(checked.verify_latest(&o).is_err());
         o.selected_widgets = None;
         assert!(checked.verify_latest(&o).is_err());
+    }
+
+    #[test]
+    fn support_guard_tolerates_capture_noise_in_the_same_row() {
+        let mut before: Observation = serde_json::from_str(
+            r#"{"id":1,"screen":"support","scroll_position":128,"rows":[{"y":0.47,"np_level":3}],"capture_origins":{"skills":43,"master":117,"cards":86},"geometry":{"rect":[98,39,697,392],"window":1,"points_size":[868,440],"pixels":[868,440]}}"#,
+        )
+        .unwrap();
+        let mut pixels = vec![180; 508 * 44];
+        pixels[20..30].fill(60);
+        before.rows[0].fingerprint = Some("before".into());
+        before.rows[0].header_pixels = pixels.clone().into();
+        let mut after = before.clone();
+        after.id += 1;
+        pixels[22] += 3;
+        after.rows[0].fingerprint = Some("changed".into());
+        after.rows[0].header_pixels = pixels.clone().into();
+
+        same_target(&before, &after).unwrap();
+        for intent in [Intent::ScrollBack(96), Intent::Pick(0)] {
+            let checked = guard(&before, &after, intent).unwrap();
+            let mut latest = before.clone();
+            latest.id = after.id + 1;
+            assert!(checked.verify_latest(&latest).is_ok());
+            latest.rows[0].np_level = Some(4);
+            assert!(checked.verify_latest(&latest).is_err());
+            latest.rows[0].np_level = Some(3);
+            pixels[23..27].fill(180);
+            latest.rows[0].header_pixels = pixels.clone().into();
+            assert!(checked.verify_latest(&latest).is_err());
+            pixels[23..27].fill(60);
+            latest.rows[0].header_pixels = before.rows[0].header_pixels.clone();
+            latest.rows[0].y += 0.01;
+            assert!(checked.verify_latest(&latest).is_err());
+        }
+    }
+
+    fn two_row_list() -> Observation {
+        let mut list: Observation = serde_json::from_str(
+            r#"{"id":1,"screen":"support","scroll_position":128,"rows":[{"y":0.47,"np_level":3,"class_score":0,"grand_score":16,"level":100,"skills":[10,10,10]},{"y":0.75,"np_level":1,"class_score":0,"grand_score":1,"level":100,"skills":[10,10,10],"player_alias":"D"}],"capture_origins":{"skills":43,"master":117,"cards":86},"geometry":{"rect":[98,39,697,392],"window":1,"points_size":[868,440],"pixels":[868,440]}}"#,
+        )
+        .unwrap();
+        for (i, row) in list.rows.iter_mut().enumerate() {
+            row.fingerprint = Some(format!("row{i}"));
+            row.header_pixels = vec![100 + 10 * i as u8; 64].into();
+        }
+        list
+    }
+
+    fn lose_scores(mut list: Observation, index: usize) -> Observation {
+        list.id += 1;
+        list.rows[index].class_score = None;
+        list.rows[index].grand_score = None;
+        list
+    }
+
+    #[test]
+    fn unread_ocr_values_do_not_make_a_different_row_for_list_gestures() {
+        let before = two_row_list();
+        let mut shown = before.clone();
+        shown.id += 1;
+        let unread = lose_scores(shown.clone(), 1);
+        // Passive verification of a list stays exact so the loop re-reads it.
+        assert!(same_target(&before, &unread).is_err());
+        for intent in [Intent::ScrollBack(96), Intent::Scroll] {
+            let checked = guard(&before, &unread, intent.clone()).unwrap();
+            let mut live = lose_scores(unread.clone(), 1);
+            assert!(checked.verify_latest(&live).is_ok());
+            // The other direction: the snapshot lacked a value the live read has.
+            let gained = guard(&unread, &live, intent).unwrap();
+            live = before.clone();
+            live.id = 9;
+            assert!(gained.verify_latest(&live).is_ok());
+            // A value that is read and different is a different row.
+            live.rows[1].np_level = Some(2);
+            assert!(gained.verify_latest(&live).is_err());
+            live.rows[1].np_level = Some(1);
+            live.rows[1].skills[2] = Some(9);
+            assert!(gained.verify_latest(&live).is_err());
+            live.rows[1].skills[2] = Some(10);
+            live.rows[1].fingerprint = Some("other".into());
+            live.rows[1].header_pixels = vec![40; 64].into();
+            assert!(gained.verify_latest(&live).is_err());
+        }
+    }
+
+    #[test]
+    fn picked_row_that_lost_ocr_values_is_reread_and_never_accepted_unread() {
+        let before = two_row_list();
+        let mut shown = before.clone();
+        shown.id += 1;
+        let pick = guard(&before, &shown, Intent::Pick(1)).unwrap();
+        let reads = |frames: Vec<Observation>| {
+            let mut frames = frames.into_iter();
+            let mut count = 0;
+            let result = pick.verify_for_send(|| {
+                count += 1;
+                Ok(frames.next().unwrap())
+            });
+            (result, count)
+        };
+        let mut next = shown.clone();
+        // Another candidate losing its values never blocks this pick.
+        next.id += 1;
+        let other = lose_scores(next.clone(), 0);
+        let (result, count) = reads(vec![other]);
+        assert!(result.unwrap().is_some());
+        assert_eq!(count, 1);
+        // The picked row lost its values once, then reads fully again.
+        let lost = lose_scores(next.clone(), 1);
+        let mut full = next.clone();
+        full.id += 2;
+        let (result, count) = reads(vec![lost.clone(), full]);
+        assert!(result.unwrap().is_some());
+        assert_eq!(count, 2);
+        // Persistent loss is refused after a bounded number of reads.
+        let frames = (0..8)
+            .map(|n| {
+                let mut f = lost.clone();
+                f.id += n;
+                f
+            })
+            .collect();
+        let (result, count) = reads(frames);
+        assert!(result.is_err());
+        assert!(count <= 5);
+        // A different value is refused at once, without re-reading.
+        let mut changed = next.clone();
+        changed.rows[1].grand_score = Some(16);
+        let (result, count) = reads(vec![changed]);
+        assert!(result.is_err());
+        assert_eq!(count, 1);
+        // A value the approved snapshot never saw cannot be added silently.
+        let unseen = lose_scores(before.clone(), 1);
+        let mut unseen_next = unseen.clone();
+        unseen_next.id += 1;
+        let blind = guard(&unseen, &unseen_next, Intent::Pick(1)).unwrap();
+        let mut late = before.clone();
+        late.id = 9;
+        let mut frames = vec![late].into_iter();
+        let mut count = 0;
+        assert!(
+            blind
+                .verify_for_send(|| {
+                    count += 1;
+                    Ok(frames.next().unwrap())
+                })
+                .is_err()
+        );
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn pick_first_tolerates_header_noise_and_other_rows_and_rereads_transient_loss() {
+        let mut before = two_row_list();
+        before.scroll_position = Some(96);
+        before.rows[0].y = 0.41;
+        before.rows[1].y = 0.71;
+        let mut shown = before.clone();
+        shown.id += 1;
+        // Header compression noise <= 3 on row 0 and missing OCR on row 1.
+        let mut noisy_header = before.rows[0].header_pixels.to_vec();
+        noisy_header[0] += 3;
+        shown.rows[0].fingerprint = Some("row0-noisy".into());
+        shown.rows[0].header_pixels = noisy_header.into();
+        shown.rows[1].skills[1] = None;
+        let pick = guard(&before, &shown, Intent::PickFirst(0)).unwrap();
+
+        // Another candidate losing OCR values does not block PickFirst.
+        let mut other_lost = shown.clone();
+        other_lost.id += 1;
+        other_lost.rows[1].class_score = None;
+        assert!(pick.verify_latest(&other_lost).is_ok());
+
+        // Transient OCR loss on the top row triggers a re-read and succeeds when restored.
+        let mut top_lost = shown.clone();
+        top_lost.id += 1;
+        top_lost.rows[0].skills[1] = None;
+        let mut restored = shown.clone();
+        restored.id += 2;
+        let mut frames = vec![top_lost.clone(), restored].into_iter();
+        let mut count = 0;
+        assert!(
+            pick.verify_for_send(|| {
+                count += 1;
+                Ok(frames.next().unwrap())
+            })
+            .unwrap()
+            .is_some()
+        );
+        assert_eq!(count, 2);
+
+        // Scrollbar thumb 1px flicker triggers a re-read, never a direct send.
+        let mut flickered = shown.clone();
+        flickered.id += 1;
+        flickered.scroll_position = Some(97);
+        assert!(pick.pick_thumb_flicker(&flickered));
+        assert!(pick.verify_latest(&flickered).is_err());
+
+        // Removing the top row or shifting it out of top-row position is rejected.
+        let mut shifted = shown.clone();
+        shifted.id += 1;
+        shifted.rows.remove(0);
+        assert!(pick.verify_latest(&shifted).is_err());
+    }
+
+    #[test]
+    fn scroll_back_compensates_for_track_offset_past_top() {
+        let mut obs = two_row_list();
+        obs.scroll_position = Some(128);
+        let tap = |previous, current| {
+            let mut a = obs.clone();
+            a.scroll_position = Some(current);
+            let mut b = a.clone();
+            b.id += 1;
+            guard(&a, &b, Intent::ScrollBack(previous)).unwrap().args["y"]
+                .as_u64()
+                .unwrap()
+        };
+        // Top of track matches the existing calibrated point (39 + 96 + 10).
+        assert_eq!(tap(96, 128), 145);
+        // Further down the track, compensate so the thumb top still advances.
+        assert_eq!(tap(133, 161), 185);
+        assert_eq!(tap(200, 228), 259);
     }
 
     #[test]
@@ -1576,6 +2082,21 @@ mod report_tests {
     }
 
     #[test]
+    fn mirrored_exp_taps_the_visible_touch_prompt() {
+        let frame: Observation = serde_json::from_str(
+            r#"{"id":1,"screen":"exp","exp_prompt":true,"capture_origins":{"skills":43,"master":117,"cards":86},"geometry":{"rect":[98,39,697,392],"window":1,"points_size":[868,440],"pixels":[868,440]}}"#,
+        ).unwrap();
+        let mut next = frame.clone();
+        next.id += 1;
+        let tap = guard(&frame, &next, Intent::Exp).unwrap();
+        assert_eq!(tap.args, json!({"x":435, "y":392}));
+        next.screen = "loot".into();
+        assert!(guard(&frame, &next, Intent::Exp).is_err());
+        next.screen = "unknown".into();
+        assert!(guard(&frame, &next, Intent::Exp).is_err());
+    }
+
+    #[test]
     fn fast_mode_only_changes_verified_routine_taps() {
         let mut frame: Observation = serde_json::from_str(r#"{"id":1,"capture_origins":{"skills":43,"master":117,"cards":86},"geometry":{"rect":[98,39,697,392],"window":1,"points_size":[868,440],"pixels":[868,440]}}"#).unwrap();
         frame.rows.push(Row {
@@ -1600,7 +2121,7 @@ mod report_tests {
             ("support", Intent::Scroll, true),
             ("support", Intent::Pick(0), false),
             ("win", Intent::Bond, true),
-            ("exp", Intent::Exp, true),
+            ("exp", Intent::Exp, false),
             ("loot", Intent::Loot, true),
             ("party", Intent::Start, false),
             ("repeat", Intent::Repeat, false),
@@ -1608,6 +2129,7 @@ mod report_tests {
             ("confirm", Intent::Confirm(Fruit::Bronze), false),
         ] {
             frame.screen = screen.into();
+            frame.exp_prompt = screen == "exp";
             let mut next = frame.clone();
             next.id += 1;
             let normal = guard(&frame, &next, action.clone())
@@ -1624,5 +2146,25 @@ mod report_tests {
             next.geometry.window += 1;
             assert!(fast.verify_latest(&next).is_err());
         }
+    }
+}
+
+
+#[cfg(test)]
+mod exp_prompt_transition_regression {
+    use super::*;
+    #[test]
+    fn flickering_exp_prompt_defers_only_on_same_calibrated_view() {
+        let seen: Observation = serde_json::from_str(
+            r#"{"id":1,"screen":"exp","exp_prompt":true,"capture_origins":{"skills":43,"master":117,"cards":86},"geometry":{"rect":[98,39,697,392],"window":1,"points_size":[868,440],"pixels":[868,440]}}"#,
+        ).unwrap();
+        let check = guard(&seen, &Observation { id: 2, ..seen.clone() }, Intent::Exp).unwrap();
+        let mut flicker = Observation { id: 3, exp_prompt: false, ..seen };
+        assert!(check.verify_for_send(|| Ok(flicker.clone())).unwrap_err().is::<ExpTransition>());
+        flicker.pause_epoch += 1;
+        assert!(!check.verify_for_send(|| Ok(flicker.clone())).unwrap_err().is::<ExpTransition>());
+        flicker.pause_epoch -= 1;
+        flicker.geometry.window += 1;
+        assert!(!check.verify_for_send(|| Ok(flicker.clone())).unwrap_err().is::<ExpTransition>());
     }
 }

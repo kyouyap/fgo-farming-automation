@@ -117,9 +117,16 @@ pub(super) fn skill(
     similarity: crate::config::Similarity,
 ) -> Option<(u8, u32)> {
     let label = skill_label(root, Path::new("vision/skill-level.png"))?;
-    if !matches(frame, Rect(395, 325, 270, 25), &label, 0.84) {
-        return None;
-    }
+    // Normalize the white level lettering independently from the rapidly
+    // changing scene behind the translucent skill banner.
+    let area = Rect(390, 318, 290, 43);
+    let banner = frame.patch(area)?;
+    let label = Template::new(&label.map(|p| if p > 128 { 255 } else { 0 }))?;
+    let have_banner = [145, 175].into_iter().any(|cut| {
+        let mask = banner.map(|p| if p > cut { 255 } else { 0 });
+        label.locate(&mask, Rect(0, 0, area.2, area.3), 0.88).is_some()
+    });
+    if !have_banner { return None; }
     let wave = glyph(frame, root, "wave", 39, [145, 155], 0.93, similarity)?;
     let turn = glyph(frame, root, "turn", 76, [145, 135], 0.85, similarity)?;
     (wave <= turn).then_some((wave as u8, turn))

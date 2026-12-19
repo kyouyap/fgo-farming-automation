@@ -35,9 +35,20 @@ compile_test PanelTaskEditor scripts/monitor/PanelTaskEditor.swift
 "$scratch/PanelTaskEditor" "$bin/panel-action"
 compile_test QuestFile scripts/monitor/{QuestEditor,QuestTurnHistory}.swift
 "$scratch/QuestFile" "$bin/fgo"
+compile_test FgaStore scripts/monitor/{FgaModels,FgaStore}.swift
+"$scratch/FgaStore"
+compile_test FgaSkillCommand scripts/monitor/FgaSkillCommand.swift
+"$scratch/FgaSkillCommand"
+compile_test FgaYamlCompiler scripts/monitor/{FgaModels,FgaSkillCommand,FgaYamlCompiler}.swift
+"$scratch/FgaYamlCompiler" "$bin/fgo" "$bin/panel-action"
+compile_test FgaStoppedRecovery scripts/monitor/MonitorStart.swift
+"$scratch/FgaStoppedRecovery"
+
+compile_test FgaOverlayLogic scripts/monitor/{FgaModels,FgaOverlayController}.swift
+"$scratch/FgaOverlayLogic"
 compile_test SupportImages scripts/monitor/SupportImages.swift
 "$scratch/SupportImages" --mock-only
-echo "Monitor native checks passed (7 harnesses)"
+echo "Monitor native checks passed (12 harnesses)"
 if ! "$native_only"; then
     # These harnesses launch Python stand-ins for services or helpers.
     /usr/bin/python3 tests/data/panel_mcp.py "$bin/panel-action" "$scratch/PanelTaskEditor" skill-ui

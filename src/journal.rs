@@ -159,6 +159,8 @@ pub enum Event {
     CancelInitialSupport,
     EnterBattle,
     Depart,
+    /// Observe an existing battle; no departure input was sent by this run.
+    AdoptExistingBattle,
     DepartParty(u8),
     Victory,
     Loot(BTreeMap<String, u32>),
@@ -171,6 +173,7 @@ pub enum Event {
     Reconcile(u32),
     Stop(String),
     Finish,
+    CloseUnknownBattle,
     FinishFirstClear,
     FinishCeGet,
 }
@@ -248,6 +251,22 @@ impl Journal {
         );
         Ok(())
     }
+    pub(crate) fn finished_batch_source(&self, id: &str) -> Result<Run> {
+        let latest: String = self.db.query_row(
+            "SELECT id FROM runs ORDER BY rowid DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )?;
+        let run = self.get(id)?;
+        ensure!(
+            latest == id && run.finished && run.just_won()
+                && run.usage.pending.is_none() && run.usage.selection.is_none()
+                && !run.repeat_support_pending && !run.initial_support_pending,
+            "直前の完了した勝利記録だけを引き継げます"
+        );
+        Ok(run)
+    }
+
     pub fn start(&mut self, path: &Path, digest: &str) -> Result<Run> {
         self.start_inner(path, digest, None)
     }
@@ -344,6 +363,15 @@ impl Journal {
             self.apply(id, Event::Finish)?;
         }
         self.get(id)
+    }
+
+    /// Close a stopped, unresolved battle without claiming a victory or defeat.
+    pub fn close_unknown_battle(&mut self, id: &str, revision: i64) -> Result<Run> {
+        ensure!(
+            record_revision(&self.db, id)? == revision,
+            "台帳が変わりました。再確認してください"
+        );
+        self.apply(id, Event::CloseUnknownBattle)
     }
 
     pub fn resolve_battle(&mut self, id: &str, departure: u64, won: bool) -> Result<Run> {
@@ -545,7 +573,10 @@ impl Journal {
                 r.repeat_support_pending = true;
                 r.manual_party_pending = false;
             }
-            Event::Depart | Event::DepartParty(_) | Event::ReserveRepeatDeparture => {
+            Event::Depart
+            | Event::DepartParty(_)
+            | Event::ReserveRepeatDeparture
+            | Event::AdoptExistingBattle => {
                 match event {
                     Event::DepartParty(slot) => {
                         ensure!(
@@ -556,6 +587,13 @@ impl Journal {
                             "分岐の編成枠が未確認です"
                         );
                         r.verified_party_slot = Some(slot);
+                    }
+                    Event::AdoptExistingBattle => {
+                        ensure!(
+                            r.departure == 0 && !r.repeat_support_pending,
+                            "引継ぎ済みです"
+                        );
+                        r.verified_party_slot = None;
                     }
                     Event::Depart => r.verified_party_slot = None,
                     _ => {}
@@ -690,6 +728,23 @@ impl Journal {
                 if u.pending.is_none() {
                     u.selection = None
                 }
+            }
+            Event::CloseUnknownBattle => {
+                ensure!(
+                    r.active
+                        && r.departure > 0
+                        && !r.initial_support_pending
+                        && !r.repeat_support_pending
+                        && !r.party_switch_reserved
+                        && r.spell_slot.is_none()
+                        && r.loot_progress.is_none()
+                        && u.pending.is_none()
+                        && u.selection.is_none(),
+                    "戦闘以外の未確定項目があるか、出撃を確認できません"
+                );
+                r.active = false;
+                r.finished = true;
+                r.reason = "勝敗不明のまま手動終了".into();
             }
             Event::Finish | Event::FinishFirstClear | Event::FinishCeGet => {
                 ensure!(

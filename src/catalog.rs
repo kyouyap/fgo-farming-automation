@@ -481,7 +481,17 @@ fn resolve_in(
             || !q.transformation_forms.is_empty()
             || q.card_chains().any(|chain| *chain != Chain::Brave),
         loot: q.loot.clone(),
-        min_level: q.support.min_level,
+        min_level: {
+            let route_min = (q.support.mode != crate::config::SupportMode::First
+                && q.support.fallback != Some(crate::config::SupportFallback::First))
+            .then(|| q.support.routes.iter().map(|r| r.min_level).min())
+            .flatten()
+            .filter(|&level| level > 1);
+            match (q.support.min_level, route_min) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            }
+        },
         class_tab: q.support.class_tab,
         also_check_all: q.support.also_check_all,
         early_refresh: q.support.swipes_per_update.is_some(),

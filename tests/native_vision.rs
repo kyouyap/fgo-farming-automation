@@ -41,9 +41,11 @@ fn classifies_one_registered_screen_and_rejects_conflicting_evidence() {
     let support = marker(10);
     let party = marker(75);
     let dialog = marker(21);
+    let yes = marker(33);
     png(&root.join("preview-support.png"), 20, 12, &support);
     png(&root.join("preview-party.png"), 20, 12, &party);
     png(&root.join("preview-refresh-dialog.png"), 20, 12, &dialog);
+    png(&root.join("preview-refresh-yes.png"), 20, 12, &yes);
     let recognizer = Recognizer::open(root).unwrap();
     let image = root.join("frame.png");
     let mut frame = vec![24; 868 * 440];
@@ -67,8 +69,15 @@ fn classifies_one_registered_screen_and_rejects_conflicting_evidence() {
     assert_eq!(conflict.screen, "unknown");
     assert!(conflict.items.is_empty());
     assert!(conflict.stock.is_empty());
+    // In FGO, the refresh confirmation modal sits over the support header.
+    // Once its "Yes" button is also present, classify it as refresh_confirm.
+    let mut refresh = frame.clone();
+    place(&mut refresh, &yes, 480, 330);
+    assert_eq!(recognize(&refresh).screen, "refresh_confirm");
     place(&mut frame, &party, 663, 49);
     assert_eq!(recognize(&frame).screen, "unknown");
+    place(&mut refresh, &party, 663, 49);
+    assert_eq!(recognize(&refresh).screen, "unknown");
 }
 
 #[test]

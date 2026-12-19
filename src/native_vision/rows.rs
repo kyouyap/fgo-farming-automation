@@ -183,11 +183,25 @@ pub(crate) fn observe(
         return Ok(());
     }
     let position = if catalog.mirrored {
-        let ScrollThumb::Found(pos, end) = position else {
-            out.screen = "unknown".into();
-            return Ok(());
-        };
-        Some((pos, end))
+        match position {
+            ScrollThumb::Found(pos, end) => Some((pos, end)),
+            ScrollThumb::Missing
+                if tops.len() <= 2
+                    && tops
+                        .first()
+                        .and_then(|&y| complete_row(y, source.height))
+                        .is_some_and(|(_, _, y)| (0.38..=0.45).contains(&y))
+                    && no_scrollbar_track(native, frame.width, rect[0] + 687, rect[1]) =>
+            {
+                // A 1-2 row list fits on one page and FGO omits the scrollbar
+                // track entirely. Treat it as stationary at both top and end.
+                Some((crate::support::FIRST_SCROLL_POSITION, true))
+            }
+            ScrollThumb::Missing | ScrollThumb::Ambiguous => {
+                out.screen = "unknown".into();
+                return Ok(());
+            }
+        }
     } else if catalog.keep_unmatched_supports {
         // The normal viewport has a different scrollbar track. Never
         // synthesize the list origin from the first fully visible row.
@@ -251,6 +265,9 @@ pub(crate) fn observe(
                     catalog.similarity,
                 )
             });
+        let header = game
+            .patch(Rect(576, button_top + 2, 508, 44))
+            .context("header crop")?;
         let mut row = Row {
             y,
             grand: Some(grand),
@@ -262,10 +279,8 @@ pub(crate) fn observe(
             images_match: registered.images,
             preferred_servant_match: registered.servant,
             preferred_friend_match: registered.friend_name,
-            fingerprint: Some(fingerprint(
-                game.patch(Rect(576, button_top + 2, 508, 44))
-                    .context("header crop")?,
-            )),
+            fingerprint: Some(fingerprint(&header)),
+            header_pixels: header.bytes().into(),
             friend: relationship,
             fga_friend: (catalog.fga_friends && relationship.is_some()).then_some(true),
             ..Default::default()
@@ -463,6 +478,18 @@ enum ScrollThumb {
     Ambiguous,
 }
 
+fn no_scrollbar_track(rgb: &[u8], width: usize, x: usize, y: usize) -> bool {
+    // Scrollable support lists draw a dark track behind the thumb; a short
+    // single-page list leaves the bright blue background across this column.
+    (93..387).all(|line| {
+        (0..4).all(|col| {
+            let i = ((line + y) * width + x + col) * 3;
+            let [r, g, b] = [rgb[i], rgb[i + 1], rgb[i + 2]];
+            b >= 110 && !(r < 45 && g < 80 && b < 130)
+        })
+    })
+}
+
 fn scroll(rgb: &[u8], width: usize, x: usize, y: usize) -> ScrollThumb {
     let mut start = None;
     let mut thumb = None;
@@ -489,7 +516,7 @@ fn scroll(rgb: &[u8], width: usize, x: usize, y: usize) -> ScrollThumb {
     thumb.map_or(ScrollThumb::Missing, |(y, end)| ScrollThumb::Found(y, end))
 }
 
-fn fingerprint(header: Pixels) -> String {
+fn fingerprint(header: &Pixels) -> String {
     format!("{:x}", Sha256::digest(header.bytes()))
 }
 
@@ -814,4 +841,23 @@ fn saved_grand_bond_effect_requires_its_registered_icon() {
 
     gray_png(File::create(&marker).unwrap(), [35, 35], &[64; 35 * 35]);
     assert!(validate_bond_effect_template(directory.path()).is_err());
+}
+
+#[test]
+fn no_scrollbar_track_distinguishes_short_lists_from_dark_tracks() {
+    let (w, h) = (868, 440);
+    let mut blue_bg = vec![0u8; w * h * 3];
+    for px in blue_bg.chunks_exact_mut(3) {
+        px.copy_from_slice(&[24, 92, 185]);
+    }
+    assert!(no_scrollbar_track(&blue_bg, w, 98 + 687, 39));
+    // A dark scrollbar track segment on the right edge must fail the check.
+    let mut with_track = blue_bg.clone();
+    for line in 200..240 {
+        for col in 0..4 {
+            let i = ((line + 39) * w + 98 + 687 + col) * 3;
+            with_track[i..i + 3].copy_from_slice(&[20, 40, 80]);
+        }
+    }
+    assert!(!no_scrollbar_track(&with_track, w, 98 + 687, 39));
 }

@@ -405,11 +405,93 @@ fn unchanged_list_retries_only_the_last_gesture_twice() {
 }
 
 #[test]
+fn scrollbar_jitter_after_a_swipe_is_not_a_regression() {
+    // The first bright pixel of the animated track moves by one without the
+    // list moving. Only a larger step back is a different list.
+    for (pos, expected) in [
+        (95, Decision::Wait),
+        (97, Decision::Wait),
+        (94, Decision::Stop("一覧の位置が逆行しました")),
+        (40, Decision::Stop("一覧の位置が逆行しました")),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut runner, mut j) = setup(tmp.path());
+        runner.q.mirrored = true;
+        for (id, position, expect) in [(1, 96, Decision::Act(Intent::Scroll)), (2, pos, expected)] {
+            let o = Observation {
+                id,
+                screen: "support".into(),
+                scroll_position: Some(position),
+                refresh_ready: true,
+                ..Default::default()
+            };
+            assert_eq!(runner.step(&o, Duration::ZERO, &mut j).unwrap(), expect);
+        }
+        assert_eq!(runner.run.departure, 0);
+    }
+}
+
+#[test]
+fn jitter_does_not_hide_a_scroll_that_never_moved() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut runner, mut j) = setup(tmp.path());
+    runner.q.mirrored = true;
+    for (id, pos, seconds, expect) in [
+        (1, 96, 0, Decision::Act(Intent::Scroll)),
+        (2, 95, 5, Decision::Act(Intent::Scroll)),
+        (3, 97, 10, Decision::Act(Intent::Scroll)),
+        (4, 96, 15, Decision::Wait),
+    ] {
+        let o = Observation {
+            id,
+            screen: "support".into(),
+            scroll_position: Some(pos),
+            refresh_ready: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            runner
+                .step(&o, Duration::from_secs(seconds), &mut j)
+                .unwrap(),
+            expect
+        );
+    }
+}
+
+#[test]
+fn scroll_back_stall_without_forward_progress_stops_instead_of_looping() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut runner, mut j) = setup(tmp.path());
+    runner.q.mirrored = true;
+    for (id, pos, expect) in [
+        (1, 133, Decision::Act(Intent::Scroll)),
+        (2, 161, Decision::Act(Intent::ScrollBack(133))),
+        (3, 133, Decision::Act(Intent::Scroll)),
+        (4, 161, Decision::Act(Intent::ScrollBack(133))),
+        (5, 133, Decision::Stop("一覧の位置が進みません")),
+    ] {
+        let o = Observation {
+            id,
+            screen: "support".into(),
+            scroll_position: Some(pos),
+            end: false,
+            refresh_ready: true,
+            ..Default::default()
+        };
+        assert_eq!(runner.step(&o, Duration::ZERO, &mut j).unwrap(), expect);
+    }
+}
+
+#[test]
 fn oversized_jump_cannot_refresh_until_overlap_is_verified() {
     for (corrected, expected) in [
         (103, Decision::Act(Intent::Refresh)),
         (109, Decision::Stop("サポートの行が飛びました")),
-        (95, Decision::Stop("一覧の位置が逆行しました")),
+        // Landing on or a pixel short of the start is the recovery working.
+        (96, Decision::Act(Intent::Refresh)),
+        (95, Decision::Act(Intent::Refresh)),
+        (84, Decision::Act(Intent::Refresh)),
+        (83, Decision::Stop("一覧の位置が逆行しました")),
     ] {
         let tmp = tempfile::tempdir().unwrap();
         let (mut runner, mut j) = setup(tmp.path());

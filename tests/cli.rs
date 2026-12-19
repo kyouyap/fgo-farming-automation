@@ -242,11 +242,6 @@ fn one_skill_only_accelerates_once_even_with_repeated_animation_frames() {
             if self.step == 4 && self.changed_canvas {
                 o.mirror_canvas = Some([0, 0, 868, 440]);
             }
-            if self.step == 3 {
-                o.enemy_target = Some(2);
-                o.ready.clear();
-                o.spent = vec![1];
-            }
             o.geometry.window = 1;
             o.geometry.points_size = [868, 440];
             o.geometry.pixels = [868, 440];
@@ -317,6 +312,7 @@ fn bond_fade_and_consecutive_overlays_do_not_duplicate_victory() {
             )?;
             o.id = self.id;
             o.screen = name.into();
+            o.exp_prompt = name == "exp";
             Ok(o)
         }
         fn send(&mut self, _: CheckedIntent) -> anyhow::Result<()> {
