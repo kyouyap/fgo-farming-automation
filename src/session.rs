@@ -728,6 +728,44 @@ impl SkillAftermath {
 }
 const SKILL_ANIMATION_OBSERVE_LIMIT: Duration = Duration::from_millis(3200);
 
+fn settle_first_support_replan(
+    d: &mut impl Device,
+    runner: &Runner,
+    change: &crate::mirror::SupportHeadChanged,
+    cancel: &AtomicBool,
+) -> Result<Observation> {
+    let mut anchor: Option<(Observation, usize)> = None;
+    let mut count = 0;
+    let mut last_id = None;
+    for _ in 0..4 {
+        wait_for_feedback(d, Duration::from_millis(120), cancel)?;
+        let live = d.observe()?;
+        ensure!(
+            change.permits_fresh_read(&live) && last_id.is_none_or(|prev| live.id > prev),
+            "サポートの再判定中に画面・寸法が変わりました（未送信）"
+        );
+        last_id = Some(live.id);
+        let Some(support::Choice::PickFirst(index)) = runner.visible_support(&live) else {
+            count = 0;
+            anchor = None;
+            continue;
+        };
+        // Compare to the same anchor throughout, not a drifting chain.
+        if anchor.as_ref().is_some_and(|(first, i)| {
+            crate::mirror::matching_pick_first(first, &live, *i) == Some(index)
+        }) {
+            count += 1;
+            if count == 3 {
+                return Ok(live);
+            }
+        } else {
+            anchor = Some((live, index));
+            count = 1;
+        }
+    }
+    bail!("サポートの先頭候補が3回一致しません（未送信）")
+}
+
 pub fn drive(
     d: &mut impl Device,
     r: &mut Runner,
@@ -749,9 +787,14 @@ pub fn drive(
     let mut final_card: Option<Observation> = None;
     let clear_skip =
         r.q.mirrored && timing.skip_clear && std::env::var_os("FGO_NO_CLEAR_SKIP").is_none();
-    while !d.exhausted() {
+    let mut fresh_first_support = None;
+    while !d.exhausted() || fresh_first_support.is_some() {
         ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
-        let before = d.observe()?;
+        let replanning_support = fresh_first_support.is_some();
+        let before = match fresh_first_support.take() {
+            Some(snapshot) => snapshot,
+            None => d.observe()?,
+        };
         let request = d.stop_request()?;
         ensure!(request != Some(Request::Immediate), "手動停止");
         if let Some(card) = final_card.take()
@@ -816,7 +859,11 @@ pub fn drive(
             && (before.scroll_position.is_some() || empty_support);
         let verify_list_or_opening = (opening || support_list)
             && r.q.mirrored
-            && d.now().duration_since(last) < Duration::from_secs(120);
+            && (replanning_support || d.now().duration_since(last) < Duration::from_secs(120));
+        ensure!(
+            !replanning_support || verify_list_or_opening,
+            "サポート再判定後に再照合できません（未送信）"
+        );
         // Refreshing the list can change a row even when the scrollbar is still.
         // Verify before step() commits a pick, scroll or refresh to the runner.
         let verified_list_or_opening = if verify_list_or_opening {
@@ -835,6 +882,13 @@ pub fn drive(
                     }
                     _ => false,
                 };
+            if replanning_support {
+                ensure!(
+                    stable_pick
+                        && matches!(r.visible_support(&check), Some(support::Choice::PickFirst(_))),
+                    "サポート再判定後の新しい先頭候補が変わりました（未送信）"
+                );
+            }
             if !stable_pick && let Err(e) = crate::mirror::same_target(&before, &check) {
                 if support_list {
                     ensure!(
@@ -937,7 +991,12 @@ pub fn drive(
                 "手動停止"
             );
         }
-        let action = match r.plan(&before, d.now().duration_since(last), j)? {
+        let decision = r.plan(&before, d.now().duration_since(last), j)?;
+        ensure!(
+            !replanning_support || matches!(decision, Decision::Act(Intent::PickFirst(_))),
+            "サポート再判定後に候補を選べません（未送信）"
+        );
+        let action = match decision {
             Decision::Stop(why) => bail!("{why}"),
             Decision::Done => {
                 if terminal_reward {
@@ -1083,7 +1142,9 @@ pub fn drive(
             );
         }
         let pause = gesture_wait(&checked);
+        let mut admission_started = false;
         let sent = d.send_guarded(checked, stop_reason.is_some() || guarded_cost, |request| {
+            admission_started = true;
             ensure!(
                 !cancel.load(Ordering::SeqCst) && request != Some(Request::Immediate),
                 "手動停止"
@@ -1126,6 +1187,17 @@ pub fn drive(
             Ok(())
         });
         if let Err(err) = sent {
+            if let Some(change) = err.downcast_ref::<crate::mirror::SupportHeadChanged>()
+                && matches!(action, Intent::PickFirst(_))
+                && !replanning_support
+                && !admission_started
+                && r.first_pick_not_sent()
+            {
+                fresh_first_support = Some(settle_first_support_replan(d, r, change, cancel)?);
+                entering = false;
+                eprintln!("[SUPPORT_PICK_REPLAN] 新しい先頭候補を3回確認。未送信の操作は破棄");
+                continue;
+            }
             if let Some(stop) = err.downcast_ref::<DeferredStop>() {
                 r.record(j, Event::Stop(stop.0.into()))?;
                 return Ok(());
@@ -2401,6 +2473,101 @@ turns: [{wave: 1, actions: []}]
         drive(&mut device, &mut runner, &mut journal, &cancel)?;
         assert_eq!(device.sent, vec!["PickFirst(0)", "Start"]);
         assert!(runner.run.active);
+        Ok(())
+    }
+
+    #[test]
+    fn replan_first_support_from_three_fresh_eligible_frames_without_replaying_tap() -> Result<()> {
+        struct Scripted {
+            frames: std::collections::VecDeque<Observation>,
+            sends: Vec<String>,
+            admissions: usize,
+            now: Instant,
+        }
+        impl Device for Scripted {
+            fn observe(&mut self) -> Result<Observation> {
+                self.frames.pop_front().context("out of frames")
+            }
+            fn send(&mut self, input: CheckedIntent) -> Result<()> {
+                self.sends.push(input.description());
+                Ok(())
+            }
+            fn send_guarded(
+                &mut self,
+                input: CheckedIntent,
+                _: bool,
+                admit: impl FnOnce(Option<Request>) -> Result<()>,
+            ) -> Result<()> {
+                ensure!(input.verify_for_send(|| self.observe())?.is_some(), "no frame");
+                admit(None)?;
+                self.admissions += 1;
+                self.send(input)
+            }
+            fn now(&self) -> Instant { self.now }
+            fn pause(&mut self, duration: Duration) { self.now += duration; }
+            fn exhausted(&self) -> bool { self.frames.is_empty() }
+        }
+        let frame = |id, mark, same_window, friend, scroll_position| Observation {
+            id,
+            screen: "support".into(),
+            scroll_position,
+            capture_origins: Some(crate::vision::CaptureOrigins { skills: 43, master: 117, cards: 86 }),
+            geometry: crate::mirror::Geometry {
+                window: if same_window { 1 } else { 2 },
+                points_size: [868, 440],
+                pixels: [868, 440],
+                rect: [98, 39, 697, 392],
+                ..Default::default()
+            },
+            rows: vec![crate::vision::Row {
+                y: 0.41,
+                fingerprint: Some(format!("row-{mark}")),
+                header_pixels: vec![mark; 64].into(),
+                friend: Some(friend),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        for case in ["stable", "alternating", "moved", "scrolled", "ineligible", "changed-again"] {
+            let first = |id, mark| frame(id, mark, true, true, Some(96));
+            let mut frames = vec![first(1, 100), first(2, 100), first(3, 120)];
+            let tail = match case {
+                "stable" => vec![first(4, 120), first(5, 120), first(6, 120), first(7, 120), first(8, 120)],
+                "alternating" => vec![first(4, 120), first(5, 140), first(6, 120), first(7, 140)],
+                "moved" => vec![frame(4, 120, false, true, Some(96))],
+                "scrolled" => vec![frame(4, 120, true, true, Some(128))],
+                "ineligible" => vec![frame(4, 120, true, false, Some(96)); 4]
+                    .into_iter().enumerate().map(|(i, mut f)| { f.id += i as u64; f }).collect(),
+                "changed-again" => vec![first(4, 120), first(5, 120), first(6, 120), first(7, 120), first(8, 140)],
+                _ => unreachable!(),
+            };
+            frames.extend(tail);
+            let quest = config::parse(
+                "version: 1\nquest: q\nparty: p\nruns: 1\nmirrored: true\nconfirm_departure: false\nsupport: {mode: first, friends_only: true, max_refreshes: 0}\nturns: [{wave: 1, actions: []}]",
+            )?;
+            let tmp = tempfile::tempdir()?;
+            let mut journal = Journal::open(tmp.path())?;
+            let run = journal.start(Path::new("q.yaml"), "digest")?;
+            let mut runner = Runner::new(quest, run, None);
+            let mut device = Scripted {
+                frames: frames.into(),
+                sends: Vec::new(),
+                admissions: 0,
+                now: Instant::now(),
+            };
+            let outcome = drive(&mut device, &mut runner, &mut journal, &AtomicBool::new(false));
+            if case == "stable" {
+                assert!(outcome.is_ok(), "{case}: {outcome:?}");
+                assert_eq!(device.sends, ["PickFirst(0)"]);
+                assert_eq!(device.admissions, 1);
+                assert!(runner.run.initial_support_pending);
+            } else {
+                assert!(outcome.is_err(), "{case}");
+                assert_eq!(device.admissions, 0, "{case}");
+                assert!(device.sends.is_empty(), "{case}");
+                assert!(!runner.run.initial_support_pending, "{case}");
+            }
+        }
         Ok(())
     }
 

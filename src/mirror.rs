@@ -249,6 +249,47 @@ pub(crate) fn exp_transition(old: &Observation, new: &Observation) -> bool {
         && new.id > old.id
         && crate::vision::CaptureView::capture(old).is_some_and(|view| view.continues(new))
 }
+// The final guard discovered another first-row header before reserving or
+// sending anything. This carries the old view for a *new* support decision,
+// not permission to use the old tap or the new unverified frame.
+#[derive(Debug)]
+pub(crate) struct SupportHeadChanged {
+    source: Box<Observation>,
+    rejected_id: u64,
+}
+impl std::fmt::Display for SupportHeadChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("サポート先頭見出しが不一致（未送信）")
+    }
+}
+impl std::error::Error for SupportHeadChanged {}
+impl SupportHeadChanged {
+    pub(crate) fn permits_fresh_read(&self, live: &Observation) -> bool {
+        live.id > self.rejected_id && same_first_support_view(&self.source, live)
+    }
+}
+
+fn same_first_support_view(old: &Observation, live: &Observation) -> bool {
+    if old.screen != "support"
+        || live.screen != "support"
+        || live.id <= old.id
+        || old.support_empty
+        || live.support_empty
+        || !old.geometry.calibrated_viewport(old.mirror_canvas)
+        || !crate::support::at_top(old.scroll_position, true)
+        || !crate::vision::CaptureView::capture(old).is_some_and(|view| view.continues(live))
+    {
+        return false;
+    }
+    let mut projected = old.clone();
+    projected.id = live.id;
+    projected.rows.clone_from(&live.rows);
+    projected.end = live.end;
+    projected.last_level = live.last_level;
+    projected.refresh_ready = live.refresh_ready;
+    projected == *live
+}
+
 const MAX_REREADS: usize = 4;
 pub struct CheckedIntent {
     method: &'static str,
@@ -438,6 +479,21 @@ impl CheckedIntent {
             latest = observe()?;
         }
         if let Err(error) = self.verify_latest(&latest) {
+            if let Some(Intent::PickFirst(index)) = self.intent
+                && same_first_support_view(&self.snapshot, &latest)
+                && let Some(old) = self.snapshot.rows.get(index)
+                && let Some((_, new)) = crate::support::first_row(&latest.rows)
+                && old.y == new.y
+                && old.fingerprint.as_ref().is_some_and(|p| !p.is_empty())
+                && new.fingerprint.as_ref().is_some_and(|p| !p.is_empty())
+                && !same_header(old, new)
+            {
+                eprintln!("[SUPPORT_PICK_UNSENT] 先頭見出しが不一致");
+                return Err(SupportHeadChanged {
+                    source: self.snapshot.clone(),
+                    rejected_id: latest.id,
+                }.into());
+            }
             if let Some(note) = self.first_pick_mismatch(&latest) {
                 eprintln!("[SUPPORT_PICK_UNSENT] {note}");
             }

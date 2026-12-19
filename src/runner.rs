@@ -100,6 +100,23 @@ pub struct Runner {
     natural_wait: recovery::NaturalWait,
 }
 impl Runner {
+    // Only restore the support-search phase before any input was admitted.
+    pub(crate) fn first_pick_not_sent(&mut self) -> bool {
+        if self.phase != Phase::Picked
+            || !self.q.mirrored
+            || self.q.confirm_departure
+            || self.run.active
+            || self.run.initial_support_pending
+            || self.run.usage.pending.is_some()
+            || self.run.usage.selection.is_some()
+            || self.manual_party.is_some()
+        {
+            return false;
+        }
+        self.phase = Phase::Search;
+        true
+    }
+
     // step marks the page before the independent pre-send checks. If the
     // overlay changed before delivery, allow a fresh decision on that page.
     pub(crate) fn bond_not_sent(&mut self) {
