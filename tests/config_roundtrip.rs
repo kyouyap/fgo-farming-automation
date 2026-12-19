@@ -96,3 +96,8 @@ fn legacy_yaml_survives_import_and_generation() {
 fn legacy_turns_the_command_cannot_express_are_inherited() {
     assert_same_quest("legacy-inherit");
 }
+
+#[test]
+fn legacy_anchors_resolve_into_the_skill_command() {
+    assert_same_quest("legacy-anchors");
+}

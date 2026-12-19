@@ -1,0 +1,21 @@
+# Old quest YAML that reuses actions with a YAML anchor. Settings only.
+---
+version: 1
+quest: アンカー確認
+server: jp
+party: 往復確認編成
+mirrored: true
+runs: unlimited
+notes: "宝具: 宝具\x21\ttab"
+support:
+  mode: first
+card_priority: [Buster, Arts, Quick]
+turns:
+  - wave: 1
+    actions: &opening
+      - skill: {servant: 1, slot: 1}
+      - np: 1
+  - wave: 2
+    actions: *opening
+  - wave: 3
+    actions: [{np: 2}]

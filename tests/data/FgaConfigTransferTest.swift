@@ -22,6 +22,8 @@ enum FgaConfigTransferTest {
             try serverReadiness(fgo: fgo)
             try legacyYamlRoundTrip(fgo: fgo)
             try docsListEveryKey()
+            try yamlReaderReportsWhatItCannotRead()
+            try olderMacExportsAreFlagged()
             print("FgaConfigTransferTest passed")
         } catch {
             fputs("FgaConfigTransferTest failed: \(error)\n", stderr)
@@ -383,7 +385,7 @@ enum FgaConfigTransferTest {
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
         let store = FgaStore(dirRoot: dirRoot)
         let outDir = ProcessInfo.processInfo.environment["FGA_TEST_LEGACY_ROUNDTRIP_DIR"].map { URL(fileURLWithPath: $0) }
-        for name in ["legacy-quest", "legacy-inherit"] {
+        for name in ["legacy-quest", "legacy-inherit", "legacy-anchors"] {
             let source = tmp.appendingPathComponent("\(name).yaml")
             try FileManager.default.copyItem(at: fixtures.appendingPathComponent("\(name).yaml"), to: source)
             let preview = FgaConfigTransfer.preview(urls: [source], store: store, workspaceRoot: workspace)
@@ -417,5 +419,99 @@ enum FgaConfigTransferTest {
             return line.dropFirst(3).split(separator: "`").first.map(String.init)
         }
         try expect(keys == FgaStore.androidKeys.map(\.key), "config-transfer.md must list the Android keys in order: \(keys)")
+    }
+
+    // MARK: - The YAML reader never changes a value silently
+
+    static func yamlReaderReportsWhatItCannotRead() throws {
+        let tmp = try scratch("fga-yaml-reader")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let store = FgaStore(dirRoot: tmp.appendingPathComponent("fga"))
+        func load(_ text: String) -> FgaDecodedConfig {
+            store.decodeLegacyQuestYAML(text, path: tmp.appendingPathComponent("q.yaml").path, fallbackName: "q")
+        }
+        func issues(_ decoded: FgaDecodedConfig) -> [String] {
+            decoded.notes.filter { $0.key == "yaml" }.map(\.detail)
+        }
+        func inheritsTurns(_ decoded: FgaDecodedConfig) -> Bool {
+            decoded.config.skillCommand.isEmpty && decoded.notes.contains { $0.key == "turns" && $0.status == .inherited }
+        }
+
+        // Anchors and aliases resolve, in block and flow form.
+        let block = try store.importLegacyQuestYAMLWithNotes(at: fixtures.appendingPathComponent("legacy-anchors.yaml"))
+        try expect(block.config.skillCommand == "a4,#,a4,#,5" && issues(block).isEmpty,
+                   "block anchors: \(block.config.skillCommand) \(issues(block))")
+        try expect(block.config.notes == "宝具: 宝具!\ttab", "escapes: \(block.config.notes.debugDescription)")
+        let flow = load("""
+        quest: フローのアンカー
+        turns: [{wave: 1, actions: &a [{skill: {servant: 1, slot: 1}}, {np: 1}]}, {wave: 2, actions: *a}, {wave: 3, actions: [{np: 2}]}]
+        """)
+        try expect(flow.config.skillCommand == "a4,#,a4,#,5" && issues(flow).isEmpty, "flow anchors: \(flow.config.skillCommand)")
+        let lancer = try store.importLegacyQuestYAMLWithNotes(at: repoRoot.appendingPathComponent("examples/lancer-vi.yaml"))
+        try expect(issues(lancer).isEmpty && inheritsTurns(lancer)
+                   && lancer.notes.contains { $0.key == "turns" && $0.detail.contains("if_enemies_remain") },
+                   "lancer-vi turns must stay in the YAML: \(lancer.notes.filter { $0.key == "turns" || $0.key == "yaml" })")
+        try expect(lancer.notes.contains { $0.key == "support.routes" && $0.status == .notImported }
+                   && lancer.notes.contains { $0.key == "support.grand" && $0.status == .notImported },
+                   "lancer-vi support conditions must be listed")
+
+        // Actions that are not a list keep the YAML's turns.
+        let scalarActions = load("quest: q\nturns:\n  - wave: 1\n    actions: abc\n")
+        try expect(inheritsTurns(scalarActions) && scalarActions.notes.contains { $0.key == "turns" && $0.detail.contains("actions") },
+                   "scalar actions must not become an empty turn: \(scalarActions.config.skillCommand)")
+
+        // Constructs the reader does not handle are listed, and the turns stay in the YAML.
+        let turns = "turns:\n  - wave: 1\n    actions:\n      - np: 1\n"
+        let cases: [(String, String)] = [
+            ("quest: !!str タグ\n" + turns, "タグ"),
+            ("base: &b {mode: first}\nsupport:\n  <<: *b\n" + turns, "マージキー"),
+            ("quest: q\n" + turns + "---\nquest: 2つ目\n", "2つ目以降の文書"),
+            ("quest: q\nsupport:\n\tmode: first\n" + turns, "タブ"),
+            ("quest: q\ncard_priority: [Arts, Buster\nsupport:\n  mode: first\n" + turns, "括弧が閉じていない"),
+            ("quest: q\nnotes: \"a\\qb\"\n" + turns, "\\q"),
+            ("quest: q\nnotes: \"a\n  b\"\n" + turns, "引用符"),
+            ("quest: q\nnotes: >\n  a\n    b\n  c\n" + turns, "折り返し"),
+            ("quest: q\nturns: *missing\n", "参照先がない")
+        ]
+        for (text, word) in cases {
+            let decoded = load(text)
+            try expect(issues(decoded).contains { $0.contains(word) }, "\(word) must be listed: \(issues(decoded))")
+            try expect(inheritsTurns(decoded), "\(word): turns must stay in the YAML, got \(decoded.config.skillCommand)")
+        }
+        let unclosed = load("quest: q\ncard_priority: [Arts, Buster\nsupport:\n  mode: first\n" + turns)
+        try expect(unclosed.notes.contains { $0.key == "support" && $0.status == .notImported },
+                   "keys after an unread place must be listed: \(unclosed.notes.map(\.key))")
+        let notMapping = load("quest: q\nsupport: first\n" + turns)
+        try expect(notMapping.notes.contains { $0.key == "support" && $0.status == .unconvertible }, "support must be a mapping")
+
+        // Deep nesting is refused instead of crashing, also when a base YAML is checked.
+        let deep = "card_priority: " + String(repeating: "[", count: 200_000) + String(repeating: "]", count: 200_000) + "\n" + turns
+        let refused = load(deep)
+        try expect(issues(refused).contains { $0.contains("入れ子が深すぎる") }, "deep nesting: \(issues(refused))")
+        let base = tmp.appendingPathComponent("deep.yaml")
+        try deep.write(to: base, atomically: true, encoding: .utf8)
+        var config = FgaBattleConfig()
+        config.macBinding = FgaMacBinding(baseYamlPath: base.path, partyKey: nil, apCost: nil)
+        try expect(FgaBindingCheck.notes(for: config, workspaceRoot: tmp).contains { $0.key == "party" },
+                   "a deep base YAML must still be checked")
+    }
+
+    /// Files the Mac wrote before parties counted from 0 are flagged.
+    static func olderMacExportsAreFlagged() throws {
+        let tmp = try scratch("fga-older-mac")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let store = FgaStore(dirRoot: tmp.appendingPathComponent("fga"))
+        let older = try store.decodeImportData(JSONSerialization.data(withJSONObject: [
+            "autoskill_name": "以前の Mac", "shuffle_cards": "NoMatching", "autoskill_party": "3"
+        ]))[0]
+        try expect(older.notes.contains { $0.status == .caution && $0.detail.contains("NoMatching") }, "an older Mac value must be flagged")
+        let array = try JSONSerialization.data(withJSONObject: [["autoskill_name": "A"], ["autoskill_name": "B"]])
+        try expect(try store.decodeImportData(array).allSatisfy { $0.notes.contains { $0.status == .caution } },
+                   "an unmarked array must be flagged")
+        let current = try store.decodeImportData(store.exportAndroidFgaJSON([FgaBattleConfig(name: "A"), FgaBattleConfig(name: "B")]))
+        try expect(current.allSatisfy { !$0.notes.contains { $0.status == .caution } && $0.config.androidExtras == nil },
+                   "the current array export must not be flagged or keep its marker")
+        let android = try store.decodeImportData(Data(contentsOf: fixtures.appendingPathComponent("jp.fga")))[0]
+        try expect(!android.notes.contains { $0.status == .caution }, "an Android file is not flagged")
     }
 }
