@@ -1254,7 +1254,7 @@ def exercise_gift_embers(root, run):
                   items=[dict(item="gold_xp", min_stack=2, max_stack=4, max_total=6),
                          dict(item="silver_xp", max_stack=5, max_total=5)])
 
-    def workspace(name, transitions):
+    def workspace(name, transitions, job_policy=policy, extra=""):
         cwd = root / name
         local = cwd / ".local"
         local.mkdir(parents=True)
@@ -1264,8 +1264,8 @@ def exercise_gift_embers(root, run):
         (cwd / "tok").symlink_to(tokens_dir, target_is_directory=True)
         (cwd / "touches").touch()
         (cwd / "transitions").write_text(json.dumps(transitions))
-        (cwd / "task.yaml").write_text(f"job: {name}\npolicy: {json.dumps(policy)}\nprofile:\n"
-                                       "  size: [320,180]\n  panels:\n" + listing + results)
+        (cwd / "task.yaml").write_text(f"job: {name}\npolicy: {json.dumps(job_policy)}\nprofile:\n"
+                                       "  size: [320,180]\n  panels:\n" + listing + results + extra)
         return cwd
 
     def touches(cwd):
@@ -1337,6 +1337,8 @@ def exercise_gift_embers(root, run):
     lower_one = screen("e2a", [r23, on(r24), r25], 9, end=True)
     lower_two = screen("e2b", [r23, on(r24), on(r25)], 9, end=True)
     lower_result = result("res-2425", r24, r25)
+    full_box = "tok/full-box"
+    gray(tokens_dir / "full-box", 320, 180, rng.randbytes(320 * 180))
 
     # Mixed list: a registered item outside the policy and a gold stack above
     # max_stack are listed with their reasons and never tapped.
@@ -1455,6 +1457,32 @@ def exercise_gift_embers(root, run):
     for part in ["gold_xp 6/6", "silver_xp 5/5", "合計 11/12", "空き枠 9"]:
         run("preview", ok=False, cwd=cwd, error=part)
     assert touches(cwd) == [tap(0), tap(1), receive, tap(1), receive]
+
+    # Both items need two or more and one slot is free, with more rows below.
+    # Reading, mode detection and a transfer's arrival still see scroll_gifts;
+    # only the scroll action is refused, with the counts.
+    pairs = dict(policy, items=[dict(item="gold_xp", min_stack=2, max_stack=4, max_total=6),
+                                dict(item="silver_xp", min_stack=2, max_stack=5, max_total=5)])
+    cwd = workspace("gift-detect", {}, pairs)
+    show(cwd, one_slot)
+    if os.environ.get("FGO_TEST_MODE_CLI"):
+        detected = subprocess.run([os.environ["FGO_TEST_MODE_CLI"], one_slot, "--panel", "task.yaml"],
+                                  cwd=cwd, capture_output=True, text=True, timeout=15)
+        assert detected.returncode == 0, detected.stderr
+        assert json.loads(detected.stdout)["mode"] == "gifts", detected.stdout
+    run("preview", ok=False, cwd=cwd, error="受け取れる残りの上限または空き枠がありません")
+    transfer = dict(mode="lottery", event="winter", first_box=1, max_boxes=1, max_draws=10, max_currency=20,
+                    on_full={key: value for key, value in pairs.items() if key != "mode"})
+    cwd = workspace("gift-transfer", {full_box: one_slot}, transfer,
+                    panel("lottery_full", full_box, dict(event="winter", box_number=1, gift_slots=0, full=True)))
+    show(cwd, full_box)
+    # As before #36, the arrival check reviews the next move on the landing
+    # page. The page is read (no reading error); the scroll is refused, so
+    # the move stays open for --check-result or --close-pending.
+    run("gift-run", run("preview", cwd=cwd)["approve_once"], ok=False, cwd=cwd,
+        error="受け取れる残りの上限または空き枠がありません（gold_xp 0/6、silver_xp 0/5、合計 0/12、空き枠 1）")
+    run("gift-run", check=True, ok=False, cwd=cwd, error="受け取れる残りの上限または空き枠がありません")
+    assert touches(cwd) == [{"x": 230, "y": 132.5}]
 
     # Too few slots for the next row, and a row whose item is not registered.
     cwd = workspace("gift-room", {})

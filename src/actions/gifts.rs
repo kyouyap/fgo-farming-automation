@@ -393,10 +393,16 @@ impl Policy {
             .gift_count(state)
             .context("満杯画面からの移動が未確認です")?;
         let budget = plan.budget(slots, received, &state.received_items)?;
+        // Reading still reports the page as scrollable, so detection and
+        // arrival checks are unchanged. Only the move itself is refused.
+        ensure!(
+            budget.has_space(),
+            "受け取れる残りの上限または空き枠がありません（{}）",
+            budget.shortage()
+        );
         let mut seen = BTreeSet::new();
         ensure!(
-            budget.has_space()
-                && (1..=100).contains(&plan.max_scrolls)
+            (1..=100).contains(&plan.max_scrolls)
                 && rows.len() >= 2
                 && rows.iter().all(|row| !row.row.trim().is_empty()
                     && seen.insert(&row.row)

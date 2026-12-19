@@ -475,12 +475,6 @@ impl Reader<'_> {
                 panel.button.rect,
             ));
         }
-        // Another page cannot help once no item's smallest stack fits.
-        ensure!(
-            budget.has_space(),
-            "受け取れる残りの上限または空き枠がありません（{}）",
-            budget.shortage()
-        );
         let spec = panel
             .scroll
             .as_ref()
