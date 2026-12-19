@@ -325,6 +325,27 @@ impl CheckedIntent {
         }
         check_target(&self.snapshot, live, self.intent.as_ref())
     }
+    // A glowing mirrored NP portrait may fail recognition for one capture.
+    // This probe only permits another read; the actual send still requires
+    // the original NP, card picks, layout and window to match a fresh frame.
+    fn missing_np_only(&self, live: &Observation) -> bool {
+        let Some(Intent::Np(slot)) = self.intent else {
+            return false;
+        };
+        let old = &self.snapshot;
+        if old.screen != "cards"
+            || old.capture_origins.is_none()
+            || !old.nps.contains(&slot)
+            || live.nps.contains(&slot)
+            || live.nps.iter().any(|n| !old.nps.contains(n))
+        {
+            return false;
+        }
+        let mut probe = live.clone();
+        probe.nps.push(slot);
+        self.verify_latest(&probe).is_ok()
+    }
+
     fn animation(&self) -> bool {
         matches!(
             self.snapshot.screen.as_str(),
@@ -341,6 +362,7 @@ impl CheckedIntent {
             if !self.missing_cutoff_only(&latest)
                 && !self.pick_thumb_flicker(&latest)
                 && !self.pick_unread(&latest)
+                && !self.missing_np_only(&latest)
             {
                 break;
             }
@@ -1803,6 +1825,37 @@ mod report_tests {
         frame.picks = 3;
         assert!(last.verify_latest(&frame).is_err());
         assert!(prepare_card(&frame, Intent::Card(1)).is_err());
+    }
+
+    #[test]
+    fn unread_np_rereads_but_never_sends_without_fresh_matching_evidence() {
+        let original: Observation = serde_json::from_str(r#"{"id":1,"screen":"cards","nps":[1],"capture_origins":{"skills":43,"master":117,"cards":86},"geometry":{"rect":[98,39,697,392],"window":1,"points_size":[868,440],"pixels":[868,440]}}"#).unwrap();
+        let tap = prepare_card(&original, Intent::Np(1)).unwrap();
+        let mut unread = original.clone();
+        unread.id = 2;
+        unread.nps.clear();
+        let mut recovered = original.clone();
+        recovered.id = 3;
+        let mut frames = vec![unread.clone(), recovered].into_iter();
+        let confirmed = tap.verify_for_send(|| Ok(frames.next().unwrap())).unwrap().unwrap();
+        assert_eq!(confirmed.id, 3);
+        assert_eq!(confirmed.nps, vec![1]);
+
+        let mut calls = 0;
+        assert!(tap.verify_for_send(|| {
+            calls += 1;
+            unread.id += 1;
+            Ok(unread.clone())
+        }).is_err());
+        assert_eq!(calls, 1 + MAX_REREADS);
+
+        unread.picks = 1;
+        let mut calls = 0;
+        assert!(tap.verify_for_send(|| {
+            calls += 1;
+            Ok(unread.clone())
+        }).is_err());
+        assert_eq!(calls, 1);
     }
 
     #[test]
