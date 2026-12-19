@@ -1,8 +1,9 @@
-mod screen;
+pub(super) mod screen;
 pub(crate) use screen::ScreenMovie;
 
 use super::replay::SavedFrame;
 use crate::{
+    config::{Quest, RecordWindow},
     journal::Run,
     vision::{MAX_DIAGNOSTIC_FRAME_BYTES, Observation},
 };
@@ -17,6 +18,20 @@ use std::{
 };
 
 const MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+
+/// The recorders a run asked for. Neither creates a file or directory until
+/// it has a confirmed image to keep.
+pub(super) fn opted_in(q: &Quest, root: &Path) -> (Option<Recorder>, Option<ScreenMovie>) {
+    let diagnostics = (q.diagnostic_frames > 0).then(|| Recorder::new(root, q.diagnostic_frames));
+    let screen = q.record_screen.then(|| {
+        ScreenMovie::new(
+            q.record_window.unwrap_or(RecordWindow::First),
+            q.record_scope,
+            root,
+        )
+    });
+    (diagnostics, screen)
+}
 
 pub(super) struct Recorder {
     root: PathBuf,
@@ -197,6 +212,36 @@ mod tests {
             writer.write_image_data(&vec![32; 320 * 180]).unwrap();
         }
         data
+    }
+
+    fn quest(settings: &str) -> crate::config::Quest {
+        crate::config::parse(&format!(
+            "version: 1\nquest: q\nparty: p\nruns: 1\nmirrored: true\nsupport: {{}}\n{settings}turns: [{{wave: 1, actions: []}}]\n"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn opted_in_creates_nothing_when_disabled() {
+        let (temp, root) = location();
+        let (diagnostics, screen) = opted_in(&quest(""), &root);
+        assert!(diagnostics.is_none() && screen.is_none());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn enabled_battle_recording_writes_nothing_without_confirmed_frames() {
+        let (_temp, root) = location();
+        let (diagnostics, screen) = opted_in(&quest("record_screen: true\n"), &root);
+        assert!(diagnostics.is_none());
+        assert!(screen.unwrap().finish(&root).unwrap().is_empty());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+
+        let (diagnostics, screen) = opted_in(&quest("diagnostic_frames: 5\n"), &root);
+        assert!(screen.is_none());
+        assert!(diagnostics.unwrap().finish().unwrap().is_none());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
     }
 
     #[test]

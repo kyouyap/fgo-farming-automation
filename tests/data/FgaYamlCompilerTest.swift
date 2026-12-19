@@ -104,6 +104,144 @@ extension FgaYamlCompilerTest {
             return
         }
     }
+
+    /// The battle YAML embeds the adapter's Fine-Tune fragment as is, and
+    /// anything the adapter rejects blocks the run.
+    static func fineTuneRoundTrip(fgoBin: URL) throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("fga-fine-tune-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let dirRoot = tmp.appendingPathComponent("fga")
+        let workspace = tmp.appendingPathComponent("workspace")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        let base = tmp.appendingPathComponent("base.yaml")
+        try """
+        party: fixture
+        mirror_canvas: {window: [1024, 512], crop: [0, 0, 868, 440]}
+        turns:
+        - wave: 1
+          actions: []
+        """.write(to: base, atomically: true, encoding: .utf8)
+        var unbound = FgaBattleConfig()
+        unbound.id = "fine-tune"
+        unbound.name = "Fine-Tune"
+        unbound.support.selectionMode = .first
+        unbound.macBinding = FgaMacBinding(baseYamlPath: nil, partyKey: "fixture", apCost: nil)
+        var bound = unbound
+        bound.macBinding?.baseYamlPath = base.path
+        func compile(_ prefs: FgaPrefs, _ config: FgaBattleConfig, in root: URL = workspace) throws -> FgaBattleCompileResult {
+            try FgaYamlCompiler.compileBattleYAML(
+                config: config, prefs: prefs, serverPrefs: FgaServerPrefs(),
+                dirRoot: dirRoot, workspaceRoot: root, fgoBinary: fgoBin
+            )
+        }
+        func ready(_ prefs: FgaPrefs, _ config: FgaBattleConfig) throws -> String {
+            let result = try compile(prefs, config)
+            guard case .ready(_, let yaml, _) = result else {
+                throw NSError(domain: "FgaYamlCompilerTest", code: 3, userInfo: [NSLocalizedDescriptionKey: "\(result)"])
+            }
+            return yaml
+        }
+        func rejected(_ result: FgaBattleCompileResult) -> Bool {
+            guard case .gated(let items) = result else { return false }
+            return items.contains { $0.kind == .fineTuneRejected }
+        }
+
+        // (a) The highest values reach the YAML exactly as the adapter wrote them.
+        var highest = FgaPrefs()
+        highest.fineTune.minSimilarity = 100
+        highest.fineTune.mlbSimilarity = 100
+        highest.fineTune.stageCounterSimilarity = 100
+        highest.fineTune.npCardTypeSimilarity = 100
+        highest.fineTune.npCardDetectionSimilarity = 100
+        highest.fineTune.waitMultiplier = 300
+        highest.fineTune.skillDelay = 5000
+        highest.fineTune.waitBeforeTurn = 5000
+        highest.fineTune.waitBeforeCards = 5000
+        highest.fineTune.waitAfterOrderChange = 5000
+        highest.fineTune.servantDetailsWait = 5000
+        highest.fineTune.clickWaitTime = 5000
+        highest.fineTune.swipeWaitTime = 5000
+        let highYaml = try ready(highest, unbound)
+        let fragment = try FgaFineTuneAdapter.run(
+            FgaFineTuneRequest(prefs: highest, baseYamlText: nil, raidTurnDelaySecs: 0),
+            fgoBinary: fgoBin, workspaceRoot: workspace
+        ).yaml
+        try expect(fragment.contains("minimum: 100") && fragment.contains("wait_percent: 300") && highYaml.contains(fragment),
+                   "the battle YAML must embed the adapter fragment as is:\n\(fragment)\n---\n\(highYaml)")
+
+        // (b)(c) Rejected values block the run.
+        var slow = FgaPrefs()
+        slow.fineTune.waitMultiplier = 10
+        try expect(rejected(compile(slow, unbound)), "a wait multiplier of 10% must be rejected")
+        var custom = FgaPrefs()
+        custom.fineTune.gameAreaMode = .custom
+        custom.fineTune.gameOffsetLeft = 76
+        custom.fineTune.gameOffsetTop = 32
+        custom.fineTune.gameOffsetRight = 80
+        custom.fineTune.gameOffsetBottom = 40
+        try expect(rejected(compile(custom, unbound)), "custom margins need a calibrated base YAML")
+
+        // (d) Custom margins replace the base canvas instead of inheriting it.
+        let customYaml = try ready(custom, bound)
+        try expect(customYaml.contains("mirror_canvas: {window: [1024, 512], crop: [76, 32, 868, 440]}")
+                   && !customYaml.contains("crop: [0, 0, 868, 440]"), "custom canvas:\n\(customYaml)")
+        if let destination = ProcessInfo.processInfo.environment["FGA_TEST_FINE_TUNE_YAML"] {
+            try customYaml.write(to: URL(fileURLWithPath: destination), atomically: true, encoding: .utf8)
+        }
+
+        // (e) The automatic area inherits the base block.
+        let autoYaml = try ready(FgaPrefs(), bound)
+        try expect(autoYaml.contains("mirror_canvas: {window: [1024, 512], crop: [0, 0, 868, 440]}"), "inherited canvas:\n\(autoYaml)")
+
+        // An invalid base canvas blocks the automatic area too.
+        let invalidBase = tmp.appendingPathComponent("invalid.yaml")
+        try """
+        party: fixture
+        mirror_canvas: {window: [1024, 512], crop: [0, 0, 1024, 412]}
+        turns:
+        - wave: 1
+          actions: []
+        """.write(to: invalidBase, atomically: true, encoding: .utf8)
+        var invalid = unbound
+        invalid.macBinding?.baseYamlPath = invalidBase.path
+        try expect(rejected(compile(FgaPrefs(), invalid)), "an invalid base canvas must be rejected in the automatic area")
+
+        // (f) Recording off writes no recording key; on writes record_screen once.
+        let off = try ready(FgaPrefs(), unbound)
+        for key in ["record_screen", "record_window", "record_scope", "diagnostic_frames"] {
+            try expect(!off.contains(key), "recording off must not write \(key)")
+        }
+        var recording = FgaPrefs()
+        recording.recordScreen = true
+        let on = try ready(recording, unbound)
+        try expect(on.components(separatedBy: "record_screen: true").count == 2
+                   && !on.contains("record_window") && !on.contains("record_scope") && !on.contains("diagnostic_frames"),
+                   "recording on must write record_screen once:\n\(on)")
+
+        // The raid wait goes through the request the settings screen also builds.
+        var raid = unbound
+        raid.addRaidTurnDelay = true
+        raid.raidTurnDelaySeconds = 7
+        let raidYaml = try ready(FgaPrefs(), raid)
+        try expect(raidYaml.contains("raid_turn_delay_secs: 7"), "raid wait on:\n\(raidYaml)")
+        raid.addRaidTurnDelay = false
+        try expect(!(try ready(FgaPrefs(), raid)).contains("raid_turn_delay_secs"), "raid wait off writes nothing")
+
+        // (g) An NP color floor without registered color templates fails the real check.
+        let local = tmp.appendingPathComponent("registered/.local")
+        try FileManager.default.createDirectory(at: local.appendingPathComponent("templates"), withIntermediateDirectories: true)
+        try #"{"parties":{"fixture":"party.png"}}"#.write(to: local.appendingPathComponent("catalog.json"), atomically: true, encoding: .utf8)
+        try Data("party".utf8).write(to: local.appendingPathComponent("party.png"))
+        try Data("{}".utf8).write(to: local.appendingPathComponent("templates/preview.json"))
+        var npColor = FgaPrefs()
+        npColor.fineTune.npCardTypeSimilarity = 71
+        let result = try compile(npColor, unbound, in: local.deletingLastPathComponent())
+        guard case .gated(let items) = result,
+              items.contains(where: { $0.kind == .fgoCheckFailed && $0.detail.contains("similarity.np_card_type") }) else {
+            try expect(false, "an NP color floor without np-N-*.png must fail fgo check: \(result)")
+            return
+        }
+    }
 }
 
 @main
@@ -119,6 +257,7 @@ enum FgaYamlCompilerTest {
             let panelBin = URL(fileURLWithPath: CommandLine.arguments[2])
             try runAll(fgoBin: fgoBin, panelBin: panelBin)
             try cardPolicyRoundTrip(fgoBin: fgoBin)
+            try fineTuneRoundTrip(fgoBin: fgoBin)
             print("FgaYamlCompilerTest passed")
         } catch {
             fputs("FgaYamlCompilerTest failed: \(error)\n", stderr)
