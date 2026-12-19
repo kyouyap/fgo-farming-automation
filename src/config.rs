@@ -1432,6 +1432,19 @@ impl Similarity {
         ]
         .map(|percent| percent.map(|percent| percent.0))
     }
+
+    /// The same settings with one of them, in `configured` order, left unset.
+    pub(crate) fn without(mut self, index: usize) -> Self {
+        let settings = [
+            &mut self.minimum,
+            &mut self.mlb,
+            &mut self.stage_counter,
+            &mut self.np_card_type,
+            &mut self.np_card_detection,
+        ];
+        *settings[index] = None;
+        self
+    }
 }
 fn default_true() -> bool {
     true

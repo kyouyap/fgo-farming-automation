@@ -432,35 +432,49 @@ fn percent(fraction: f64) -> f64 {
     (fraction * 1000.0).round() / 10.0
 }
 
+/// A set key's effect counts the checks it raises: those that would run lower
+/// with only that key removed. `minimum` raises every check, the other keys
+/// only their own.
 fn similarity_rows(similarity: Similarity) -> Vec<SimilarityRow> {
+    let own_checks = |index: usize| {
+        SIMILARITY[index]
+            .1
+            .iter()
+            .map(move |&(_, default)| (THRESHOLDS[index], default))
+    };
+    let configured = similarity.configured();
     SIMILARITY
         .iter()
         .zip(THRESHOLDS)
-        .zip(similarity.configured())
-        .map(|((&(key, targets), threshold), configured)| {
-            let targets = targets
+        .enumerate()
+        .map(|(index, (&(key, targets), threshold))| {
+            let removed = similarity.without(index);
+            let counted = if index == 0 { 0..5 } else { index..index + 1 };
+            let checks = counted.flat_map(own_checks).collect::<Vec<_>>();
+            let raised = checks
                 .iter()
-                .map(|&(label, default)| Target {
-                    label,
-                    default_percent: percent(default),
-                    effective_percent: percent(threshold(similarity, default)),
+                .filter(|&&(check, default)| {
+                    percent(check(removed, default)) < percent(check(similarity, default))
                 })
-                .collect::<Vec<_>>();
-            let raised = targets
-                .iter()
-                .filter(|t| t.effective_percent > t.default_percent)
                 .count();
-            let effect = match configured {
+            let effect = match configured[index] {
                 None => "default",
                 Some(_) if raised == 0 => "none",
-                Some(_) if raised == targets.len() => "all",
+                Some(_) if raised == checks.len() => "all",
                 Some(_) => "partial",
             };
             SimilarityRow {
                 key,
-                configured,
+                configured: configured[index],
                 effect,
-                targets,
+                targets: targets
+                    .iter()
+                    .map(|&(label, default)| Target {
+                        label,
+                        default_percent: percent(default),
+                        effective_percent: percent(threshold(similarity, default)),
+                    })
+                    .collect(),
             }
         })
         .collect()
@@ -692,6 +706,7 @@ mod tests {
                 );
             }
         }
+        assert_effect_matches_the_engine(rows, &q);
         assert_eq!(report["np_color_check"], q.similarity.checks_np_type());
         let t = q.timing;
         let ms = |value: u16| u64::try_from(t.scaled(value).as_millis()).unwrap();
@@ -718,6 +733,50 @@ mod tests {
             None => assert_eq!(t.raid_turn_delay_secs, 0),
         }
         q
+    }
+
+    /// A set key's effect counts the checks that a quest without that key,
+    /// parsed by the engine, would run lower. `minimum` raises every check.
+    fn assert_effect_matches_the_engine(rows: &[Value], q: &Quest) {
+        let configured = q.similarity.configured();
+        for (index, (row, key)) in rows.iter().zip(KEYS).enumerate() {
+            assert_eq!(row["configured"], json!(configured[index]), "{key}");
+            if configured[index].is_none() {
+                assert_eq!(row["effect"], "default", "{key}");
+                continue;
+            }
+            let others = KEYS
+                .iter()
+                .zip(configured)
+                .enumerate()
+                .filter(|&(other, _)| other != index)
+                .filter_map(|(_, (key, value))| Some(format!("{key}: {}", value?)))
+                .collect::<Vec<_>>();
+            let removed = quest(&format!("similarity: {{{}}}\n", others.join(", ")));
+            let counted = if index == 0 { 0..5 } else { index..index + 1 };
+            let checks = counted
+                .flat_map(|i| DEFAULTS[i].iter().map(move |default| (KEYS[i], *default)))
+                .collect::<Vec<_>>();
+            let lowered = checks
+                .iter()
+                .filter(|(key, default)| {
+                    engine_similarity(q, key, *default) > engine_similarity(&removed, key, *default)
+                })
+                .count();
+            let expected = match lowered {
+                0 => "none",
+                n if n == checks.len() => "all",
+                _ => "partial",
+            };
+            assert_eq!(row["effect"], expected, "{key}");
+        }
+    }
+
+    fn raised_labels(report: &Value) -> Vec<&str> {
+        all_targets(report)
+            .filter(|t| t["effective_percent"].as_f64() > t["default_percent"].as_f64())
+            .map(|t| t["label"].as_str().unwrap())
+            .collect()
     }
 
     fn effects(report: &Value) -> Vec<&str> {
@@ -801,7 +860,13 @@ mod tests {
         });
         let report = request(highest);
         let q = assert_engine_agrees(&report);
-        assert_eq!(effects(&report), ["all"; 5]);
+        // `minimum` alone raises the support and CE checks. Every other check
+        // is raised to 100% by both its own key and `minimum`, so removing
+        // any one of those keys lowers nothing.
+        assert_eq!(
+            effects(&report),
+            ["partial", "none", "none", "none", "none"]
+        );
         for target in all_targets(&report) {
             assert_eq!(target["effective_percent"], 100.0);
         }
@@ -835,6 +900,47 @@ mod tests {
         );
         assert_eq!(report["similarity"][2]["configured"], 95);
         assert_eq!(report["yaml"], "similarity:\n  stage_counter: 95\n");
+    }
+
+    #[test]
+    fn effect_compares_with_the_setting_removed() {
+        // The minimum floor raises only the MLB mark (70%) at 80%.
+        let report = request(with(defaults(), "/similarity/minimum", json!(80)));
+        assert_engine_agrees(&report);
+        assert_eq!(
+            effects(&report),
+            ["partial", "default", "default", "default", "default"]
+        );
+        assert_eq!(raised_labels(&report), ["礼装の最大解放マーク"]);
+
+        // mlb 50 is below both its default and the minimum floor.
+        let both = with(
+            with(defaults(), "/similarity/minimum", json!(90)),
+            "/similarity/mlb",
+            json!(50),
+        );
+        let report = request(both);
+        assert_engine_agrees(&report);
+        assert_eq!(
+            effects(&report),
+            ["partial", "none", "default", "default", "default"]
+        );
+        assert_eq!(
+            raised_labels(&report),
+            [
+                "通常・報酬礼装の識別",
+                "礼装の最大解放マーク",
+                "演出中のターン数字",
+                "ミラーリングの宝具"
+            ]
+        );
+
+        let report = request(with(defaults(), "/similarity/minimum", json!(100)));
+        assert_engine_agrees(&report);
+        assert_eq!(
+            effects(&report),
+            ["all", "default", "default", "default", "default"]
+        );
     }
 
     #[test]
@@ -976,6 +1082,20 @@ mod tests {
                 report["game_area"],
                 json!({"source": "custom", "window": [1024, 512], "crop": [76, 32, 868, 440], "margins": [76, 32, 80, 40]})
             );
+        }
+
+        // Inheriting a base canvas that `fgo check` would refuse is rejected, too.
+        for base in [
+            "mirror_canvas: {window: [1024, 512], crop: [0, 0, 1024, 412]}\n",
+            "mirror_canvas: {window: [1024, 512]}\n",
+            "[1, 2]",
+        ] {
+            let report = custom(json!(base), Value::Null);
+            let rejections = report["rejections"].as_array().unwrap();
+            assert_eq!(rejections.len(), 1, "{base}: {report}");
+            assert_eq!(rejections[0]["field"], "game_area");
+            assert!(!report["yaml"].as_str().unwrap().contains("mirror_canvas"));
+            assert_eq!(report["game_area"]["source"], "rejected");
         }
 
         let report = custom(json!(block), Value::Null);
