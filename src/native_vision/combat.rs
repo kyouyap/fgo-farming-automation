@@ -144,11 +144,22 @@ pub(super) fn observe(
     if !attack {
         return Ok(());
     }
-    let Ok(Some(wave)) = reader.number(viewport, &super::WAVE, catalog.similarity) else {
-        return Ok(());
+    let wave_read = reader.number(viewport, &super::WAVE, catalog.similarity);
+    let turn_read = reader.number(viewport, &super::TURN, catalog.similarity);
+    let opening_verified = battle
+        && matches!(wave_read, Ok(None) | Ok(Some(1)))
+        && matches!(turn_read, Ok(None) | Ok(Some(1)))
+        && (matches!(wave_read, Ok(None)) || matches!(turn_read, Ok(None)))
+        && reader.opening_digit_one(viewport, &super::WAVE, catalog.similarity)
+        && reader.opening_digit_one(viewport, &super::TURN, catalog.similarity);
+    let wave = match wave_read {
+        Ok(Some(n)) => n,
+        Ok(None) if opening_verified => 1,
+        _ => return Ok(()),
     };
-    let turn = match reader.number(viewport, &super::TURN, catalog.similarity) {
+    let turn = match turn_read {
         Ok(Some(n)) if battle => Some(u32::from(n)),
+        Ok(None) if opening_verified => Some(1),
         Ok(Some(1)) | Err(_) => None,
         Ok(Some(n)) => animation::later_turn(frame, rgb, root, catalog.similarity)
             .filter(|v| *v == u32::from(n)),
