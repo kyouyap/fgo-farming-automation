@@ -450,23 +450,25 @@ enum FgaGameAreaMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-struct FgaFineTunePrefs: Codable, Equatable {
-    var minSimilarity: Int = 80
-    var mlbSimilarity: Int = 70
-    var stageCounterSimilarity: Int = 85
-    var npCardTypeSimilarity: Int = 70
-    var npCardDetectionSimilarity: Int = 80
+/// `nil` similarity and skill delay leave the engine default in place. The
+/// waits default to the engine's own values.
+struct FgaFineTunePrefs: Equatable {
+    var minSimilarity: Int? = nil
+    var mlbSimilarity: Int? = nil
+    var stageCounterSimilarity: Int? = nil
+    var npCardTypeSimilarity: Int? = nil
+    var npCardDetectionSimilarity: Int? = nil
     var stageCounterNew: Bool = false
-    var skillDelay: Int = 500
+    var skillDelay: Int? = nil
     var waitMultiplier: Int = 100
-    var waitBeforeTurn: Int = 500
-    var waitBeforeCards: Int = 2000
-    var waitAfterOrderChange: Int = 1000
+    var waitBeforeTurn: Int = 450
+    var waitBeforeCards: Int = 1600
+    var waitAfterOrderChange: Int = 450
     var servantDetailsWait: Int = 500
-    var clickWaitTime: Int = 300
+    var clickWaitTime: Int = 0
     var clickDuration: Int = 50
     var clickDelay: Int = 10
-    var swipeWaitTime: Int = 700
+    var swipeWaitTime: Int = 0
     var swipeDuration: Int = 300
     var swipeMultiplier: Int = 100
     var gameAreaMode: FgaGameAreaMode = .default
@@ -476,6 +478,91 @@ struct FgaFineTunePrefs: Codable, Equatable {
     var gameOffsetBottom: Int = 0
 
     static let defaults = FgaFineTunePrefs()
+    static let contractVersion = 2
+}
+
+extension FgaFineTunePrefs: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case contract, minSimilarity, mlbSimilarity, stageCounterSimilarity, npCardTypeSimilarity
+        case npCardDetectionSimilarity, stageCounterNew, skillDelay, waitMultiplier, waitBeforeTurn
+        case waitBeforeCards, waitAfterOrderChange, servantDetailsWait, clickWaitTime, clickDuration
+        case clickDelay, swipeWaitTime, swipeDuration, swipeMultiplier, gameAreaMode
+        case gameOffsetLeft, gameOffsetTop, gameOffsetRight, gameOffsetBottom
+    }
+
+    /// A missing or unreadable key takes its default. Prefs saved without
+    /// `contract` never wrote their old defaults to the YAML, so the engine
+    /// default ran; those values migrate to the engine default. Any other old
+    /// value was written and stays.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let legacy = !c.contains(.contract)
+        func read<T: Decodable>(_ key: CodingKeys, _ fallback: T) -> T {
+            ((try? c.decodeIfPresent(T.self, forKey: key)) ?? nil) ?? fallback
+        }
+        func override(_ key: CodingKeys, legacyDefault: Int) -> Int? {
+            let value = (try? c.decodeIfPresent(Int.self, forKey: key)) ?? nil
+            return legacy && value == legacyDefault ? nil : value
+        }
+        func wait(_ key: CodingKeys, legacyDefault: Int, engine engineDefault: Int) -> Int {
+            let value = read(key, engineDefault)
+            return legacy && value == legacyDefault ? engineDefault : value
+        }
+        let engine = FgaFineTunePrefs()
+        self.init(
+            minSimilarity: override(.minSimilarity, legacyDefault: 80),
+            mlbSimilarity: override(.mlbSimilarity, legacyDefault: 70),
+            stageCounterSimilarity: override(.stageCounterSimilarity, legacyDefault: 85),
+            npCardTypeSimilarity: override(.npCardTypeSimilarity, legacyDefault: 70),
+            npCardDetectionSimilarity: override(.npCardDetectionSimilarity, legacyDefault: 80),
+            stageCounterNew: read(.stageCounterNew, engine.stageCounterNew),
+            skillDelay: override(.skillDelay, legacyDefault: 500),
+            waitMultiplier: read(.waitMultiplier, engine.waitMultiplier),
+            waitBeforeTurn: wait(.waitBeforeTurn, legacyDefault: 500, engine: engine.waitBeforeTurn),
+            waitBeforeCards: wait(.waitBeforeCards, legacyDefault: 2000, engine: engine.waitBeforeCards),
+            waitAfterOrderChange: wait(.waitAfterOrderChange, legacyDefault: 1000, engine: engine.waitAfterOrderChange),
+            servantDetailsWait: read(.servantDetailsWait, engine.servantDetailsWait),
+            clickWaitTime: wait(.clickWaitTime, legacyDefault: 300, engine: engine.clickWaitTime),
+            clickDuration: read(.clickDuration, engine.clickDuration),
+            clickDelay: read(.clickDelay, engine.clickDelay),
+            swipeWaitTime: wait(.swipeWaitTime, legacyDefault: 700, engine: engine.swipeWaitTime),
+            swipeDuration: read(.swipeDuration, engine.swipeDuration),
+            swipeMultiplier: read(.swipeMultiplier, engine.swipeMultiplier),
+            gameAreaMode: read(.gameAreaMode, engine.gameAreaMode),
+            gameOffsetLeft: read(.gameOffsetLeft, engine.gameOffsetLeft),
+            gameOffsetTop: read(.gameOffsetTop, engine.gameOffsetTop),
+            gameOffsetRight: read(.gameOffsetRight, engine.gameOffsetRight),
+            gameOffsetBottom: read(.gameOffsetBottom, engine.gameOffsetBottom)
+        )
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(Self.contractVersion, forKey: .contract)
+        try c.encodeIfPresent(minSimilarity, forKey: .minSimilarity)
+        try c.encodeIfPresent(mlbSimilarity, forKey: .mlbSimilarity)
+        try c.encodeIfPresent(stageCounterSimilarity, forKey: .stageCounterSimilarity)
+        try c.encodeIfPresent(npCardTypeSimilarity, forKey: .npCardTypeSimilarity)
+        try c.encodeIfPresent(npCardDetectionSimilarity, forKey: .npCardDetectionSimilarity)
+        try c.encode(stageCounterNew, forKey: .stageCounterNew)
+        try c.encodeIfPresent(skillDelay, forKey: .skillDelay)
+        try c.encode(waitMultiplier, forKey: .waitMultiplier)
+        try c.encode(waitBeforeTurn, forKey: .waitBeforeTurn)
+        try c.encode(waitBeforeCards, forKey: .waitBeforeCards)
+        try c.encode(waitAfterOrderChange, forKey: .waitAfterOrderChange)
+        try c.encode(servantDetailsWait, forKey: .servantDetailsWait)
+        try c.encode(clickWaitTime, forKey: .clickWaitTime)
+        try c.encode(clickDuration, forKey: .clickDuration)
+        try c.encode(clickDelay, forKey: .clickDelay)
+        try c.encode(swipeWaitTime, forKey: .swipeWaitTime)
+        try c.encode(swipeDuration, forKey: .swipeDuration)
+        try c.encode(swipeMultiplier, forKey: .swipeMultiplier)
+        try c.encode(gameAreaMode, forKey: .gameAreaMode)
+        try c.encode(gameOffsetLeft, forKey: .gameOffsetLeft)
+        try c.encode(gameOffsetTop, forKey: .gameOffsetTop)
+        try c.encode(gameOffsetRight, forKey: .gameOffsetRight)
+        try c.encode(gameOffsetBottom, forKey: .gameOffsetBottom)
+    }
 }
 
 struct FgaPoint: Codable, Equatable {

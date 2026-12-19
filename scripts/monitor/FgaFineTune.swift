@@ -1,0 +1,388 @@
+import Foundation
+
+/// How a Fine-Tune setting reaches the run (spec 4.1).
+enum FgaFineTuneCategory: String {
+    case effective, noEffect, compatOnly, osReplaced, unsupported, displayOnly
+
+    var label: String {
+        switch self {
+        case .effective: return "実行に効く"
+        case .noEffect: return "効果なし"
+        case .compatOnly: return "互換保存のみ"
+        case .osReplaced: return "OS置換"
+        case .unsupported: return "非対応"
+        case .displayOnly: return "表示のみ"
+        }
+    }
+}
+
+struct FgaFineTuneCaption: Equatable {
+    let category: FgaFineTuneCategory
+    let text: String
+}
+
+/// The `fgo fga-fine-tune` request. A `nil` key is left out, which the
+/// adapter reads as null: the engine default.
+struct FgaFineTuneRequest: Encodable, Equatable {
+    struct Similarity: Encodable, Equatable {
+        var minimum: Int?
+        var mlb: Int?
+        var stageCounter: Int?
+        var npCardType: Int?
+        var npCardDetection: Int?
+
+        enum CodingKeys: String, CodingKey {
+            case minimum, mlb
+            case stageCounter = "stage_counter"
+            case npCardType = "np_card_type"
+            case npCardDetection = "np_card_detection"
+        }
+    }
+
+    struct Timing: Encodable, Equatable {
+        var waitPercent: Int
+        var skillMs: Int?
+        var beforeTurnMs: Int
+        var beforeCardsMs: Int
+        var afterSwapMs: Int
+        var servantDetailsWaitMs: Int
+        var tapMs: Int
+        var swipeMs: Int
+        var raidTurnDelaySecs: Int
+
+        enum CodingKeys: String, CodingKey {
+            case waitPercent = "wait_percent"
+            case skillMs = "skill_ms"
+            case beforeTurnMs = "before_turn_ms"
+            case beforeCardsMs = "before_cards_ms"
+            case afterSwapMs = "after_swap_ms"
+            case servantDetailsWaitMs = "servant_details_wait_ms"
+            case tapMs = "tap_ms"
+            case swipeMs = "swipe_ms"
+            case raidTurnDelaySecs = "raid_turn_delay_secs"
+        }
+    }
+
+    struct Margins: Encodable, Equatable {
+        var left: Int
+        var top: Int
+        var right: Int
+        var bottom: Int
+    }
+
+    var similarity: Similarity
+    var timing: Timing
+    var gameArea: Margins?
+    var recordScreen: Bool
+    var baseYaml: String?
+
+    enum CodingKeys: String, CodingKey {
+        case similarity, timing
+        case gameArea = "game_area"
+        case recordScreen = "record_screen"
+        case baseYaml = "base_yaml"
+    }
+
+    /// Margins go only with a custom game area; the automatic area inherits
+    /// the base YAML's canvas.
+    init(prefs: FgaPrefs, baseYamlText: String?, raidTurnDelaySecs: Int) {
+        let ft = prefs.fineTune
+        similarity = Similarity(
+            minimum: ft.minSimilarity, mlb: ft.mlbSimilarity, stageCounter: ft.stageCounterSimilarity,
+            npCardType: ft.npCardTypeSimilarity, npCardDetection: ft.npCardDetectionSimilarity
+        )
+        timing = Timing(
+            waitPercent: ft.waitMultiplier, skillMs: ft.skillDelay, beforeTurnMs: ft.waitBeforeTurn,
+            beforeCardsMs: ft.waitBeforeCards, afterSwapMs: ft.waitAfterOrderChange,
+            servantDetailsWaitMs: ft.servantDetailsWait, tapMs: ft.clickWaitTime, swipeMs: ft.swipeWaitTime,
+            raidTurnDelaySecs: raidTurnDelaySecs
+        )
+        gameArea = ft.gameAreaMode == .custom
+            ? Margins(left: ft.gameOffsetLeft, top: ft.gameOffsetTop, right: ft.gameOffsetRight, bottom: ft.gameOffsetBottom)
+            : nil
+        recordScreen = prefs.recordScreen
+        baseYaml = baseYamlText
+    }
+}
+
+/// What `fgo fga-fine-tune` read back from its fragment through the engine types.
+struct FgaFineTuneReport: Decodable, Equatable {
+    struct Rejection: Decodable, Equatable {
+        let field: String
+        let message: String
+    }
+
+    struct Target: Decodable, Equatable {
+        let label: String
+        let defaultPercent: Double
+        let effectivePercent: Double
+
+        enum CodingKeys: String, CodingKey {
+            case label
+            case defaultPercent = "default_percent"
+            case effectivePercent = "effective_percent"
+        }
+    }
+
+    struct SimilarityRow: Decodable, Equatable {
+        let key: String
+        let configured: Int?
+        let effect: String
+        let targets: [Target]
+    }
+
+    struct TimingRow: Decodable, Equatable {
+        let key: String
+        let label: String
+        let configuredMs: Int?
+        let effectiveMs: Int
+
+        enum CodingKeys: String, CodingKey {
+            case key, label
+            case configuredMs = "configured_ms"
+            case effectiveMs = "effective_ms"
+        }
+    }
+
+    struct Timing: Decodable, Equatable {
+        let waitPercent: Int
+        let rows: [TimingRow]
+
+        enum CodingKeys: String, CodingKey {
+            case waitPercent = "wait_percent"
+            case rows
+        }
+    }
+
+    struct GameArea: Decodable, Equatable {
+        let source: String
+        let window: [Int]?
+        let crop: [Int]?
+        let margins: [Int]?
+    }
+
+    struct Recording: Decodable, Equatable {
+        let enabled: Bool
+        let scope: String
+        let window: String
+        let diagnosticFrames: Int
+        let summary: String
+
+        enum CodingKeys: String, CodingKey {
+            case enabled, scope, window, summary
+            case diagnosticFrames = "diagnostic_frames"
+        }
+    }
+
+    let yaml: String
+    let rejections: [Rejection]
+    let similarity: [SimilarityRow]
+    let npColorCheck: Bool
+    let timing: Timing
+    let gameArea: GameArea
+    let recording: Recording
+
+    enum CodingKeys: String, CodingKey {
+        case yaml, rejections, similarity, timing, recording
+        case npColorCheck = "np_color_check"
+        case gameArea = "game_area"
+    }
+}
+
+enum FgaFineTuneAdapter {
+    /// Runs `fgo fga-fine-tune` with the request on stdin, as the compiler
+    /// runs `fga-loot-policy`. Throws when fgo is missing or fails.
+    static func run(_ request: FgaFineTuneRequest, fgoBinary: URL, workspaceRoot: URL) throws -> FgaFineTuneReport {
+        let body = try JSONEncoder().encode(request)
+        let proc = Process()
+        let input = Pipe()
+        let output = Pipe()
+        let errors = Pipe()
+        proc.executableURL = fgoBinary
+        proc.currentDirectoryURL = workspaceRoot
+        proc.arguments = ["fga-fine-tune"]
+        proc.standardInput = input
+        proc.standardOutput = output
+        proc.standardError = errors
+        try proc.run()
+        // If fgo exits without reading, the write fails instead of killing the monitor.
+        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        var writeError: Error?
+        do {
+            try input.fileHandleForWriting.write(contentsOf: body)
+        } catch {
+            writeError = error
+        }
+        try? input.fileHandleForWriting.close()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        proc.waitUntilExit()
+        guard proc.terminationStatus == 0 else {
+            throw NSError(domain: "FgaFineTune", code: Int(proc.terminationStatus), userInfo: [
+                NSLocalizedDescriptionKey: message.trimmingCharacters(in: .whitespacesAndNewlines)
+            ])
+        }
+        if let writeError = writeError {
+            throw writeError
+        }
+        return try JSONDecoder().decode(FgaFineTuneReport.self, from: data)
+    }
+}
+
+extension FgaFineTuneReport {
+    /// The adapter's reason for leaving `field` out of the YAML.
+    func rejection(_ field: String) -> String? {
+        rejections.first { $0.field == field }?.message
+    }
+
+    /// `key` is a `similarity` key of the adapter, such as `minimum`.
+    func similarityCaption(_ key: String) -> FgaFineTuneCaption {
+        if let message = rejection("similarity.\(key)") {
+            return Self.rejected(message)
+        }
+        guard let row = similarity.first(where: { $0.key == key }) else {
+            return FgaFineTuneSettings.unavailableCaption
+        }
+        let values = "実効 " + row.targets
+            .map { "\(Self.percent($0.effectivePercent))（\($0.label)）" }
+            .joined(separator: "、")
+        // Setting the NP color floor turns on the color check whatever its value.
+        let npColor = key == "np_card_type" && npColorCheck
+            ? "宝具色の照合を有効化します（手本 np-N-arts/buster/quick.png が必要）。"
+            : ""
+        switch row.effect {
+        case "default":
+            let raised = row.targets.contains { $0.effectivePercent > $0.defaultPercent }
+            return FgaFineTuneCaption(
+                category: .effective,
+                text: "エンジン既定: \(values)" + (raised ? "（基本類似度で下限が上がっています）" : "")
+            )
+        case "none" where npColor.isEmpty:
+            return FgaFineTuneCaption(category: .noEffect, text: "効果なし（この設定を外しても実効値は変わりません）。\(values)")
+        case "none":
+            return FgaFineTuneCaption(category: .effective, text: npColor + "しきい値はこの設定を外しても変わりません。\(values)")
+        case "partial":
+            return FgaFineTuneCaption(category: .effective, text: npColor + "この設定で上がるのは一部の判定です。\(values)")
+        default:
+            return FgaFineTuneCaption(category: .effective, text: npColor + values)
+        }
+    }
+
+    /// `key` is a `timing` key of the adapter; `skill_ms` covers the master
+    /// and servant skill rows.
+    func timingCaption(_ key: String) -> FgaFineTuneCaption {
+        let field = key == "tap_ms" || key == "swipe_ms" ? "timing.gestures.\(key)" : "timing.\(key)"
+        if let message = rejection(field) {
+            return Self.rejected(message)
+        }
+        let wait = timing.waitPercent
+        func row(_ key: String) -> TimingRow? {
+            timing.rows.first { $0.key == key }
+        }
+        switch key {
+        case "wait_percent":
+            return FgaFineTuneCaption(category: .effective, text: "全体倍率 \(wait)%（レイドの追加待機を除く各待機に掛けます）")
+        case "skill_ms":
+            guard let master = row("skill_ms_master"), let servant = row("skill_ms_servant") else {
+                return FgaFineTuneSettings.unavailableCaption
+            }
+            guard let configured = master.configuredMs else {
+                return FgaFineTuneCaption(
+                    category: .effective,
+                    text: "エンジン既定（倍率 \(wait)% 込みでマスター \(master.effectiveMs)ms・サーヴァント \(servant.effectiveMs)ms）"
+                )
+            }
+            return FgaFineTuneCaption(
+                category: .effective,
+                text: "\(configured)ms × \(wait)% = \(master.effectiveMs)ms（マスター・サーヴァント共通）"
+            )
+        case "raid_turn_delay_secs":
+            guard let raid = row(key) else {
+                return FgaFineTuneCaption(category: .effective, text: "なし（レイドの追加待機を使いません）")
+            }
+            return FgaFineTuneCaption(category: .effective, text: "\(raid.effectiveMs / 1000)秒（倍率を掛けない実時間）")
+        default:
+            guard let row = row(key), let configured = row.configuredMs else {
+                return FgaFineTuneSettings.unavailableCaption
+            }
+            return FgaFineTuneCaption(category: .effective, text: "\(configured)ms × \(wait)% = \(row.effectiveMs)ms")
+        }
+    }
+
+    func gameAreaCaption() -> FgaFineTuneCaption {
+        switch gameArea.source {
+        case "custom", "base":
+            guard let window = gameArea.window, window.count == 2,
+                  let crop = gameArea.crop, crop.count == 4,
+                  let margins = gameArea.margins, margins.count == 4 else {
+                return FgaFineTuneSettings.unavailableCaption
+            }
+            let origin = gameArea.source == "custom" ? "カスタムの余白" : "ベースYAMLのキャリブレーション"
+            return FgaFineTuneCaption(
+                category: .effective,
+                text: "\(origin): ウインドウ \(window[0])×\(window[1]) の (\(crop[0]), \(crop[1])) から"
+                    + " \(crop[2])×\(crop[3]) をゲーム画面として使用"
+                    + "（余白 左\(margins[0])・上\(margins[1])・右\(margins[2])・下\(margins[3])）"
+            )
+        case "none":
+            return FgaFineTuneCaption(category: .effective, text: "画像全体を使用（キャリブレーションなし）")
+        default:
+            return Self.rejected(rejection("game_area") ?? "ゲーム領域を適用できません")
+        }
+    }
+
+    var recordingCaption: FgaFineTuneCaption {
+        FgaFineTuneCaption(category: .effective, text: recording.enabled ? recording.summary : "録画しません（ファイルを作りません）")
+    }
+
+    private static func rejected(_ message: String) -> FgaFineTuneCaption {
+        FgaFineTuneCaption(category: .unsupported, text: "適用不可: \(message)")
+    }
+
+    private static func percent(_ value: Double) -> String {
+        value == value.rounded() ? "\(Int(value))%" : String(format: "%.1f%%", value)
+    }
+}
+
+/// Settings whose category does not depend on their value.
+enum FgaFineTuneSettings {
+    static let fixed: [String: FgaFineTuneCaption] = [
+        "stageCounterNew": FgaFineTuneCaption(
+            category: .compatOnly, text: "Wave・ターンは登録画像で判定するため、保存するだけで実行には使いません"),
+        "clickDelay": FgaFineTuneCaption(
+            category: .compatOnly, text: "操作種別ごとの待機と送信直前の再照合で代えるため、保存するだけで実行には使いません"),
+        "swipeMultiplier": FgaFineTuneCaption(
+            category: .compatOnly, text: "スワイプの移動量はスクロールバーの照合から求めるため、保存するだけで実行には使いません"),
+        "clickDuration": FgaFineTuneCaption(
+            category: .osReplaced, text: "タップは mirroir-mcp の tap で送るため、長さは指定できません"),
+        "swipeDuration": FgaFineTuneCaption(
+            category: .osReplaced, text: "スワイプは用途ごとに Rust が470msで送るため、時間は指定できません"),
+        "debugMode": FgaFineTuneCaption(
+            category: .displayOnly, text: "表示のみ。周回中の認識範囲をミラーリング上に枠で表示し、画像・ログの保存は増えません")
+    ]
+
+    static let unavailableCaption = FgaFineTuneCaption(
+        category: .unsupported, text: "実効値を確認できません（fgo を確認してください）")
+
+    /// The settings screen's name for a rejected adapter field.
+    static func title(for field: String) -> String {
+        switch field {
+        case "similarity.minimum": return "基本類似度 (minSimilarity)"
+        case "similarity.mlb": return "凸判定類似度 (mlbSimilarity)"
+        case "similarity.stage_counter": return "Wave 表示類似度 (stageCounterSimilarity)"
+        case "similarity.np_card_type": return "宝具カード色類似度 (npCardTypeSimilarity)"
+        case "similarity.np_card_detection": return "宝具検出類似度 (npCardDetectionSimilarity)"
+        case "timing.wait_percent": return "全体待機倍率 (waitMultiplier)"
+        case "timing.skill_ms": return "スキル使用後待機 (skillDelay)"
+        case "timing.before_turn_ms": return "ターン開始前待機 (waitBeforeTurn)"
+        case "timing.before_cards_ms": return "カード選択前待機 (waitBeforeCards)"
+        case "timing.after_swap_ms": return "オダチェン後待機 (waitAfterOrderChange)"
+        case "timing.servant_details_wait_ms": return "サーヴァント詳細待機 (servantDetailsWait)"
+        case "timing.gestures.tap_ms": return "タップ後待機 (clickWaitTime)"
+        case "timing.gestures.swipe_ms": return "スワイプ後待機 (swipeWaitTime)"
+        case "timing.raid_turn_delay_secs": return "レイドのターン待機 (raidTurnDelaySeconds)"
+        case "game_area": return "ゲーム領域 (gameAreaMode)"
+        default: return field
+        }
+    }
+}

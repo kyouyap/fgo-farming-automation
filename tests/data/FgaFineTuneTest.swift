@@ -1,0 +1,231 @@
+import Foundation
+
+@main
+enum FgaFineTuneTest {
+    static func main() {
+        do {
+            guard CommandLine.arguments.count >= 2 else {
+                throw NSError(domain: "FgaFineTuneTest", code: 2, userInfo: [
+                    NSLocalizedDescriptionKey: "usage: FgaFineTuneTest <fgo-bin>"
+                ])
+            }
+            let fgo = URL(fileURLWithPath: CommandLine.arguments[1])
+            try requestCarriesTheMonitorValues()
+            try minimumMaximumAndDefaultCaptions(fgo)
+            try rejectedValuesAreNeverEffective(fgo)
+            try gameAreaAndRecordingCaptions(fgo)
+            try savedOnlyItemsAreNeverEffective()
+            try missingBinaryShowsNothingAsEffective()
+            print("FgaFineTuneTest passed")
+        } catch {
+            fputs("FgaFineTuneTest failed: \(error)\n", stderr)
+            exit(1)
+        }
+    }
+
+    static func expect(_ condition: Bool, _ message: String) throws {
+        guard condition else {
+            throw NSError(domain: "FgaFineTuneTest", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+        }
+    }
+
+    static func report(_ prefs: FgaPrefs, base: String? = nil, raid: Int = 0, _ fgo: URL) throws -> FgaFineTuneReport {
+        try FgaFineTuneAdapter.run(
+            FgaFineTuneRequest(prefs: prefs, baseYamlText: base, raidTurnDelaySecs: raid),
+            fgoBinary: fgo, workspaceRoot: FileManager.default.temporaryDirectory
+        )
+    }
+
+    static func lowest() -> FgaPrefs {
+        var prefs = FgaPrefs()
+        prefs.fineTune.minSimilarity = 50
+        prefs.fineTune.mlbSimilarity = 50
+        prefs.fineTune.stageCounterSimilarity = 50
+        prefs.fineTune.npCardTypeSimilarity = 50
+        prefs.fineTune.npCardDetectionSimilarity = 50
+        prefs.fineTune.waitMultiplier = 50
+        prefs.fineTune.skillDelay = 0
+        prefs.fineTune.waitBeforeTurn = 0
+        prefs.fineTune.waitBeforeCards = 0
+        prefs.fineTune.waitAfterOrderChange = 0
+        prefs.fineTune.servantDetailsWait = 0
+        prefs.fineTune.clickWaitTime = 0
+        prefs.fineTune.swipeWaitTime = 0
+        return prefs
+    }
+
+    static func highest() -> FgaPrefs {
+        var prefs = FgaPrefs()
+        prefs.fineTune.minSimilarity = 100
+        prefs.fineTune.mlbSimilarity = 100
+        prefs.fineTune.stageCounterSimilarity = 100
+        prefs.fineTune.npCardTypeSimilarity = 100
+        prefs.fineTune.npCardDetectionSimilarity = 100
+        prefs.fineTune.waitMultiplier = 300
+        prefs.fineTune.skillDelay = 5000
+        prefs.fineTune.waitBeforeTurn = 5000
+        prefs.fineTune.waitBeforeCards = 5000
+        prefs.fineTune.waitAfterOrderChange = 5000
+        prefs.fineTune.servantDetailsWait = 5000
+        prefs.fineTune.clickWaitTime = 5000
+        prefs.fineTune.swipeWaitTime = 5000
+        return prefs
+    }
+
+    /// The request uses the adapter's keys and carries margins only for a custom area.
+    static func requestCarriesTheMonitorValues() throws {
+        func json(_ request: FgaFineTuneRequest) throws -> [String: Any] {
+            try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any] ?? [:]
+        }
+        var prefs = FgaPrefs()
+        prefs.recordScreen = true
+        prefs.fineTune.minSimilarity = 90
+        prefs.fineTune.gameOffsetLeft = 76
+        let auto = try json(FgaFineTuneRequest(prefs: prefs, baseYamlText: "party: p\n", raidTurnDelaySecs: 3))
+        let timing = auto["timing"] as? [String: Any] ?? [:]
+        let similarity = auto["similarity"] as? [String: Any] ?? [:]
+        try expect(similarity["minimum"] as? Int == 90 && similarity["mlb"] == nil, "similarity keys: \(similarity)")
+        try expect(timing["before_turn_ms"] as? Int == 450 && timing["before_cards_ms"] as? Int == 1600
+                   && timing["after_swap_ms"] as? Int == 450 && timing["tap_ms"] as? Int == 0
+                   && timing["swipe_ms"] as? Int == 0 && timing["wait_percent"] as? Int == 100
+                   && timing["servant_details_wait_ms"] as? Int == 500 && timing["raid_turn_delay_secs"] as? Int == 3
+                   && timing["skill_ms"] == nil, "timing keys: \(timing)")
+        try expect(auto["record_screen"] as? Bool == true && auto["base_yaml"] as? String == "party: p\n"
+                   && auto["game_area"] == nil, "automatic area must not send margins: \(auto)")
+        prefs.fineTune.gameAreaMode = .custom
+        let custom = try json(FgaFineTuneRequest(prefs: prefs, baseYamlText: nil, raidTurnDelaySecs: 0))
+        let margins = custom["game_area"] as? [String: Int] ?? [:]
+        try expect(margins == ["left": 76, "top": 0, "right": 0, "bottom": 0], "custom margins: \(custom)")
+    }
+
+    static func minimumMaximumAndDefaultCaptions(_ fgo: URL) throws {
+        let high = try report(highest(), raid: 60, fgo)
+        try expect(high.rejections.isEmpty, "highest values must be accepted: \(high.rejections)")
+        let highMinimum = high.similarityCaption("minimum")
+        try expect(highMinimum.category == .effective && highMinimum.text.contains("100%"), "highest minimum: \(highMinimum)")
+        let highTurn = high.timingCaption("before_turn_ms")
+        try expect(highTurn.category == .effective && highTurn.text.contains("5000ms × 300% = 15000ms"), "highest turn: \(highTurn)")
+        let highSkill = high.timingCaption("skill_ms")
+        try expect(highSkill.category == .effective && highSkill.text.contains("15000ms"), "highest skill: \(highSkill)")
+        try expect(high.timingCaption("raid_turn_delay_secs").text.contains("60秒"), "raid delay must be shown")
+
+        let low = try report(lowest(), fgo)
+        try expect(low.rejections.isEmpty, "lowest values must be accepted: \(low.rejections)")
+        let lowMinimum = low.similarityCaption("minimum")
+        try expect(lowMinimum.category == .noEffect && lowMinimum.text.contains("98%"), "lowest minimum: \(lowMinimum)")
+        try expect(low.similarityCaption("mlb").category == .noEffect, "lowest mlb must have no effect")
+        try expect(low.timingCaption("before_turn_ms").text.contains("0ms × 50% = 0ms"), "lowest turn")
+
+        let plain = try report(FgaPrefs(), fgo)
+        let plainMinimum = plain.similarityCaption("minimum")
+        try expect(plainMinimum.category == .effective && plainMinimum.text.hasPrefix("エンジン既定")
+                   && plainMinimum.text.contains("98%"), "default minimum: \(plainMinimum)")
+        let plainSkill = plain.timingCaption("skill_ms")
+        try expect(plainSkill.category == .effective && plainSkill.text.hasPrefix("エンジン既定")
+                   && plainSkill.text.contains("2300ms") && plainSkill.text.contains("100ms"), "default skill: \(plainSkill)")
+        try expect(plain.timingCaption("before_turn_ms").text.contains("450ms × 100% = 450ms"), "default turn")
+        try expect(!plain.similarityCaption("np_card_type").text.contains("np-N"), "unset NP color needs no template")
+
+        // Spec 5: minimum 99 raises the support image check; 300% of 450ms is 1350ms.
+        var mid = FgaPrefs()
+        mid.fineTune.minSimilarity = 99
+        mid.fineTune.waitMultiplier = 300
+        mid.fineTune.npCardTypeSimilarity = 71
+        let raised = try report(mid, fgo)
+        try expect(raised.similarityCaption("minimum").text.contains("99%（登録済みサポート画像）"), "minimum 99")
+        try expect(raised.timingCaption("before_turn_ms").text.contains("1350ms"), "300% of 450ms")
+        let mlb = raised.similarityCaption("mlb")
+        try expect(mlb.category == .effective && mlb.text.hasPrefix("エンジン既定") && mlb.text.contains("99%")
+                   && mlb.text.contains("基本類似度で下限が上がっています"), "unset key raised by minimum: \(mlb)")
+        let npType = raised.similarityCaption("np_card_type")
+        try expect(raised.npColorCheck && npType.category == .effective && npType.text.contains("宝具色の照合を有効化")
+                   && npType.text.contains("np-N-arts/buster/quick.png が必要"), "NP color check: \(npType)")
+    }
+
+    static func rejectedValuesAreNeverEffective(_ fgo: URL) throws {
+        var prefs = FgaPrefs()
+        prefs.fineTune.waitMultiplier = 10
+        prefs.fineTune.minSimilarity = 0
+        prefs.fineTune.waitBeforeCards = 5001
+        prefs.fineTune.clickWaitTime = -1
+        let rejected = try report(prefs, raid: 61, fgo)
+        try expect(!rejected.yaml.contains("wait_percent") && !rejected.yaml.contains("minimum"),
+                   "rejected values must stay out of the YAML: \(rejected.yaml)")
+        for (field, caption) in [
+            ("timing.wait_percent", rejected.timingCaption("wait_percent")),
+            ("similarity.minimum", rejected.similarityCaption("minimum")),
+            ("timing.before_cards_ms", rejected.timingCaption("before_cards_ms")),
+            ("timing.gestures.tap_ms", rejected.timingCaption("tap_ms")),
+            ("timing.raid_turn_delay_secs", rejected.timingCaption("raid_turn_delay_secs"))
+        ] {
+            guard let message = rejected.rejection(field) else {
+                try expect(false, "\(field) must be rejected: \(rejected.rejections)")
+                return
+            }
+            try expect(caption.category == .unsupported && caption.text.contains(message), "\(field): \(caption)")
+        }
+        try expect(rejected.rejection("timing.before_turn_ms") == nil, "an accepted wait is not rejected")
+        try expect(rejected.timingCaption("before_turn_ms").category == .effective, "an accepted wait stays effective")
+    }
+
+    static func gameAreaAndRecordingCaptions(_ fgo: URL) throws {
+        let base = "mirror_canvas: {window: [1024, 512], crop: [0, 0, 868, 440]}\n"
+        var prefs = FgaPrefs()
+        let none = try report(prefs, fgo).gameAreaCaption()
+        try expect(none == FgaFineTuneCaption(category: .effective, text: "画像全体を使用（キャリブレーションなし）"), "no base: \(none)")
+        let inherited = try report(prefs, base: base, fgo).gameAreaCaption()
+        try expect(inherited.category == .effective && inherited.text.contains("1024×512")
+                   && inherited.text.contains("868×440"), "base canvas: \(inherited)")
+        prefs.fineTune.gameAreaMode = .custom
+        prefs.fineTune.gameOffsetLeft = 76
+        prefs.fineTune.gameOffsetTop = 32
+        prefs.fineTune.gameOffsetRight = 80
+        prefs.fineTune.gameOffsetBottom = 40
+        let custom = try report(prefs, base: base, fgo)
+        let area = custom.gameAreaCaption()
+        try expect(custom.yaml.contains("crop: [76, 32, 868, 440]") && area.category == .effective
+                   && area.text.contains("左76") && area.text.contains("下40"), "custom area: \(area)")
+        let missing = try report(prefs, fgo)
+        let rejectedArea = missing.gameAreaCaption()
+        try expect(rejectedArea.category == .unsupported && missing.rejection("game_area").map { rejectedArea.text.contains($0) } == true,
+                   "custom area without a calibration: \(rejectedArea)")
+        prefs.fineTune.gameAreaMode = .default
+        let unreadable = try report(prefs, base: "mirror_canvas: {window: [1024, 512], crop: [0, 0, 2000, 440]}\n", fgo)
+        try expect(unreadable.gameAreaCaption().category == .unsupported && unreadable.rejection("game_area") != nil,
+                   "an invalid base canvas is rejected in the automatic mode too")
+
+        try expect(report(prefs, fgo).recordingCaption
+                   == FgaFineTuneCaption(category: .effective, text: "録画しません（ファイルを作りません）"), "recording off")
+        prefs.recordScreen = true
+        let recording = try report(prefs, fgo)
+        try expect(recording.recordingCaption == FgaFineTuneCaption(category: .effective, text: recording.recording.summary)
+                   && recording.recording.summary.contains(".apng"), "recording on: \(recording.recording)")
+    }
+
+    static func savedOnlyItemsAreNeverEffective() throws {
+        let expected: [String: FgaFineTuneCategory] = [
+            "stageCounterNew": .compatOnly, "clickDelay": .compatOnly, "swipeMultiplier": .compatOnly,
+            "clickDuration": .osReplaced, "swipeDuration": .osReplaced, "debugMode": .displayOnly
+        ]
+        try expect(FgaFineTuneSettings.fixed.mapValues(\.category) == expected, "fixed categories: \(FgaFineTuneSettings.fixed)")
+        for (key, caption) in FgaFineTuneSettings.fixed {
+            try expect(caption.category != .effective && !caption.text.isEmpty, "\(key) must explain why it is not effective")
+        }
+        let labels = [FgaFineTuneCategory.effective, .noEffect, .compatOnly, .osReplaced, .unsupported, .displayOnly].map(\.label)
+        try expect(labels == ["実行に効く", "効果なし", "互換保存のみ", "OS置換", "非対応", "表示のみ"], "labels: \(labels)")
+    }
+
+    static func missingBinaryShowsNothingAsEffective() throws {
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent("missing-\(UUID().uuidString)/fgo")
+        var threw = false
+        do {
+            _ = try report(FgaPrefs(), missing)
+        } catch {
+            threw = true
+        }
+        try expect(threw, "a missing fgo must not produce a report")
+        let caption = FgaFineTuneSettings.unavailableCaption
+        try expect(caption.category == .unsupported && caption.text == "実効値を確認できません（fgo を確認してください）",
+                   "unavailable caption: \(caption)")
+    }
+}

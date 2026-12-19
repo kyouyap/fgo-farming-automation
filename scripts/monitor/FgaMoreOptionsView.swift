@@ -70,7 +70,7 @@ struct FgaMoreOptionsView: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Fine-Tune 詳細パラメータ")
-                            Text("類似度 \(coordinator.prefs.fineTune.minSimilarity)% / 全体待機倍率 \(coordinator.prefs.fineTune.waitMultiplier)% / 領域: \(coordinator.prefs.fineTune.gameAreaMode.label)")
+                            Text("類似度 \(coordinator.prefs.fineTune.minSimilarity.map { "\($0)%" } ?? "既定") / 全体待機倍率 \(coordinator.prefs.fineTune.waitMultiplier)% / 領域: \(coordinator.prefs.fineTune.gameAreaMode.label)")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
@@ -126,11 +126,11 @@ struct FgaFineTuneView: View {
     var body: some View {
         Form {
             Section("画像認識 類似度 (%)") {
-                stepperRow("基本類似度 (minSimilarity)", value: ftBinding(\.minSimilarity), range: 50...99, unit: "%")
-                stepperRow("凸判定類似度 (mlbSimilarity)", value: ftBinding(\.mlbSimilarity), range: 50...99, unit: "%")
-                stepperRow("Wave 表示類似度 (stageCounterSimilarity)", value: ftBinding(\.stageCounterSimilarity), range: 50...99, unit: "%")
-                stepperRow("宝具カード色類似度 (npCardTypeSimilarity)", value: ftBinding(\.npCardTypeSimilarity), range: 50...99, unit: "%")
-                stepperRow("宝具検出類似度 (npCardDetectionSimilarity)", value: ftBinding(\.npCardDetectionSimilarity), range: 50...99, unit: "%")
+                stepperRow("基本類似度 (minSimilarity)", value: ftOverride(\.minSimilarity, unset: 50), range: 50...99, unit: "%")
+                stepperRow("凸判定類似度 (mlbSimilarity)", value: ftOverride(\.mlbSimilarity, unset: 50), range: 50...99, unit: "%")
+                stepperRow("Wave 表示類似度 (stageCounterSimilarity)", value: ftOverride(\.stageCounterSimilarity, unset: 50), range: 50...99, unit: "%")
+                stepperRow("宝具カード色類似度 (npCardTypeSimilarity)", value: ftOverride(\.npCardTypeSimilarity, unset: 50), range: 50...99, unit: "%")
+                stepperRow("宝具検出類似度 (npCardDetectionSimilarity)", value: ftOverride(\.npCardDetectionSimilarity, unset: 50), range: 50...99, unit: "%")
                 VStack(alignment: .leading, spacing: 2) {
                     Toggle("新 Wave 認識方式 (stageCounterNew)", isOn: ftBinding(\.stageCounterNew))
                     Text("設定保存のみ（Rust エンジンは既定の Wave 認識を使用）")
@@ -140,7 +140,7 @@ struct FgaFineTuneView: View {
 
             Section("待機時間・操作速度") {
                 stepperRow("全体待機倍率 (waitMultiplier)", value: ftBinding(\.waitMultiplier), range: 50...300, step: 5, unit: "%")
-                stepperRow("スキル使用後待機 (skillDelay)", value: ftBinding(\.skillDelay), range: 0...5000, step: 50, unit: "ms")
+                stepperRow("スキル使用後待機 (skillDelay)", value: ftOverride(\.skillDelay, unset: 0), range: 0...5000, step: 50, unit: "ms")
                 stepperRow("ターン開始前待機 (waitBeforeTurn)", value: ftBinding(\.waitBeforeTurn), range: 0...5000, step: 50, unit: "ms")
                 stepperRow("カード選択前待機 (waitBeforeCards)", value: ftBinding(\.waitBeforeCards), range: 0...5000, step: 100, unit: "ms")
                 stepperRow("オダチェン後待機 (waitAfterOrderChange)", value: ftBinding(\.waitAfterOrderChange), range: 0...5000, step: 50, unit: "ms")
@@ -186,6 +186,17 @@ struct FgaFineTuneView: View {
     private func ftBinding<T>(_ keyPath: WritableKeyPath<FgaFineTunePrefs, T>) -> Binding<T> {
         Binding(
             get: { coordinator.prefs.fineTune[keyPath: keyPath] },
+            set: { next in
+                coordinator.prefs.fineTune[keyPath: keyPath] = next
+                coordinator.persistPrefs()
+            }
+        )
+    }
+
+    /// Shows `unset` while the engine default applies; a step sets an override.
+    private func ftOverride(_ keyPath: WritableKeyPath<FgaFineTunePrefs, Int?>, unset: Int) -> Binding<Int> {
+        Binding(
+            get: { coordinator.prefs.fineTune[keyPath: keyPath] ?? unset },
             set: { next in
                 coordinator.prefs.fineTune[keyPath: keyPath] = next
                 coordinator.persistPrefs()

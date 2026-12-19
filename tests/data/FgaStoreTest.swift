@@ -5,6 +5,7 @@ enum FgaStoreTest {
     static func main() {
         do {
             try runAll()
+            try legacyPrefsKeepEffectiveValues()
             print("FgaStoreTest passed")
         } catch {
             fputs("FgaStoreTest failed: \(error)\n", stderr)
@@ -271,5 +272,71 @@ enum FgaStoreTest {
         try expect(fromYaml.macBinding?.baseYamlPath == yamlURL.path, "macBinding.baseYamlPath mismatch")
         try expect(fromYaml.macBinding?.partyKey == "クリスマス2026 パレード", "macBinding.partyKey mismatch")
         try expect(fromYaml.macBinding?.apCost == 40, "macBinding.apCost mismatch")
+    }
+
+    /// A prefs.json saved before `contract` keeps what its YAML gave the engine:
+    /// the old defaults were never written to the YAML, so they become the
+    /// engine default, and every other value was written and stays.
+    static func legacyPrefsKeepEffectiveValues() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fga-legacy-prefs-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let store = FgaStore(dirRoot: tmp)
+
+        // The old defaults, with swipeDuration missing.
+        let oldDefaults: [String: Any] = [
+            "minSimilarity": 80, "mlbSimilarity": 70, "stageCounterSimilarity": 85,
+            "npCardTypeSimilarity": 70, "npCardDetectionSimilarity": 80, "stageCounterNew": false,
+            "skillDelay": 500, "waitMultiplier": 100, "waitBeforeTurn": 500, "waitBeforeCards": 2000,
+            "waitAfterOrderChange": 1000, "servantDetailsWait": 500, "clickWaitTime": 300,
+            "clickDuration": 50, "clickDelay": 10, "swipeWaitTime": 700, "swipeMultiplier": 100,
+            "gameAreaMode": "Default", "gameOffsetLeft": 0, "gameOffsetTop": 0,
+            "gameOffsetRight": 0, "gameOffsetBottom": 0
+        ]
+        var changed = oldDefaults
+        changed["minSimilarity"] = 90
+        changed["waitBeforeTurn"] = 600
+        changed["clickWaitTime"] = "fast"
+        for (fineTune, minimum, beforeTurn) in [(oldDefaults, nil as Int?, 450), (changed, 90, 600)] {
+            var other = FgaPrefs()
+            other.battleConfigList = ["cfg-1", "cfg-2"]
+            other.recordScreen = true
+            var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(other)) as? [String: Any] ?? [:]
+            json["fineTune"] = fineTune
+            try JSONSerialization.data(withJSONObject: json).write(to: store.prefsURL)
+
+            let loaded = store.loadPrefs()
+            let ft = loaded.fineTune
+            try expect(loaded.battleConfigList == ["cfg-1", "cfg-2"] && loaded.recordScreen,
+                       "legacy Fine-Tune prefs must not reset the other settings")
+            try expect(ft.minSimilarity == minimum, "minSimilarity \(String(describing: ft.minSimilarity)) != \(String(describing: minimum))")
+            try expect(ft.mlbSimilarity == nil && ft.stageCounterSimilarity == nil && ft.npCardTypeSimilarity == nil
+                       && ft.npCardDetectionSimilarity == nil && ft.skillDelay == nil,
+                       "old default similarity and skill delay must become the engine default: \(ft)")
+            try expect(ft.waitBeforeTurn == beforeTurn && ft.waitBeforeCards == 1600 && ft.waitAfterOrderChange == 450
+                       && ft.clickWaitTime == 0 && ft.swipeWaitTime == 0,
+                       "old default waits must become the engine default: \(ft)")
+            try expect(ft.waitMultiplier == 100 && ft.servantDetailsWait == 500 && ft.clickDuration == 50
+                       && ft.clickDelay == 10 && ft.swipeMultiplier == 100 && ft.gameAreaMode == .default,
+                       "values that match the engine must stay: \(ft)")
+            try expect(ft.swipeDuration == FgaFineTunePrefs().swipeDuration, "a missing key must take its default")
+
+            try store.savePrefs(loaded)
+            let saved = try String(contentsOf: store.prefsURL, encoding: .utf8)
+            try expect(saved.contains("\"contract\" : 2"), "saved prefs must carry the contract version")
+            try expect(store.loadPrefs() == loaded, "migrated prefs must not change on reload")
+        }
+
+        // In the new format the old default values are explicit choices.
+        var explicit = FgaPrefs()
+        explicit.fineTune.minSimilarity = 80
+        explicit.fineTune.skillDelay = 500
+        explicit.fineTune.waitBeforeTurn = 500
+        explicit.fineTune.waitBeforeCards = 2000
+        explicit.fineTune.clickWaitTime = 300
+        try store.savePrefs(explicit)
+        try expect(store.loadPrefs().fineTune == explicit.fineTune,
+                   "explicit values equal to the old defaults must not be migrated again")
     }
 }
