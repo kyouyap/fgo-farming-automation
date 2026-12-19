@@ -1114,16 +1114,18 @@ def test_close_unknown_battle_refuses_other_pending_records(repo, profiles, pend
         assert not db.execute("select finished from runs where id='abcd01'").fetchone()[0]
 
 
-def test_budget_stop_extension_revision_and_recovery_options(repo, default_profile, binary, native_runner):
+@pytest.mark.parametrize('bounded', [False, True])
+def test_budget_stop_extension_revision_and_recovery_options(repo, default_profile, binary, native_runner, bounded):
     # The legacy fixture already has 11 wins. Preserve them and all 10 debits.
     profile = repo / 'examples/lancer-vi.yaml'
-    profile.write_text(re.sub(r"^apples: .*$", "apples: [{type: bronze, limit: 10}]", profile.read_text(), flags=re.M))
+    text = re.sub(r"^apples: .*$", "apples: [{type: bronze, limit: 10}]", profile.read_text(), flags=re.M)
+    profile.write_text(text.replace('runs: unlimited', 'runs: 12') if bounded else text)
     db = repo / '.local/runs.sqlite3'
     with sqlite3.connect(db) as con:
         data = json.loads(con.execute("select state from runs where id='test'").fetchone()[0])
         data.update(profile=run_profile(profile), digest='a' * 64, reason='[AP_NO_BUDGET] AP不足',
                     active=False, finished=False, wins=11, departure=11, last_victory=11,
-                    repeat_support_pending=True, usage={'counts': {'bronze': 10}})
+                    repeat_support_pending=not bounded, usage={'counts': {'bronze': 10}})
         con.execute("update runs set state=?,finished=0 where id='test'", (json.dumps(data),))
         con.execute("insert into events(id,departure,event) values ('test',11,'Stop(AP_NO_BUDGET)')")
     exe = repo / 'target/debug/fgo'
@@ -1148,7 +1150,8 @@ def test_budget_stop_extension_revision_and_recovery_options(repo, default_profi
     assert change(old, 'bronze', 4).returncode != 0
     assert change(after['unresolved']['revision'], 'bronze', 4).returncode != 0
     options = json.loads(subprocess.check_output([*base, 'resume-options'], text=True))
-    assert 'refill' in options['modes'] and 'repeat' in options['modes']
+    assert 'refill' in options['modes']
+    assert ('repeat' in options['modes']) is not bounded
     # Budget mutation only changes ledger. A second, deliberately selected
     # control operation may launch the fixture runner but must pin revision.
     launched = repo / '.local/mock-launches'
@@ -1168,24 +1171,25 @@ def test_budget_stop_extension_revision_and_recovery_options(repo, default_profi
         'resume', 'test', '--repeat-refill', '--expected-revision', str(after['unresolved']['revision'])]
 
 
-@pytest.mark.parametrize('fruit,limit,spent,wins,pending,expected', [
-    ('silver', 3, 1, 11, True, True),
-    ('gold', 2, 1, 11, True, True),
-    ('silver', 3, 3, 11, True, False),
-    ('gold', 2, 2, 11, True, False),
-    ('gold', 0, 0, 11, True, False),
-    ('silver', 3, 1, 12, True, False),
-    ('silver', 3, 1, 11, False, False),
+@pytest.mark.parametrize('fruit,limit,spent,wins,pending,last_victory,expected', [
+    ('silver', 3, 1, 11, True, 11, True),
+    ('gold', 2, 1, 11, True, 11, True),
+    ('silver', 3, 3, 11, True, 11, False),
+    ('gold', 2, 2, 11, True, 11, False),
+    ('gold', 0, 0, 11, True, 11, False),
+    ('silver', 3, 1, 12, True, 12, False),
+    ('silver', 3, 1, 11, False, 11, False),
+    ('silver', 3, 1, 11, True, 10, False),
 ])
 def test_bounded_refill_resume_keeps_explicit_original_fruit_budget(
-    repo, default_profile, binary, native_runner, fruit, limit, spent, wins, pending, expected,
+    repo, default_profile, binary, native_runner, fruit, limit, spent, wins, pending, last_victory, expected,
 ):
     profile = repo / 'examples/lancer-vi.yaml'
     text = re.sub(r"^apples: .*$", f"apples: [{{type: {fruit}, limit: {limit}}}]", profile.read_text(), flags=re.M)
     profile.write_text(text.replace('runs: unlimited', 'runs: 12'))
     update_run(repo, profile=run_profile(profile), digest='a' * 64, reason='手動停止',
                active=False, finished=False, wins=wins, departure=wins,
-               last_victory=wins, repeat_support_pending=pending, usage={'counts': {fruit: spent}})
+               last_victory=last_victory, repeat_support_pending=pending, usage={'counts': {fruit: spent}})
     exe = repo / 'target/debug/fgo'
     exe.parent.mkdir(parents=True)
     shutil.copy(native_runner, exe)

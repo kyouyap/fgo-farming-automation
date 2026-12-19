@@ -168,15 +168,22 @@ struct Run {
 }
 
 impl Run {
+    fn verified_repeat_from_victory(&self) -> bool {
+        self.repeat_support_pending
+            && self.wins > 0
+            && self.last_victory == Some(self.departure)
+    }
+
     fn origin_can_extend(&self, config: Option<&config::Quest>) -> bool {
         config.is_some_and(|q| {
             q.mirrored
                 && !q.confirm_departure
                 && (matches!(q.runs, Runs::Unlimited)
+                    || fgo::runner::bounded_exp_resume_profile(q, self.wins)
                     || fgo::runner::bounded_refill_resume_profile(
                         q,
                         self.wins,
-                        self.repeat_support_pending,
+                        self.verified_repeat_from_victory(),
                     ))
                 && q.repeat_slot_allowed(self.verified_party_slot)
         }) && self.loot_progress.is_none()
@@ -1029,7 +1036,8 @@ fn read_snapshot(
                         && fgo::runner::repeat_refill_available(
                             config,
                             run.wins,
-                            run.repeat_support_pending,
+                            run.verified_repeat_from_victory(),
+                            !run.apple_extensions.is_empty(),
                             &fgo::journal::extended_apples(&config.apples, &run.apple_extensions),
                             &run.usage,
                         )

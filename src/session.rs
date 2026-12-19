@@ -1736,7 +1736,10 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
             crate::runner::repeat_refill_available(
                 &q,
                 previous.as_ref().map_or(0, |r| r.wins),
-                previous.as_ref().is_some_and(|r| r.repeat_support_pending),
+                previous.as_ref().is_some_and(|r| {
+                    r.repeat_support_pending && r.wins > 0 && r.just_won()
+                }),
+                previous.as_ref().is_some_and(|r| !r.apple_extensions.is_empty()),
                 &q.apples,
                 previous.as_ref().map_or(&unused, |r| &r.usage),
             ) && first.capture_origins.is_some()

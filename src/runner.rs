@@ -69,8 +69,8 @@ pub fn bounded_exp_resume_profile(q: &Quest, wins: u64) -> bool {
 
 /// An explicit bounded resume may re-enter AP recovery only after the same
 /// run recorded that it was entering repeat, and only for ordinary fruits.
-pub fn bounded_refill_resume_profile(q: &Quest, wins: u64, repeat_support_pending: bool) -> bool {
-    repeat_support_pending
+pub fn bounded_refill_resume_profile(q: &Quest, wins: u64, verified_repeat_from_victory: bool) -> bool {
+    verified_repeat_from_victory
         && q.mirrored
         && !q.confirm_departure
         && !q.allow_quartz
@@ -89,7 +89,8 @@ pub fn bounded_refill_resume_profile(q: &Quest, wins: u64, repeat_support_pendin
 pub fn repeat_refill_available(
     q: &Quest,
     wins: u64,
-    repeat_support_pending: bool,
+    verified_repeat_from_victory: bool,
+    legacy_budget_extension: bool,
     apples: &[config::Apple],
     usage: &recovery::Usage,
 ) -> bool {
@@ -98,7 +99,8 @@ pub fn repeat_refill_available(
         && (q.natural_ap_wait_secs.is_some()
             || apples.iter().any(|apple| recovery::remaining(apple, usage) > 0))
         && (matches!(q.runs, Runs::Unlimited)
-            || bounded_refill_resume_profile(q, wins, repeat_support_pending))
+            || (legacy_budget_extension && bounded_exp_resume_profile(q, wins))
+            || bounded_refill_resume_profile(q, wins, verified_repeat_from_victory))
 }
 
 pub struct Runner {
