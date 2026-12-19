@@ -112,6 +112,18 @@ git add tests/data/offline_mcp.py tests/data/transport_parity.py tests/cli.rs
 git commit -m "test(mirror): run fail-closed transport cases on the fast path"
 ```
 
+### Task 2b（レビュー後の修正）: 応答喪失の記録継続と補正済みミラーの高速経路
+
+**Files:**
+- Modify: `tests/data/offline_mcp.py`、`tests/data/transport_parity.py`、`tests/cli.rs`
+
+- [ ] **Step 1:** `lost` では tap を記録した後も stdin の要求を記録し続け、応答だけを返さない。判定に「タップ1回、最後の要求が `tap`、stderr に `timed out`」を使う。
+- [ ] **Step 2:** `write_mirrored_list(prefix, fixture)` で合成した 868×440 の補正済みサポート一覧と手本を置く。`MIRRORED_CASES = {"mirrored-sent", "mirrored-moved", "mirrored-disconnected", "mirrored-changed"}`。4回目の status が最初のタップ直前の最終照合。`mirrored-sent` はタップ後の status を `Paused by the owner` にして止める。
+- [ ] **Step 3:** `compare_transports` は要求の列を完全一致で比べ、定型タップの場面では高速側の各タップが標準側に `"fgo_skip_report": true` を加えたものと一致することを求める。`mirrored-sent` ではタップが1回あること。
+- [ ] **Step 4:** `tests/cli.rs` の比較テストを `fast_transport_matches_standard_on_uncalibrated_taps`、`fast_transport_never_resends_a_lost_tap`、`fast_routine_taps_keep_the_final_check_on_a_calibrated_mirror` に分ける。
+- [ ] **Step 5: 感度を確かめる。** `send_guarded` の送信失敗時に再送を入れると `lost_tap_reply_is_never_resent` が、高速版の定型タップで照合を省くと `fast_routine_taps_keep_the_final_check_on_a_calibrated_mirror` が失敗することを確かめ、元に戻す。
+- [ ] **Step 6:** 画面スリープで止まらないよう `caffeinate -d -u cargo test --locked --test cli` で全場面（gui-* を含む）を通す。
+
 ### Task 3: 周回8操作をRetinaでも再生する
 
 **Files:**
@@ -163,4 +175,4 @@ cargo clippy --all-targets -- -D warnings
 git diff --check c481cb1b127404582ae5bf13250ec58dd303187b..HEAD
 ```
 
-`cargo fmt --check` は base の既存20 hunkだけで失敗し、新規差分が0であることを確認する。`cargo test --locked` の `monitor_confirms_each_departure_and_rejects_stale_or_cancelled_prompts` は画面スリープ中は base でも失敗する。失敗した場合は画面の状態を記録する。
+`cargo fmt --check` は base の既存20 hunkだけで失敗し、新規差分が0であることを確認する。`cargo test --locked` は `caffeinate -d -u` を付けて実行する（画面スリープ中はモニターの一時停止ゲートが入力を止め、gui-* の場面が進まない）。

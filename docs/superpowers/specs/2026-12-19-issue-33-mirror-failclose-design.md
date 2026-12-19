@@ -25,7 +25,7 @@
 
 ## 前提となる仕組み
 
-- 高速入力は `.local/mirroir-mcp-fast` があり、`FGO_STOCK_MIRROR` が未設定で、入力を許可した実行だけで選ばれる（`Mirror::open`）。CLI側の差は、照合済みの定型タップに `fgo_skip_report: true` を付けること（`CheckedIntent::report_mode`）だけ。サーバー側の差は、タップ後の文字認識と待機を省くこと（`scripts/mirror-fast.patch`）だけ。
+- 高速入力は `.local/mirroir-mcp-fast` があり、`FGO_STOCK_MIRROR` が未設定で、入力を許可した実行だけで選ばれる（`Mirror::open`）。CLI側の差は、照合済みの定型タップに `fgo_skip_report: true` を付けること（`CheckedIntent::report_mode`）だけ。定型タップ（`optional_report`）になるのは、`capture_origins` を持つ補正済みミラー（`mirrored: true`）の操作だけ。補正なしの Pick・Start などは高速版でも引数が変わらない。サーバー側の差は、タップ後の文字認識と待機を省くこと（`scripts/mirror-fast.patch`）だけ。
 - 送信直前の照合（`Mirror::send_guarded` → `CheckedIntent::verify_for_send`）は両方の入力で共通。最後の `status` でウインドウ番号・位置・寸法を比べ、新しい画像で承認時の観測値と一致を確かめてから送る。
 
 ## 既存の検証と欠けている条件
@@ -41,15 +41,18 @@
 | 確認後の画面変化 | `changed-dialog`、モニターの `gui-display`・`gui-geometry` | なし | 高速版が**欠けている** |
 | 接続断（送信直前の最後の status） | `recovered` は2回目のタップ後の接続断だけ | なし | **欠けている** |
 | 送信結果不明（応答の喪失）で再送しない | `mock_transport_has_one_send` は実際の送信経路が使わない `CheckedIntent::deliver` だけ | なし | **欠けている** |
+| 高速版の定型タップ（補正済みミラー）の送信直前照合 | 対象外（標準版は定型タップの引数を変えない） | `fast_mode_only_changes_verified_routine_taps` は `guard` と `verify_latest` の単体テストだけ。CLI・送信経路を通る結合テストはない | **欠けている** |
 | 古いフレーム | `stale_capture`、`final_frame_must_match_before_send` | `fast_mode_only_changes_verified_routine_taps`（最終照合のウインドウ変更） | 満たしている |
 | 認識競合 | `offline_replay.py` の曖昧なクラスタブ・手本、`servant_priority.rs`、`live_vision.rs` の矛盾するターン | 認識は入力方式と共通 | 満たしている |
-| 不鮮明な桁 | `picked_row_that_lost_ocr_values_is_reread_and_never_accepted_unread`、`verify_ap_rejections.py`、`action_frames.rs` | 認識は入力方式と共通 | 満たしている |
+| 不鮮明な桁 | `picked_row_that_lost_ocr_values_is_reread_and_never_accepted_unread`（OCRが欠けた行は読み直し、欠けたままなら送らない）、`tests/recovery.rs` の `reject_unsafe`（在庫が読めない、選択・数量が一致しない回復確認では確定しない）。`verify_ap_rejections.py` は非公開の回復画像が必要で `cargo test` に含まれない | 認識は入力方式と共通 | 満たしている |
 
 ## 比較案
 
 ### 案A：既存の模擬MCP・保存画像再生を拡張する（採用）
 
-- `tests/data/offline_mcp.py` に `disconnected`（送信直前の最後の status が接続断）と `lost`（タップ後に応答が届かない）を加える。同じ模擬サーバーを `.local/mirroir-mcp-fast` にも置き、標準と高速で同じシナリオを実行して、MCP要求の列・タップ引数・停止を比べる。
+- `tests/data/offline_mcp.py` に `disconnected`（送信直前の最後の status が接続断）と `lost`（タップの応答だけが届かない。模擬サーバーは以後も要求を記録し続け、応答しない）を加える。
+- 同じ模擬サーバーで、合成した補正済みミラー（868×440 pt、`mirrored: true`）のサポート一覧を加える。どの候補にも一致しないので、CLIは定型タップの `Scroll`（スクロールバーのタップ）を準備する。最初のタップを送る `mirrored-sent` と、送信直前に移動・接続断・一覧の変化が起きる `mirrored-moved`・`mirrored-disconnected`・`mirrored-changed` を作る。
+- 同じ模擬サーバーを `.local/mirroir-mcp-fast` にも置き、標準と高速で同じシナリオを実行して、MCP要求の列・タップ引数・停止を比べる。高速側のタップ引数は、定型タップにだけ `fgo_skip_report: true` が付き、他は標準と一致することを求める。
 - `tests/data/offline_replay.py` で周回の8操作をRetinaでも再生し、等倍と比べる。
 - `tests/mirror.rs` に補正済みミラーの15操作を等倍と2倍で比べる単体テストを加える。
 - 利点：本番コードを変えずに、実際のCLI・送信経路・認識経路をそのまま通す。既存の検証手順（`cargo test --locked`）に収まる。
@@ -74,8 +77,8 @@
 | 同じ保存フレームで倍率を変えても同じ操作領域を選ぶ | `replay_cli_plans_from_real_pngs_without_a_device`（`offline_replay.py`：周回8操作をRetinaでも再生し、操作・確認フレーム・座標が等倍と完全一致）。`calibrated_mirror_selects_the_same_window_point_at_one_x_and_retina`（`tests/mirror.rs`：補正済みミラーの15操作） |
 | ウインドウ移動と再接続で対象を再照合する | 既存 `moving_the_window_blocks_a_prepared_tap`、`mission_control_requires_a_fresh_capture_without_resending`。追加 `disconnect_at_the_final_status_blocks_a_prepared_tap`。実機での移動・再接続は実機未検証 |
 | 認識競合・不鮮明な桁・古いフレームで誤タップ0 | 既存テスト（上の表）。認識と照合は入力方式と共通 |
-| 接続断・確認前後の不一致で二重送信と誤タップ0 | 追加 `disconnect_at_the_final_status_blocks_a_prepared_tap`、`lost_tap_reply_is_never_resent`。既存 `changed_dialog_at_final_status_blocks_a_prepared_tap` |
-| 高速化でこの条件を省かない | 追加 `fast_transport_keeps_every_fail_closed_check`（`scale`、`moved`、`changed-dialog`、`recovered`、`disconnected`、`lost` を標準と高速で実行し、MCP要求の列、タップ引数、停止が一致。高速側は高速版の起動を確認） |
+| 接続断・確認前後の不一致で二重送信と誤タップ0 | 追加 `disconnect_at_the_final_status_blocks_a_prepared_tap`（接続断の status の後は画像を取得せず、取得時の診断 `[MIRROR_CONNECTION]` も出ない。送信直前の照合で止まったことを示す）、`lost_tap_reply_is_never_resent`（応答のないタップを15秒の応答待ちで打ち切り、再送も再取得もしない）。既存 `changed_dialog_at_final_status_blocks_a_prepared_tap` |
+| 高速化でこの条件を省かない | 追加 `fast_routine_taps_keep_the_final_check_on_a_calibrated_mirror`（補正済みミラーの定型タップ。高速版では `fgo_skip_report` 付きで1回だけ送り、移動・接続断・一覧の変化では標準と同じ位置で止まる）、`fast_transport_matches_standard_on_uncalibrated_taps`（`scale`、`moved`、`changed-dialog`、`recovered`、`disconnected` で Pick・Start が標準と完全一致）、`fast_transport_never_resends_a_lost_tap`。高速側は高速版の起動を毎回確認 |
 
 ## テストで見つかった事項
 
@@ -92,6 +95,13 @@
 
 `monitor_confirms_each_departure_and_rejects_stale_or_cancelled_prompts` は base でも失敗する。周回モニターの一時停止ゲートは `CGDisplayIsAsleep` が真の間 `DisplaySleep` として入力を止める（`src/session/monitor_pause.rs`）。検証したMacは画面がスリープ中で、`gui-approve` が確認待ちに進まず20秒で失敗した。安全装置どおりの動作で、テストを通すための回避経路は入れない。画面が点いた状態での再実行を人間に依頼する。
 
+## レビュー後の修正（2026-12-19）
+
+独立レビューで次の2点を指摘され、同じブランチで直した。
+
+- `lost` の模擬サーバーがタップ直後に終了していたため、その後にCLIが再送・再取得しても記録に残らず、検証になっていなかった。応答だけを止めて要求の記録を続けるように直した。`send_guarded` に再送を一時的に入れると2回目のタップを検出して失敗することを確かめ、元に戻した。
+- 高速版の比較が補正なしの Pick・Start だけで、高速版でだけ引数が変わる定型タップの経路を通っていなかった。補正済みミラーの場面を加えた。高速版で定型タップの照合を省く変更を一時的に入れると `mirrored-sent` の比較で失敗することを確かめ、元に戻した。
+
 ## 関連する既存判断
 
 - `docs/epic2/decisions.tsv`：2026-12-15T22:27:16+09:00 #4「実機と保存PNGで判断処理を共有／送信直前の再照合も検証する」（`offline_replay.py`）。2026-12-15T15:11:00Z #17「開始時に設定と履歴を再照合」（`offline_mcp.py`）。今回はこの2つの検証手段を拡張する。判断は変えない。
@@ -106,4 +116,4 @@
 - 補正済みミラー（`mirrored: true`）の認識を等倍と2倍の実画像で比べること。手元の非公開画像が必要な `padded_window_preserves_decisions_and_offsets_all_origins` は `--ignored` のため未実行。
 - 高速版サーバーの実機での応答時間と、タップ後の報告を省いたときの画面遷移の待ち。演出中の入力やスキルの二重使用がないこと。
 - 最後の画面取得から送信までの瞬間的な画面変化。取得と送信は別の処理で、模擬MCPでは再現できない。
-- 送信結果が不明なまま停止した後の再起動と精算。
+- 送信結果が不明なまま停止した後の再起動と精算。#33 ではテストを追加しない（台帳テストの範囲）。
