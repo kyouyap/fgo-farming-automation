@@ -142,7 +142,7 @@ Swift に「エンジン既定値・対象ごとの下限・範囲」の表を�
   - `stage_counter`: ミラーリングのWave・ターン数字 98.5%（`mod.rs` の WAVE/TURN）、演出中のWave数字 93%・ターン数字 85%（`animation.rs`）、演出中の戦闘表示 94%、演出中のターン文字 98%、通常表示のWave文字 95%・ターン文字 90%（`controls.rs`）
   - `np_card_type`: ミラーリングの宝具カード色 95%（`cards.rs`）、サーヴァント詳細の宝具色 97%（`details.rs`）
   - `np_card_detection`: ミラーリングの宝具 86%（`cards.rs` 2箇所）、通常表示の宝具 94%（`layout.rs`）
-- `effect`: 未設定は `default`。設定時、その項目の対象で `effective > default` の数が0なら `none`、全部なら `all`、それ以外は `partial`。
+- `effect`: 未設定は `default`。設定時は「その項目を外した場合」と比べて実効値が上がる対象を数える（`minimum` は全対象、他の項目はその項目の対象）。0なら `none`、数えた対象すべてなら `all`、それ以外は `partial`。例: `minimum: 80` は凸判定を70→80に上げるので `none` ではない。`minimum: 90, mlb: 50` の `mlb` は外しても実効値が変わらないので `none`。
 - `np_color_check` は `similarity.checks_np_type()`。真のとき、手本 `np-N-arts/buster/quick.png` が必要（手本が無ければ `fgo check`（catalog 登録時）と `fgo run` が既存の catalog 検査で拒否する）。
 - 待機の行: 全体倍率、ターン開始前、攻撃ボタン後、交代決定後、サーヴァント詳細を開いた後、スキル後（未設定時はマスター2300ms・サーヴァント100msの2行。演出スキップ有効時は演出確認後すぐ進むことを `label` に書く）、タップ後の追加、スワイプ後の追加。`effective_ms = Timing::scaled(configured or 既定)`。
 - 録画の `summary` は `src/session/recording/screen.rs` の定数（320×180、250ms間隔=毎秒4枚、240枚=60秒、全画面は1分ごと最大60ファイル）を `pub(crate)` にして組み立てる。
