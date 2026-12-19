@@ -131,8 +131,33 @@ enum FgaOverlayGeometry {
 struct FgaDebugBox: Identifiable, Equatable {
     let id: String
     let label: String
-    let normalizedRect: CGRect // x,y,w,h in 0...1 top-left coordinates
+    let normalizedRect: CGRect // x,y,w,h divided by the capture width, top-left origin
     let color: NSColor
+}
+
+extension FgaDebugBox {
+    /// Rectangles in capture pixels, divided by the capture width on both
+    /// axes as `FarmRecognitionArea.position` scales them. A matched check is
+    /// green, an unmatched one red and a region without a check blue.
+    static func boxes(
+        pixelWidth: CGFloat,
+        regions: [(id: String, label: String, rect: CGRect, matched: Bool?)]
+    ) -> [FgaDebugBox] {
+        guard pixelWidth > 0 else { return [] }
+        return regions.map { region in
+            FgaDebugBox(
+                id: region.id,
+                label: region.label,
+                normalizedRect: CGRect(
+                    x: region.rect.origin.x / pixelWidth,
+                    y: region.rect.origin.y / pixelWidth,
+                    width: region.rect.size.width / pixelWidth,
+                    height: region.rect.size.height / pixelWidth
+                ),
+                color: region.matched.map { $0 ? NSColor.systemGreen : .systemRed } ?? .systemBlue
+            )
+        }
+    }
 }
 
 final class FgaOverlayController: ObservableObject {
@@ -188,6 +213,12 @@ final class FgaOverlayController: ObservableObject {
     func setDebugBoxes(_ boxes: [FgaDebugBox]) {
         debugBoxes = boxes
         syncDebugPanel()
+    }
+
+    /// Debug mode is on, the service runs, and there are boxes and a
+    /// mirroring window to draw them over.
+    var isShowingDebugPanel: Bool {
+        debugMode && state != .stopped && !debugBoxes.isEmpty && mirrorFrame != nil
     }
 
     func presentDialog<Content: View>(title: String, size: CGSize = CGSize(width: 420, height: 520), @ViewBuilder content: () -> Content) {
@@ -299,7 +330,7 @@ final class FgaOverlayController: ObservableObject {
     }
 
     private func syncDebugPanel() {
-        guard debugMode, state != .stopped, !debugBoxes.isEmpty, let mirror = mirrorFrame else {
+        guard isShowingDebugPanel, let mirror = mirrorFrame else {
             debugPanel?.orderOut(nil)
             return
         }
@@ -383,10 +414,11 @@ private struct FgaDebugOverlayView: View {
         GeometryReader { geo in
             ZStack(alignment: .topLeading) {
                 ForEach(boxes) { box in
+                    // Boxes are normalized by the capture width on both axes.
                     let x = box.normalizedRect.origin.x * geo.size.width
-                    let y = box.normalizedRect.origin.y * geo.size.height
+                    let y = box.normalizedRect.origin.y * geo.size.width
                     let w = box.normalizedRect.size.width * geo.size.width
-                    let h = box.normalizedRect.size.height * geo.size.height
+                    let h = box.normalizedRect.size.height * geo.size.width
                     Rectangle()
                         .stroke(Color(box.color), lineWidth: 2)
                         .frame(width: max(2, w), height: max(2, h))

@@ -1,6 +1,7 @@
 //! All input paths converge here. Read-only inspection never calls send.
 pub mod confirmation;
 mod fga_loot;
+mod fine_tune;
 mod import_turns;
 mod migrate;
 pub mod monitor_pause;
@@ -55,6 +56,8 @@ pub enum Command {
     ImportTurns { skill_command: String },
     /// Compile monitor reward settings from stdin JSON without touching a device
     FgaLootPolicy,
+    /// Compile monitor Fine-Tune settings from stdin JSON and report the engine's effective values
+    FgaFineTune,
     /// Print the quest notes exactly as parsed from the YAML
     Notes { yaml: PathBuf },
     /// Read one frame, or classify a saved PNG offline
@@ -1460,6 +1463,12 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
             std::io::Write::write_all(&mut std::io::stdout().lock(), yaml.as_bytes())?;
             return Ok(ExitCode::SUCCESS);
         }
+        Command::FgaFineTune => {
+            let mut report = fine_tune::run(std::io::stdin().lock())?;
+            report.push('\n');
+            std::io::Write::write_all(&mut std::io::stdout().lock(), report.as_bytes())?;
+            return Ok(ExitCode::SUCCESS);
+        }
         Command::ImportTurns { skill_command } => {
             let yaml = import_turns::yaml(skill_command)?;
             std::io::Write::write_all(&mut std::io::stdout().lock(), yaml.as_bytes())?;
@@ -1816,20 +1825,10 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
     if live.monitor_stop.is_some() {
         live.vision.recognition_area = Some(recognition_area::Publisher::new());
     }
-    if runner.q.diagnostic_frames > 0 {
-        live.diagnostics = Some(recording::Recorder::new(root, runner.q.diagnostic_frames));
-        live.vision.capture_diagnostics = true;
-    }
-    if runner.q.record_screen {
-        live.vision.screen_movie = Some(recording::ScreenMovie::new(
-            runner
-                .q
-                .record_window
-                .unwrap_or(config::RecordWindow::First),
-            runner.q.record_scope,
-            root,
-        ));
-    }
+    let (diagnostics, screen_movie) = recording::opted_in(&runner.q, root);
+    live.vision.capture_diagnostics |= diagnostics.is_some();
+    live.diagnostics = diagnostics;
+    live.vision.screen_movie = screen_movie;
     let outcome = drive(&mut live, &mut runner, &mut j, &cancel);
     if let Some(area) = live.vision.recognition_area.as_mut() {
         area.clear();
