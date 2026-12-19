@@ -637,6 +637,9 @@ enum FgaYamlCompiler {
             NSError(domain: "FgaCardPolicy", code: 1, userInfo: [NSLocalizedDescriptionKey: "Wave \(wave)：\(message)"])
         }
         guard (1...255).contains(waveCount) else { throw fail(waveCount, "Wave数が不正です。") }
+        if config.shuffleCards != .none && !(1...waveCount).contains(config.shuffleCardsWave) {
+            throw fail(config.shuffleCardsWave, "シャッフル対象に指定された Wave はありません。対象を Wave 1〜\(waveCount) に変更するか、シャッフルを無効にしてください。")
+        }
         let priorities = row(config.cardPriority)
         let chains = row(config.chainPriority)
         let owners = row(config.servantPriority)
@@ -760,6 +763,11 @@ enum FgaYamlCompiler {
         var captured: [String] = []
         var active = false
         for line in lines {
+            // Rust's import-turns serializer emits valid indentationless YAML sequences.
+            if active && (line == "-" || line.hasPrefix("- ") || line.hasPrefix("-\t")) {
+                captured.append(line)
+                continue
+            }
             if !line.hasPrefix(" ") && !line.hasPrefix("\t") && !line.trimmingCharacters(in: .whitespaces).isEmpty && !line.hasPrefix("#") {
                 if active { break }
                 if line.hasPrefix("\(key):") {

@@ -152,7 +152,7 @@ struct FgaBattleConfigDetailView: View {
                     }
                 }
                 if draft.shuffleCards != .none {
-                    Stepper("シャッフル対象 Wave: \(draft.shuffleCardsWave)", value: $draft.shuffleCardsWave, in: 1...5)
+                    Stepper("シャッフル対象 Wave: \(draft.shuffleCardsWave)", value: $draft.shuffleCardsWave, in: 1...(knownCardEditorSteps == nil ? 255 : cardEditorWaveCount))
                 }
             }
 
@@ -291,9 +291,13 @@ struct FgaBattleConfigDetailView: View {
         )
     }
 
+    private var knownCardEditorSteps: [FgaSkillStep]? {
+        guard !draft.skillCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return try? FgaSkillCommandParser.parse(draft.skillCommand)
+    }
+
     private var cardEditorWaveCount: Int {
-        let steps = (try? FgaSkillCommandParser.parse(draft.skillCommand)) ?? []
-        return min(255, 1 + steps.filter { $0 == .nextWave }.count)
+        min(255, 1 + (knownCardEditorSteps ?? []).filter { $0 == .nextWave }.count)
     }
 
     private func cardPriorityEditor(_ value: Binding<String>, title: String) -> some View {
@@ -318,8 +322,19 @@ struct FgaBattleConfigDetailView: View {
     }
 
     @ViewBuilder private var cardPolicyPreview: some View {
+        if let steps = knownCardEditorSteps {
+            verifiedCardPolicyPreview(steps)
+        } else if draft.skillCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            Text("スキルコマンドが空です。Wave 数とオーダーチェンジは実行時にベース設定を参照するため、この画面では未確認です。")
+                .font(.caption).foregroundStyle(.secondary)
+        } else {
+            Text("スキルコマンドを解析できないため、実行ルールは未確認です。先に構文エラーを修正してください。")
+                .font(.caption).foregroundStyle(.red)
+        }
+    }
+
+    @ViewBuilder private func verifiedCardPolicyPreview(_ steps: [FgaSkillStep]) -> some View {
         let result: Result<[FgaYamlCompiler.BattleCardPolicy], Error> = Result {
-            let steps = (try? FgaSkillCommandParser.parse(draft.skillCommand)) ?? []
             let hasSwap = steps.contains { if case .orderChange = $0 { return true }; return false }
             return try FgaYamlCompiler.battleCardPolicies(
                 draft, waveCount: cardEditorWaveCount, tracksOriginalOwners: hasSwap
