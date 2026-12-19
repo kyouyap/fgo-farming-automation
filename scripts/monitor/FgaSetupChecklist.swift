@@ -385,16 +385,26 @@ struct FgaModeDetection: Equatable {
 
     static func interpret(status: Int32, stdout: Data, stderr: Data) -> FgaModeDetection {
         guard status == 0 else {
-            // anyhow prints "Error: <reason>", then a blank line and "Caused by:" lines.
-            let reason = String(decoding: stderr, as: UTF8.self)
+            // anyhow prints "Error: <reason>", then a blank line, "Caused by:" and the causes,
+            // numbered "N: " when there are several. The last one is the deepest cause.
+            let lines = String(decoding: stderr, as: UTF8.self)
                 .components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+            let causedBy = lines.firstIndex(of: "Caused by:")
+            let reason = lines[..<(causedBy ?? lines.endIndex)]
                 .lazy
                 .map { line -> String in
-                    let text = line.trimmingCharacters(in: .whitespaces)
-                    return text.hasPrefix("Error:") ? text.dropFirst("Error:".count).trimmingCharacters(in: .whitespaces) : text
+                    line.hasPrefix("Error:") ? line.dropFirst("Error:".count).trimmingCharacters(in: .whitespaces) : line
                 }
                 .first { !$0.isEmpty }
-            return FgaModeDetection(outcome: .unknownScreen(reason ?? "画面判別が終了コード \(status) で終了しました"))
+            let cause = causedBy
+                .flatMap { index in lines[(index + 1)...].last { !$0.isEmpty } }
+                .map { $0.replacingOccurrences(of: #"^\d+:\s*"#, with: "", options: .regularExpression) }
+            var text = reason ?? "画面判別が終了コード \(status) で終了しました"
+            if let cause, !cause.isEmpty {
+                text += "（原因: \(cause)）"
+            }
+            return FgaModeDetection(outcome: .unknownScreen(text))
         }
         guard let object = (try? JSONSerialization.jsonObject(with: stdout)) as? [String: Any] else {
             return FgaModeDetection(outcome: .unknownScreen("画面判別の結果を読み取れません"))

@@ -20,6 +20,8 @@ final class FgaAppCoordinator: ObservableObject {
     @Published var gatedConfigId: String? = nil
     @Published var gatedPanelMode: FgaScriptMode? = nil
     @Published var pendingSafetyPrompt: (snapshot: Snapshot, selection: Selection)? = nil
+    @Published var safetyPromptError: String = ""
+    @Published private(set) var answeredSafetyChallenge: String? = nil
     @Published var pendingUnresolved: (snapshot: Snapshot, selection: Selection)? = nil
     @Published var settlementError: String = ""
     @Published var summaryMessage: String? = nil
@@ -346,7 +348,34 @@ final class FgaAppCoordinator: ObservableObject {
 
     func resumeActiveRun() {
         guard runControls.canResume, let snap = activeSnapshot, let target = controlSelection else { return }
+        // Read again at send time, as Monitor.control does; never a prompting API.
+        if let problem = Self.startPermissionProblem(screenCapture: CGPreflightScreenCaptureAccess(),
+                                                     accessibility: AXIsProcessTrusted()) {
+            statusBanner = problem
+            return
+        }
         sendFarmControl("continue", snapshot: snap, selection: target)
+    }
+
+    /// Sends the answer to the shown safety prompt. The prompt stays pending until
+    /// farm-status stops asking, so the dialog can be reopened but not answered twice.
+    func answerSafetyPrompt(approve: Bool) {
+        guard let item = pendingSafetyPrompt, let prompt = item.snapshot.confirmation,
+              answeredSafetyChallenge != prompt.challenge else { return }
+        let mode = approve ? prompt.kind.approveMode : prompt.kind.rejectMode
+        guard Monitor.controlArguments(mode, item.snapshot, item.selection) != nil else {
+            safetyPromptError = "この確認に回答できません。今すぐ停止するか、起動元で確認してください。"
+            return
+        }
+        safetyPromptError = ""
+        answeredSafetyChallenge = prompt.challenge
+        sendFarmControl(mode, snapshot: item.snapshot, selection: item.selection)
+        overlay.dismissDialog()
+    }
+
+    func reopenSafetyPrompt() {
+        guard pendingSafetyPrompt != nil else { return }
+        presentSafetyConfirmationModal()
     }
 
     /// Saves the tapped config as this server's selection, as launchBattle does,
@@ -867,11 +896,20 @@ final class FgaAppCoordinator: ObservableObject {
 
         if let prompt = snap.confirmation {
             if pendingSafetyPrompt?.snapshot.confirmation?.challenge != prompt.challenge {
-                pendingSafetyPrompt = (snap, selection)
-                presentSafetyConfirmationModal()
+                // A run started from the start dialog has no run id; answers go to the prompt's run.
+                if let run = FgaRunControls.controlRun(selectionRun: selection.run, selectionProfile: selection.profile.path,
+                                                       snapshotRun: snap.runId, snapshotProfile: snap.profile) {
+                    pendingSafetyPrompt = (snap, Selection(profile: selection.profile, run: run))
+                    safetyPromptError = ""
+                    presentSafetyConfirmationModal()
+                } else {
+                    statusBanner = "安全確認の対象の実行を特定できません。起動元で確認するか、停止してください。"
+                }
             }
         } else if pendingSafetyPrompt != nil {
             pendingSafetyPrompt = nil
+            answeredSafetyChallenge = nil
+            safetyPromptError = ""
         }
 
         switch lifecycleEvent {
@@ -1036,6 +1074,7 @@ final class FgaAppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "この周回で停止", action: #selector(menuStopAfterRun), keyEquivalent: "")
         menu.addItem(withTitle: "実行中の自動操作を停止", action: #selector(menuStopRun), keyEquivalent: ".")
         menu.addItem(withTitle: "停止理由と再開を開く", action: #selector(menuReopenStoppedRun), keyEquivalent: "")
+        menu.addItem(withTitle: "安全確認を開く", action: #selector(menuReopenSafetyPrompt), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "終了", action: #selector(menuQuit), keyEquivalent: "q")
         for mi in menu.items { mi.target = self }
@@ -1054,6 +1093,7 @@ final class FgaAppDelegate: NSObject, NSApplicationDelegate {
     @objc private func menuStopAfterRun() { coordinator.sendStopAfterThisRun(true) }
     @objc private func menuStopRun() { coordinator.stopActiveRun() }
     @objc private func menuReopenStoppedRun() { coordinator.reopenStoppedRun() }
+    @objc private func menuReopenSafetyPrompt() { coordinator.reopenSafetyPrompt() }
     @objc private func menuQuit() {
         coordinator.stopService()
         NSApp.terminate(nil)
@@ -1079,6 +1119,8 @@ extension FgaAppDelegate: NSMenuItemValidation {
             return controls.canStop
         case #selector(menuReopenStoppedRun):
             return coordinator.pendingUnresolved != nil
+        case #selector(menuReopenSafetyPrompt):
+            return coordinator.pendingSafetyPrompt != nil
         default:
             return true
         }

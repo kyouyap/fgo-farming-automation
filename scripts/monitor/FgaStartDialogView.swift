@@ -523,25 +523,35 @@ struct FgaSafetyConfirmationModal: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if let item = coordinator.pendingSafetyPrompt, let prompt = item.snapshot.confirmation {
+                let answered = coordinator.answeredSafetyChallenge == prompt.challenge
                 Label(prompt.kind.approval.heading, systemImage: "exclamationmark.triangle.fill")
                     .font(.headline)
                     .foregroundColor(.orange)
                 Text(prompt.kind.title).font(.subheadline.bold())
                 Text(prompt.kind.approval.detail).font(.callout).foregroundColor(.secondary)
+                if answered {
+                    Text("回答を送信しました。周回エンジンの処理を待っています。")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                if !coordinator.safetyPromptError.isEmpty {
+                    Text(coordinator.safetyPromptError)
+                        .font(.caption)
+                        .foregroundColor(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Spacer()
                 HStack {
                     Button("却下して停止", role: .destructive) {
-                        coordinator.sendFarmControl(prompt.kind.rejectMode, snapshot: item.snapshot, selection: item.selection)
-                        coordinator.pendingSafetyPrompt = nil
-                        coordinator.overlay.dismissDialog()
+                        coordinator.answerSafetyPrompt(approve: false)
                     }
+                    .disabled(answered)
                     Spacer()
                     Button(prompt.kind.approval.button) {
-                        coordinator.sendFarmControl(prompt.kind.approveMode, snapshot: item.snapshot, selection: item.selection)
-                        coordinator.pendingSafetyPrompt = nil
-                        coordinator.overlay.dismissDialog()
+                        coordinator.answerSafetyPrompt(approve: true)
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(answered)
                 }
             } else {
                 Text("確認待ちはありません。").foregroundColor(.secondary)

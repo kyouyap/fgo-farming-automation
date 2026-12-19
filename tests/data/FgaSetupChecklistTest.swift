@@ -310,10 +310,15 @@ enum FgaSetupChecklistTest {
         precondition(recognition.detail?.contains("画面判別用") == true)
         precondition(friend.detail?.contains("画面判別用") != true)
 
-        // Review Focus 1: anyhow's multi-line failure keeps only the first reason.
+        // Review Focus 1: anyhow's multi-line failure keeps the first reason and adds the deepest cause.
         let failed = interpret(1, "", "Error: 登録済みの画面に一致しません\n\nCaused by:\n    x")
-        precondition(failed.outcome == .unknownScreen("登録済みの画面に一致しません"), "failure: \(failed.outcome)")
-        precondition(failed.detail == "登録済みの画面に一致しません")
+        precondition(failed.outcome == .unknownScreen("登録済みの画面に一致しません（原因: x）"), "failure: \(failed.outcome)")
+        precondition(failed.detail == "登録済みの画面に一致しません（原因: x）")
+        let chained = interpret(1, "", "Error: 画面を読み取れません\n\nCaused by:\n    0: 画像を保存できません\n    1: 権限がありません\n")
+        precondition(chained.outcome == .unknownScreen("画面を読み取れません（原因: 権限がありません）"),
+                     "several causes: \(chained.outcome)")
+        precondition(interpret(1, "", "Error: 一致しません\n").outcome == .unknownScreen("一致しません"),
+                     "no cause section adds nothing")
         precondition(isUnknown(interpret(2, "", "")), "a silent failure is still an unknown screen")
         precondition(isUnknown(interpret(1, #"{"mode":"battle"}"#, "Error: x")), "a failure never trusts stdout")
 

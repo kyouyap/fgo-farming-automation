@@ -244,6 +244,9 @@ struct FgaHomeView: View {
                         .disabled(!controls.canStopAfterRun)
                 }
             }
+            if coordinator.pendingSafetyPrompt != nil {
+                Button("安全確認を開く") { coordinator.reopenSafetyPrompt() }
+            }
             if let note = controls.note {
                 Text(note)
                     .font(.caption)
