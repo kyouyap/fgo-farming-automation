@@ -67,6 +67,40 @@ pub fn bounded_exp_resume_profile(q: &Quest, wins: u64) -> bool {
         && matches!(q.runs, Runs::Count(limit) if wins < limit)
 }
 
+/// An explicit bounded resume may re-enter AP recovery only after the same
+/// run recorded that it was entering repeat, and only for ordinary fruits.
+pub fn bounded_refill_resume_profile(q: &Quest, wins: u64, repeat_support_pending: bool) -> bool {
+    repeat_support_pending
+        && q.mirrored
+        && !q.confirm_departure
+        && !q.allow_quartz
+        && q.command_spell.is_none()
+        && q.apples.iter().all(|a| {
+            matches!(
+                a.kind,
+                config::Fruit::Bronze | config::Fruit::Silver | config::Fruit::Gold
+            )
+        })
+        && matches!(q.runs, Runs::Count(limit) if wins < limit)
+}
+
+/// Shared by the monitor and the CLI. Check the effective, per-fruit limits,
+/// not whether this run had to increase a limit before stopping.
+pub fn repeat_refill_available(
+    q: &Quest,
+    wins: u64,
+    repeat_support_pending: bool,
+    apples: &[config::Apple],
+    usage: &recovery::Usage,
+) -> bool {
+    q.mirrored
+        && !q.confirm_departure
+        && (q.natural_ap_wait_secs.is_some()
+            || apples.iter().any(|apple| recovery::remaining(apple, usage) > 0))
+        && (matches!(q.runs, Runs::Unlimited)
+            || bounded_refill_resume_profile(q, wins, repeat_support_pending))
+}
+
 pub struct Runner {
     manual_party: Option<Box<Observation>>,
     pub q: Quest,

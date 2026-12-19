@@ -1166,3 +1166,46 @@ def test_budget_stop_extension_revision_and_recovery_options(repo, default_profi
         time.sleep(.01)
     assert launched.read_text().splitlines() == [
         'resume', 'test', '--repeat-refill', '--expected-revision', str(after['unresolved']['revision'])]
+
+
+@pytest.mark.parametrize('fruit,limit,spent,wins,pending,expected', [
+    ('silver', 3, 1, 11, True, True),
+    ('gold', 2, 1, 11, True, True),
+    ('silver', 3, 3, 11, True, False),
+    ('gold', 2, 2, 11, True, False),
+    ('gold', 0, 0, 11, True, False),
+    ('silver', 3, 1, 12, True, False),
+    ('silver', 3, 1, 11, False, False),
+])
+def test_bounded_refill_resume_keeps_explicit_original_fruit_budget(
+    repo, default_profile, binary, native_runner, fruit, limit, spent, wins, pending, expected,
+):
+    profile = repo / 'examples/lancer-vi.yaml'
+    text = re.sub(r"^apples: .*$", f"apples: [{{type: {fruit}, limit: {limit}}}]", profile.read_text(), flags=re.M)
+    profile.write_text(text.replace('runs: unlimited', 'runs: 12'))
+    update_run(repo, profile=run_profile(profile), digest='a' * 64, reason='手動停止',
+               active=False, finished=False, wins=wins, departure=wins,
+               last_victory=wins, repeat_support_pending=pending, usage={'counts': {fruit: spent}})
+    exe = repo / 'target/debug/fgo'
+    exe.parent.mkdir(parents=True)
+    shutil.copy(native_runner, exe)
+    (repo / '.local/digest').write_text('a' * 64 + '\n')
+    args = [binary, '--root', repo, '--profile', profile, '--run', 'test']
+    options = json.loads(subprocess.check_output([*args, 'resume-options'], text=True))
+    assert ('refill' in options['modes']) is expected
+    if not expected:
+        assert not (repo / '.local/mock-launches').exists()
+        return
+    shown = json.loads(subprocess.check_output(args, text=True))
+    assert shown['budgets'][0]['left'] == limit - spent
+    assert shown['budgets'][0]['kind'] == fruit
+    assert shown['wins'] == shown['departures'] == wins
+    revision = str(shown['unresolved']['revision'])
+    subprocess.check_call([*args, 'control', 'test', str(options['pid']), 'refill', '--revision', revision])
+    launched = repo / '.local/mock-launches'
+    for _ in range(100):
+        if launched.exists():
+            break
+        time.sleep(.01)
+    assert launched.read_text().splitlines() == [
+        'resume', 'test', '--repeat-refill', '--expected-revision', revision]

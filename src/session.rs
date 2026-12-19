@@ -1586,7 +1586,6 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
     };
     let yaml = fs::read_to_string(&path).with_context(|| path.display().to_string())?;
     let (mut q, cat, digest) = load_yaml(&yaml, root, matches!(cmd, Command::Inspect { .. }))?;
-    let mut expanded_ap_budget = false;
     if let Command::Resume {
         id,
         expected_revision,
@@ -1601,7 +1600,6 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         ensure!(previous.digest == digest, "設定・手本が変更されています");
         if !previous.apple_extensions.is_empty() {
             q.apples = crate::journal::extended_apples(&q.apples, &previous.apple_extensions);
-            expanded_ap_budget = true;
         }
     }
     if let Command::Run {
@@ -1729,19 +1727,19 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         }
     );
     if refill {
+        let previous = match &cmd {
+            Command::Resume { id, .. } => Some(j.get(id)?),
+            _ => None,
+        };
+        let unused = crate::recovery::Usage::default();
         ensure!(
-            q.mirrored
-                && !q.confirm_departure
-                && (q.apples.iter().any(|a| a.limit > 0) || q.natural_ap_wait_secs.is_some())
-                && (matches!(q.runs, config::Runs::Unlimited)
-                    || (expanded_ap_budget
-                        && match &cmd {
-                            Command::Resume { id, .. } => {
-                                crate::runner::bounded_exp_resume_profile(&q, j.get(id)?.wins)
-                            }
-                            _ => false,
-                        }))
-                && first.capture_origins.is_some()
+            crate::runner::repeat_refill_available(
+                &q,
+                previous.as_ref().map_or(0, |r| r.wins),
+                previous.as_ref().is_some_and(|r| r.repeat_support_pending),
+                &q.apples,
+                previous.as_ref().map_or(&unused, |r| &r.usage),
+            ) && first.capture_origins.is_some()
                 && matches!(first.screen.as_str(), "refill_top" | "refill"),
             "連続出撃のAP不足画面が必要です"
         );
