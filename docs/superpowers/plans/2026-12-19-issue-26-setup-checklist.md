@@ -12,15 +12,15 @@
 
 ## Global Constraints
 
-- 作業はすべて `/Users/takuya.ogata/orca/fgo-farming-automation/.worktrees/issue-26-setup-checklist` で行う。
+- 作業はすべて `<worktree>`（この Issue 用の git worktree）で行う。
 - 表示文言は日本語。本家の設定キー名は既存どおり括弧で併記してよい。
 - テストで OS 権限を要求・変更しない（`CGRequestScreenCaptureAccess`、`AXIsProcessTrustedWithOptions` の prompt を呼ばない）。`FgaSetupProbe` はテストから呼ばない。
 - Rust のコードは変更しない。
 - `@State` を含むファイルはシム経由でしか型検査できない。新しい判定ロジックは `FgaSetupChecklist.swift`（`@State` なし）に置く。
 - #25 と同じ行の変更は `install.sh` の `swiftc` 行と `tests/monitor_offline.sh` の件数行だけにする。`FgaOverlayController.swift`・`FgaModels.swift`・`FgaMoreOptionsView.swift`・`FgaYamlCompiler.swift` は変更しない。
 - Swift 単体テストの実行形（`tests/monitor_offline.sh` の `compile_test` と同じ）:
-  `/usr/bin/swiftc -swift-version 5 -warnings-as-errors -module-cache-path "$S/modules" scripts/monitor/{FgaModels,FgaOverlayController,MonitorStart,FgaSetupChecklist}.swift tests/data/FgaSetupChecklistTest.swift -o "$S/FgaSetupChecklist" && "$S/FgaSetupChecklist"`（`S=/private/tmp/claude-501/s/651031161388/scratchpad/i26`）
-- シム経由の全体コンパイル: `/private/tmp/claude-501/s/651031161388/scratchpad/swiftui_shim/typecheck_monitor.sh <worktree>`（`compile passed` で合格）。
+  `/usr/bin/swiftc -swift-version 5 -warnings-as-errors -module-cache-path "$S/modules" scripts/monitor/{FgaModels,FgaOverlayController,MonitorStart,FgaSetupChecklist}.swift tests/data/FgaSetupChecklistTest.swift -o "$S/FgaSetupChecklist" && "$S/FgaSetupChecklist"`（`S=<scratch>/i26`）
+- シム経由の全体コンパイル: `<scratch>/swiftui_shim/typecheck_monitor.sh <worktree>`（`compile passed` で合格）。
 
 ## Review Focus
 
