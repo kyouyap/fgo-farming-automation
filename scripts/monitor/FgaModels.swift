@@ -121,7 +121,7 @@ enum FgaBraveChain: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .none: return "none"
         case .withNP: return "with_np"
-        case .avoidEnding: return "avoid_ending"
+        case .avoidEnding: return "avoid"
         case .always: return "always"
         }
     }
@@ -130,7 +130,7 @@ enum FgaBraveChain: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .none: return "なし"
         case .withNP: return "宝具あり時"
-        case .avoidEnding: return "最後を避ける"
+        case .avoidEnding: return "同じ前衛のチェインを回避"
         case .always: return "常に狙う"
         }
     }
@@ -351,7 +351,7 @@ struct FgaBattleConfig: Codable, Equatable, Identifiable {
     var name: String = "--"
     var skillCommand: String = ""
     var notes: String = ""
-    var cardPriority: String = "WB, WA, WQ, B, A, Q, RB, RA, RQ"
+    var cardPriority: String = "B, A, Q"
     var rearrangeCards: [Bool] = []
     var braveChains: [FgaBraveChain] = []
     var shuffleCards: FgaShuffleCards = .none
@@ -361,7 +361,7 @@ struct FgaBattleConfig: Codable, Equatable, Identifiable {
     var servantPriority: String = "1,2,3"
     var useChainPriority: Bool = false
     var useChainPriorityPerWave: [Bool] = []
-    var chainPriority: String = "Mighty,Color,Avoid"
+    var chainPriority: String = "Mighty,Buster,Arts,Quick,!Avoid"
     var spam: [FgaServantSpamConfig] = FgaServantSpamConfig.defaultList()
     var party: Int = -1
     var materials: [String] = []

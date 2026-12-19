@@ -101,14 +101,15 @@ pub enum CardOrder {
 }
 
 impl CardOrder {
-    pub(crate) fn fga_without_chains(self, chains: &[Chain]) -> bool {
-        self == Self::Fga && chains.is_empty()
+    pub(crate) fn fga_without_chains(self, enabled: bool) -> bool {
+        self == Self::Fga && !enabled
     }
 }
 
 pub(crate) struct CardPolicy<'a> {
     pub priority: Priority,
     pub chains: &'a [Chain],
+    pub fga_without_chains: bool,
     pub avoid_order_by_owner: bool,
     pub rearrange: bool,
     pub brave: BraveChain,
@@ -464,6 +465,8 @@ pub struct WaveCards {
     pub servant_priority: Option<Vec<ServantTarget>>,
     #[serde(default)]
     pub chain_priority: Vec<Chain>,
+    /// Android can select its chain algorithm even with every chain entry disabled.
+    pub fga_chain_priority_enabled: Option<bool>,
 }
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -2014,7 +2017,10 @@ pub(crate) fn parse_for_inspect(text: &str) -> Result<Quest> {
         ensure!(
             (1..=wave).contains(&n)
                 && cards.card_priority.is_none_or(Priority::valid)
-                && distinct_chains(&cards.chain_priority),
+                && distinct_chains(&cards.chain_priority)
+                && (cards.fga_chain_priority_enabled.is_none() || q.card_order == CardOrder::Fga)
+                && (cards.fga_chain_priority_enabled != Some(false)
+                    || cards.chain_priority.is_empty()),
             "wave_cards[{n}]"
         );
     }
@@ -2238,9 +2244,10 @@ impl Quest {
         self.turns.iter().any(|t| {
             let for_scope = |chains, brave| {
                 let wave = self.wave_cards.get(&t.wave);
+                let fga_without_chains = self.fga_without_chains(wave, chains);
                 let chains = Self::resolved_chains(wave, chains);
                 self.avoid_order_by_owner(chains)
-                    || needs_owners(self.resolved_brave(wave, brave, chains))
+                    || needs_owners(self.resolved_brave(wave, brave, fga_without_chains))
             };
             for_scope(t.chain_priority.as_deref(), t.brave_chain)
                 || t.if_enemies_remain.as_ref().is_some_and(|follow| {
@@ -2279,16 +2286,28 @@ impl Quest {
         self.mirrored && self.card_order == CardOrder::Fga && chains.contains(&Chain::Avoid)
     }
 
+    fn fga_without_chains(&self, wave: Option<&WaveCards>, turn_chains: Option<&[Chain]>) -> bool {
+        let enabled = turn_chains.map(|chains| !chains.is_empty()).or_else(|| {
+            wave.map(|cards| {
+                cards
+                    .fga_chain_priority_enabled
+                    .unwrap_or(!cards.chain_priority.is_empty())
+            })
+        });
+        self.card_order
+            .fga_without_chains(enabled.unwrap_or_default())
+    }
+
     fn resolved_brave(
         &self,
         wave: Option<&WaveCards>,
         brave: Option<BraveChain>,
-        chains: &[Chain],
+        fga_without_chains: bool,
     ) -> BraveChain {
         let brave = brave
             .or(wave.and_then(|w| w.brave_chain))
             .unwrap_or(self.brave_chain);
-        if self.card_order.fga_without_chains(chains) && brave == BraveChain::Always {
+        if fga_without_chains && brave == BraveChain::Always {
             BraveChain::WithNp
         } else {
             brave
@@ -2305,17 +2324,19 @@ impl Quest {
         servants: Option<&'a [ServantTarget]>,
     ) -> CardPolicy<'a> {
         let wave_cards = self.wave_cards.get(&wave);
+        let fga_without_chains = self.fga_without_chains(wave_cards, chains);
         let chains = Self::resolved_chains(wave_cards, chains);
         CardPolicy {
             priority: priority
                 .or(wave_cards.and_then(|w| w.card_priority))
                 .unwrap_or(self.card_priority),
             chains,
+            fga_without_chains,
             avoid_order_by_owner: self.avoid_order_by_owner(chains),
             rearrange: rearrange
                 .or(wave_cards.and_then(|w| w.rearrange_cards))
                 .unwrap_or(self.rearrange_cards),
-            brave: self.resolved_brave(wave_cards, brave, chains),
+            brave: self.resolved_brave(wave_cards, brave, fga_without_chains),
             servants: servants
                 .or(wave_cards.and_then(|w| w.servant_priority.as_deref()))
                 .or(self.servant_priority.as_deref()),

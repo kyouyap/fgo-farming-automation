@@ -623,7 +623,7 @@ pub fn next(q: &Quest, s: &mut Battle, o: &Observation) -> Decision {
     }
     let next_np = remaining.first().filter(|_| picks >= cards_before_np);
     let only_listed_owners = policy.servants.is_none() && !q.card_owner_priority.is_empty();
-    let fga_without_chains = q.card_order.fga_without_chains(policy.chains);
+    let fga_without_chains = policy.fga_without_chains;
     let preferred_np_owner = if fga_without_chains && policy.brave == BraveChain::WithNp {
         planned.first().copied()
     } else {

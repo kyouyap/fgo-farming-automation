@@ -482,3 +482,68 @@ fn fga_avoid_orders_the_top_three_owners_once() {
         select(&q, &mut state, cards, slots.map(Card));
     }
 }
+
+#[test]
+fn explicit_fga_chain_mode_can_be_enabled_with_every_chain_disabled() {
+    let q = quest(
+        "card_order: fga\nwave_cards: {1: {fga_chain_priority_enabled: true, chain_priority: [], brave_chain: always}}",
+        "[{wave: 1, actions: []}]",
+    );
+    let mut state = Battle::default();
+    assert_eq!(next(&q, &mut state, &hud(1, 1)), Act(Attack));
+    select(&q, &mut state, hand(2, &[]), [Card(1), Card(3), Card(4)]);
+}
+
+#[test]
+fn fga_compiled_card_policy_selects_differently_by_wave() {
+    // Same output as FgaYamlCompilerTest.cardPolicyRoundTrip. The offline
+    // harness can instead pass the actual generated document.
+    let text = std::env::var_os("FGA_TEST_CARD_YAML")
+        .map(std::fs::read_to_string)
+        .transpose()
+        .unwrap()
+        .unwrap_or_else(|| {
+            r#"version: 1
+quest: q
+party: p
+mirrored: true
+runs: unlimited
+support: {}
+card_order: fga
+wave_cards:
+  1:
+    card_priority: [Arts, Quick, Buster]
+    rearrange_cards: false
+    brave_chain: always
+    chain_priority: []
+    servant_priority: [2, 1, 3]
+  2:
+    card_priority: [Quick, Buster, Arts]
+    rearrange_cards: true
+    brave_chain: avoid
+    chain_priority: [Mighty, Avoid]
+    servant_priority: []
+shuffle: {when: no_np_matching, wave: 2}
+turns:
+- wave: 1
+  cards_before_np: 1
+  actions: [{np: 1}]
+- wave: 2
+  actions: [{np: 2}]
+"#
+            .to_owned()
+        });
+    let q = parse(&text).unwrap();
+    let mut state = Battle::default();
+    assert_eq!(next(&q, &mut state, &hud(1, 1)), Act(Attack));
+    let mut first = hand(2, &[1]);
+    first.card_owner_roster_verified = true;
+    select(&q, &mut state, first, [Card(1), Np(1), Card(3)]);
+
+    let mut second = hud(6, 2);
+    second.wave = Some(2);
+    assert_eq!(next(&q, &mut state, &second), Act(Attack));
+    let mut cards = hand(7, &[2]);
+    cards.np_colors[1] = Some(Arts);
+    select(&q, &mut state, cards, [Np(2), Card(4), Card(5)]);
+}

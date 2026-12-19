@@ -269,38 +269,37 @@ enum FgaYamlCompiler {
             }
         }
 
-        // Card priority & chains & shuffle
-        let trimmedPriority = config.cardPriority.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedPriority.isEmpty {
-            let firstWaveTokens = trimmedPriority
-                .components(separatedBy: .newlines).first?
-                .split(separator: ",")
-                .map { $0.trimmingCharacters(in: .whitespaces).uppercased() } ?? []
-            if firstWaveTokens.count == 9 && partyHasAffinityTemplates(partyKey: partyKey, workspaceRoot: workspaceRoot) {
-                lines.append("fga_card_priority: \(yamlQuoted(trimmedPriority))")
-            } else {
-                var colors: [String] = []
-                for tok in firstWaveTokens {
-                    let color: String?
-                    if tok.hasSuffix("B") { color = "Buster" }
-                    else if tok.hasSuffix("A") { color = "Arts" }
-                    else if tok.hasSuffix("Q") { color = "Quick" }
-                    else { color = nil }
-                    if let c = color, !colors.contains(c) { colors.append(c) }
-                }
-                for fallbackColor in ["Buster", "Arts", "Quick"] where !colors.contains(fallbackColor) {
-                    colors.append(fallbackColor)
-                }
-                lines.append("card_priority: [\(colors.joined(separator: ", "))]")
+        // The preview and the actual YAML use the same resolved Wave policies.
+        do {
+            let policies = try battleCardPolicies(config, waveCount: cardWaveCount(turnsYaml),
+                                                 tracksOriginalOwners: turnsYaml.contains("order_change:"))
+            if (policies.contains(where: \.usesAffinity) || config.shuffleCards == .noEffective)
+                && !partyHasAffinityTemplates(partyKey: partyKey, workspaceRoot: workspaceRoot) {
+                return .gated([FgaCompileGateItem(
+                    kind: .missingCalibrationBlock, title: "カードの弱点・耐性の手本が未登録",
+                    detail: "編成に両方の相性画像を登録してください。相性を使わない場合は、周回設定のカード欄にある「相性を使わない3色の順に変更」を選べます。弱点を使うシャッフルには引き続き手本が必要です。"
+                )])
             }
-        }
-        if let brave = config.braveChains.first, brave != .none {
-            lines.append("brave_chain: \(brave.yamlValue)")
-        }
-        if let shuffleWhen = config.shuffleCards.yamlValue {
-            lines.append("shuffle:")
-            lines.append("  when: \(shuffleWhen)")
-            lines.append("  wave: \(max(1, config.shuffleCardsWave))")
+            lines.append("card_order: fga")
+            lines.append("wave_cards:")
+            for (index, policy) in policies.enumerated() {
+                lines.append("  \(index + 1):")
+                lines.append("    card_priority: [\(policy.priority.joined(separator: ", "))]")
+                lines.append("    rearrange_cards: \(policy.rearrange)")
+                lines.append("    brave_chain: \(policy.brave.yamlValue)")
+                lines.append("    chain_priority: [\(policy.chains.joined(separator: ", "))]")
+                lines.append("    fga_chain_priority_enabled: \(policy.chainMode)")
+                lines.append("    servant_priority: [\(policy.owners.joined(separator: ", "))]")
+            }
+            if let shuffleWhen = config.shuffleCards.yamlValue {
+                lines.append("shuffle:")
+                lines.append("  when: \(shuffleWhen)")
+                lines.append("  wave: \(config.shuffleCardsWave)")
+            }
+        } catch {
+            return .gated([FgaCompileGateItem(
+                kind: .fgoCheckFailed, title: "カード設定を確認してください", detail: error.localizedDescription
+            )])
         }
         if config.autoChooseTarget {
             lines.append("auto_choose_target: true")
@@ -569,6 +568,128 @@ enum FgaYamlCompiler {
             }
         }
         return text
+    }
+
+    struct BattleCardPolicy {
+        var priority: [String]
+        var rearrange: Bool
+        var brave: FgaBraveChain
+        var chains: [String]
+        var chainMode: Bool
+        var owners: [String]
+
+        var usesAffinity: Bool { priority.count == 9 }
+        var preview: String {
+            let resolvedBrave = !chainMode && brave == .always ? FgaBraveChain.withNP : brave
+            let owner = owners.isEmpty ? "なし" : owners.joined(separator: ", ")
+            let chain = chainMode ? (chains.isEmpty ? "ON（候補なし）" : chains.joined(separator: ", ")) : "OFF"
+            return "カード：\(priority.joined(separator: ", ")) ／ 所属：\(owner) ／ チェイン：\(chain) ／ Brave：\(resolvedBrave.label) ／ 並べ替え：\(rearrange ? "あり" : "なし")"
+        }
+    }
+
+    // The generated output from import-turns is ordinary block YAML. Legacy YAML may use
+    // inline turns; final field and wave validation still belongs to the Rust parser.
+    private static func cardWaveCount(_ turnsYaml: String) -> Int {
+        let regex = try! NSRegularExpression(pattern: #"(?m)(?:^|[-{,])[ \t]*wave:[ \t]*([0-9]+)"#)
+        let ns = turnsYaml as NSString
+        return regex.matches(in: turnsYaml, range: NSRange(location: 0, length: ns.length))
+            .compactMap { Int(ns.substring(with: $0.range(at: 1))) }
+            .max() ?? 1
+    }
+
+    static func explicitColorOnlyPriority(_ input: String) -> String? {
+        var sample = FgaBattleConfig()
+        sample.cardPriority = input
+        let count = input.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n").count
+        guard let policies = try? battleCardPolicies(sample, waveCount: count),
+              policies.contains(where: \.usesAffinity) else { return nil }
+        return policies.map { policy in
+            guard policy.usesAffinity else { return policy.priority.map { String($0.prefix(1)) }.joined(separator: ",") }
+            var seen = Set<Character>()
+            return policy.priority.compactMap { value in
+                guard let color = value.last, seen.insert(color).inserted else { return nil }
+                return String(color)
+            }.joined(separator: ",")
+        }.joined(separator: "\n")
+    }
+
+    static func battleCardPolicies(_ config: FgaBattleConfig, waveCount: Int, tracksOriginalOwners: Bool = false) throws -> [BattleCardPolicy] {
+        func row(_ text: String) -> [String] {
+            text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        }
+        func values(_ row: String) -> [String] {
+            row.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        }
+        func at<T>(_ items: [T], _ wave: Int, _ fallback: T) -> T {
+            items.isEmpty ? fallback : items[min(items.count - 1, wave - 1)]
+        }
+        func fail(_ wave: Int, _ message: String) -> NSError {
+            NSError(domain: "FgaCardPolicy", code: 1, userInfo: [NSLocalizedDescriptionKey: "Wave \(wave)：\(message)"])
+        }
+        guard (1...255).contains(waveCount) else { throw fail(waveCount, "Wave数が不正です。") }
+        let priorities = row(config.cardPriority)
+        let chains = row(config.chainPriority)
+        let owners = row(config.servantPriority)
+        return try (1...waveCount).map { wave in
+            let p = values(at(priorities, wave, "")).map {
+                switch $0.uppercased() {
+                case "XB", "BUSTER": return "B"
+                case "XA", "ARTS": return "A"
+                case "XQ", "QUICK": return "Q"
+                default: return $0.uppercased()
+                }
+            }
+            let colors = ["B":"Buster", "A":"Arts", "Q":"Quick"]
+            let priority: [String]
+            if p.count == 3 && Set(p) == Set(colors.keys) {
+                priority = p.compactMap { colors[$0] }
+            } else if p.count == 9 && Set(p) == Set(["WB", "WA", "WQ", "B", "A", "Q", "RB", "RA", "RQ"]) {
+                priority = p
+            } else {
+                throw fail(wave, "カード優先順は重複のない3色、または弱点・通常・耐性の9種類をカンマで指定してください。")
+            }
+            var enabled: [String] = []
+            let chainMode = at(config.useChainPriorityPerWave, wave, config.useChainPriority)
+            if chainMode {
+                let text = at(chains, wave, "")
+                let valid = ["mighty":"Mighty", "buster":"Buster", "arts":"Arts", "quick":"Quick", "brave":"Brave", "avoid":"Avoid"]
+                var seen = Set<String>()
+                for raw in text.isEmpty ? [] : values(text) {
+                    let disabled = raw.hasPrefix("!")
+                    let name = (disabled ? String(raw.dropFirst()) : raw).lowercased()
+                    // Older Mac JSON used the group "Color"; it wasn't emitted by Android v3094.
+                    let choices = name == "color" ? ["Buster", "Arts", "Quick"] : valid[name].map { [$0] } ?? []
+                    guard !choices.isEmpty, choices.allSatisfy({ !seen.contains($0) }) else {
+                        throw fail(wave, "不明または重複したチェイン「\(raw)」。無効項目は !Arts のように指定できます。")
+                    }
+                    seen.formUnion(choices)
+                    if !disabled { enabled.append(contentsOf: choices) }
+                }
+            }
+            var ownerPolicy: [String] = []
+            if at(config.useServantPriorityPerWave, wave, config.useServantPriority) {
+                var seen = Set<Int>()
+                for token in values(at(owners, wave, "")) {
+                    guard let slot = Int(token), (1...6).contains(slot), seen.insert(slot).inserted else {
+                        throw fail(wave, "所属優先は重複のない枠番号1〜6を指定してください。")
+                    }
+                    if slot <= 3 && !tracksOriginalOwners {
+                        ownerPolicy.append(String(slot))
+                    } else {
+                        guard let actor = config.macBinding?.actorIdMap[slot], !actor.isEmpty,
+                              actor.utf8.count <= 64,
+                              actor.utf8.allSatisfy({ (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }) else {
+                            throw fail(wave, "枠\(slot)を元のサーヴァントとして追跡するため、登録済みの actor ID が必要です。未登録のまま優先順を変えて起動しません。")
+                        }
+                        let value = "{actor: \(yamlQuoted(actor))}"
+                        guard !ownerPolicy.contains(value) else { throw fail(wave, "同じ actor ID を重ねて指定できません。") }
+                        ownerPolicy.append(value)
+                    }
+                }
+            }
+            return BattleCardPolicy(priority: priority, rearrange: at(config.rearrangeCards, wave, false),
+                                    brave: at(config.braveChains, wave, .none), chains: enabled, chainMode: chainMode, owners: ownerPolicy)
+        }
     }
 
     private static func partyHasAffinityTemplates(partyKey: String, workspaceRoot: URL) -> Bool {

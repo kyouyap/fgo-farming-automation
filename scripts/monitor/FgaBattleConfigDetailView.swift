@@ -108,33 +108,44 @@ struct FgaBattleConfigDetailView: View {
             }
 
             Section("カード優先度・チェイン・シャッフル") {
-                TextField("カード優先度 (cardPriority)", text: $draft.cardPriority)
-                    .font(.system(.body, design: .monospaced))
-
-                Picker("ブレイブチェイン (braveChains)", selection: Binding(
-                    get: { draft.braveChains.first ?? .none },
-                    set: { draft.braveChains = [$0] }
-                )) {
-                    ForEach(FgaBraveChain.allCases) { bc in
-                        Text(bc.label).tag(bc)
+                Text("色順・所属順・チェイン順は1行が1 Wave。行が少なければ最後の行を使います。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text("カード優先順（B,A,Qの3色、または相性込みの9種類）")
+                cardPriorityEditor($draft.cardPriority, title: "Wave別カード優先順")
+                if let colorOnly = FgaYamlCompiler.explicitColorOnlyPriority(draft.cardPriority),
+                   colorOnly != draft.cardPriority {
+                    Button("相性を使わない3色の順に変更") { draft.cardPriority = colorOnly }
+                    Text("3色にすると、弱点・耐性の優先は使わず、各Waveの色の初出順を引き継ぎます。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Text("チェイン順（例：Mighty,!Buster,Arts,Avoid。! は無効）")
+                cardPriorityEditor($draft.chainPriority, title: "Wave別チェイン順")
+                Text("所属順（前衛1〜3／控え4〜6。交代あり、または控え指定には登録済みactor IDが必要）")
+                cardPriorityEditor($draft.servantPriority, title: "Wave別所属順")
+                ForEach(1...cardEditorWaveCount, id: \.self) { wave in
+                    DisclosureGroup("Wave \(wave) の設定") {
+                        Picker("Brave", selection: waveBinding($draft.braveChains, wave, fallback: .none)) {
+                            ForEach(FgaBraveChain.allCases) { choice in Text(choice.label).tag(choice) }
+                        }
+                        Toggle("通常カードを並べ替え", isOn: waveBinding($draft.rearrangeCards, wave, fallback: false))
+                        Toggle("チェイン優先", isOn: waveBinding($draft.useChainPriorityPerWave, wave, fallback: draft.useChainPriority))
+                        Toggle("サーヴァント優先", isOn: waveBinding($draft.useServantPriorityPerWave, wave, fallback: draft.useServantPriority))
                     }
                 }
-
-                Toggle("カード並び替え (rearrangeCards)", isOn: Binding(
-                    get: { draft.rearrangeCards.first ?? false },
-                    set: { draft.rearrangeCards = [$0] }
-                ))
-
-                Toggle("チェイン優先を有効 (useChainPriority)", isOn: $draft.useChainPriority)
-                if draft.useChainPriority {
-                    TextField("チェイン優先順 (chainPriority)", text: $draft.chainPriority)
+                DisclosureGroup("所属優先の actor ID 紐付け") {
+                    ForEach(1...6, id: \.self) { slot in
+                        TextField("枠\(slot)の actor ID", text: Binding(
+                            get: { draft.macBinding?.actorIdMap[slot] ?? "" },
+                            set: { actor in
+                                if draft.macBinding == nil { draft.macBinding = FgaMacBinding() }
+                                draft.macBinding?.actorIdMap[slot] = actor
+                            }
+                        ))
+                    }
                 }
-
-                Toggle("サーヴァント優先を有効 (useServantPriority)", isOn: $draft.useServantPriority)
-                if draft.useServantPriority {
-                    TextField("サーヴァント優先順 (servantPriority)", text: $draft.servantPriority)
+                DisclosureGroup("実行ルールのプレビュー") {
+                    cardPolicyPreview
                 }
-
                 Picker("カードシャッフル (shuffleCards)", selection: $draft.shuffleCards) {
                     ForEach(FgaShuffleCards.allCases) { sh in
                         Text(sh.label).tag(sh)
@@ -269,6 +280,61 @@ struct FgaBattleConfigDetailView: View {
                 draft.spam[idx].skills[sIdx].target = next
             }
         )
+    }
+
+    private var cardEditorWaveCount: Int {
+        let steps = (try? FgaSkillCommandParser.parse(draft.skillCommand)) ?? []
+        return min(255, 1 + steps.filter { $0 == .nextWave }.count)
+    }
+
+    private func cardPriorityEditor(_ value: Binding<String>, title: String) -> some View {
+        TextEditor(text: value).font(.system(.body, design: .monospaced))
+            .frame(minHeight: 40, maxHeight: 100).accessibilityLabel(title)
+    }
+
+    private func waveBinding<T>(_ list: Binding<[T]>, _ wave: Int, fallback: T) -> Binding<T> {
+        Binding(
+            get: {
+                let values = list.wrappedValue
+                return values.isEmpty ? fallback : values[min(wave - 1, values.count - 1)]
+            },
+            set: { value in
+                var current = list.wrappedValue
+                let inherited = current.last ?? fallback
+                while current.count < wave { current.append(inherited) }
+                current[wave - 1] = value
+                list.wrappedValue = current
+            }
+        )
+    }
+
+    @ViewBuilder private var cardPolicyPreview: some View {
+        let result: Result<[FgaYamlCompiler.BattleCardPolicy], Error> = Result {
+            let steps = (try? FgaSkillCommandParser.parse(draft.skillCommand)) ?? []
+            let hasSwap = steps.contains { if case .orderChange = $0 { return true }; return false }
+            return try FgaYamlCompiler.battleCardPolicies(
+                draft, waveCount: cardEditorWaveCount, tracksOriginalOwners: hasSwap
+            )
+        }
+        switch result {
+        case .success(let policies):
+            ForEach(policies.indices, id: \.self) { index in
+                Text("Wave \(index + 1) — \(policies[index].preview)")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Text("優先する所属と色・相性で候補を並べ、Brave・チェインを照合してから並べ替えます。宝具前の枚数と宝具順は Skill Maker の指定。")
+                .font(.caption).foregroundStyle(.secondary)
+            if policies.contains(where: \.usesAffinity) || draft.shuffleCards == .noEffective {
+                Text("相性を使う場合は編成に弱点・耐性の両方の手本が必要です。未登録なら起動しません。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if draft.shuffleCards != .none {
+                Text("シャッフル：Wave \(draft.shuffleCardsWave) ／ \(draft.shuffleCards.label)。同一ターンの再送はしません。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        case .failure(let error):
+            Text(error.localizedDescription).font(.caption).foregroundStyle(.red)
+        }
     }
 
     private func tagListEditor(

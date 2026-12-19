@@ -39,8 +39,8 @@ compile_test FgaStore scripts/monitor/{FgaModels,FgaStore}.swift
 "$scratch/FgaStore"
 compile_test FgaSkillCommand scripts/monitor/FgaSkillCommand.swift
 "$scratch/FgaSkillCommand"
-compile_test FgaYamlCompiler scripts/monitor/{FgaModels,FgaSkillCommand,FgaYamlCompiler}.swift
-"$scratch/FgaYamlCompiler" "$bin/fgo" "$bin/panel-action"
+compile_test FgaYamlCompiler scripts/monitor/{FgaModels,FgaStore,FgaSkillCommand,FgaYamlCompiler}.swift
+FGA_TEST_CARD_YAML="$scratch/card-policy.yaml" "$scratch/FgaYamlCompiler" "$bin/fgo" "$bin/panel-action"
 compile_test FgaLootSettings scripts/monitor/{FgaModels,FgaStore,FgaSkillCommand,FgaYamlCompiler}.swift
 "$scratch/FgaLootSettings" "$bin/fgo"
 compile_test FgaStoppedRecovery scripts/monitor/MonitorStart.swift
@@ -52,6 +52,7 @@ compile_test SupportImages scripts/monitor/SupportImages.swift
 "$scratch/SupportImages" --mock-only
 echo "Monitor native checks passed (13 harnesses)"
 if ! "$native_only"; then
+    FGA_TEST_CARD_YAML="$scratch/card-policy.yaml" cargo test --offline --locked --test card_order fga_compiled_card_policy_selects_differently_by_wave
     # These harnesses launch Python stand-ins for services or helpers.
     /usr/bin/python3 tests/data/panel_mcp.py "$bin/panel-action" "$scratch/PanelTaskEditor" skill-ui
     .venv/bin/python tests/data/offline_mcp.py "$bin/fgo" crops-ui "$scratch/SupportImages"

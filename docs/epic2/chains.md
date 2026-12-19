@@ -89,3 +89,12 @@ Brave チェインを確認できない場合、`with_np` と `always` は通常
 使用予定の宝具と通常カードの色を確認してから選ぶ。照合に使った未選択カードの所属が選択中に変わったり、読めなくなったりした場合は停止する。 [チェイン指定を使わない場合の比較元](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/ApplyBraveChains.kt) [チェイン指定を使う場合の比較元](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/attack/AttackPriorityHandler.kt)
 
 `card_order: fga` でチェイン優先が空、`brave_chain: avoid` の場合、並べ替えは所属による順序を一度だけ適用する。例えば優先順の上位3枚の所属が「前衛1、前衛1、前衛2」なら、1枚目、3枚目、2枚目の順。ここでさらに後ろ2枚を入れ替えると同じ前衛が連続するため、通常の並べ替えは行わない。 [固定版の回避処理](https://github.com/Fate-Grand-Automata/FGA/blob/972ff4c3469a2122da49054bb7210c29f15aa994/scripts/src/main/java/io/github/fate_grand_automata/scripts/modules/ApplyBraveChains.kt#L84-L158)
+
+## Macの周回設定から使う（#24）
+
+- 戦闘設定のカード欄は1行が1 Wave。後の行がない場合は最後の行を引き継ぐ。本家v3094のカード／所属／チェインのWaveごとの文字列と、各機能の有効フラグを維持する。各WaveのBraveと並べ替えも独立して編集可能。
+- カード優先は `B,A,Q` 等の3色、または `WB,WA,WQ,B,A,Q,RB,RA,RQ` の9組（順序は任意、各種類1回）。9組や弱点条件のシャッフルは編成の弱点／耐性の手本が必要。なければ開始前に停止する。「相性を使わない3色の順に変更」は明示操作で、Waveごとの色の初出順を残す。弱点シャッフルは別途変更／手本登録が必要。
+- `Mighty,!Arts,Avoid` の `!` は候補無効。チェイン優先のスイッチONで全候補を無効にした場合でも、FGAのチェイン優先経路を使う。OFFでは、既存のFGA互換ルールのとおり `Always` は宝具あり時として動く。Androidの `Avoid` は旧Mac JSONの `AvoidEnding` と同じ設定として読み、Rustでは `avoid` にする。
+- 所属優先は、交代しない前衛のみなら現在位置を使える。交代あり・控え枠の指定は、元の枠の本人を見失わないように編成で登録したactor IDを紐付ける。紐付けなしに現在位置へ置き換えない。実画面で所属が曖昧なときの停止条件は従来どおり。
+- GUIで作るYAMLは `card_order: fga` と `wave_cards` を使う。ターン／追撃の明示設定は引き続きWaveより優先。優先順から宝具を含むチェインを決め、必要に応じ通常カードを並べ替え、Skill Makerで指定した宝具前カード・宝具順を適用する。手札変更時は再照合し、シャッフルや3枚目を二度送らない。
+- 保存→再読込→実YAML検査は `tests/monitor_offline.sh --native-only`、その生成YAMLから固定手札を選ぶ検証は同スクリプトの通常実行。アプリ起動・画面収録・アクセシビリティ変更・実機タップを行わない。3色のみの指定はMac独自の簡易設定で、Android v3094の9組と同一ではない。
