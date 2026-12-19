@@ -856,3 +856,36 @@ fn recognizes_budget_stock_and_single_refill_shortage_separately() {
         matches!(next(&q, &used, &o), Decision::Stop(reason) if reason.starts_with("[AP_BATCH_TOO_SMALL]"))
     );
 }
+
+#[test]
+fn compact_gold_uses_the_verified_prior_stock_and_never_implies_slider_stock() {
+    let q = parse("version: 1\nquest: q\nparty: p\nruns: unlimited\nmirrored: true\nap_cost: 40\nap_cap: 142\nsupport: {}\nturns: [{wave: 1, actions: []}]\napples: [{type: gold, limit: 1}]").unwrap();
+    let o = Observation {
+        screen: "confirm".into(),
+        compact_gold: true,
+        selected: Some(Gold),
+        quantity: Some(1),
+        ap: Some(12), ap_cap: Some(142), after_ap: Some(154),
+        confirm_at: Some([0.637, 0.783]),
+        ..Default::default()
+    };
+    let u = Usage { selection: Some(Gold), before_stock: Some(616), ..Default::default() };
+    assert_eq!(next(&q, &u, &o), Decision::Act(Intent::Confirm(Gold)));
+    for (changed, usage) in [
+        (Observation { selected: Some(Silver), ..o.clone() }, u.clone()),
+        (Observation { selected: None, ..o.clone() }, u.clone()),
+        (Observation { after_ap: Some(155), ..o.clone() }, u.clone()),
+        (Observation { ap: None, ..o.clone() }, u.clone()),
+        (Observation { ap_cap: Some(141), ..o.clone() }, u.clone()),
+        (Observation { quantity: Some(2), ..o.clone() }, u.clone()),
+        (Observation { quantity_max: Some(1), ..o.clone() }, u.clone()),
+        (Observation { confirm_at: None, ..o.clone() }, u.clone()),
+        (Observation { stock: [(Gold, 616)].into(), ..o.clone() }, u.clone()),
+        (o.clone(), Usage { before_stock: None, ..u.clone() }),
+        (o.clone(), Usage { before_stock: Some(0), ..u.clone() }),
+        (o.clone(), Usage { before_ap: Some(13), ..u.clone() }),
+        (o.clone(), Usage { counts: [(Gold, 1)].into(), ..u.clone() }),
+    ] {
+        assert!(matches!(next(&q, &usage, &changed), Decision::Stop(_)));
+    }
+}

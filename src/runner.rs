@@ -130,6 +130,7 @@ pub struct Runner {
     swipes: u32,
     adjusting_from: Option<u32>,
     debit_view: Option<CaptureView>,
+    gold_selection_view: Option<CaptureView>,
     saw_expected_stock: bool,
     upper_page: Option<(Geometry, config::Fruit)>,
     empty_upper: Vec<config::Fruit>,
@@ -209,6 +210,7 @@ impl Runner {
             swipes: 0,
             adjusting_from: None,
             debit_view: None,
+            gold_selection_view: None,
             saw_expected_stock: false,
             upper_page: None,
             empty_upper: vec![],
@@ -957,6 +959,10 @@ impl Runner {
             }
             Act(Flow(FlowScreen::QuestMenu)) if self.q.initial_refill => {
                 self.entry_view = CaptureView::capture(o);
+                self.last = Some(o.screen.clone());
+            }
+            Act(Apple(config::Fruit::Gold)) => {
+                self.gold_selection_view = CaptureView::capture(o);
                 self.last = Some(o.screen.clone());
             }
             Act(Confirm(_)) => {
@@ -1709,6 +1715,9 @@ impl Runner {
                 if self.upper_page.is_some() && o.screen == "refill" {
                     return Ok(Wait);
                 }
+                if o.compact_gold && !self.gold_selection_view.as_ref().is_some_and(|view| view.continues(o)) {
+                    return Ok(Stop("黄金の確定画面と在庫を確認した画面が一致しません"));
+                }
                 let action = recovery::choose(&self.q, &self.run.usage, o, &self.empty_upper);
                 if self.q.mirrored
                     && matches!(action, Act(Confirm(_)))
@@ -1946,6 +1955,55 @@ mod recovery_pages {
             );
         }
     }
+    #[test]
+    fn compact_gold_requires_its_earlier_registered_stock_and_same_window() -> Result<()> {
+        use crate::vision::CaptureOrigins;
+        let q = config::parse("version: 1\nquest: q\nparty: p\nruns: unlimited\nmirrored: true\nap_cost: 40\nap_cap: 142\nsupport: {}\nturns: [{wave: 1, actions: []}]\napples: [{type: gold, limit: 1}]")?;
+        for (observed_prior_list, same_window) in [(true, true), (false, true), (true, false)] {
+            let tmp = tempfile::tempdir()?;
+            let mut journal = Journal::open(tmp.path())?;
+            let run = journal.start(std::path::Path::new("test"), "digest")?;
+            let mut runner = Runner::new(q.clone(), run, None);
+            runner.enter_refill()?;
+            runner.record(&mut journal, Event::PrepareRepeat)?;
+            let make = |id, screen: &str| Observation {
+                id,
+                screen: screen.into(),
+                capture_origins: Some(CaptureOrigins { skills: 43, master: 117, cards: 86 }),
+                geometry: Geometry {
+                    window: 11, pixels: [868, 440], points_size: [868, 440],
+                    rect: [98, 39, 697, 392], ..Default::default()
+                },
+                ..Default::default()
+            };
+            if observed_prior_list {
+                let lower = Observation { bronze_required: Some(3), ..make(1, "refill") };
+                assert_eq!(runner.plan(&lower, Duration::ZERO, &mut journal)?, Act(RefillTop));
+                let upper = Observation {
+                    stock: [(Gold, 616)].into(),
+                    items: [(Gold, [0.274, 0.454])].into(),
+                    ..make(2, "refill_top")
+                };
+                assert_eq!(runner.plan(&upper, Duration::ZERO, &mut journal)?, Act(Apple(Gold)));
+            }
+            runner.record(&mut journal, Event::Select(Gold, None, 616))?;
+            let mut dialog = Observation {
+                compact_gold: true, selected: Some(Gold), quantity: Some(1),
+                ap: Some(12), ap_cap: Some(142), after_ap: Some(154),
+                confirm_at: Some([0.637, 0.783]), ..make(3, "confirm")
+            };
+            if !same_window { dialog.geometry.window += 1; }
+            let decision = runner.plan(&dialog, Duration::ZERO, &mut journal)?;
+            if observed_prior_list && same_window {
+                assert_eq!(decision, Act(Confirm(Gold)));
+            } else {
+                assert!(matches!(decision, Stop(_)));
+            }
+            assert!(runner.run.usage.counts.is_empty());
+        }
+        Ok(())
+    }
+
     #[test]
     fn gold_needs_a_lower_page_shortage_and_a_fresh_top_row() {
         for (stock, changed) in [

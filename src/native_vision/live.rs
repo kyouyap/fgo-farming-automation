@@ -12,6 +12,7 @@ use std::io::Cursor;
 #[serde(rename_all = "snake_case")]
 enum Role {
     FruitDialog,
+    CompactGoldDialog,
     RefillBottom,
     RefillTop,
     RefillList,
@@ -352,7 +353,8 @@ impl Recognizer {
             }
             matched
         };
-        let fruit = probe(Role::FruitDialog, &FRUIT_DIALOG);
+        let compact_gold = probe(Role::CompactGoldDialog, &COMPACT_GOLD_TITLE);
+        let fruit = probe(Role::FruitDialog, &FRUIT_DIALOG) || compact_gold;
         let bottom = probe(Role::RefillBottom, &REFILL_BOTTOM);
         let top = probe(Role::RefillTop, &REFILL_TOP) && probe(Role::RefillList, &REFILL_LIST);
         let support = probe(Role::Support, &SUPPORT);
@@ -405,7 +407,7 @@ impl Recognizer {
                 out.refill_close_at = Some([x as f64 / 697.0, y as f64 / 392.0]);
             }
             let recovery = if fruit {
-                self.read_confirmation(&viewport)
+                self.read_refill_confirmation(&viewport, compact_gold)
             } else if bottom {
                 self.read_refill(&viewport)
             } else {
@@ -421,6 +423,7 @@ impl Recognizer {
                 out.after_ap = r.after_ap;
                 out.quantity = r.quantity;
                 out.quantity_max = r.quantity_max;
+                out.compact_gold = r.compact_gold;
                 out.bronze_required = r.bronze_required;
                 out.confirm_at = r.confirm_at;
             } else if bottom && out.refill_close_at.is_some() {

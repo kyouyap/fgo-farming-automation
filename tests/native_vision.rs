@@ -257,3 +257,26 @@ fn registered_fruit_rows_are_page_specific() {
         }
     }
 }
+
+#[test]
+#[ignore = "private JP Gold confirmation and altered capture fixtures"]
+fn saved_compact_gold_rejects_missing_or_inconsistent_evidence() {
+    use fgo::config::Fruit::Gold;
+    let env_path = |name| std::path::PathBuf::from(std::env::var_os(name).unwrap());
+    let r = Recognizer::open(&env_path("FGO_FRUIT_TEMPLATES")).unwrap();
+    let gold = r.recognize(&env_path("FGO_GOLD_COMPACT_FRAME")).unwrap();
+    assert_eq!(gold.screen, "confirm");
+    assert_eq!(gold.selected, Some(Gold));
+    assert_eq!((gold.ap, gold.ap_cap, gold.after_ap), (Some(12), Some(142), Some(154)));
+    assert!(gold.compact_gold);
+    assert_eq!(gold.quantity, Some(1));
+    assert!(gold.quantity_max.is_none() && gold.stock.is_empty());
+    let [x, y] = gold.confirm_at.unwrap();
+    assert!((0.63..=0.65).contains(&x) && (0.77..=0.80).contains(&y));
+    let negatives = env_path("FGO_GOLD_COMPACT_NEGATIVES");
+    for name in ["missing-kind", "missing-button", "missing-current-ap", "unreadable-cost", "wrong-projection"] {
+        let shown = r.recognize(&negatives.join(format!("{name}.png"))).unwrap();
+        assert_eq!(shown.screen, "unknown", "{name}");
+        assert!(shown.selected.is_none() && shown.confirm_at.is_none(), "{name}");
+    }
+}

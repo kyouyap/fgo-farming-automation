@@ -234,6 +234,7 @@ pub struct Observation {
     pub quantity: Option<u32>,
     pub after_ap: Option<u32>,
     pub quantity_max: Option<u32>,
+    pub compact_gold: bool,
     pub bronze_required: Option<u32>,
     pub confirm_at: Option<[f64; 2]>,
 }

@@ -689,6 +689,7 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
         selected,
         quantity,
         quantity_max,
+        compact_gold,
         after_ap,
         bronze_required,
         loot,
