@@ -574,9 +574,11 @@ struct FgaRunControls: Equatable {
     var note: String?
 
     /// Same conditions as Monitor.controlArguments and the run dashboard, so an
-    /// enabled control can always build its arguments.
-    static func evaluate(overlayState: FgaOverlayState, hasSelection: Bool, snapshotState: String?,
-                         processToken: String?, pauseState: String?, stopAfterRun: String?,
+    /// enabled control can always build its arguments. `controlTargetMatches` is
+    /// whether controlRun found the snapshot's run for the selection; pause and
+    /// continue are addressed to that run.
+    static func evaluate(overlayState: FgaOverlayState, hasSelection: Bool, controlTargetMatches: Bool,
+                         snapshotState: String?, processToken: String?, pauseState: String?, stopAfterRun: String?,
                          mirrorFrame: CGRect?, hidePlayButton: Bool, permissionsGranted: Bool) -> FgaRunControls {
         var controls = FgaRunControls()
         controls.floatingVisible = FgaOverlayGeometry.shouldShowFloatingButton(
@@ -588,8 +590,8 @@ struct FgaRunControls: Equatable {
 
         let pausedState = pauseState == "paused" || pauseState == "display_sleep"
         controls.canStop = processToken != nil
-        controls.canPause = controls.canStop && pauseState == "available"
-        controls.canResume = controls.canStop && pausedState && permissionsGranted
+        controls.canPause = controls.canStop && controlTargetMatches && pauseState == "available"
+        controls.canResume = controls.canStop && controlTargetMatches && pausedState && permissionsGranted
         controls.canStopAfterRun = controls.canStop && stopAfterRun == "available"
         controls.stopAfterRunPending = stopAfterRun == "pending"
 
@@ -609,6 +611,17 @@ struct FgaRunControls: Equatable {
         }
         controls.note = notes.isEmpty ? nil : notes.joined(separator: "\n")
         return controls
+    }
+
+    /// The run that pause and continue address, as the run dashboard's Monitor.control
+    /// picks it: a selection started without a run id adopts the snapshot's run, but
+    /// only for the same profile and never another run.
+    static func controlRun(selectionRun: String?, selectionProfile: String,
+                           snapshotRun: String, snapshotProfile: String) -> String? {
+        guard !snapshotRun.isEmpty, selectionRun == nil || selectionRun == snapshotRun,
+              URL(fileURLWithPath: selectionProfile).resolvingSymlinksInPath().path
+                == URL(fileURLWithPath: snapshotProfile).resolvingSymlinksInPath().path else { return nil }
+        return snapshotRun
     }
 
     /// The floating button shows the paused face only for a paused snapshot.

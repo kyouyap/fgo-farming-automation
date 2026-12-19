@@ -264,6 +264,7 @@ final class FgaAppCoordinator: ObservableObject {
         FgaRunControls.evaluate(
             overlayState: overlay.state,
             hasSelection: activeSelection != nil,
+            controlTargetMatches: controlSelection != nil,
             snapshotState: activeSnapshot?.state,
             processToken: activeSnapshot?.processToken,
             pauseState: activeSnapshot?.pauseState,
@@ -271,6 +272,16 @@ final class FgaAppCoordinator: ObservableObject {
             mirrorFrame: overlay.mirrorFrame,
             hidePlayButton: prefs.hidePlayButton,
             permissionsGranted: setupFacts.screenCapture && setupFacts.accessibility)
+    }
+
+    /// The selection pause and continue are sent with. A run started from the dialog
+    /// has no run id, so it takes the snapshot's run when FgaRunControls.controlRun allows.
+    private var controlSelection: Selection? {
+        guard let sel = activeSelection, let snap = activeSnapshot,
+              let run = FgaRunControls.controlRun(selectionRun: sel.run, selectionProfile: sel.profile.path,
+                                                  snapshotRun: snap.runId, snapshotProfile: snap.profile)
+        else { return nil }
+        return Selection(profile: sel.profile, run: run)
     }
 
     func perform(_ action: FgaSetupAction) {
@@ -325,13 +336,13 @@ final class FgaAppCoordinator: ObservableObject {
     }
 
     func pauseActiveRun() {
-        guard runControls.canPause, let snap = activeSnapshot, let sel = activeSelection else { return }
-        sendFarmControl("pause", snapshot: snap, selection: sel)
+        guard runControls.canPause, let snap = activeSnapshot, let target = controlSelection else { return }
+        sendFarmControl("pause", snapshot: snap, selection: target)
     }
 
     func resumeActiveRun() {
-        guard runControls.canResume, let snap = activeSnapshot, let sel = activeSelection else { return }
-        sendFarmControl("continue", snapshot: snap, selection: sel)
+        guard runControls.canResume, let snap = activeSnapshot, let target = controlSelection else { return }
+        sendFarmControl("continue", snapshot: snap, selection: target)
     }
 
     /// Saves the tapped config as this server's selection, as launchBattle does,
@@ -840,7 +851,11 @@ final class FgaAppCoordinator: ObservableObject {
 
         switch lifecycleEvent {
         case .active:
-            overlay.setState(FgaRunControls.overlayState(snapshotState: snap.state))
+            // setState dismisses open dialogs, so the 1 s poll changes it only when the face changes.
+            let next = FgaRunControls.overlayState(snapshotState: snap.state)
+            if overlay.state != next {
+                overlay.setState(next)
+            }
         case .finished where wasRunning:
             lastRunSummary = snap
             if snap.unresolved != nil || snap.canCheckResume {

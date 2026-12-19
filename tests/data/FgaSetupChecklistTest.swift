@@ -21,6 +21,7 @@ enum FgaSetupChecklistTest {
         mirrorClassification()
         sixStates()
         runControlRules()
+        controlRun()
         detection()
         manualChoiceKeepsBlockers()
         refillReset()
@@ -75,7 +76,8 @@ enum FgaSetupChecklistTest {
 
     static func running(_ facts: FgaSetupFacts) -> FgaRunControls {
         FgaRunControls.evaluate(
-            overlayState: .running, hasSelection: true, snapshotState: "実行中", processToken: "t",
+            overlayState: .running, hasSelection: true, controlTargetMatches: true,
+            snapshotState: "実行中", processToken: "t",
             pauseState: "available", stopAfterRun: "available",
             mirrorFrame: facts.mirror == .visible ? mirrorRect : nil,
             hidePlayButton: facts.hidePlayButton,
@@ -182,10 +184,12 @@ enum FgaSetupChecklistTest {
         precondition(Set(actions.map(\.label)).count == actions.count, "action labels must be distinguishable")
     }
 
-    static func controls(overlay: FgaOverlayState = .running, selection: Bool = true, state: String = "実行中",
+    static func controls(overlay: FgaOverlayState = .running, selection: Bool = true, target: Bool = true,
+                         state: String = "実行中",
                          token: String? = "t", pause: String? = "available", afterRun: String? = "available",
                          frame: CGRect? = mirrorRect, hide: Bool = false, granted: Bool = true) -> FgaRunControls {
-        FgaRunControls.evaluate(overlayState: overlay, hasSelection: selection, snapshotState: state,
+        FgaRunControls.evaluate(overlayState: overlay, hasSelection: selection, controlTargetMatches: target,
+                                snapshotState: state,
                                 processToken: token, pauseState: pause, stopAfterRun: afterRun,
                                 mirrorFrame: frame, hidePlayButton: hide, permissionsGranted: granted)
     }
@@ -234,9 +238,31 @@ enum FgaSetupChecklistTest {
         precondition(!controls(overlay: .running, state: "終了").isLive, "a finished snapshot is not live")
         precondition(!controls(selection: false).isLive, "no selected run is not live")
 
+        // A run started from the dialog has no run id until controlRun adopts the snapshot's.
+        let untargeted = controls(target: false)
+        precondition(!untargeted.canPause && untargeted.canStop && untargeted.canStopAfterRun,
+                     "without a control target: no pause, stop stays")
+        let untargetedPaused = controls(target: false, state: "一時停止", pause: "paused")
+        precondition(!untargetedPaused.canResume && untargetedPaused.canStop, "without a control target: no resume")
+
         precondition(FgaRunControls.overlayState(snapshotState: "一時停止") == .paused)
         precondition(FgaRunControls.overlayState(snapshotState: "実行中") == .running)
         precondition(FgaRunControls.overlayState(snapshotState: "応答確認") == .running)
+    }
+
+    static func controlRun() {
+        let profile = "/Users/x/repo/.local/fga/battle/c1.yaml"
+        func run(_ selectionRun: String?, _ snapshotRun: String, profile other: String = profile) -> String? {
+            FgaRunControls.controlRun(selectionRun: selectionRun, selectionProfile: profile,
+                                      snapshotRun: snapshotRun, snapshotProfile: other)
+        }
+        precondition(run(nil, "r1") == "r1", "a selection without a run adopts the snapshot's run")
+        precondition(run("r1", "r1") == "r1", "the same run")
+        precondition(run("r0", "r1") == nil, "never another run")
+        precondition(run(nil, "") == nil && run("r1", "") == nil, "a snapshot without a run")
+        precondition(run(nil, "r1", profile: "/Users/x/repo/.local/fga/battle/c2.yaml") == nil, "another profile")
+        precondition(run(nil, "r1", profile: "/Users/x/repo/.local/fga/battle/./c1.yaml") == "r1",
+                     "the same file written another way")
     }
 
     static func interpret(_ status: Int32, _ stdout: String, _ stderr: String = "") -> FgaModeDetection {
