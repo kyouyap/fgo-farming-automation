@@ -48,9 +48,11 @@ compile_test FgaStoppedRecovery scripts/monitor/MonitorStart.swift
 
 compile_test FgaOverlayLogic scripts/monitor/{FgaModels,FgaOverlayController}.swift
 "$scratch/FgaOverlayLogic"
+compile_test FgaSetupChecklist scripts/monitor/{FgaModels,FgaOverlayController,MonitorStart,FgaSetupChecklist}.swift
+"$scratch/FgaSetupChecklist"
 compile_test SupportImages scripts/monitor/SupportImages.swift
 "$scratch/SupportImages" --mock-only
-echo "Monitor native checks passed (13 harnesses)"
+echo "Monitor native checks passed (14 harnesses)"
 if ! "$native_only"; then
     FGA_TEST_CARD_YAML="$scratch/card-policy.yaml" cargo test --offline --locked --test card_order fga_compiled_card_policy_selects_differently_by_wave
     # These harnesses launch Python stand-ins for services or helpers.
