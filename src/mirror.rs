@@ -297,6 +297,50 @@ impl CheckedIntent {
         }
         lost && self.matching_pick_for(&probe).is_some()
     }
+    // The top-of-list frame can briefly contain inconsistent OCR values
+    // while support rows settle. This never accepts that frame for tapping:
+    // the original visual identity and all approved values still have to return.
+    fn first_pick_unsettled(&self, live: &Observation) -> bool {
+        let Some(Intent::PickFirst(index)) = self.intent else {
+            return false;
+        };
+        let old = &self.snapshot;
+        if old.screen != "support"
+            || old.capture_origins.is_none()
+            || old.geometry.window == 0
+            || live.id <= old.id
+            || !crate::support::at_top(old.scroll_position, true)
+        {
+            return false;
+        }
+        let Some((i, row)) = crate::support::first_row(&old.rows) else {
+            return false;
+        };
+        if i != index || row.fingerprint.as_ref().is_none_or(String::is_empty) {
+            return false;
+        }
+        let mut projected = (**old).clone();
+        projected.id = live.id;
+        projected.rows.clone_from(&live.rows);
+        projected.end = live.end;
+        projected.last_level = live.last_level;
+        projected.refresh_ready = live.refresh_ready;
+        if projected != *live {
+            return false;
+        }
+        let mut nearby = live.rows.iter().filter(|r| (r.y - row.y).abs() < 0.06);
+        match nearby.next() {
+            None => crate::support::first_row(&live.rows).is_none(),
+            Some(found) => {
+                nearby.next().is_none()
+                    && crate::support::first_row(&live.rows)
+                        .is_some_and(|(_, first)| std::ptr::eq(first, found))
+                    && same_header(row, found)
+                    && !same_row(row, found)
+            }
+        }
+    }
+
     fn missing_cutoff_only(&self, live: &Observation) -> bool {
         let old = &self.snapshot;
         if self.intent != Some(Intent::Refresh)
@@ -362,6 +406,7 @@ impl CheckedIntent {
             if !self.missing_cutoff_only(&latest)
                 && !self.pick_thumb_flicker(&latest)
                 && !self.pick_unread(&latest)
+                && !self.first_pick_unsettled(&latest)
                 && !self.missing_np_only(&latest)
             {
                 break;
@@ -2082,12 +2127,82 @@ mod report_tests {
     }
 
     #[test]
+    fn first_pick_revalidates_a_transient_inconsistent_read_without_sending_it() {
+        let mut approved = two_row_list();
+        approved.scroll_position = Some(96);
+        approved.rows[0].y = 0.41;
+        approved.rows[1].y = 0.71;
+        let mut settled = approved.clone();
+        settled.id += 1;
+        let pick = guard(&approved, &settled, Intent::PickFirst(0)).unwrap();
+        let mut changed = settled.clone();
+        changed.id += 1;
+        // Some OCR flicker has a different value, not a missing one.
+        changed.rows[0].skills[0] = Some(1);
+        let mut restored = settled.clone();
+        restored.id += 2;
+        let mut missing = changed.clone();
+        missing.rows.remove(0);
+        restored.id += 1;
+        let mut captures = [missing, changed.clone(), restored].into_iter();
+        let verified = pick
+            .verify_for_send(|| Ok(captures.next().unwrap()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(verified.id, settled.id + 3);
+
+        let mut calls = 0;
+        assert!(
+            pick.verify_for_send(|| {
+                calls += 1;
+                Ok(changed.clone())
+            })
+            .is_err()
+        );
+        assert_eq!(calls, MAX_REREADS + 1);
+
+        // A different visible header isn't OCR jitter. Refuse immediately.
+        let mut replacement = changed;
+        replacement.rows[0].fingerprint = Some("different".into());
+        replacement.rows[0].header_pixels = vec![200; 32].into();
+        let mut calls = 0;
+        assert!(
+            pick.verify_for_send(|| {
+                calls += 1;
+                Ok(replacement.clone())
+            })
+            .is_err()
+        );
+        assert_eq!(calls, 1);
+
+        // A moved viewport or scrollbar is not an inconsistent read of the
+        // approved first row, even if that row also becomes unreadable.
+        for (move_window, scroll) in [(true, 96), (false, 127)] {
+            let mut wrong = settled.clone();
+            wrong.id += 1;
+            wrong.rows.clear();
+            wrong.geometry.window += u32::from(move_window);
+            wrong.scroll_position = Some(scroll);
+            let mut calls = 0;
+            assert!(
+                pick.verify_for_send(|| {
+                    calls += 1;
+                    Ok(wrong.clone())
+                })
+                .is_err()
+            );
+            assert_eq!(calls, 1);
+        }
+    }
+
+    #[test]
     fn scroll_back_compensates_for_track_offset_past_top() {
         let mut obs = two_row_list();
         obs.scroll_position = Some(128);
         let tap = |previous, current| {
             let mut a = obs.clone();
             a.scroll_position = Some(current);
+
             let mut b = a.clone();
             b.id += 1;
             guard(&a, &b, Intent::ScrollBack(previous)).unwrap().args["y"]
@@ -2201,7 +2316,6 @@ mod report_tests {
         }
     }
 }
-
 
 #[cfg(test)]
 mod exp_prompt_transition_regression {
