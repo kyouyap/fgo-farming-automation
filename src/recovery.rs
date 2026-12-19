@@ -362,7 +362,7 @@ pub(crate) fn choose(q: &Quest, used: &Usage, o: &Observation, empty: &[Fruit]) 
             _ => return Stop("りんご在庫・対象不明"),
         }
     }
-    tentative.unwrap_or_else(|| Stop(match short_budget {
+    tentative.unwrap_or(Stop(match short_budget {
         Some(Fruit::Bronze) => "[AP_REMAINDER_BRONZE] 所持数は足りますが、赤銅リンゴの残り予算だけでは次の1周分を回復できません。",
         Some(Fruit::Blue) => "[AP_REMAINDER_BLUE] 所持数は足りますが、青銅リンゴの残り予算だけでは次の1周分を回復できません。",
         Some(Fruit::Silver) => "[AP_REMAINDER_SILVER] 所持数は足りますが、白銀リンゴの残り予算だけでは次の1周分を回復できません。",
