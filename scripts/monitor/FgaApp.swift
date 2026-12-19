@@ -24,8 +24,14 @@ final class FgaAppCoordinator: ObservableObject {
     @Published var settlementError: String = ""
     @Published var summaryMessage: String? = nil
     @Published var lastDetectedMode: FgaScriptMode = .battle
+    @Published private(set) var lastDetection: FgaModeDetection? = nil
+    @Published var navigationPath: [FgaRoute] = []
+    @Published private(set) var setupFacts = FgaSetupFacts()
 
     private var statusPollTimer: Timer?
+    private var setupPollTimer: Timer?
+    private var setupRefreshInFlight = false
+    private var setupRefreshAgain = false
     private var mainWindow: NSWindow?
     private var runLifecycle = FgaRunLifecycle()
     private var resumingPreviousPID: Int?
@@ -47,6 +53,15 @@ final class FgaAppCoordinator: ObservableObject {
         self.configs = self.store.listConfigs()
 
         configureOverlay()
+        // Collected once on main so Home does not first show every item as missing.
+        setupFacts = FgaSetupProbe.collect(
+            workspaceRoot: workspaceRoot, prefs: prefs, config: selectedBattleConfigForCurrentServer(),
+            serviceRunning: overlay.state != .stopped, stoppedRunKind: nil)
+        setupPollTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.refreshSetupFacts()
+            }
+        }
         if prefs.autoStartService {
             startService()
         }
@@ -82,6 +97,7 @@ final class FgaAppCoordinator: ObservableObject {
             try store.saveConfig(config)
             reloadConfigs()
             prefs = store.loadPrefs()
+            refreshSetupFacts()
         } catch {
             statusBanner = "周回設定の保存に失敗しました: \(error.localizedDescription)"
         }
@@ -103,6 +119,7 @@ final class FgaAppCoordinator: ObservableObject {
         overlay.relativeOffset = prefs.playBtnLocation
         overlay.startService()
         startStatusPolling()
+        refreshSetupFacts()
     }
 
     func stopService() {
@@ -172,14 +189,15 @@ final class FgaAppCoordinator: ObservableObject {
         }
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self, workspaceRoot] in
-            let detected = Self.runDetectModeLive(
+            let detection = Self.runDetectModeLive(
                 workspaceRoot: workspaceRoot,
                 singleQuestURL: questURL,
                 panelPaths: panelPaths
             )
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.lastDetectedMode = detected ?? self.prefs.scriptMode
+                self.lastDetection = detection
+                self.lastDetectedMode = detection.initialMode(fallback: self.prefs.scriptMode)
                 self.prefs.scriptMode = self.lastDetectedMode
                 self.persistPrefs()
                 self.presentStartDialog()
@@ -195,9 +213,7 @@ final class FgaAppCoordinator: ObservableObject {
     }
 
     func presentPauseOrSummaryDialog() {
-        if let snap = activeSnapshot, let sel = activeSelection, snap.state == "実行中", snap.pauseState == nil {
-            sendFarmControl("pause", snapshot: snap, selection: sel)
-        }
+        pauseActiveRun()
         overlay.presentDialog(title: "実行状況・停止オプション", size: CGSize(width: 390, height: 340)) {
             FgaPauseSummaryModal(coordinator: self)
         }
@@ -211,6 +227,136 @@ final class FgaAppCoordinator: ObservableObject {
             return match
         }
         return serverConfigs.first
+    }
+
+    // MARK: - Setup Checklist & Run Controls
+
+    /// Collects the facts off the main thread; a request during a collection runs once more after it.
+    func refreshSetupFacts() {
+        guard !setupRefreshInFlight else {
+            setupRefreshAgain = true
+            return
+        }
+        setupRefreshInFlight = true
+        let prefs = prefs
+        let config = selectedBattleConfigForCurrentServer()
+        let serviceRunning = overlay.state != .stopped
+        let stoppedRunKind = pendingUnresolved?.snapshot.stopKind
+        DispatchQueue.global(qos: .utility).async { [weak self, workspaceRoot] in
+            let facts = FgaSetupProbe.collect(
+                workspaceRoot: workspaceRoot, prefs: prefs, config: config,
+                serviceRunning: serviceRunning, stoppedRunKind: stoppedRunKind)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.setupRefreshInFlight = false
+                if self.setupFacts != facts {
+                    self.setupFacts = facts
+                }
+                if self.setupRefreshAgain {
+                    self.setupRefreshAgain = false
+                    self.refreshSetupFacts()
+                }
+            }
+        }
+    }
+
+    var runControls: FgaRunControls {
+        FgaRunControls.evaluate(
+            overlayState: overlay.state,
+            hasSelection: activeSelection != nil,
+            snapshotState: activeSnapshot?.state,
+            processToken: activeSnapshot?.processToken,
+            pauseState: activeSnapshot?.pauseState,
+            stopAfterRun: activeSnapshot?.stopAfterRun,
+            mirrorFrame: overlay.mirrorFrame,
+            hidePlayButton: prefs.hidePlayButton,
+            permissionsGranted: setupFacts.screenCapture && setupFacts.accessibility)
+    }
+
+    func perform(_ action: FgaSetupAction) {
+        switch action {
+        case .copyCommand(let command):
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(command, forType: .string)
+            statusBanner = "コマンドをコピーしました。周回を止めてからターミナルに貼り付けて実行してください。"
+        case .openMirroring:
+            openMirroring()
+        case .openPrivacySettings(let pane):
+            // Only opens System Settings; never asks macOS for the permission.
+            if let url = URL(string: pane.settingsURL) {
+                NSWorkspace.shared.open(url)
+            }
+        case .openStoppedRun:
+            reopenStoppedRun()
+        case .startService:
+            startService()
+        case .openMoreOptions:
+            navigationPath = [.moreOptions]
+            showMainWindow()
+        case .openBattleConfigs:
+            navigationPath = [.battleConfigs]
+            showMainWindow()
+        case .openBattleConfig(let id):
+            openBattleConfigInMain(id)
+        case .openTemplateEditor:
+            TemplateEditor.open()
+        case .openGuide(let guide):
+            NSWorkspace.shared.open(workspaceRoot.appendingPathComponent(guide.rawValue))
+        case .recheck:
+            break
+        }
+        refreshSetupFacts()
+    }
+
+    private func openMirroring() {
+        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: FgaMirrorStatus.bundleIdentifier) else {
+            statusBanner = "この Mac に iPhoneミラーリングが見つかりません。準備ガイドで必要な macOS と iPhone を確認してください。"
+            NSWorkspace.shared.open(workspaceRoot.appendingPathComponent(FgaGuide.setup.rawValue))
+            return
+        }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        NSWorkspace.shared.openApplication(at: app, configuration: configuration)
+        // The window needs a moment to come back from the Dock or another Space.
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            self?.refreshSetupFacts()
+        }
+    }
+
+    func pauseActiveRun() {
+        guard runControls.canPause, let snap = activeSnapshot, let sel = activeSelection else { return }
+        sendFarmControl("pause", snapshot: snap, selection: sel)
+    }
+
+    func resumeActiveRun() {
+        guard runControls.canResume, let snap = activeSnapshot, let sel = activeSelection else { return }
+        sendFarmControl("continue", snapshot: snap, selection: sel)
+    }
+
+    /// Saves the tapped config as this server's selection, as launchBattle does,
+    /// so the checklist and the start dialog look at the same config.
+    func selectBattleConfig(_ id: String) {
+        let server = prefs.gameServer
+        var sp = prefs.serverPrefs(for: server)
+        sp.selectedAutoSkillConfig = id
+        prefs.setServerPrefs(sp, for: server)
+        persistPrefs()
+        refreshSetupFacts()
+    }
+
+    func openBattleConfigInMain(_ id: String) {
+        navigationPath = [.battleConfigs, .battleConfigDetail(id)]
+        showMainWindow()
+    }
+
+    func resetStopLimits() {
+        let server = prefs.gameServer
+        var sp = prefs.serverPrefs(for: server)
+        sp.refill.resetLimits()
+        prefs.setServerPrefs(sp, for: server)
+        persistPrefs()
+        refreshSetupFacts()
     }
 
     // MARK: - Battle & Panel Launches
@@ -327,7 +473,10 @@ final class FgaAppCoordinator: ObservableObject {
 
     func stopActiveRun() {
         guard let snap = activeSnapshot, let sel = activeSelection else {
-            overlay.setState(.idle)
+            // Nothing to send: only a running face returns to idle, never a stopped service.
+            if overlay.state == .running || overlay.state == .paused {
+                overlay.setState(.idle)
+            }
             return
         }
         sendFarmControl("stop", snapshot: snap, selection: sel)
@@ -336,10 +485,9 @@ final class FgaAppCoordinator: ObservableObject {
     func sendStopAfterThisRun(_ enabled: Bool) {
         prefs.stopAfterThisRun = enabled
         persistPrefs()
-        guard let snap = activeSnapshot, let sel = activeSelection else { return }
-        if enabled {
-            sendFarmControl("stop-after-run", snapshot: snap, selection: sel)
-        }
+        guard enabled, runControls.canStopAfterRun,
+              let snap = activeSnapshot, let sel = activeSelection else { return }
+        sendFarmControl("stop-after-run", snapshot: snap, selection: sel)
     }
 
     static func startPermissionProblem(screenCapture: Bool, accessibility: Bool) -> String? {
@@ -692,11 +840,7 @@ final class FgaAppCoordinator: ObservableObject {
 
         switch lifecycleEvent {
         case .active:
-            if snap.state == "一時停止" {
-                overlay.setState(.paused)
-            } else {
-                overlay.setState(snap.state == "実行中" && snap.pauseState != nil ? .paused : .running)
-            }
+            overlay.setState(FgaRunControls.overlayState(snapshotState: snap.state))
         case .finished where wasRunning:
             lastRunSummary = snap
             if snap.unresolved != nil || snap.canCheckResume {
@@ -742,7 +886,7 @@ final class FgaAppCoordinator: ObservableObject {
         workspaceRoot: URL,
         singleQuestURL: URL?,
         panelPaths: [String]
-    ) -> FgaScriptMode? {
+    ) -> FgaModeDetection {
         var args = ["--live"]
         if let q = singleQuestURL {
             args += ["--quest", q.path]
@@ -750,36 +894,27 @@ final class FgaAppCoordinator: ObservableObject {
         for p in panelPaths {
             args += ["--panel", p]
         }
-        guard args.count > 1 else { return nil }
+        guard args.count > 1 else {
+            return .notRun("判別に使う周回設定・周回外YAMLがありません。モードを選んでください。")
+        }
         let proc = Process()
         let out = Pipe()
+        let err = Pipe()
         proc.executableURL = workspaceRoot.appendingPathComponent("target/debug/detect-mode")
         proc.currentDirectoryURL = workspaceRoot
         proc.arguments = args
         proc.standardOutput = out
-        proc.standardError = Pipe()
+        proc.standardError = err
         do {
             try proc.run()
-            let data = out.fileHandleForReading.readDataToEndOfFile()
-            proc.waitUntilExit()
-            guard proc.terminationStatus == 0 else { return nil }
-            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let modeStr = (obj["mode"] as? String) ?? (obj["kind"] as? String) {
-                switch modeStr.lowercased() {
-                case "battle", "quest": return .battle
-                case "friend_gacha", "fp": return .friendGacha
-                case "lottery", "box": return .lottery
-                case "gift_box", "present_box": return .giftBox
-                case "servant_level", "enhance": return .servantEnhancement
-                case "skill_upgrade", "skill": return .skillUpgrade
-                case "ce_bomb": return .ceBomb
-                default: return nil
-                }
-            }
-            return nil
         } catch {
-            return nil
+            return .notRun("判別用プログラム detect-mode を起動できません: \(error.localizedDescription)")
         }
+        // detect-mode prints one JSON line, or a short error after which it exits.
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        let errorData = err.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        return FgaModeDetection.interpret(status: proc.terminationStatus, stdout: data, stderr: errorData)
     }
 }
 
@@ -838,8 +973,13 @@ final class FgaAppDelegate: NSObject, NSApplicationDelegate {
         item.button?.title = "FGA"
         let menu = NSMenu()
         menu.addItem(withTitle: "FGA 本体ウィンドウを開く", action: #selector(menuOpenMain), keyEquivalent: "o")
-        menu.addItem(withTitle: "サービス開始 / 停止", action: #selector(menuToggleService), keyEquivalent: "s")
+        menu.addItem(withTitle: serviceMenuTitle, action: #selector(menuToggleService), keyEquivalent: "s")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "一時停止", action: #selector(menuPauseRun), keyEquivalent: "")
+        menu.addItem(withTitle: "周回を再開", action: #selector(menuResumeRun), keyEquivalent: "")
+        menu.addItem(withTitle: "この周回で停止", action: #selector(menuStopAfterRun), keyEquivalent: "")
         menu.addItem(withTitle: "実行中の自動操作を停止", action: #selector(menuStopRun), keyEquivalent: ".")
+        menu.addItem(withTitle: "停止理由と再開を開く", action: #selector(menuReopenStoppedRun), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "終了", action: #selector(menuQuit), keyEquivalent: "q")
         for mi in menu.items { mi.target = self }
@@ -847,12 +987,45 @@ final class FgaAppDelegate: NSObject, NSApplicationDelegate {
         self.statusItem = item
     }
 
+    private var serviceMenuTitle: String {
+        coordinator.overlay.state == .stopped ? "サービス開始（▶を表示）" : "サービス停止"
+    }
+
     @objc private func menuOpenMain() { openMainWindow() }
     @objc private func menuToggleService() { coordinator.toggleService() }
+    @objc private func menuPauseRun() { coordinator.pauseActiveRun() }
+    @objc private func menuResumeRun() { coordinator.resumeActiveRun() }
+    @objc private func menuStopAfterRun() { coordinator.sendStopAfterThisRun(true) }
     @objc private func menuStopRun() { coordinator.stopActiveRun() }
+    @objc private func menuReopenStoppedRun() { coordinator.reopenStoppedRun() }
     @objc private func menuQuit() {
         coordinator.stopService()
         NSApp.terminate(nil)
+    }
+}
+
+extension FgaAppDelegate: NSMenuItemValidation {
+    /// The menu opens with only the run controls that can build their arguments enabled.
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        let controls = coordinator.runControls
+        switch menuItem.action {
+        case #selector(menuToggleService):
+            menuItem.title = serviceMenuTitle
+            return true
+        case #selector(menuPauseRun):
+            return controls.canPause
+        case #selector(menuResumeRun):
+            return controls.canResume
+        case #selector(menuStopAfterRun):
+            menuItem.state = controls.stopAfterRunPending ? .on : .off
+            return controls.canStopAfterRun
+        case #selector(menuStopRun):
+            return controls.canStop
+        case #selector(menuReopenStoppedRun):
+            return coordinator.pendingUnresolved != nil
+        default:
+            return true
+        }
     }
 }
 

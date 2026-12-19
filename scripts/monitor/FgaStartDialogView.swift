@@ -5,7 +5,6 @@ import UniformTypeIdentifiers
 struct FgaStartDialogView: View {
     @ObservedObject var coordinator: FgaAppCoordinator
     @State private var selectedMode: FgaScriptMode = .battle
-    @State private var selectedConfigId: String = ""
 
     private var server: FgaGameServer { coordinator.prefs.gameServer }
 
@@ -36,6 +35,22 @@ struct FgaStartDialogView: View {
             }
             .padding(14)
 
+            let summary = self.summary
+            VStack(alignment: .leading, spacing: 2) {
+                Label(summary.headline, systemImage: summary.isManualChoice ? "hand.tap" : "checkmark.seal")
+                    .font(.subheadline.bold())
+                    .foregroundColor(summary.isManualChoice ? .orange : .primary)
+                if let detail = summary.detail {
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 10)
+
             Divider()
 
             ScrollView {
@@ -64,6 +79,19 @@ struct FgaStartDialogView: View {
 
             Divider()
 
+            if !summary.blockers.isEmpty || !summary.warnings.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(summary.blockers) { item in
+                        FgaSetupItemRow(item: item, perform: coordinator.perform)
+                    }
+                    ForEach(summary.warnings) { item in
+                        FgaSetupItemRow(item: item, perform: coordinator.perform)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 10)
+            }
+
             HStack {
                 Button("キャンセル") {
                     coordinator.overlay.dismissDialog()
@@ -76,24 +104,32 @@ struct FgaStartDialogView: View {
                     startSelectedMode()
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(selectedMode == .battle && (activeBattleConfig == nil || missingMaterialSelection))
+                .disabled(!summary.canStart)
             }
             .padding(14)
         }
         .onAppear {
             selectedMode = coordinator.lastDetectedMode
-            selectedConfigId = coordinator.selectedBattleConfigForCurrentServer()?.id ?? serverConfigs.first?.id ?? ""
         }
     }
 
+    /// The config the server has selected; tapping a row saves a new selection.
     private var activeBattleConfig: FgaBattleConfig? {
-        serverConfigs.first { $0.id == selectedConfigId } ?? serverConfigs.first
+        coordinator.selectedBattleConfigForCurrentServer()
     }
 
     private var missingMaterialSelection: Bool {
-        activeBattleConfig?.lootSource != .legacy
-            && coordinator.prefs.serverPrefs(for: server).refill.shouldLimitMats
-            && (activeBattleConfig?.materials.isEmpty ?? true)
+        FgaStartDialog.missingMaterialSelection(
+            config: activeBattleConfig, refill: coordinator.prefs.serverPrefs(for: server).refill)
+    }
+
+    private var summary: FgaStartDialogSummary {
+        FgaStartDialog.summary(
+            detection: coordinator.lastDetection,
+            selected: selectedMode,
+            facts: coordinator.setupFacts,
+            selectedConfigId: activeBattleConfig?.id,
+            materialsMissing: missingMaterialSelection)
     }
 
     @ViewBuilder
@@ -103,7 +139,11 @@ struct FgaStartDialogView: View {
                 Text("Battle Config（\(server.label)）").font(.subheadline.bold())
                 Spacer()
                 Button("本体で編集") {
-                    coordinator.showMainWindow()
+                    if let id = activeBattleConfig?.id {
+                        coordinator.openBattleConfigInMain(id)
+                    } else {
+                        coordinator.perform(.openBattleConfigs)
+                    }
                 }
                 .buttonStyle(.borderless)
                 .font(.caption)
@@ -116,7 +156,7 @@ struct FgaStartDialogView: View {
             } else {
                 ForEach(serverConfigs) { cfg in
                     Button {
-                        selectedConfigId = cfg.id
+                        coordinator.selectBattleConfig(cfg.id)
                     } label: {
                         HStack {
                             Image(systemName: cfg.id == activeBattleConfig?.id ? "largecircle.fill.circle" : "circle")
@@ -191,7 +231,16 @@ struct FgaStartDialogView: View {
 
         // Stop Conditions
         VStack(alignment: .leading, spacing: 8) {
-            Text("停止条件").font(.subheadline.bold())
+            HStack {
+                Text("停止条件").font(.subheadline.bold())
+                Spacer()
+                Button("すべてリセット") {
+                    coordinator.resetStopLimits()
+                }
+                .buttonStyle(.borderless)
+                .font(.caption)
+                .disabled(coordinator.prefs.serverPrefs(for: server).refill.limitsAreDefault)
+            }
             HStack {
                 Toggle("周回数上限", isOn: refillBinding(\.shouldLimitRuns))
                 Spacer()
@@ -393,6 +442,7 @@ struct FgaPauseSummaryModal: View {
     @ObservedObject var coordinator: FgaAppCoordinator
 
     var body: some View {
+        let controls = coordinator.runControls
         VStack(alignment: .leading, spacing: 14) {
             if let snap = coordinator.activeSnapshot {
                 Text(snap.quest.isEmpty ? "周回状況" : snap.quest)
@@ -406,11 +456,18 @@ struct FgaPauseSummaryModal: View {
                     .font(.callout)
                     .foregroundColor(.secondary)
 
-                if snap.state == "実行中" {
-                    Toggle("この周回で停止 (stopAfterThisRun)", isOn: Binding(
-                        get: { coordinator.prefs.stopAfterThisRun },
-                        set: { coordinator.sendStopAfterThisRun($0) }
-                    ))
+                if controls.stopAfterRunPending {
+                    Text("この周回で停止予定")
+                        .font(.callout)
+                        .foregroundColor(.orange)
+                } else if controls.canStopAfterRun {
+                    Button("この周回で停止") { coordinator.sendStopAfterThisRun(true) }
+                }
+                if let note = controls.note {
+                    Text(note)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             } else if let msg = coordinator.summaryMessage {
                 Text(msg).font(.callout)
@@ -419,15 +476,18 @@ struct FgaPauseSummaryModal: View {
             Spacer()
 
             HStack {
-                if let snap = coordinator.activeSnapshot, let sel = coordinator.activeSelection, snap.pauseState != nil {
+                if controls.canPause {
+                    Button("一時停止") { coordinator.pauseActiveRun() }
+                }
+                if controls.canResume {
                     Button("再開する") {
-                        coordinator.sendFarmControl("continue", snapshot: snap, selection: sel)
+                        coordinator.resumeActiveRun()
                         coordinator.overlay.dismissDialog()
                     }
                     .buttonStyle(.borderedProminent)
                 }
                 Spacer()
-                if coordinator.activeSnapshot?.state == "実行中" {
+                if controls.canStop {
                     Button("今すぐ停止", role: .destructive) {
                         coordinator.stopActiveRun()
                         coordinator.overlay.dismissDialog()
