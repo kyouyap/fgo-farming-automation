@@ -1346,18 +1346,28 @@ fn preflight(selection: &Selection) -> Result<Preflight> {
     })
 }
 
+struct ControlProof<'a> {
+    digest: Option<&'a str>,
+    process_token: Option<&'a str>,
+    pause_epoch: Option<u64>,
+    revision: Option<i64>,
+}
+
 #[cfg(unix)]
 fn control(
     selection: &Selection,
     id: &str,
     expected_pid: i32,
     mode: &str,
-    digest: Option<&str>,
-    process_token: Option<&str>,
-    pause_epoch: Option<u64>,
-    revision: Option<i64>,
+    proof: ControlProof<'_>,
 ) -> Result<()> {
     use std::os::unix::process::CommandExt;
+    let ControlProof {
+        digest,
+        process_token,
+        pause_epoch,
+        revision,
+    } = proof;
 
     fn lock(path: &Path) -> Result<File> {
         let file = File::options().create(true).append(true).open(path)?;
@@ -1526,16 +1536,7 @@ fn control(
 }
 
 #[cfg(not(unix))]
-fn control(
-    _: &Selection,
-    _: &str,
-    _: i32,
-    _: &str,
-    _: Option<&str>,
-    _: Option<&str>,
-    _: Option<u64>,
-    _: Option<i64>,
-) -> Result<()> {
+fn control(_: &Selection, _: &str, _: i32, _: &str, _: ControlProof<'_>) -> Result<()> {
     bail!("この環境ではモニターから操作できません")
 }
 
@@ -1617,10 +1618,12 @@ fn main() -> Result<()> {
             &run_id,
             pid,
             &mode,
-            digest.as_deref(),
-            process_token.as_deref(),
-            pause_epoch,
-            revision,
+            ControlProof {
+                digest: digest.as_deref(),
+                process_token: process_token.as_deref(),
+                pause_epoch,
+                revision,
+            },
         ),
         Some(Action::Quartz {
             run_id,
