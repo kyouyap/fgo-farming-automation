@@ -203,6 +203,63 @@ struct PanelGiftScroll {
     }
 }
 
+/// The planner's own account of one gift page, shown before approval. It is
+/// display only, but must agree with itself and with the approved plan.
+struct PanelGiftReview: Decodable, Equatable {
+    struct Excluded: Decodable, Equatable {
+        let row, item: String
+        let quantity: UInt32
+        let reason: String
+    }
+
+    struct ItemBudget: Decodable, Equatable {
+        let item: String
+        let minStack, maxStack, received, planned, maxTotal: UInt32
+    }
+
+    struct TotalBudget: Decodable, Equatable {
+        let received, planned, maxTotal: UInt32
+    }
+
+    let freeSlots, plannedTotal, remainingSlots, unregistered: UInt32
+    let planned: [PanelGiftRow]
+    let excluded: [Excluded]
+    let limits: [ItemBudget]
+    let total: TotalBudget
+
+    private func fits(_ received: UInt32, _ planned: UInt32, _ maximum: UInt32) -> Bool {
+        UInt64(received) + UInt64(planned) <= UInt64(maximum)
+    }
+
+    func agrees(with plan: [PanelGiftRow]) -> Bool {
+        let sum = planned.reduce(UInt64(0)) { $0 + UInt64($1.quantity) }
+        return planned.allSatisfy(\.valid) && Set(planned.map(\.row)).count == planned.count
+            && excluded.allSatisfy { !$0.row.isEmpty && !$0.item.isEmpty && $0.quantity > 0 && !$0.reason.isEmpty }
+            && sum == UInt64(plannedTotal) && plannedTotal <= freeSlots && remainingSlots == freeSlots - plannedTotal
+            && total.planned == plannedTotal && fits(total.received, total.planned, total.maxTotal)
+            && limits.allSatisfy { limit in
+                limit.minStack > 0 && limit.minStack <= limit.maxStack && fits(limit.received, limit.planned, limit.maxTotal)
+                    && UInt64(limit.planned) == planned.filter { $0.item == limit.item }
+                        .reduce(UInt64(0)) { $0 + UInt64($1.quantity) }
+            }
+            && (plan.isEmpty || plan == planned)
+    }
+
+    var fields: [PanelField] {
+        planned.map { PanelField(label: "受取予定 \($0.row)", value: "\($0.item) ×\($0.quantity)") }
+            + [PanelField(label: "受取予定の合計", value: "\(plannedTotal)個"),
+               PanelField(label: "受取後の空き枠", value: "\(remainingSlots) / 現在 \(freeSlots)")]
+            + limits.map { limit in
+                PanelField(label: "\(limit.item) の受取数",
+                           value: "受取済み \(limit.received) + 今回 \(limit.planned) / 上限 \(limit.maxTotal)（1行 \(limit.minStack)〜\(limit.maxStack)個）")
+            }
+            + [PanelField(label: "合計の受取数",
+                          value: "受取済み \(total.received) + 今回 \(total.planned) / 上限 \(total.maxTotal)")]
+            + excluded.map { PanelField(label: "対象外 \($0.row)", value: "\($0.item) ×\($0.quantity)：\($0.reason)") }
+            + (unregistered > 0 ? [PanelField(label: "未登録の品の行", value: "\(unregistered)行（受け取りません）")] : [])
+    }
+}
+
 private struct PanelLotteryDraw: Decodable {
     let draws, currency, cost, giftSlots: UInt32
 
@@ -1557,6 +1614,7 @@ struct PanelOffer {
     let run: PanelRun
     let token: String
     let opensDialog: Bool
+    var giftReview: PanelGiftReview? = nil
 
     var selectsMaterialOnly: Bool { run == .once && confirmation.selectsMaterial }
     var scrollsOnly: Bool { run == .once && confirmation.isGiftScroll }
@@ -1634,6 +1692,7 @@ enum PanelResponse: Decodable {
 
     private enum CodingKeys: String, CodingKey {
         case opensDialog, settledCount, job, policy, usage, confirmation, projected, approveOnce, approveBatch, batchLimit, sent, confirmed, completed
+        case giftReview
         case relocation, reviewBlocked, ceBaseListUnverified, ascensionReturnUnverified
         case pending, closedByHand
     }
@@ -1855,7 +1914,13 @@ enum PanelResponse: Decodable {
                 }
             }
         }
+        let review = try values.decodeIfPresent(PanelGiftReview.self, forKey: .giftReview)
+        if let review {
+            guard confirmation.mode == .gifts, review.agrees(with: confirmation.giftPlan) else {
+                throw DecodingError.dataCorruptedError(forKey: .giftReview, in: values, debugDescription: "受取の内訳と受取予定が不一致")
+            }
+        }
         self = .offer(PanelOffer(summary: summary, confirmation: confirmation, projected: projected,
-                                 run: run, token: token, opensDialog: opensDialog))
+                                 run: run, token: token, opensDialog: opensDialog, giftReview: review))
     }
 }

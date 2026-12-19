@@ -32,7 +32,7 @@ enum PanelSessionTest {
                         "checkbox-single-batch", "checkbox-single-batch-missing", "checkbox-single-batch-overrun",
                         "mixed-gifts-one-row", "mixed-gifts-one-row-missing",
                         "mixed-gifts", "mixed-gifts-receive", "mixed-gifts-wrong-projection",
-                        "mixed-gifts-wrong-result", "mixed-gifts-over-cap",
+                        "mixed-gifts-wrong-result", "mixed-gifts-over-cap", "mixed-gifts-bad-review",
                         "inventory-add", "inventory-review", "inventory-enhance", "inventory-wrong", "inventory-duplicate",
                         "inventory-blocked", "page-move", "page-bad-destination", "page-extra-action", "page-relocation",
                         "ce-base-pick", "ce-base-open", "ce-base-duplicate", "ce-base-wrong-slot", "ce-base-bad-result",
@@ -556,6 +556,14 @@ enum PanelSessionTest {
             precondition(preview.offer.summary.usage.giftItemCounts == ["gold_xp": 2, "silver_xp": 1])
             if run != .once {
                 precondition(preview.offer.confirmation.giftPlan.map(\.item) == ["silver_xp", "gold_xp"])
+                let shown = preview.offer.giftReview?.fields ?? []
+                for (label, value) in [("受取後の空き枠", "0 / 現在 7"), ("対象外 r9", "fou ×1：受取対象が一致しません"),
+                                       ("gold_xp の受取数", "受取済み 2 + 今回 5 / 上限 8（1行 3〜5個）"),
+                                       ("未登録の品の行", "1行（受け取りません）")] {
+                    precondition(shown.contains(PanelField(label: label, value: value)), "Missing gift review \(label)")
+                }
+            } else {
+                precondition(preview.offer.giftReview == nil)
             }
             session.requestApproval(preview.id)
             session.approve(preview.id, reviewed: true)
@@ -568,9 +576,10 @@ enum PanelSessionTest {
             }
         }
 
-        for name in ["mixed-gifts-wrong-projection", "mixed-gifts-over-cap"] {
+        for (name, run) in [("mixed-gifts-wrong-projection", PanelRun.once), ("mixed-gifts-over-cap", .once),
+                            ("mixed-gifts-bad-review", .batch(3))] {
             session.choose(root.appendingPathComponent(name + ".yaml"))
-            session.setRun(.once)
+            session.setRun(run)
             session.preview()
             try await finish(session)
             guard case .failed(_, requiresResult: false) = session.phase else { fatalError("Invalid mixed gift approval") }
@@ -1553,6 +1562,14 @@ enum PanelSessionTest {
                 response.update(confirmation=confirmation, projected=projected)
                 if batch:
                     response.update(approve_batch=token, batch_limit=limit)
+                    response["gift_review"] = dict(
+                        free_slots=7, planned=[silver, gold], planned_total=7,
+                        remaining_slots=1 if name == "mixed-gifts-bad-review" else 0,
+                        excluded=[dict(row="r9", item="fou", quantity=1, reason="受取対象が一致しません")],
+                        unregistered=1,
+                        limits=[dict(item="gold_xp", min_stack=3, max_stack=5, received=2, planned=5, max_total=8),
+                                dict(item="silver_xp", min_stack=1, max_stack=4, received=1, planned=2, max_total=4)],
+                        total=dict(received=3, planned=7, max_total=12))
                 else:
                     response["approve_once"] = token
             print(json.dumps(response))
