@@ -1,6 +1,6 @@
 //! Regions in a single gift row cannot borrow an item or a count from another.
 use super::*;
-use crate::actions::{GiftPlan, GiftRow, Policy, Usage};
+use crate::actions::{ExcludedGift, GiftPlan, GiftReview, GiftRow, Policy, Usage};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ScrollSpec {
@@ -17,6 +17,9 @@ pub(super) struct Page {
     pub unidentified: usize,
     /// Registered positions below the last entry of a short list.
     pub empty: usize,
+    /// Readable rows left on this page, with the reason from the same budget.
+    pub excluded: Vec<ExcludedGift>,
+    pub review: Option<GiftReview>,
 }
 
 use std::collections::BTreeSet;
@@ -368,15 +371,37 @@ impl Reader<'_> {
                 ensure!(choice.is_none(), "受取の選択順序が一致しません");
                 checked.push(gift.clone());
             }
-            if planned.len() < max_rows as usize && budget.take(&gift).is_ok() {
-                planned.push(gift.clone());
-                if !selected && choice.is_none() {
-                    choice = Some((gift, row.button.rect));
-                }
+            let verdict = if planned.len() >= max_rows as usize {
+                Err("一度に受け取る行数の上限です")
             } else {
-                ensure!(!selected, "条件外の受取行が選択されています");
+                budget.take(&gift)
+            };
+            match verdict {
+                Ok(()) => {
+                    planned.push(gift.clone());
+                    if !selected && choice.is_none() {
+                        choice = Some((gift, row.button.rect));
+                    }
+                }
+                Err(reason) => {
+                    ensure!(!selected, "条件外の受取行が選択されています");
+                    page.excluded.push(ExcludedGift {
+                        row: gift.row,
+                        item: gift.item,
+                        quantity: gift.quantity,
+                        reason: reason.into(),
+                    });
+                }
             }
         }
+        page.review = Some(plan.review(
+            capacity,
+            limits.received,
+            &limits.received_items,
+            &planned,
+            page.excluded.clone(),
+            u32::try_from(page.unidentified)?,
+        ));
         if select_gifts {
             use crate::actions::Screen;
             let count = common["selected_total"]
@@ -450,6 +475,12 @@ impl Reader<'_> {
                 panel.button.rect,
             ));
         }
+        // Another page cannot help once no item's smallest stack fits.
+        ensure!(
+            budget.has_space(),
+            "受け取れる残りの上限または空き枠がありません（{}）",
+            budget.shortage()
+        );
         let spec = panel
             .scroll
             .as_ref()

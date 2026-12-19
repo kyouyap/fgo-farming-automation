@@ -615,6 +615,10 @@ fn step(
             };
             let Some(token) = token else {
                 let mut preview = json!({"confirmation":before,"projected":projected,"sent":false,"opens_dialog":opens});
+                // Display only. The approval is bound to the same pixels and ledger.
+                if let Some(review) = first.panel.gift_review() {
+                    preview["gift_review"] = json!(review);
+                }
                 if limit == 1 {
                     preview["approve_once"] = approval.into();
                 } else {

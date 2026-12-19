@@ -1075,6 +1075,10 @@ impl Reading {
         &self.gift_page.plan
     }
 
+    pub(crate) fn gift_review(&self) -> Option<&crate::actions::GiftReview> {
+        self.gift_page.review.as_ref()
+    }
+
     pub fn checked(&self) -> Result<crate::actions::Screen> {
         use crate::actions::Screen;
         let mut fields = self.fields.clone();
