@@ -5,6 +5,8 @@ mod import_turns;
 mod migrate;
 pub mod monitor_pause;
 pub mod monitor_stop;
+#[cfg(test)]
+mod opening_tests;
 pub mod recognition_area;
 pub(crate) mod recording;
 mod replay;
@@ -525,7 +527,14 @@ fn report(o: &Observation, q: &Quest, ce: Option<u32>) {
             println!("通常カードの相性 {:?}", o.card_affinities);
         }
     }
-    if o.screen == "battle" {
+    if o.screen == crate::battle::stage::UNREAD {
+        println!(
+            "戦闘画面（戦闘情報・Attack・スキル）を確認。Wave {} / ターン {} は数字の手本の下限に届きません。この実行が記録した出撃の直後に限り Wave 1・ターン1 として扱い、再開では扱いません",
+            number(o.wave.map(u32::from)),
+            number(o.turn)
+        );
+    }
+    if matches!(o.screen.as_str(), "battle" | "battle_unread") {
         println!(
             "サーヴァントスキル　使用可 {:?} / 使用済み {:?}",
             o.ready, o.spent
@@ -962,8 +971,7 @@ pub fn drive(
         let mut delayed_turn = false;
         if (timing.raid_turn_delay_secs > 0 || (r.q.mirrored && timing.before_turn_ms > 0))
             && r.run.active
-            && before.screen == "battle"
-            && let (Some(wave), Some(turn)) = (before.wave, before.turn)
+            && let Some((wave, turn)) = r.turn_stage(&before)
         {
             if timing_departure != Some(r.run.departure) {
                 timing_departure = Some(r.run.departure);

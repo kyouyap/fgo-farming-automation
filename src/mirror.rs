@@ -765,7 +765,13 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
                 | Bond
                 | Loot
         );
-    let pt = match (now.screen.as_str(), intent.clone()) {
+    // A battle with unread digits has the same controls. The battle has
+    // attributed its stage, and the pre-send check compares raw frames.
+    let screen = match now.screen.as_str() {
+        crate::battle::stage::UNREAD => "battle",
+        screen => screen,
+    };
+    let pt = match (screen, intent.clone()) {
         (screen, CommandSpell(stage, slot @ 1..=3)) if calibrated && !now.screen_overlap => {
             use crate::command_spell::Stage;
             ensure!(
