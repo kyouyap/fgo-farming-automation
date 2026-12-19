@@ -24,6 +24,8 @@ pub struct Row {
     pub player_alias: Option<String>,
     pub y: f64,
     pub fingerprint: Option<String>,
+    #[serde(skip)]
+    pub header_pixels: Arc<[u8]>,
     pub images_match: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preferred_servant_match: Option<bool>,
@@ -170,6 +172,7 @@ pub struct Observation {
     #[serde(skip)]
     pub forms: [Option<u8>; 3],
     pub bond_prompt: bool,
+    pub exp_prompt: bool,
     pub flow_button: Option<[f64; 2]>,
     pub spell: Option<crate::command_spell::Evidence>,
     #[serde(skip)]

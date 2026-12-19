@@ -311,6 +311,82 @@ fn bond_prompt_permits_only_one_extra_touch_after_the_tally() {
 }
 
 #[test]
+fn mirrored_exp_only_retries_once_after_verified_prompt_and_then_explains_next_step() {
+    for drift in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut runner, mut journal) = active(dir.path());
+        let mut obs = frame("exp");
+        obs.geometry = fgo::mirror::Geometry {
+            window: 17,
+            points_size: [868, 440],
+            pixels: [868, 440],
+            rect: [98, 39, 697, 392],
+            ..Default::default()
+        };
+        runner.recover_results(&mut journal, &obs).unwrap();
+        for (id, prompt, seconds, expected) in [
+            (2, false, 0, Decision::Wait),
+            (3, true, 1, Decision::Act(Intent::Exp)),
+            (4, true, 2, Decision::Wait),
+            (
+                5,
+                true,
+                4,
+                if drift {
+                    Decision::Wait
+                } else {
+                    Decision::Act(Intent::Exp)
+                },
+            ),
+        ] {
+            obs.id = id;
+            obs.exp_prompt = prompt;
+            if drift && id == 5 {
+                obs.pause_epoch += 1;
+            }
+            assert_eq!(
+                runner
+                    .step(&obs, Duration::from_secs(seconds), &mut journal)
+                    .unwrap(),
+                expected
+            );
+        }
+        obs.id += 1;
+        let result = runner
+            .step(&obs, Duration::from_secs(12), &mut journal)
+            .unwrap();
+        assert!(
+            matches!(result, Decision::Stop(reason) if reason.contains("経験値") && reason.contains("次:"))
+        );
+        assert_eq!(runner.run.wins, 1);
+        assert!(runner.run.usage.counts.is_empty());
+    }
+}
+
+#[test]
+fn bounded_no_refill_can_resume_only_a_recorded_win_at_the_exact_exp_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut runner, mut journal) = active(dir.path());
+    runner.run = journal.apply(&runner.run.id, Event::Victory).unwrap();
+    runner.q.confirm_departure = false;
+    runner.q.runs = config::Runs::Count(2);
+    runner.q.apples.clear();
+    runner.q.allow_quartz = false;
+    let mut obs = frame("exp");
+    obs.geometry = fgo::mirror::Geometry {
+        window: 17,
+        points_size: [868, 440],
+        pixels: [868, 440],
+        rect: [98, 39, 697, 392],
+        ..Default::default()
+    };
+    assert!(runner.resume_results(&obs).is_err());
+    obs.exp_prompt = true;
+    runner.recover_results(&mut journal, &obs).unwrap();
+    assert_eq!(runner.run.wins, 1);
+}
+
+#[test]
 fn resuming_opening_turn_with_automatic_casts_requires_manual_resolution() {
     let dir = tempfile::tempdir().unwrap();
     let (mut r, _) = active(dir.path());
@@ -321,4 +397,71 @@ fn resuming_opening_turn_with_automatic_casts_requires_manual_resolution() {
     r.q = config::parse(&yaml).unwrap();
     let error = r.resume_turn_one(&frame("battle")).unwrap_err();
     assert!(error.to_string().contains("自動発動"));
+}
+
+#[test]
+fn opening_adoption_requires_matching_complete_buff_prefix_and_never_spends_resources() {
+    let mut q = config::parse(include_str!("../examples/lancer-vi.yaml")).unwrap();
+    q.runs = config::Runs::Count(1);
+    q.apples.clear();
+    q.allow_quartz = false;
+    q.command_spell = None;
+    q.initial_refill = false;
+    q.support.routes.clear();
+    q.shuffle = None;
+    q.auto_choose_target = false;
+    q.turns[0].auto_casts = Default::default();
+    q.turns[0].actions = vec![
+        config::Action::Skill {
+            skill: config::Skill {
+                servant: 1,
+                slot: 1,
+                target: Some(2),
+            },
+        },
+        config::Action::Np { np: 1 },
+    ];
+    let mut o = frame("battle");
+    o.geometry = fgo::mirror::Geometry {
+        window: 17,
+        points_size: [868, 440],
+        pixels: [868, 440],
+        rect: [98, 39, 697, 392],
+        ..Default::default()
+    };
+    o.spent = vec![1];
+    o.ready.retain(|key| *key != 1);
+    assert!(Runner::verified_opening_takeover(&q, &o).is_ok());
+    o.spent.push(2);
+    assert!(Runner::verified_opening_takeover(&q, &o).is_err());
+    o.spent.pop();
+    o.screen = "cards".into();
+    assert!(Runner::verified_opening_takeover(&q, &o).is_err());
+    o.screen = "battle".into();
+    q.allow_quartz = true;
+    assert!(Runner::verified_opening_takeover(&q, &o).is_err());
+}
+
+#[test]
+fn no_refill_reports_ap_shortage_when_repeat_opens_upper_picker() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut runner, mut journal) = active(dir.path());
+    runner.q.apples.clear();
+    runner.q.natural_ap_wait_secs = None;
+    runner
+        .recover_results(&mut journal, &frame("repeat"))
+        .unwrap();
+    assert_eq!(
+        runner
+            .step(&frame("repeat"), Duration::ZERO, &mut journal)
+            .unwrap(),
+        Decision::Act(Intent::Repeat)
+    );
+    let mut refill = frame("refill_top");
+    refill.id = 2;
+    assert!(
+        matches!(runner.step(&refill, Duration::from_secs(1), &mut journal).unwrap(),
+              Decision::Stop(reason) if reason.contains("AP不足") && reason.contains("次:"))
+    );
+    assert!(runner.run.usage.counts.is_empty());
 }

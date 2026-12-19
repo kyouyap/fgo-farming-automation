@@ -363,8 +363,18 @@ impl Recognizer {
         let defeat = probe(Role::Defeat, &DEFEAT);
         let win = probe(Role::Win, &WIN);
         let result = probe(Role::Result, &RESULT) || win;
+        let support_only = support && !refresh;
         let hits = [
-            fruit, bottom, top, support, party, refresh, repeat, loot, defeat, result,
+            fruit,
+            bottom,
+            top,
+            support_only,
+            party,
+            refresh,
+            repeat,
+            loot,
+            defeat,
+            result,
         ]
         .into_iter()
         .filter(|v| *v)
@@ -424,7 +434,7 @@ impl Recognizer {
             .as_ref()
             .unwrap_or(&catalog.templates);
         let mut ordinary_mark = hits > 0 && !defeat;
-        if support {
+        if support_only {
             rows::observe(frame, &rgb()?, catalog, out)?;
         } else if party {
             out.screen = "party".into();
@@ -493,12 +503,49 @@ impl Recognizer {
                 }
             }
         }
+        if out.screen == "unknown"
+            && !ordinary_mark
+            && jp_friend_request(&viewport)
+        {
+            out.screen = "friend_request".into();
+            ordinary_mark = true;
+        }
         if out.screen == "win" {
-            out.bond_prompt = probe(Role::Prompt, &PROMPT);
+            out.bond_prompt = probe(Role::Prompt, &PROMPT)
+                || (!self.templates.contains_key(PROMPT.label)
+                    && !self.templates.contains_key(&format!("{}-2x", PROMPT.label))
+                    && read_touch_prompt(&viewport));
+        } else if out.screen == "exp" {
+            // The EXP prompt can appear after the results overlay animates.
+            out.exp_prompt = probe(Role::Prompt, &PROMPT) || read_touch_prompt(&viewport);
         }
         catalog.flow.observe(&centered, out, ordinary_mark);
         Ok(())
     }
+}
+
+// The Japanese friend dialog can disable the right-hand button when
+// the other player is at capacity. Identify the question and safe left exit
+// instead of matching the appearance of the right-hand button.
+fn jp_friend_request(viewport: &Pixels) -> bool {
+    let check = |rect, terms: &[&str]| {
+        viewport.patch(rect).is_some_and(|strip| {
+            ocr::japanese_at_scales(&strip, &[2, 3, 4], |text| {
+                terms.iter().all(|term| text.contains(term)).then_some(true)
+            }) == Some(true)
+        })
+    };
+    check(Rect(196, 110, 285, 25), &["フレンド申請", "送りますか"])
+        && check(Rect(124, 323, 96, 24), &["終了する"])
+}
+
+fn read_touch_prompt(viewport: &Pixels) -> bool {
+    let Some(strip) = viewport.patch(Rect(210, 338, 250, 29)) else {
+        return false;
+    };
+    ocr::japanese_at_scales(&strip, &[2, 3, 4], |text| {
+        (text.contains("画面をタッチ") || text.contains("タッチしてください")).then_some(true)
+    }) == Some(true)
 }
 
 fn party_matches(viewport: &Pixels, primary: &Path, root: &Path) -> Result<bool> {

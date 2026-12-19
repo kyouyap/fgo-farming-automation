@@ -88,6 +88,14 @@ enum Action {
     },
     Preflight,
     ResumeOptions,
+    /// Close a stopped run without recording a victory or defeat.
+    CloseUnknownBattle {
+        run_id: String,
+        #[arg(long)]
+        revision: i64,
+        #[arg(long, required = true)]
+        confirmed_outside_battle: bool,
+    },
     /// Record checked answers for a stopped run without connecting to the device.
     Settle {
         run_id: String,
@@ -506,6 +514,29 @@ fn last_action(log: &str, run_id: &str, quest: &str) -> &'static str {
 }
 
 fn log_error(log: &str) -> Option<String> {
+    // anyhow's final line may be an indented generic cause. Keep the
+    // actionable top-level hint, but only in the current terminal error block.
+    let terminal = log.trim_end_matches(|c: char| c.is_whitespace());
+    if let Some(index) = terminal
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with("Error: "))
+        .map(|(index, _)| index)
+        .last()
+    {
+        let mut lines = terminal.lines().skip(index);
+        let header = lines.next()?.strip_prefix("Error: ")?;
+        if header.starts_with("[MIRROR_")
+            && lines.all(|line| {
+                line.is_empty()
+                    || line == "Caused by:"
+                    || line.starts_with(' ')
+                    || recognition_area::is_record(line)
+            })
+        {
+            return Some(header.chars().take(320).collect());
+        }
+    }
     let detail: String = log
         .trim()
         .lines()
@@ -931,7 +962,10 @@ fn read_snapshot(
             }
             modes.retain(|mode| match *mode {
                 "support" | "party" => true,
-                "repeat" => mirrored_resume && config.repeat_slot_allowed(run.verified_party_slot),
+                "repeat" => (mirrored_resume
+                    || (run.repeat_support_pending
+                        && fgo::runner::bounded_exp_resume_profile(config, run.wins)))
+                    && config.repeat_slot_allowed(run.verified_party_slot),
                 "refill" => {
                     automatic_repeat
                         && config.repeat_slot_allowed(run.verified_party_slot)
@@ -960,6 +994,9 @@ fn read_snapshot(
                 }
                 "results" => {
                     config.loot.is_some()
+                        || (last_victory == Some(run.departure)
+                            && run.wins > 0
+                            && fgo::runner::bounded_exp_resume_profile(config, run.wins))
                         || mirrored_resume
                         || run.reason == monitor_stop::AFTER_RESULTS
                 }
@@ -1472,6 +1509,33 @@ fn main() -> Result<()> {
             Approval::Spell(slot),
             answer == "approve",
         ),
+        Some(Action::CloseUnknownBattle {
+            run_id,
+            revision,
+            confirmed_outside_battle,
+        }) => {
+            ensure!(
+                confirmed_outside_battle && selection.explicit,
+                "戦闘を抜けたことを確認してください"
+            );
+            let snapshot = read_snapshot(&selection, true, false)?;
+            ensure!(
+                !snapshot.live
+                    && snapshot.run_id == run_id
+                    && snapshot.unresolved.is_some_and(|u| {
+                        u.battle
+                            && !u.support
+                            && !u.loot
+                            && !u.spell
+                            && u.fruit.is_none()
+                            && u.revision == revision
+                    }),
+                "実行中、対象不一致、または勝敗以外の未確定項目があります"
+            );
+            fgo::journal::Journal::open(&selection.root.join(".local"))?
+                .close_unknown_battle(&run_id, revision)?;
+            Ok(())
+        }
         Some(Action::Settle {
             run_id,
             revision,
@@ -1510,6 +1574,18 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
     use fgo::session::confirmation::Kind;
+
+    #[test]
+    fn terminal_mirror_hint_reaches_status_but_a_stale_hint_does_not() {
+        let hint = "[MIRROR_WINDOW] 画面確認で停止。次: 再接続してください。";
+        let terminal = format!("startup\nError: {hint}\n\nCaused by:\n    bad geometry\n");
+        assert_eq!(log_error(&terminal).as_deref(), Some(hint));
+        assert_eq!(log_error(&format!("{terminal}new run has started")), None);
+        assert_eq!(
+            log_error(&format!("{terminal}new run\nError: some failure\n")).as_deref(),
+            Some("some failure")
+        );
+    }
 
     #[test]
     fn quartz_requires_a_separate_command() {

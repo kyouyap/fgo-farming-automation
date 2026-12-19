@@ -588,3 +588,48 @@ fn an_explicit_np_color_floor_requires_registered_color_evidence() {
     let reason = catalog.preflight(&q).unwrap_err().to_string();
     assert!(reason.contains("np-2-arts.png"), "{reason}");
 }
+
+#[test]
+fn route_min_level_sets_the_support_cutoff_when_all_routes_require_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(
+        root.join("catalog.json"),
+        r#"{"servants":{"インドラ":["神の雷"]},"parties":{"p":"p.png"}}"#,
+    )
+    .unwrap();
+    std::fs::write(root.join("p.png"), b"image").unwrap();
+
+    let with_support = |support: &str| {
+        let yaml = format!(
+            "version: 1\nquest: q\nparty: p\nruns: 1\nmirrored: true\nconfirm_departure: true\n{support}\nturns: [{{wave: 1, actions: []}}]\n"
+        );
+        let q = parse(&yaml).unwrap();
+        resolve(&q, root).unwrap().min_level
+    };
+
+    assert_eq!(
+        with_support(
+            "support:\n  servant: インドラ\n  routes:\n    - {label: a, min_level: 120, min_np_level: 5}\n    - {label: b, min_level: 120, min_np_level: 2}"
+        ),
+        Some(120)
+    );
+    assert_eq!(
+        with_support(
+            "support:\n  servant: インドラ\n  routes:\n    - {label: a, min_level: 120, min_np_level: 5}\n    - {label: b, min_level: 100, min_np_level: 5}"
+        ),
+        Some(100)
+    );
+    assert_eq!(
+        with_support(
+            "support:\n  servant: インドラ\n  min_level: 110\n  routes:\n    - {label: a, min_level: 120, min_np_level: 5}"
+        ),
+        Some(120)
+    );
+    assert_eq!(
+        with_support(
+            "support:\n  servant: インドラ\n  routes:\n    - {label: a, min_level: 1, min_np_level: 1}"
+        ),
+        None
+    );
+}

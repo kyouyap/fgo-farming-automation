@@ -126,16 +126,22 @@ pub(super) fn observe(
         }
         return Ok(());
     }
+    if !attack && animation::cleared(frame, root) {
+        out.screen = "enemy_clear".into();
+        return Ok(());
+    }
+    // Live animations can retain a fading Attack button and change the
+    // HUD background. Require the level banner plus both independently
+    // matched counters; never classify a fully available HUD as animation.
+    if (!attack || !battle)
+        && let Some((wave, turn)) = animation::skill(frame, root, catalog.similarity)
+    {
+        out.screen = "skill_animation".into();
+        out.wave = Some(wave);
+        out.turn = Some(turn);
+        return Ok(());
+    }
     if !attack {
-        if animation::cleared(frame, root) {
-            out.screen = "enemy_clear".into();
-        } else if badge("hud", hud, 0.60)
-            && let Some((wave, turn)) = animation::skill(frame, root, catalog.similarity)
-        {
-            out.screen = "skill_animation".into();
-            out.wave = Some(wave);
-            out.turn = Some(turn);
-        }
         return Ok(());
     }
     let Ok(Some(wave)) = reader.number(viewport, &super::WAVE, catalog.similarity) else {

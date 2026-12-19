@@ -404,8 +404,19 @@ impl Recognizer {
         let fruit = has(&FRUIT_DIALOG);
         let top = has(&REFILL_TOP) && has(&REFILL_LIST);
         let bottom = has(&REFILL_BOTTOM);
+        let support_only = support && !refresh;
         if [
-            support, party, battle, cards, refresh, repeat, loot, result, fruit, top, bottom,
+            support_only,
+            party,
+            battle,
+            cards,
+            refresh,
+            repeat,
+            loot,
+            result,
+            fruit,
+            top,
+            bottom,
         ]
         .into_iter()
         .filter(|found| *found)
@@ -416,7 +427,7 @@ impl Recognizer {
         }
         let mut observation = Recognition::default();
         observation.screen = match () {
-            _ if support => "support",
+            _ if support_only => "support",
             _ if party => "party",
             _ if battle => {
                 let wave = u32::from(self.number(frame, &WAVE, Default::default()).ok()??);

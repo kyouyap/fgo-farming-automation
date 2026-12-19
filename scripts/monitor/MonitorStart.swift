@@ -23,13 +23,16 @@ struct UnresolvedRun: Decodable, Equatable {
     let support, battle, loot, spell: Bool
     let revision: Int64
 
+    var needsInput: Bool { fruit != nil || support || battle }
+    var canSettleStockAndResume: Bool { fruit != nil && !support && !battle && !loot && !spell }
+
     var closingNote: String {
         (loot ? "\n戦利品の集計が途中です。終了すると、この出撃の戦利品は集計に含めません。" : "")
             + (spell ? "\n令呪を予約した実行は、勝敗を記録すると終了します。" : "")
     }
 
     var fruitLabel: String? {
-        fruit.map { Budget(kind: $0, left: 0, limit: 0).label }
+        fruit.map { $0 == "bronze" ? "銅リンゴ" : Budget(kind: $0, left: 0, limit: 0).label }
     }
 
     /// Nil until every open question has an answer.

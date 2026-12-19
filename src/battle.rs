@@ -194,6 +194,16 @@ impl Battle {
 
     // Recover a complete, unambiguous set of buffs. Never replay a skill.
     pub(crate) fn after_buffs(actions: &[Action], o: &Observation) -> anyhow::Result<Self> {
+        Self::verified_completed_buffs(actions, o, false)
+    }
+
+    /// Only the explicit takeover command may attest the target of an
+    /// already applied skill; ordinary automatic resume still rejects it.
+    pub(crate) fn verified_completed_buffs(
+        actions: &[Action],
+        o: &Observation,
+        confirmed_targets: bool,
+    ) -> anyhow::Result<Self> {
         let step = actions
             .iter()
             .position(|a| matches!(a, Action::Np { .. }))
@@ -210,7 +220,9 @@ impl Battle {
                 {
                     locked_enemy = Some(*n)
                 }
-                Action::Skill { skill } if skill.target.is_none() => skills.push(skill.key()),
+                Action::Skill { skill } if skill.target.is_none() || confirmed_targets => {
+                    skills.push(skill.key())
+                }
                 Action::MasterSkill { master_skill: m }
                     if m.target.is_none() && m.order_change.is_none() && m.choice.is_none() =>
                 {

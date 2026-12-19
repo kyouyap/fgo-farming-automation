@@ -12,6 +12,11 @@ use Decision::*;
 use Intent::*;
 use anyhow::Result;
 use std::time::Duration;
+/// Scrollbar pixels that can change between frames of a stationary list.
+const SCROLL_JITTER: u32 = 1;
+/// Rows visible on both sides of a swipe stay within this many scrollbar pixels.
+const SCROLL_OVERLAP: u32 = 12;
+
 #[derive(Debug, PartialEq, Eq)]
 enum Phase {
     Search,
@@ -53,6 +58,15 @@ impl SupportListWitness {
     }
 }
 
+/// Resume a verified recorded EXP result with the same bounded bronze-only budget.
+pub fn bounded_exp_resume_profile(q: &Quest, wins: u64) -> bool {
+    q.mirrored
+        && q.apples.iter().all(|a| a.kind == config::Fruit::Bronze)
+        && !q.allow_quartz
+        && q.command_spell.is_none()
+        && matches!(q.runs, Runs::Count(limit) if wins < limit)
+}
+
 pub struct Runner {
     manual_party: Option<Box<Observation>>,
     pub q: Quest,
@@ -65,10 +79,13 @@ pub struct Runner {
     last: Option<String>,
     last_id: Option<u64>,
     bond_retry: Option<u64>,
+    exp_view: Option<CaptureView>,
+    exp_retry: Option<u64>,
     pub(crate) repeat: bool,
     scroll_from: Option<u32>,
     correcting: Option<u32>,
     scroll_retries: u8,
+    scroll_stalls: u8,
     prior_list: Option<SupportListWitness>,
     support_refresh_view: Option<CaptureView>,
     entering_quest: bool,
@@ -87,6 +104,14 @@ impl Runner {
     // overlay changed before delivery, allow a fresh decision on that page.
     pub(crate) fn bond_not_sent(&mut self) {
         if self.phase == Phase::Results && matches!(self.last.as_deref(), Some("win" | "bond_up")) {
+            self.last = None;
+        }
+    }
+    pub(crate) fn exp_not_sent(&mut self) {
+        if self.phase == Phase::Results
+            && self.last.as_deref() == Some("exp")
+            && self.exp_retry != Some(self.run.departure)
+        {
             self.last = None;
         }
     }
@@ -116,10 +141,13 @@ impl Runner {
             last: None,
             last_id: None,
             bond_retry: None,
+            exp_view: None,
+            exp_retry: None,
             repeat: false,
             scroll_from: None,
             correcting: None,
             scroll_retries: 0,
+            scroll_stalls: 0,
             prior_list: None,
             support_refresh_view: None,
             entering_quest: false,
@@ -134,6 +162,27 @@ impl Runner {
             natural_wait: Default::default(),
         }
     }
+    pub(crate) fn finished_batch_witness(q: &Quest, o: &Observation) -> bool {
+        q.mirrored
+            && matches!(q.runs, Runs::Count(n) if (1..=10).contains(&n))
+            && q.apples.iter().all(|a| a.kind == config::Fruit::Bronze)
+            && !q.allow_quartz
+            && !q.initial_refill
+            && q.command_spell.is_none()
+            && q.loot.is_none()
+            && !q.confirm_departure
+            && q.support.routes.is_empty()
+            && q.party_selection.is_none()
+            && (matches!(o.screen.as_str(), "win" | "loot" | "friend_request")
+                || (o.screen == "exp" && o.exp_prompt))
+            && CaptureView::capture(o).is_some()
+            && o.geometry.calibrated_viewport(o.mirror_canvas)
+    }
+
+    pub(crate) fn enter_finished_batch(&mut self) {
+        self.phase = Phase::Results;
+    }
+
     pub fn enter_quest_menu(&mut self) -> Result<()> {
         anyhow::ensure!(
             self.phase == Phase::Search
@@ -206,7 +255,8 @@ impl Runner {
         anyhow::ensure!(
             self.phase == Phase::Search
                 && self.q.mirrored
-                && (self.q.confirm_departure || matches!(self.q.runs, Runs::Unlimited))
+                && (self.q.confirm_departure || matches!(self.q.runs, Runs::Unlimited)
+                    || (r.repeat_support_pending && bounded_exp_resume_profile(&self.q, r.wins)))
                 && !r.active
                 && !r.initial_support_pending
                 && !r.party_switch_reserved
@@ -274,6 +324,12 @@ impl Runner {
                 && (!self.q.mirrored || o.capture_origins.is_some());
         }
         (self.q.loot.is_some()
+            || (bounded_exp_resume_profile(&self.q, self.run.wins)
+                && self.run.just_won()
+                && !o.screen_overlap
+                && o.screen == "exp"
+                && o.exp_prompt
+                && o.geometry.calibrated_viewport(o.mirror_canvas))
             || (self.run.reason == monitor_stop::AFTER_RESULTS && o.screen == "repeat")
             || (self.q.mirrored
                 && (self.q.confirm_departure || matches!(self.q.runs, Runs::Unlimited))))
@@ -335,6 +391,48 @@ impl Runner {
             && !o.screen_overlap
             && o.geometry.window != 0
             && (!self.q.mirrored || o.capture_origins.is_some())
+    }
+
+    /// For an explicitly attested already-started battle, never for a fresh
+    /// departure. Match the complete opening skill set before allowing input.
+    pub fn verified_opening_takeover(q: &Quest, o: &Observation) -> Result<Battle> {
+        anyhow::ensure!(
+            q.mirrored
+                && q.runs == Runs::Count(1)
+                && q.apples.is_empty()
+                && !q.allow_quartz
+                && q.command_spell.is_none()
+                && !q.initial_refill
+                && q.loot.is_none()
+                && q.support.routes.is_empty()
+                && !q.auto_choose_target
+                && !q.spam_active(1)
+                && q.shuffle.is_none_or(|r| r.wave != 1),
+            "引継ぎは回復・令呪なしの1戦専用です"
+        );
+        anyhow::ensure!(
+            o.screen == "battle"
+                && o.wave == Some(1)
+                && o.turn == Some(1)
+                && o.master_open == Some(false)
+                && CaptureView::capture(o).is_some()
+                && o.geometry.calibrated_viewport(o.mirror_canvas),
+            "同一戦闘のWave 1・ターン1を確認できません"
+        );
+        let first = q
+            .turns
+            .first()
+            .ok_or_else(|| anyhow::anyhow!("戦闘手順なし"))?;
+        anyhow::ensure!(
+            first.auto_casts.is_empty(),
+            "自動発動の手順は引継ぎ対象外です"
+        );
+        Battle::verified_completed_buffs(&first.actions, o, true)
+    }
+
+    pub(crate) fn adopt_opening(&mut self, battle: Battle) {
+        self.battle = battle;
+        self.phase = Phase::Playing;
     }
 
     pub fn resume_turn_one(&mut self, o: &Observation) -> Result<()> {
@@ -441,6 +539,10 @@ impl Runner {
             || matches!((o.class_tab,o.all_tab,self.q.support.class_tab),
             (Some((seen,on)),Some(all),Some(requested)) if seen==requested && !(on && all))
     }
+    pub(crate) fn searching_support(&self) -> bool {
+        matches!(self.phase, Phase::Search | Phase::Repeating)
+    }
+
     pub(crate) fn visible_support(&self, o: &Observation) -> Option<Choice> {
         if !self.tabs_clear(o)
             || self
@@ -452,7 +554,7 @@ impl Runner {
         if let Some(previous) = self.scroll_from
             && !o
                 .scroll_position
-                .is_some_and(|y| y > previous && y - previous <= 12)
+                .is_some_and(|y| y > previous && y - previous <= SCROLL_OVERLAP)
         {
             return None;
         }
@@ -1103,6 +1205,21 @@ impl Runner {
         {
             return Ok(decision);
         }
+        if self.phase == Phase::Repeating
+            && matches!(o.screen.as_str(), "refill_top" | "refill")
+            && self.run.usage.pending.is_none()
+            && self.run.usage.selection.is_none()
+            && !self
+                .q
+                .apples
+                .iter()
+                .any(|apple| recovery::remaining(apple, &self.run.usage) > 0)
+            && self.q.natural_ap_wait_secs.is_none()
+        {
+            return Ok(Stop(
+                "[AP_NO_BUDGET] AP不足。回復設定なし、または使用上限に達しました。次: APの自然回復を待つか、回復方針を確認してから再開してください。",
+            ));
+        }
         if o.screen == "loading"
             || (self.q.mirrored
                 && matches!(
@@ -1182,7 +1299,19 @@ impl Runner {
                 } else {
                     matches!((u.before_ap, o.ap), (Some(before), Some(after)) if after > before)
                 };
-            if o.screen_overlap || !(debited || advanced) {
+            // Same calibrated window, no overlap, and the completed AP action
+            // advancing to an explicitly empty support list. The native empty
+            // view intentionally has no scrollbar; never treat a generic blank
+            // capture as a receipt. Re-use the two-consecutive-frame witness.
+            let empty_advanced = self.phase == Phase::Repeating
+                && self.q.mirrored
+                && self.last.as_deref() == Some("confirm")
+                && o.verified_empty_support();
+            if empty_advanced && !previous_stock_match {
+                self.saw_expected_stock = true;
+                return Ok(Wait);
+            }
+            if o.screen_overlap || !(debited || advanced || empty_advanced) {
                 return Ok(
                     if matches!(
                         o.screen.as_str(),
@@ -1235,6 +1364,38 @@ impl Runner {
         {
             self.bond_retry = Some(self.run.departure);
             return Ok(Act(Bond));
+        }
+        if self.phase == Phase::Results
+            && self.q.mirrored
+            && o.screen == "exp"
+            && o.geometry.calibrated_viewport(o.mirror_canvas)
+        {
+            if elapsed >= Duration::from_secs(12) {
+                return Ok(Stop(
+                    "[RESULT_EXP_STALLED] 経験値リザルトで遷移なし。勝利記録は保持。次: モニターが停止したことを確認し、経験値画面を表示したまま「リザルトから再開」を選んでください。",
+                ));
+            }
+            if !o.exp_prompt {
+                return Ok(Wait);
+            }
+            if self.last.as_deref() != Some("exp") {
+                let Some(view) = CaptureView::capture(o) else {
+                    return Ok(Wait);
+                };
+                self.exp_view = Some(view);
+                return Ok(Act(Exp));
+            }
+            if elapsed >= Duration::from_secs(4)
+                && self.exp_retry != Some(self.run.departure)
+                && self.exp_view.as_ref().is_some_and(|view| view.continues(o))
+            {
+                self.exp_retry = Some(self.run.departure);
+                eprintln!(
+                    "[RESULT_EXP_RETRY] 経験値のタッチ案内が同じ画面に残っています。再確認後に1回だけ再試行します。"
+                );
+                return Ok(Act(Exp));
+            }
+            return Ok(Wait);
         }
         if self.last.as_deref() == Some(&o.screen)
             && !(o.screen == "loot" && self.awaiting_loot())
@@ -1290,7 +1451,9 @@ impl Runner {
                     let Some(y) = o.scroll_position else {
                         return Ok(Wait);
                     };
-                    if self.correcting.unwrap_or(previous) == y {
+                    // The animated scrollbar track moves its first bright pixel by
+                    // one without the list moving. That is not a gesture result.
+                    if y.abs_diff(self.correcting.unwrap_or(previous)) <= SCROLL_JITTER {
                         // Only reissue a guarded list gesture, never a selection or purchase.
                         if self.q.mirrored
                             && elapsed >= Duration::from_secs(5)
@@ -1306,17 +1469,31 @@ impl Runner {
                         return Ok(Wait);
                     }
                     self.scroll_retries = 0;
-                    if y <= previous {
+                    // A swipe only moves forward. ScrollBack taps a point inside
+                    // the original overlap window; where the thumb settles depends
+                    // on its length, so landing on or above the start is the
+                    // recovery working, as long as it stays in that window.
+                    let floor = if self.correcting.is_some() {
+                        previous.saturating_sub(SCROLL_OVERLAP)
+                    } else {
+                        previous
+                    };
+                    if y < floor {
                         return Ok(Stop("一覧の位置が逆行しました"));
                     }
                     // The scrollbar jumps by more than two rows. Back up
                     // before applying the level cutoff or refreshing.
-                    if y - previous > 12 {
+                    if y.saturating_sub(previous) > SCROLL_OVERLAP {
                         if self.correcting.is_some() {
                             return Ok(Stop("サポートの行が飛びました"));
                         }
                         self.correcting = Some(y);
                         return Ok(Act(ScrollBack(previous)));
+                    }
+                    if y <= previous {
+                        self.scroll_stalls = self.scroll_stalls.saturating_add(1);
+                    } else {
+                        self.scroll_stalls = 0;
                     }
                     self.correcting = None;
                     self.scroll_from = None;
@@ -1362,11 +1539,13 @@ impl Runner {
                         self.scroll_from = None;
                         self.correcting = None;
                         self.scroll_retries = 0;
+                        self.scroll_stalls = 0;
                         Act(Pick(index))
                     }
                     Choice::PickFirst(index) => {
                         self.phase = Phase::Picked;
                         self.scroll_retries = 0;
+                        self.scroll_stalls = 0;
                         Act(PickFirst(index))
                     }
                     Choice::ScrollTop => {
@@ -1381,6 +1560,9 @@ impl Runner {
                     }
                     Choice::Manual => Stop(MANUAL_SUPPORT),
                     Choice::Scroll => {
+                        if self.scroll_stalls >= 2 {
+                            return Ok(Stop("一覧の位置が進みません"));
+                        }
                         self.swipes = self.swipes.saturating_add(1);
                         self.scroll_from = o.scroll_position;
                         Act(Scroll)
@@ -1388,6 +1570,7 @@ impl Runner {
                     Choice::Refresh => {
                         self.phase = Phase::Refresh;
                         self.scroll_retries = 0;
+                        self.scroll_stalls = 0;
                         Act(Refresh)
                     }
                     Choice::Wait => Wait,
@@ -1466,6 +1649,7 @@ impl Runner {
                 self.swipes = 0;
                 self.search.fallback_first = false;
                 self.correcting = None;
+                self.scroll_stalls = 0;
                 Act(Repeat)
             }
             "refill" | "confirm" if self.phase == Phase::Repeating => {
@@ -1774,6 +1958,7 @@ mod refill_view {
         )?;
         for change in [
             "stable",
+            "empty",
             "origin",
             "canvas",
             "pixels",
@@ -1837,6 +2022,10 @@ mod refill_view {
                 ..Default::default()
             };
             match change {
+                "empty" => {
+                    next.support_empty = true;
+                    next.scroll_position = None;
+                }
                 "origin" => next.geometry.origin[0] += 1,
                 "canvas" => next.mirror_canvas = Some([0, 0, 868, 440]),
                 "pixels" => next.geometry.pixels = [1736, 880],
@@ -1849,19 +2038,58 @@ mod refill_view {
                 }
                 _ => {}
             }
-            let result = r.step(&next, Duration::ZERO, &mut j)?;
+            let mut result = r.step(&next, Duration::ZERO, &mut j)?;
+            if change == "empty" {
+                assert_eq!(result, Wait);
+                assert_eq!(j.get(&id)?.usage.pending, Some(Bronze));
+                next.id += 1;
+                result = r.step(&next, Duration::ZERO, &mut j)?;
+            }
             let saved = j.get(&id)?;
             assert_eq!(saved.usage.counts[&Bronze], 1);
             assert_eq!(saved.departure, 1);
             assert_eq!(
                 saved.usage.pending,
-                (change != "stable").then_some(Bronze),
+                (!matches!(change, "stable" | "empty")).then_some(Bronze),
                 "{change}: {result:?}"
             );
-            if change != "stable" {
+            if !matches!(change, "stable" | "empty") {
                 assert!(matches!(result, Stop(_)));
             }
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod finished_batch_handoff {
+    use super::*;
+    #[test]
+    fn previous_win_is_not_counted_in_next_batch() -> Result<()> {
+        let q = config::parse("version: 1\nquest: q\nparty: p\nmirrored: true\nruns: 10\nsupport: {}\nturns: [{wave: 1, actions: []}]")?;
+        let tmp = tempfile::tempdir()?;
+        let mut journal = Journal::open(tmp.path())?;
+        let run = journal.start(std::path::Path::new("batch"), "hash")?;
+        let mut runner = Runner::new(q, run, None);
+        let mut o = Observation {
+            id: 1,
+            screen: "win".into(),
+            capture_origins: Some(crate::vision::CaptureOrigins { skills: 43, master: 117, cards: 86 }),
+            geometry: crate::mirror::Geometry { window: 1, pixels: [868, 440], points_size: [868, 440], rect: [98, 39, 697, 392], ..Default::default() },
+            ..Default::default()
+        };
+        assert!(Runner::finished_batch_witness(&runner.q, &o));
+        o.screen_overlap = true;
+        assert!(!Runner::finished_batch_witness(&runner.q, &o));
+        o.screen_overlap = false;
+        runner.enter_finished_batch();
+        assert_eq!(runner.step(&o, Duration::ZERO, &mut journal)?, Act(Bond));
+        assert_eq!((runner.run.wins, runner.run.departure), (0, 0));
+        o.screen = "repeat".into();
+        o.id += 1;
+        assert_eq!(runner.step(&o, Duration::ZERO, &mut journal)?, Act(Repeat));
+        assert!(runner.run.repeat_support_pending);
+        assert_eq!((runner.run.wins, runner.run.departure), (0, 0));
         Ok(())
     }
 }

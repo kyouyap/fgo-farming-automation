@@ -1064,3 +1064,51 @@ def test_failed_restart_shows_its_reason(repo, profiles):
     failed = invoke()
     assert '開始できませんでした' in failed['detail'] and 'tap' in failed['detail']
     assert failed['state'] == '終了' and failed['canStart']
+
+
+def test_close_unknown_battle_keeps_departure_and_wins(repo, profiles):
+    invoke, add_run, profile, other, _, launches, _ = profiles
+    update_run(repo, finished=True)
+    with sqlite3.connect(repo / '.local/runs.sqlite3') as db:
+        db.execute("update runs set finished=1 where id='test'")
+    add_run('abcd01', active=True, wins=1, reason='手動停止')
+    snapshot = invoke(run='abcd01')
+    revision = snapshot['unresolved']['revision']
+    args = ('close-unknown-battle', 'abcd01')
+    flag = '--confirmed-outside-battle'
+    invoke(*args, '--revision', str(revision), run='abcd01', ok=False)
+    invoke(*args, '--revision', str(revision - 1), flag, run='abcd01', ok=False)
+    invoke(*args, '--revision', str(revision), flag, selected=other, ok=False)
+    assert invoke(selected=other)['canStart'] is False
+    invoke(*args, '--revision', str(revision), flag, run='abcd01')
+    assert not launches.exists()
+    with sqlite3.connect(repo / '.local/runs.sqlite3') as db:
+        state, finished = db.execute("select state, finished from runs where id='abcd01'").fetchone()
+        events = [r[0] for r in db.execute("select event from events where id='abcd01' order by rowid")]
+    run = json.loads(state)
+    assert finished and not run['active']
+    assert (run['departure'], run['wins']) == (2, 1)
+    assert '勝敗不明' in run['reason']
+    assert events[-1] == 'CloseUnknownBattle'
+    assert 'Abort' not in events
+    assert events.count('Victory') == 1
+    assert invoke(selected=other)['canStart'] is True
+
+
+@pytest.mark.parametrize('pending', [
+    {'spell_slot': 1, 'spell_verified': False},
+    {'initial_support_pending': True},
+    {'usage': {'counts': {}, 'pending': 'gold'}},
+])
+def test_close_unknown_battle_refuses_other_pending_records(repo, profiles, pending):
+    invoke, add_run, _, _, _, launches, _ = profiles
+    update_run(repo, finished=True)
+    with sqlite3.connect(repo / '.local/runs.sqlite3') as db:
+        db.execute("update runs set finished=1 where id='test'")
+    add_run('abcd01', active=True, reason='手動停止', **pending)
+    revision = invoke(run='abcd01')['unresolved']['revision']
+    invoke('close-unknown-battle', 'abcd01', '--revision', str(revision),
+           '--confirmed-outside-battle', run='abcd01', ok=False)
+    assert not launches.exists()
+    with sqlite3.connect(repo / '.local/runs.sqlite3') as db:
+        assert not db.execute("select finished from runs where id='abcd01'").fetchone()[0]

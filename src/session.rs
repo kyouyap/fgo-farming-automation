@@ -83,6 +83,12 @@ pub enum Command {
         /// Begin on a verified AP shortage after choosing repeat.
         #[arg(long)]
         repeat_refill: bool,
+        /// Attest the same existing battle, party and targets for all known opening buffs. Do not send a new departure.
+        #[arg(long, requires = "expected_digest", conflicts_with = "repeat_refill")]
+        adopt_verified_opening: bool,
+        /// Continue from the last verified completed win, with a new bounded batch.
+        #[arg(long, requires = "expected_digest", conflicts_with_all = ["repeat_refill", "adopt_verified_opening"])]
+        after_finished_win: Option<String>,
     },
     /// Verify legacy YAML and template digest offline; --apply attaches the budget to this run
     MigrateProfile {
@@ -127,6 +133,9 @@ pub enum Command {
         manual_party: bool,
         #[arg(long, conflicts_with_all = ["close","turn_one","results","repeat_support"])]
         repeat_refill: bool,
+        /// Explicitly finish a verified friend prompt before this batch's first departure.
+        #[arg(long, conflicts_with_all = ["close","turn_one","results","repeat_support","repeat_refill","manual_party"])]
+        predeparture_friend_result: bool,
     },
 }
 
@@ -438,6 +447,9 @@ impl Device for Live {
             || admit_with_stop_check(monitor_stop, stop_at_boundary, admit),
         )?;
         if let Some(observation) = observation {
+            if observation.screen == "skill_animation" {
+                eprintln!("[SKILL_SKIP_SENT] 確認したスキル演出にタップを送信");
+            }
             if let Some(area) = self.vision.recognition_area.as_mut() {
                 area.action_completed();
             }
@@ -662,6 +674,52 @@ fn wait_for_feedback(
     }
     Ok(())
 }
+#[derive(Clone, Copy)]
+enum SpentSkill {
+    Servant(u8),
+    Master(u8),
+}
+
+struct SkillAftermath {
+    before: Observation,
+    slot: SpentSkill,
+}
+impl SkillAftermath {
+    fn after_sent(before: &Observation, action: &Intent) -> Option<Self> {
+        let slot = match *action {
+            Intent::Skill(servant @ 1..=3, skill @ 1..=3)
+            | Intent::SkillChoiceOpen(servant @ 1..=3, skill @ 1..=3) =>
+                SpentSkill::Servant((servant - 1) * 3 + skill),
+            Intent::MasterSkill(skill @ 1..=3) => SpentSkill::Master(skill),
+            _ => return None,
+        };
+        let ready = match slot {
+            SpentSkill::Servant(k) => before.ready.contains(&k) && !before.spent.contains(&k),
+            SpentSkill::Master(k) => before.master_ready.contains(&k) && !before.master_spent.contains(&k),
+        };
+        (ready && before.screen == "battle" && before.wave.is_some() && before.turn.is_some()
+            && crate::vision::CaptureView::capture(before).is_some())
+            .then(|| Self { before: before.clone(), slot })
+    }
+
+    fn same_view(&self, now: &Observation) -> bool {
+        now.id > self.before.id
+            && crate::vision::CaptureView::capture(&self.before).is_some_and(|view| view.continues(now))
+    }
+
+    /// A skill's own spent badge, not simply a dimmed icon, is the early
+    /// release signal. The next action still runs its usual guarded check.
+    fn has_settled(&self, now: &Observation) -> bool {
+        self.same_view(now) && now.screen == "battle"
+            && now.wave == self.before.wave && now.turn == self.before.turn
+            && match self.slot {
+                SpentSkill::Servant(k) => now.spent.contains(&k) && !now.ready.contains(&k),
+                SpentSkill::Master(k) => now.master_spent.contains(&k) && !now.master_ready.contains(&k),
+            }
+    }
+}
+const SKILL_ANIMATION_OBSERVE_LIMIT: Duration = Duration::from_millis(3200);
+
 pub fn drive(
     d: &mut impl Device,
     r: &mut Runner,
@@ -678,7 +736,8 @@ pub fn drive(
     let mut delayed_turns = std::collections::BTreeSet::new();
     let accelerate =
         r.q.mirrored && timing.skip_skill && std::env::var_os("FGO_NO_SKILL_SKIP").is_none();
-    let mut pending_skill: Option<Observation> = None;
+    let mut pending_skill: Option<SkillAftermath> = None;
+    let mut targeted_skill: Option<SkillAftermath> = None;
     let mut final_card: Option<Observation> = None;
     let clear_skip =
         r.q.mirrored && timing.skip_clear && std::env::var_os("FGO_NO_CLEAR_SKIP").is_none();
@@ -708,18 +767,14 @@ pub fn drive(
         }
         if let Some(skill) = pending_skill.take() {
             let elapsed = d.now().duration_since(last);
-            eprintln!("演出確認 +{}ms {}", elapsed.as_millis(), before.screen);
-            if elapsed >= Duration::from_secs(2) {
-                eprintln!("演出タップ見送り 検出期限");
-            } else if !crate::vision::CaptureView::capture(&skill)
-                .is_some_and(|view| view.continues(&before))
-            {
-                eprintln!("演出タップ見送り 表示変更");
+            if skill.has_settled(&before) {
+                eprintln!("[SKILL_HUD_READY] 使用済みを確認、待機を切り上げ +{}ms", elapsed.as_millis());
+            } else if !skill.same_view(&before) || elapsed >= SKILL_ANIMATION_OBSERVE_LIMIT {
+                // Never tap an unidentified screen, even if it followed a skill.
+                eprintln!("演出タップ見送り 証拠なしまたは検出期限 +{}ms", elapsed.as_millis());
             } else {
                 match before.screen.as_str() {
-                    // The target pulse and cooldown icons change before the
-                    // banner. Only keep watching here, never tap this HUD.
-                    "battle" if before.wave == skill.wave && before.turn == skill.turn => {
+                    "battle" if before.wave == skill.before.wave && before.turn == skill.before.turn => {
                         pending_skill = Some(skill);
                         continue;
                     }
@@ -728,44 +783,50 @@ pub fn drive(
                         continue;
                     }
                     "skill_animation" => {
-                        match guard_animation_skip(&skill, &before) {
+                        match guard_animation_skip(&skill.before, &before) {
                             Ok(skip) => {
+                                ensure!(!cancel.load(Ordering::SeqCst)
+                                    && d.stop_request()? != Some(Request::Immediate), "手動停止");
                                 let pause = gesture_wait(&skip);
                                 d.send(skip)?;
                                 wait_for_feedback(d, pause, cancel)?;
-                                eprintln!(
-                                    "演出確認処理完了 スキル送信後 {}ms",
-                                    d.now().duration_since(last).as_millis()
-                                );
+                                eprintln!("[SKILL_SKIP_CHECKED] 実行後 +{}ms で確認済み演出を処理",
+                                    d.now().duration_since(last).as_millis());
                             }
                             Err(e) => eprintln!("演出タップ見送り {e}"),
                         }
                         continue;
                     }
-                    screen => eprintln!("演出タップ見送り 画面 {screen}"),
+                    _ => {} // A target, a decision dialog, or a new turn is handled normally.
                 }
             }
         }
-        let opening = entering && before.screen == "battle";
+        let opening = entering && matches!(before.screen.as_str(), "battle" | "party");
         let empty_support = before.verified_empty_support();
-        let support_list =
-            before.screen == "support" && (before.scroll_position.is_some() || empty_support);
+        let support_list = before.screen == "support"
+            && r.searching_support()
+            && (before.scroll_position.is_some() || empty_support);
         let verify_list_or_opening = (opening || support_list)
             && r.q.mirrored
             && d.now().duration_since(last) < Duration::from_secs(120);
         // Refreshing the list can change a row even when the scrollbar is still.
         // Verify before step() commits a pick, scroll or refresh to the runner.
-        let verified_list = if verify_list_or_opening {
+        let verified_list_or_opening = if verify_list_or_opening {
             let check = d.observe()?;
             ensure!(
                 before.geometry == check.geometry && check.id > before.id,
                 "表示待機中の画面変更"
             );
             let stable_pick = support_list
-                && matches!(
-                    r.visible_support(&before),
-                    Some(support::Choice::Pick(i)) if crate::mirror::matching_pick(&before,&check,i).is_some()
-                );
+                && match r.visible_support(&before) {
+                    Some(support::Choice::Pick(i)) => {
+                        crate::mirror::matching_pick(&before, &check, i).is_some()
+                    }
+                    Some(support::Choice::PickFirst(i)) => {
+                        crate::mirror::matching_pick_first(&before, &check, i).is_some()
+                    }
+                    _ => false,
+                };
             if !stable_pick && let Err(e) = crate::mirror::same_target(&before, &check) {
                 if support_list {
                     ensure!(
@@ -780,7 +841,12 @@ pub fn drive(
                 continue;
             }
             entering = false;
-            support_list.then_some(check)
+            Some(check)
+        } else {
+            None
+        };
+        let verified_list = if support_list {
+            verified_list_or_opening.clone()
         } else {
             None
         };
@@ -825,7 +891,9 @@ pub fn drive(
         if let Some(reason) = stop_reason
             && (request == Some(Request::AfterRun) || d.stop_request()? == Some(Request::AfterRun))
         {
-            if reason == monitor_stop::AFTER_RESULTS || initial_support_party {
+            if reason == monitor_stop::AFTER_RESULTS
+                || (initial_support_party && verified_list_or_opening.is_none())
+            {
                 crate::mirror::same_target(&before, &d.observe()?)?;
             }
             ensure!(
@@ -839,8 +907,14 @@ pub fn drive(
             return Ok(());
         }
         let verified_party = if initial_support_party {
-            let check = d.observe()?;
-            crate::mirror::same_target(&before, &check)?;
+            let check = match &verified_list_or_opening {
+                Some(check) if before.screen == "party" => check.clone(),
+                _ => {
+                    let check = d.observe()?;
+                    crate::mirror::same_target(&before, &check)?;
+                    check
+                }
+            };
             r.record(j, Event::InitialSupportParty)?;
             Some(check)
         } else {
@@ -880,6 +954,7 @@ pub fn drive(
             }
             Decision::Act(intent) => intent,
         };
+        let mut delayed_turn = false;
         if (timing.raid_turn_delay_secs > 0 || (r.q.mirrored && timing.before_turn_ms > 0))
             && r.run.active
             && before.screen == "battle"
@@ -905,6 +980,7 @@ pub fn drive(
                     !cancel.load(Ordering::SeqCst) && d.stop_request()? != Some(Request::Immediate),
                     "手動停止"
                 );
+                delayed_turn = true;
             }
         }
         if let Intent::Pick(index) = action
@@ -925,10 +1001,16 @@ pub fn drive(
         let card = r.q.mirrored
             && before.capture_origins.is_some()
             && matches!(action, Intent::Card(_) | Intent::Np(_));
+        let verified_opening = if opening && !delayed_turn {
+            verified_list_or_opening
+        } else {
+            None
+        };
         let now = match verified_list
             .or(verified_loot)
             .or(verified_reward)
             .or(verified_party)
+            .or(verified_opening)
         {
             None if card => before.clone(),
             Some(check) => check,
@@ -939,6 +1021,11 @@ pub fn drive(
         if action == Intent::Bond && crate::mirror::bond_transition(&before, &now) {
             r.bond_not_sent();
             eprintln!("絆画面の切り替わりを再確認（未送信）");
+            continue;
+        }
+        if action == Intent::Exp && crate::mirror::exp_transition(&before, &now) {
+            r.exp_not_sent();
+            eprintln!("経験値画面のタッチ案内を再確認（未送信）");
             continue;
         }
         let checked = if card {
@@ -967,14 +1054,24 @@ pub fn drive(
                 r.record(j, Event::Stop(reason.into()))?;
                 return Ok(());
             }
-            checked.verify_latest(&d.observe()?)?;
+            ensure!(
+                checked.verify_for_send(|| d.observe())?.is_some(),
+                "確認後に画面が変わりました"
+            );
             last = d.now();
         }
         ensure!(!cancel.load(Ordering::SeqCst), "手動停止");
         if !matches!(action, Intent::Flow(_)) {
             entering = matches!(
                 action,
-                Intent::Start | Intent::Pick(_) | Intent::PickFirst(_) | Intent::MasterSkill(_)
+                Intent::Start
+                    | Intent::Pick(_)
+                    | Intent::PickFirst(_)
+                    | Intent::MasterSkill(_)
+                    | Intent::Skill(..)
+                    | Intent::Target(_)
+                    | Intent::SkillChoicePick(..)
+                    | Intent::SkillChoiceTarget(..)
             );
         }
         let pause = gesture_wait(&checked);
@@ -1030,6 +1127,11 @@ pub fn drive(
                 eprintln!("{err}（未送信）");
                 continue;
             }
+            if action == Intent::Exp && err.is::<crate::mirror::ExpTransition>() {
+                r.exp_not_sent();
+                eprintln!("{err}（未送信）");
+                continue;
+            }
             return Err(err);
         }
         if action == Intent::CloseRefill
@@ -1049,16 +1151,28 @@ pub fn drive(
         if clear_skip && card && now.picks == 2 && r.run.active {
             final_card = Some(now.clone());
         }
-        if accelerate
-            && !r.awaiting_skill_choice()
-            && matches!(action, Intent::Skill(..) | Intent::MasterSkill(_))
-            && now.capture_origins.is_some()
-        {
-            pending_skill = Some(now);
+        if accelerate {
+            match action {
+                Intent::Skill(..) | Intent::SkillChoiceOpen(..) | Intent::MasterSkill(_) => {
+                    let evidence = SkillAftermath::after_sent(&now, &action);
+                    if r.awaiting_skill_choice() || matches!(action, Intent::SkillChoiceOpen(..)) {
+                        targeted_skill = evidence;
+                    } else {
+                        targeted_skill = None;
+                        pending_skill = evidence;
+                    }
+                }
+                Intent::Target(_) | Intent::SkillChoiceTarget(..) if !r.awaiting_skill_choice() => {
+                    pending_skill = targeted_skill.take().filter(|skill| skill.same_view(&now));
+                }
+                Intent::SkillChoicePick(..) => {}
+                _ => targeted_skill = None,
+            }
         }
         let settle = match action {
             Intent::RefreshConfirm => 2300,
-            Intent::Skill(..) | Intent::MasterSkill(_) if pending_skill.is_some() => 0,
+            Intent::Skill(..) | Intent::MasterSkill(_) | Intent::Target(_) | Intent::SkillChoiceTarget(..)
+                if pending_skill.is_some() => 0,
             Intent::MasterSkill(_) => timing.skill_ms.unwrap_or(2300),
             Intent::Skill(..) | Intent::SkillChoiceOpen(..) => timing
                 .skill_ms
@@ -1518,6 +1632,64 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         crate::mirror::same_target(&first, &live.observe()?)?;
     }
     let in_battle = matches!(&cmd, Command::Resume { turn_one: true, .. });
+    let adopting = matches!(
+        &cmd,
+        Command::Run {
+            adopt_verified_opening: true,
+            ..
+        }
+    );
+    let opening = if adopting {
+        unchanged(&path, root, &digest)?;
+        crate::mirror::same_target(&first, &live.observe()?)?;
+        Some(Runner::verified_opening_takeover(&q, &first)?)
+    } else {
+        None
+    };
+    let handoff = if let Command::Run { after_finished_win: Some(id), .. } = &cmd {
+        let source = j.finished_batch_source(id)?;
+        let source_yaml = fs::read_to_string(&source.path)?;
+        ensure!(
+            source.profile.as_ref().is_some_and(|profile| profile.matches_yaml(&source_yaml)),
+            "直前の戦闘設定が変わりました"
+        );
+        let (_, _, source_digest) = load_yaml(&source_yaml, root, false)?;
+        ensure!(source.digest == source_digest, "直前の手本が変わりました");
+        let unchanged_battle = |text: &str| -> Result<serde_yaml_ng::Value> {
+            let mut value: serde_yaml_ng::Value = serde_yaml_ng::from_str(text)?;
+            let map = value.as_mapping_mut().context("設定形式が不正です")?;
+            for name in ["runs", "apples", "batch_refill"] {
+                map.remove(serde_yaml_ng::Value::String(name.into()));
+            }
+            Ok(value)
+        };
+        ensure!(
+            unchanged_battle(&source_yaml)? == unchanged_battle(&yaml)?,
+            "周回数と銅リンゴ以外の設定が直前の戦闘と異なります"
+        );
+        ensure!(Runner::finished_batch_witness(&q, &first), "直前の勝利画面を確認できません");
+        unchanged(&path, root, &digest)?;
+        crate::mirror::same_target(&first, &live.observe()?)?;
+        Some(source.id)
+    } else {
+        None
+    };
+    let predeparture_friend = if let Command::Resume { id, predeparture_friend_result: true, .. } = &cmd {
+        let batch = j.get(id)?;
+        ensure!(
+            batch.departure == 0 && batch.wins == 0 && !batch.active
+                && !batch.finished && !batch.repeat_support_pending
+                && !batch.initial_support_pending && batch.flow_reserved.is_empty()
+                && batch.usage.counts.is_empty()
+                && batch.usage.pending.is_none() && batch.usage.selection.is_none()
+                && first.screen == "friend_request"
+                && Runner::finished_batch_witness(&q, &first),
+            "出撃前の実行とフレンド申請画面を確認してください"
+        );
+        true
+    } else {
+        false
+    };
     let results = matches!(&cmd, Command::Resume { results: true, .. });
     let manual_party = matches!(
         &cmd,
@@ -1536,7 +1708,14 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
         crate::mirror::same_target(&first, &live.observe()?)?;
     }
     ensure!(
-        menu || refill || in_battle || results || manual_party || first.screen == "support",
+        menu || refill
+            || in_battle
+            || results
+            || manual_party
+            || adopting
+            || handoff.is_some()
+            || predeparture_friend
+            || first.screen == "support",
         "同じクエストのサポート選択画面を開いてください"
     );
     let run = if let Command::Resume { id, .. } = cmd {
@@ -1548,7 +1727,7 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
                 .contains(&config::FlowScreen::QuestMenu),
             "クエスト選択が未確定です。画面と消費状況を確認し、実行を閉じてください"
         );
-        if refill || in_battle || results || repeat_support || manual_party {
+        if refill || in_battle || results || repeat_support || manual_party || predeparture_friend {
             unchanged(&path, root, &digest)?;
             crate::mirror::same_target(&first, &live.observe()?)?;
             previous
@@ -1566,6 +1745,19 @@ pub fn execute(cmd: Command, root: &Path) -> Result<ExitCode> {
     );
     print_ap_budget(&q, &run);
     let mut runner = Runner::new(q, run, ce);
+    if let Some(opening) = opening {
+        runner.record(&mut j, Event::AdoptExistingBattle)?;
+        runner.adopt_opening(opening);
+        println!("[BATTLE_ADOPTED] 出撃済みの戦闘を引き継ぎました。出撃ボタンは送信していません。");
+    }
+    if predeparture_friend {
+        runner.enter_finished_batch();
+        println!("[RESULT_FRIEND_RESUME] フレンド申請は送らず、連続出撃に戻ります。");
+    }
+    if let Some(previous) = handoff {
+        runner.enter_finished_batch();
+        println!("[BATCH_HANDOFF] 前回 {previous} の勝利画面から次の周回を開始。前回の勝利は今回に加算しません。");
+    }
     if menu {
         runner.enter_quest_menu()?;
     }
@@ -1890,5 +2082,384 @@ turns: [{wave: 1, actions: []}]
         fs::write(&party, "before").unwrap();
         fs::write(&yaml, text.replace("runs: 1", "runs: 2")).unwrap();
         assert!(unchanged(&yaml, root, &digest).is_err());
+    }
+
+    #[test]
+    fn party_transition_waits_for_party_ok_to_settle_before_recording_initial_party() -> Result<()>
+    {
+        struct Scripted {
+            frames: std::collections::VecDeque<Observation>,
+            sent: Vec<String>,
+            now: Instant,
+        }
+        impl Device for Scripted {
+            fn observe(&mut self) -> Result<Observation> {
+                self.frames.pop_front().context("out of frames")
+            }
+            fn send(&mut self, input: CheckedIntent) -> Result<()> {
+                self.sent.push(input.description());
+                Ok(())
+            }
+            fn accept_departure(&mut self, _: &Quest, _: u64) -> Result<()> {
+                Ok(())
+            }
+            fn now(&self) -> Instant {
+                self.now
+            }
+            fn pause(&mut self, duration: Duration) {
+                self.now += duration;
+            }
+            fn exhausted(&self) -> bool {
+                self.frames.is_empty()
+            }
+        }
+        let quest = config::parse(
+            "version: 1\nquest: q\nparty: p\nruns: 1\nmirrored: true\nconfirm_departure: true\nsupport: {}\nturns: [{wave: 1, actions: []}]",
+        )?;
+        let geometry = crate::mirror::Geometry {
+            window: 1,
+            origin: [0, 0],
+            points_size: [868, 440],
+            pixels: [868, 440],
+            rect: [98, 39, 697, 392],
+        };
+        let origins = Some(crate::vision::CaptureOrigins {
+            skills: 43,
+            master: 117,
+            cards: 86,
+        });
+        let mut id = 0;
+        let mut next = |screen: &str, party_ok: bool| {
+            id += 1;
+            let mut obs = Observation {
+                id,
+                screen: screen.into(),
+                geometry: geometry.clone(),
+                capture_origins: origins.clone(),
+                party_ok,
+                ..Default::default()
+            };
+            if screen == "support" {
+                obs.scroll_position = Some(96);
+                obs.rows.push(crate::vision::Row {
+                    y: 0.41,
+                    fingerprint: Some("same".into()),
+                    ..Default::default()
+                });
+            }
+            obs
+        };
+        let frames = [
+            next("support", false),
+            next("support", false),
+            next("support", false),
+            // First party frame while portraits are still fading in.
+            next("party", false),
+            // Next frames settle with party_ok = true.
+            next("party", true),
+            next("party", true),
+            next("party", true),
+            next("party", true),
+        ]
+        .into_iter()
+        .collect();
+        let tmp = tempfile::tempdir()?;
+        let mut journal = Journal::open(tmp.path())?;
+        let run = journal.start(Path::new("q.yaml"), "digest")?;
+        let mut runner = Runner::new(quest, run, None);
+        let mut device = Scripted {
+            frames,
+            sent: Vec::new(),
+            now: Instant::now(),
+        };
+        let cancel = AtomicBool::new(false);
+        drive(&mut device, &mut runner, &mut journal, &cancel)?;
+        assert_eq!(device.sent, vec!["Pick(0)", "Start"]);
+        assert!(!runner.run.initial_support_pending);
+        assert!(runner.run.active);
+        Ok(())
+    }
+
+    #[test]
+    fn post_confirmation_pick_rereads_transient_unread_ocr_before_sending() -> Result<()> {
+        struct Scripted {
+            frames: std::collections::VecDeque<Observation>,
+            sent: Vec<String>,
+            now: Instant,
+        }
+        impl Device for Scripted {
+            fn observe(&mut self) -> Result<Observation> {
+                self.frames.pop_front().context("out of frames")
+            }
+            fn send(&mut self, input: CheckedIntent) -> Result<()> {
+                self.sent.push(input.description());
+                Ok(())
+            }
+            fn accept_departure(&mut self, _: &Quest, _: u64) -> Result<()> {
+                Ok(())
+            }
+            fn now(&self) -> Instant {
+                self.now
+            }
+            fn pause(&mut self, duration: Duration) {
+                self.now += duration;
+            }
+            fn exhausted(&self) -> bool {
+                self.frames.is_empty()
+            }
+        }
+        let quest = config::parse(
+            "version: 1\nquest: q\nparty: p\nruns: 1\nmirrored: true\nconfirm_departure: true\nsupport: {}\nturns: [{wave: 1, actions: []}]",
+        )?;
+        let geometry = crate::mirror::Geometry {
+            window: 1,
+            origin: [0, 0],
+            points_size: [868, 440],
+            pixels: [868, 440],
+            rect: [98, 39, 697, 392],
+        };
+        let origins = Some(crate::vision::CaptureOrigins {
+            skills: 43,
+            master: 117,
+            cards: 86,
+        });
+        let mut id = 0;
+        let mut support = |scores: Option<(u32, u32)>| {
+            id += 1;
+            Observation {
+                id,
+                screen: "support".into(),
+                geometry: geometry.clone(),
+                capture_origins: origins.clone(),
+                scroll_position: Some(96),
+                rows: vec![crate::vision::Row {
+                    y: 0.41,
+                    fingerprint: Some("same".into()),
+                    class_score: scores.map(|s| s.0),
+                    grand_score: scores.map(|s| s.1),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }
+        };
+        let frames = [
+            support(Some((62, 16))),
+            support(Some((62, 16))),
+            // First post-confirmation read drops OCR scores transiently; next read recovers.
+            support(None),
+            support(Some((62, 16))),
+        ]
+        .into_iter()
+        .collect();
+        let tmp = tempfile::tempdir()?;
+        let mut journal = Journal::open(tmp.path())?;
+        let run = journal.start(Path::new("q.yaml"), "digest")?;
+        let mut runner = Runner::new(quest, run, None);
+        let mut device = Scripted {
+            frames,
+            sent: Vec::new(),
+            now: Instant::now(),
+        };
+        let cancel = AtomicBool::new(false);
+        drive(&mut device, &mut runner, &mut journal, &cancel)?;
+        assert_eq!(device.sent, vec!["Pick(0)"]);
+        Ok(())
+    }
+
+    #[test]
+    fn pick_first_transition_away_from_support_list_does_not_fail_as_list_change() -> Result<()> {
+        struct Scripted {
+            frames: std::collections::VecDeque<Observation>,
+            sent: Vec<String>,
+            now: Instant,
+        }
+        impl Device for Scripted {
+            fn observe(&mut self) -> Result<Observation> {
+                self.frames.pop_front().context("out of frames")
+            }
+            fn send(&mut self, input: CheckedIntent) -> Result<()> {
+                self.sent.push(input.description());
+                Ok(())
+            }
+            fn now(&self) -> Instant {
+                self.now
+            }
+            fn pause(&mut self, duration: Duration) {
+                self.now += duration;
+            }
+            fn exhausted(&self) -> bool {
+                self.frames.is_empty()
+            }
+        }
+        let quest = config::parse(
+            "version: 1\nquest: q\nparty: p\nruns: 1\nmirrored: true\nconfirm_departure: false\nsupport: {mode: first, max_refreshes: 0}\nturns: [{wave: 1, actions: []}]",
+        )?;
+        let geometry = crate::mirror::Geometry {
+            window: 1,
+            origin: [0, 0],
+            points_size: [868, 440],
+            pixels: [868, 440],
+            rect: [98, 39, 697, 392],
+        };
+        let origins = Some(crate::vision::CaptureOrigins {
+            skills: 43,
+            master: 117,
+            cards: 86,
+        });
+        let support = |id: u64, delta: u8, row1_skill: Option<u32>| {
+            let mut pixels = vec![120u8; 64];
+            pixels[0] += delta;
+            Observation {
+                id,
+                screen: "support".into(),
+                geometry: geometry.clone(),
+                capture_origins: origins.clone(),
+                scroll_position: Some(96),
+                rows: vec![
+                    crate::vision::Row {
+                        y: 0.41,
+                        fingerprint: Some(format!("top-{delta}")),
+                        header_pixels: pixels.into(),
+                        skills: [Some(10), Some(10), Some(10)],
+                        ..Default::default()
+                    },
+                    crate::vision::Row {
+                        y: 0.71,
+                        fingerprint: Some("second".into()),
+                        header_pixels: vec![90u8; 64].into(),
+                        skills: [Some(10), row1_skill, Some(10)],
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }
+        };
+        let screen = |id: u64, name: &str, party_ok: bool| Observation {
+            id,
+            screen: name.into(),
+            geometry: geometry.clone(),
+            capture_origins: origins.clone(),
+            party_ok,
+            ..Default::default()
+        };
+        let frames = [
+            // Row 0 header has <=3 pixel jitter and row 1 loses OCR on the check frame.
+            support(1, 0, Some(10)),
+            support(2, 2, None),
+            // After PickFirst(0), support still lingers for one frame then fades to loading.
+            support(3, 2, None),
+            screen(4, "loading", false),
+            screen(5, "party", true),
+            screen(6, "party", true),
+        ]
+        .into_iter()
+        .collect();
+        let tmp = tempfile::tempdir()?;
+        let mut journal = Journal::open(tmp.path())?;
+        let run = journal.start(Path::new("q.yaml"), "digest")?;
+        let mut runner = Runner::new(quest, run, None);
+        let mut device = Scripted {
+            frames,
+            sent: Vec::new(),
+            now: Instant::now(),
+        };
+        let cancel = AtomicBool::new(false);
+        drive(&mut device, &mut runner, &mut journal, &cancel)?;
+        assert_eq!(device.sent, vec!["PickFirst(0)", "Start"]);
+        assert!(runner.run.active);
+        Ok(())
+    }
+
+    #[test]
+    fn skill_transition_waits_for_battle_hud_to_settle_before_planning_next_action() -> Result<()> {
+        struct Scripted {
+            frames: std::collections::VecDeque<Observation>,
+            sent: Vec<String>,
+            now: Instant,
+        }
+        impl Device for Scripted {
+            fn observe(&mut self) -> Result<Observation> {
+                self.frames.pop_front().context("out of frames")
+            }
+            fn send(&mut self, input: CheckedIntent) -> Result<()> {
+                self.sent.push(input.description());
+                Ok(())
+            }
+            fn now(&self) -> Instant {
+                self.now
+            }
+            fn pause(&mut self, duration: Duration) {
+                self.now += duration;
+            }
+            fn exhausted(&self) -> bool {
+                self.frames.is_empty()
+            }
+        }
+        let quest = config::parse(
+            "version: 1\nquest: q\nparty: p\nruns: unlimited\nmirrored: true\nconfirm_departure: false\ntiming: {skip_skill: false}\nsupport: {mode: first, max_refreshes: 0}\nturns:\n  - wave: 1\n    actions:\n      - skill: {servant: 1, slot: 1}\n      - skill: {servant: 1, slot: 3}\n",
+        )?;
+        let geometry = crate::mirror::Geometry {
+            window: 1,
+            origin: [0, 0],
+            points_size: [868, 440],
+            pixels: [868, 440],
+            rect: [98, 39, 697, 392],
+        };
+        let origins = Some(crate::vision::CaptureOrigins {
+            skills: 43,
+            master: 117,
+            cards: 86,
+        });
+        let battle = |id: u64, ready: Vec<u8>, spent: Vec<u8>| Observation {
+            id,
+            screen: "battle".into(),
+            geometry: geometry.clone(),
+            capture_origins: origins.clone(),
+            wave: Some(1),
+            turn: Some(1),
+            ready,
+            spent,
+            master_open: Some(false),
+            ..Default::default()
+        };
+        let unknown = |id: u64| Observation {
+            id,
+            screen: "unknown".into(),
+            geometry: geometry.clone(),
+            capture_origins: origins.clone(),
+            ..Default::default()
+        };
+        let opening = battle(1, vec![1, 3], vec![]);
+        let frames = [
+            // Initial turn 1 battle frames for Skill(1, 1).
+            battle(2, vec![1, 3], vec![]),
+            battle(3, vec![1, 3], vec![]),
+            // After Skill(1, 1), animation finishes with a transient battle frame whose spent
+            // slot changes on the next capture, then settles cleanly.
+            unknown(4),
+            battle(5, vec![3], vec![]),
+            battle(6, vec![3], vec![1]),
+            battle(7, vec![3], vec![1]),
+            battle(8, vec![3], vec![1]),
+        ]
+        .into_iter()
+        .collect();
+        let tmp = tempfile::tempdir()?;
+        let mut journal = Journal::open(tmp.path())?;
+        let run = journal.start(Path::new("q.yaml"), "digest")?;
+        journal.apply(&run.id, Event::ReserveInitialSupport)?;
+        journal.apply(&run.id, Event::InitialSupportParty)?;
+        let run = journal.apply(&run.id, Event::Depart)?;
+        let mut runner = Runner::new(quest, run, None);
+        runner.resume_turn_one(&opening)?;
+        let mut device = Scripted {
+            frames,
+            sent: Vec::new(),
+            now: Instant::now(),
+        };
+        let cancel = AtomicBool::new(false);
+        drive(&mut device, &mut runner, &mut journal, &cancel)?;
+        assert_eq!(device.sent, vec!["Skill(1, 1)", "Skill(1, 3)"]);
+        Ok(())
     }
 }
