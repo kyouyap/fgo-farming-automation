@@ -231,7 +231,7 @@ struct PanelGiftReview: Decodable, Equatable {
         UInt64(received) + UInt64(planned) <= UInt64(maximum)
     }
 
-    func agrees(with plan: [PanelGiftRow]) -> Bool {
+    func agrees(with plan: [PanelGiftRow], freeSlots shown: UInt32?) -> Bool {
         let sum = planned.reduce(UInt64(0)) { $0 + UInt64($1.quantity) }
         return planned.allSatisfy(\.valid) && Set(planned.map(\.row)).count == planned.count
             && excluded.allSatisfy { !$0.row.isEmpty && !$0.item.isEmpty && $0.quantity > 0 && !$0.reason.isEmpty }
@@ -242,19 +242,19 @@ struct PanelGiftReview: Decodable, Equatable {
                     && UInt64(limit.planned) == planned.filter { $0.item == limit.item }
                         .reduce(UInt64(0)) { $0 + UInt64($1.quantity) }
             }
-            && (plan.isEmpty || plan == planned)
+            && (plan.isEmpty || plan == planned) && shown == freeSlots
     }
 
     var fields: [PanelField] {
-        planned.map { PanelField(label: "受取予定 \($0.row)", value: "\($0.item) ×\($0.quantity)") }
-            + [PanelField(label: "受取予定の合計", value: "\(plannedTotal)個"),
-               PanelField(label: "受取後の空き枠", value: "\(remainingSlots) / 現在 \(freeSlots)")]
+        planned.map { PanelField(label: "この頁の受取予定 \($0.row)", value: "\($0.item) ×\($0.quantity)") }
+            + [PanelField(label: "この頁の受取予定の合計", value: "\(plannedTotal)個"),
+               PanelField(label: "この頁を受け取った後の空き枠", value: "\(remainingSlots) / 現在 \(freeSlots)")]
             + limits.map { limit in
                 PanelField(label: "\(limit.item) の受取数",
-                           value: "受取済み \(limit.received) + 今回 \(limit.planned) / 上限 \(limit.maxTotal)（1行 \(limit.minStack)〜\(limit.maxStack)個）")
+                           value: "受取済み \(limit.received) + この頁の予定 \(limit.planned) / 上限 \(limit.maxTotal)（1行 \(limit.minStack)〜\(limit.maxStack)個）")
             }
             + [PanelField(label: "合計の受取数",
-                          value: "受取済み \(total.received) + 今回 \(total.planned) / 上限 \(total.maxTotal)")]
+                          value: "受取済み \(total.received) + この頁の予定 \(total.planned) / 上限 \(total.maxTotal)")]
             + excluded.map { PanelField(label: "対象外 \($0.row)", value: "\($0.item) ×\($0.quantity)：\($0.reason)") }
             + (unregistered > 0 ? [PanelField(label: "未登録の品の行", value: "\(unregistered)行（受け取りません）")] : [])
     }
@@ -460,6 +460,8 @@ struct PanelConfirmation: Decodable {
     var movesMaterialPage: Bool { screen == .advanceMaterialPage }
     let giftScroll: PanelGiftScroll?
     let checkboxGift: PanelGiftRow?
+    /// Free slots shown on a gift list action, to compare with its review.
+    let giftCapacity: UInt32?
     let giftPlan: [PanelGiftRow]
     let previousGifts: [PanelGiftRow]
     var giftRows: [PanelGiftRow] { previousGifts + [checkboxGift].compactMap { $0 } }
@@ -567,11 +569,13 @@ struct PanelConfirmation: Decodable {
                 throw DecodingError.dataCorruptedError(forKey: .gift, in: values, debugDescription: "受取行・選択数・空き枠が不一致")
             }
             checkboxGift = row
+            giftCapacity = capacity
         } else {
             guard previousGifts.isEmpty else {
                 throw DecodingError.dataCorruptedError(forKey: .previousGifts, in: values, debugDescription: "選択済み行が不正")
             }
             checkboxGift = nil
+            giftCapacity = screen == .gift ? try values.decodeIfPresent(UInt32.self, forKey: .freeSlots) : giftScroll?.freeSlots
         }
         switch screen {
         case .friendPoints:
@@ -1916,7 +1920,8 @@ enum PanelResponse: Decodable {
         }
         let review = try values.decodeIfPresent(PanelGiftReview.self, forKey: .giftReview)
         if let review {
-            guard confirmation.mode == .gifts, review.agrees(with: confirmation.giftPlan) else {
+            guard confirmation.mode == .gifts,
+                  review.agrees(with: confirmation.giftPlan, freeSlots: confirmation.giftCapacity) else {
                 throw DecodingError.dataCorruptedError(forKey: .giftReview, in: values, debugDescription: "受取の内訳と受取予定が不一致")
             }
         }
