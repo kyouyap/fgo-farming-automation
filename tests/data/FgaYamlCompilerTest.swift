@@ -122,6 +122,7 @@ enum FgaYamlCompilerTest {
             let panelBin = URL(fileURLWithPath: CommandLine.arguments[2])
             try runAll(fgoBin: fgoBin, panelBin: panelBin)
             try giftBoxLimits(panelBin: panelBin)
+            try derivedJobsStayGiftOnly(panelBin: panelBin)
             try cardPolicyRoundTrip(fgoBin: fgoBin)
             print("FgaYamlCompilerTest passed")
         } catch {
@@ -321,5 +322,64 @@ extension FgaYamlCompilerTest {
         }
         try expect(items.contains { $0.kind == .missingCalibrationBlock && $0.detail.contains("gold_xp") },
                    "gate must name the missing gold_xp rule: \(items)")
+    }
+}
+
+extension FgaYamlCompilerTest {
+    /// A valid block-style base with ascend_to: changing the redirect while
+    /// ascension is off must not mint a job that still ascends (#36 scope).
+    static func derivedJobsStayGiftOnly(panelBin: URL) throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fga-derived-scope-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try noisePNG(seed: 3).write(to: tmp.appendingPathComponent("before"))
+        let base = tmp.appendingPathComponent("enhance.yaml")
+        try Data("""
+        job: enhance
+        policy:
+          mode: enhance
+          target:
+            kind: servant
+            id: base
+          goal: 70
+          max_qp: 100
+          materials:
+            material: 2
+          redirect: ascension
+          ascend_to: 2
+        profile:
+          size: [320, 180]
+          panels:
+            - screen: redirect
+              title:
+                image: before
+                rect: [0, 0, 40, 32]
+              button:
+                image: before
+                rect: [200, 120, 60, 25]
+              fields:
+                current: !choices
+                  - image: before
+                    rect: [10, 40, 20, 20]
+                    value: 60
+
+        """.utf8).write(to: base)
+        let dirRoot = tmp.appendingPathComponent("fga", isDirectory: true)
+        var prefs = FgaPrefs()
+        prefs.panelBindings["servantEnhancement"] = base.path
+        prefs.servantEnhancement.shouldRedirectAscension = false
+        prefs.servantEnhancement.shouldRedirectGrail = true
+        prefs.servantEnhancement.shouldPerformAscension = false
+        let result = try FgaYamlCompiler.compilePanelYAML(mode: .servantEnhancement, prefs: prefs, dirRoot: dirRoot,
+                                                          panelActionBinary: panelBin)
+        guard case .gated(let items) = result else {
+            try expect(false, "only the gift box may mint a derived panel job, got \(result)")
+            return
+        }
+        try expect(items.contains { $0.kind == .panelValidationFailed && $0.title.contains("派生ジョブに反映できません") },
+                   "the gate must say the dialog values are not applied: \(items)")
+        let jobs = (try? FileManager.default.contentsOfDirectory(atPath: dirRoot.appendingPathComponent("panel_jobs").path)) ?? []
+        try expect(jobs.isEmpty, "no derived job may be written: \(jobs)")
     }
 }

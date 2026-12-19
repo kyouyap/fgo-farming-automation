@@ -498,6 +498,16 @@ enum FgaYamlCompiler {
         if !patched.changed {
             return .ready(yamlURL: baseURL, mintedNewJob: false)
         }
+        // Only the gift box has a reviewed path from dialog values to a derived
+        // job (#36). Other modes keep base keys the dialog turned off (such as
+        // ascend_to), so they stay gated until their own issues fix the patch.
+        guard mode == .giftBox else {
+            return .gated([FgaCompileGateItem(
+                kind: .panelValidationFailed,
+                title: "\(mode.label) のダイアログの値はまだ派生ジョブに反映できません",
+                detail: "ダイアログの値がベースパネル YAML と異なります。ベースパネル YAML を編集して値を合わせてから開始してください。"
+            )])
+        }
 
         let jobHash = shortHash(patched.text)
         let derivedText = replaceJobName(in: patched.text, suffix: jobHash)
