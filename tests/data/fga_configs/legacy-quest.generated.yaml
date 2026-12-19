@@ -1,0 +1,78 @@
+version: 1
+mirrored: true
+quest: "素材集め（往復確認）"
+server: jp
+party: "往復確認編成"
+notes: "1行目: 宝具は2ターン目\n2行目: 礼装は #付き の名前でも可\n"
+ap_cost: 40
+ap_cap: 140
+party_selection: 3
+confirm_departure: false
+runs: 10
+apples:
+  - { type: gold, limit: 2 }
+  - { type: bronze, limit: 30 }
+batch_refill: true
+natural_ap_wait_secs: 300
+treat_support_like_own_servant: false
+support:
+  mode: preferred
+  fallback: manual
+  class_tab: caster
+  also_check_all: true
+  swipes_per_update: 10
+  max_refreshes: 5
+  fga_preferred:
+    servants: ["キャスター候補"]
+    friend_names: []
+    equipped_ces: ["礼装候補"]
+card_order: fga
+wave_cards:
+  1:
+    card_priority: [Arts, Buster, Quick]
+    rearrange_cards: false
+    brave_chain: none
+    chain_priority: []
+    fga_chain_priority_enabled: false
+    servant_priority: []
+  2:
+    card_priority: [Arts, Buster, Quick]
+    rearrange_cards: false
+    brave_chain: none
+    chain_priority: []
+    fga_chain_priority_enabled: false
+    servant_priority: []
+  3:
+    card_priority: [Arts, Buster, Quick]
+    rearrange_cards: false
+    brave_chain: none
+    chain_priority: []
+    fga_chain_priority_enabled: false
+    servant_priority: []
+mirror_canvas: {window: [1024, 512], crop: [0, 0, 868, 440]}
+turns:
+- wave: 1
+  actions:
+  - skill:
+      servant: 1
+      slot: 1
+  - skill:
+      servant: 2
+      slot: 2
+      target: 1
+  - enemy_target: 2
+- wave: 1
+  actions:
+  - master_skill:
+      slot: 1
+      target: 2
+  - np: 1
+- wave: 2
+  actions:
+  - np: 2
+- wave: 3
+  actions:
+  - skill:
+      servant: 3
+      slot: 3
+  - np: 3

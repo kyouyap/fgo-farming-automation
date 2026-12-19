@@ -1,0 +1,41 @@
+version: 1
+mirrored: true
+quest: "継承確認"
+server: jp
+party: "往復確認編成"
+notes: "メモ: 一行"
+confirm_departure: false
+runs: unlimited
+treat_support_like_own_servant: false
+support:
+  mode: first
+  max_refreshes: 5
+card_order: fga
+wave_cards:
+  1:
+    card_priority: [Buster, Arts, Quick]
+    rearrange_cards: false
+    brave_chain: none
+    chain_priority: []
+    fga_chain_priority_enabled: false
+    servant_priority: []
+  2:
+    card_priority: [Buster, Arts, Quick]
+    rearrange_cards: false
+    brave_chain: none
+    chain_priority: []
+    fga_chain_priority_enabled: false
+    servant_priority: []
+turns:
+- wave: 1
+  actions:
+  - skill:
+      servant: 1
+      slot: 2
+  - np: 1
+  if_enemies_remain:
+    max_turns: 1
+    card_priority: [Buster, Arts, Quick]
+- wave: 2
+  actions:
+  - np: 2
