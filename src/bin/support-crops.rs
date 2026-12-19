@@ -1,14 +1,24 @@
-use anyhow::Result;
-use clap::Parser;
+use anyhow::{Result, bail};
+use clap::{CommandFactory, Parser, error::ErrorKind};
+use fgo::config::GameServer;
 use fgo::native_vision::support;
-use std::path::PathBuf;
+use std::{io::Read, path::PathBuf};
+
+const MAX_REGISTER_PNG: u64 = 8 * 1024 * 1024;
+
+fn parse_kind(value: &str) -> Result<support::CropKind, String> {
+    serde_json::from_value(serde_json::Value::String(value.to_owned())).map_err(|_| {
+        "portrait・player・normal_ce・grand_ce1・grand_ce2・grand_ce3 のいずれかを指定してください"
+            .to_owned()
+    })
+}
 
 #[derive(Parser)]
 #[command(
     about = "保存PNGまたはミラーリングからサポート画像の候補範囲を取得します。登録を明示したときだけ保存します"
 )]
 struct Args {
-    #[arg(required_unless_present = "live", conflicts_with = "live")]
+    #[arg(required_unless_present_any = ["live", "register"], conflicts_with_all = ["live", "register"])]
     image: Option<PathBuf>,
     #[arg(long, requires_all=["profile_library","quest"],help="ミラーリングで一致した2回の切り抜きだけを返す。操作・保存なし")]
     live: bool,
@@ -49,12 +59,75 @@ struct Args {
         help = "画面上から数えた完全な行の番号（1始まり）"
     )]
     row: Option<usize>,
-    #[arg(long, requires = "import_fga", help = "ローカル登録名")]
+    #[arg(
+        long,
+        help = "ローカル登録名（--import-fga か --register と併用。先頭が - なら --group=<名前> で渡す）"
+    )]
     group: Option<String>,
+    #[arg(
+        long,
+        value_parser = parse_kind,
+        requires = "group",
+        conflicts_with_all = [
+            "image", "live", "profile_library", "quest", "tab_yaml", "anchor", "library",
+            "include_crops", "import_fga"
+        ],
+        help = "標準入力のPNG（8 MiBまで）を登録する。種類は portrait・player・normal_ce・grand_ce1〜3"
+    )]
+    register: Option<support::CropKind>,
+    #[arg(
+        long,
+        value_enum,
+        conflicts_with = "quest",
+        help = "--library または --register で対象にするサーバー（既定は JP）"
+    )]
+    server: Option<GameServer>,
+}
+
+fn register(kind: support::CropKind, group: &str, server: GameServer) -> Result<()> {
+    let mut png = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take(MAX_REGISTER_PNG + 1)
+        .read_to_end(&mut png)?;
+    if png.len() as u64 > MAX_REGISTER_PNG {
+        bail!("登録画像が大きすぎます（8 MiBまで）");
+    }
+    let registered = support::register_crop(
+        support::CropRegistration {
+            kind,
+            group,
+            server,
+            png: &png,
+        },
+        std::path::Path::new(".local"),
+    )?;
+    println!("{}", serde_json::to_string(&registered)?);
+    Ok(())
 }
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    if args.group.is_some() && args.import_fga.is_none() && args.register.is_none() {
+        Args::command()
+            .error(
+                ErrorKind::MissingRequiredArgument,
+                "--group は --import-fga か --register と併用してください",
+            )
+            .exit();
+    }
+    if args.server.is_some() && args.library.is_none() && args.register.is_none() {
+        Args::command()
+            .error(
+                ErrorKind::MissingRequiredArgument,
+                "--server は --library か --register と併用してください",
+            )
+            .exit();
+    }
+    if let Some(kind) = args.register {
+        let group = args.group.as_deref().expect("required by clap");
+        return register(kind, group, args.server.unwrap_or_default());
+    }
     if args.live {
         let quest = args.quest.as_deref().expect("required by clap");
         let (server, rows) = fgo::native_vision::mode_detect::live_support_preview(quest)?;
@@ -72,7 +145,10 @@ fn main() -> Result<()> {
         .map(|p| fgo::config::parse(&std::fs::read_to_string(p)?))
         .transpose()?;
     let canvas = quest.as_ref().and_then(|q| q.mirror_canvas);
-    let server = quest.as_ref().map(|q| q.server).unwrap_or_default();
+    let server = args
+        .server
+        .or(quest.as_ref().map(|q| q.server))
+        .unwrap_or_default();
     let similarity = quest.as_ref().map(|q| q.similarity).unwrap_or_default();
     if args.profile_library {
         use sha2::{Digest, Sha256};
