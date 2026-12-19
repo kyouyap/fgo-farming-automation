@@ -615,6 +615,10 @@ fn step(
             };
             let Some(token) = token else {
                 let mut preview = json!({"confirmation":before,"projected":projected,"sent":false,"opens_dialog":opens});
+                // Display only. The approval is bound to the same pixels and ledger.
+                if let Some(review) = first.panel.gift_review() {
+                    preview["gift_review"] = json!(review);
+                }
                 if limit == 1 {
                     preview["approve_once"] = approval.into();
                 } else {
@@ -891,6 +895,71 @@ fn panel_gestures_use_one_scale_and_never_enter_extra_capture_rows() {
     assert_eq!(tap.to_y, Some(265.5));
     assert!(panel_tap(&mapping, [231., 880.], None).is_err());
     assert!(panel_tap(&mapping, [231., 800.], Some(880.)).is_err());
+}
+
+/// Apply FGA's gold ember limits to the gift policy of the YAML on stdin.
+/// The tree is edited, not matching lines, and the result is validated.
+pub fn gift_limits(yaml: &Path, data: &[u8], update: &str) -> Result<serde_json::Value> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Limits {
+        max_stack: u32,
+        max_total: u32,
+        gold_item: Option<String>,
+    }
+    let limits: Limits = serde_json::from_str(update).context("受取上限の指定が不正です")?;
+    ensure!(
+        limits.max_stack > 0 && limits.max_total > 0,
+        "受取上限は1以上で指定してください"
+    );
+    let task = Task::parse(data)?;
+    let Policy::Gifts(plan) = &task.policy else {
+        bail!("プレゼント受取（mode: gifts）の設定を選んでください")
+    };
+    let mut doc: serde_yaml_ng::Value = serde_yaml_ng::from_slice(data)?;
+    let (stack, total) = (
+        serde_yaml_ng::to_value(limits.max_stack)?,
+        serde_yaml_ng::to_value(limits.max_total)?,
+    );
+    let item = if let Some(items) = &plan.items {
+        let gold = limits.gold_item.context(
+            "複数品目の受取では、本家の金種火の上限を反映する品目を gold_item で指定してください",
+        )?;
+        let index = items
+            .iter()
+            .position(|rule| rule.item == gold)
+            .with_context(|| {
+                format!("本家の金種火の上限を反映する items の {gold} がありません")
+            })?;
+        let rule = doc["policy"]["items"]
+            .get_mut(index)
+            .and_then(serde_yaml_ng::Value::as_mapping_mut)
+            .context("items の形式が不正です")?;
+        rule.insert("max_stack".into(), stack);
+        rule.insert("max_total".into(), total);
+        gold
+    } else {
+        let policy = doc["policy"]
+            .as_mapping_mut()
+            .context("policy の形式が不正です")?;
+        policy.insert("max_stack".into(), stack);
+        policy.insert("max_total".into(), total);
+        plan.item
+            .clone()
+            .context("受取には item と max_stack が必要です")?
+    };
+    ensure!(
+        task.profile.gift_items().contains(&item),
+        "{item} の手本が受取一覧の行に登録されていません。本家の金種火の上限を反映できません"
+    );
+    let draft = serde_yaml_ng::to_string(&doc)?;
+    ensure!(
+        serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&draft)? == doc,
+        "上限以外の設定が変わるため中止しました"
+    );
+    validate(yaml, draft.as_bytes())?;
+    let changed = Task::parse(draft.as_bytes())?.policy != task.policy;
+    Ok(serde_json::json!({"yaml": draft, "changed": changed, "item": item}))
 }
 
 /// Read-only skill editor. Never opens a journal or builds an approval token.

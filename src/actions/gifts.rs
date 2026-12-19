@@ -32,7 +32,106 @@ pub struct GiftItemLimit {
     pub max_total: Option<u32>,
 }
 
+/// What one gift list page would receive and why each other row is left.
+/// Built by the same pass that plans the rows, so the reasons cannot drift.
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+pub struct GiftReview {
+    pub free_slots: u32,
+    pub planned: Vec<GiftRow>,
+    pub planned_total: u32,
+    pub remaining_slots: u32,
+    pub excluded: Vec<ExcludedGift>,
+    pub unregistered: u32,
+    pub limits: Vec<ItemBudget>,
+    pub total: TotalBudget,
+}
+
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+pub struct ExcludedGift {
+    pub row: String,
+    pub item: String,
+    pub quantity: u32,
+    pub reason: String,
+}
+
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+pub struct ItemBudget {
+    pub item: String,
+    pub min_stack: u32,
+    pub max_stack: u32,
+    pub received: u32,
+    pub planned: u32,
+    pub max_total: u32,
+}
+
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+pub struct TotalBudget {
+    pub received: u32,
+    pub planned: u32,
+    pub max_total: u32,
+}
+
 impl GiftPlan {
+    fn names(&self) -> Vec<&str> {
+        match &self.items {
+            Some(items) => items.iter().map(|rule| rule.item.as_str()).collect(),
+            None => self.item.as_deref().into_iter().collect(),
+        }
+    }
+
+    fn quantity_of(rows: &[GiftRow], item: &str) -> u32 {
+        rows.iter()
+            .filter(|row| row.item == item)
+            .fold(0, |sum, row| sum.saturating_add(row.quantity))
+    }
+
+    pub(crate) fn review(
+        &self,
+        free_slots: u32,
+        received: u32,
+        received_items: &BTreeMap<String, u32>,
+        planned: &[GiftRow],
+        excluded: Vec<ExcludedGift>,
+        unregistered: u32,
+    ) -> GiftReview {
+        let planned_total = planned
+            .iter()
+            .fold(0u32, |sum, row| sum.saturating_add(row.quantity));
+        let limits = self
+            .names()
+            .into_iter()
+            .filter_map(|item| {
+                let (min_stack, max_stack, max_total) = self.limits(item)?;
+                Some(ItemBudget {
+                    item: item.to_owned(),
+                    min_stack,
+                    max_stack,
+                    received: if self.items.is_some() {
+                        received_items.get(item).copied().unwrap_or(0)
+                    } else {
+                        received
+                    },
+                    planned: Self::quantity_of(planned, item),
+                    max_total,
+                })
+            })
+            .collect();
+        GiftReview {
+            free_slots,
+            planned: planned.to_vec(),
+            planned_total,
+            remaining_slots: free_slots.saturating_sub(planned_total),
+            excluded,
+            unregistered,
+            limits,
+            total: TotalBudget {
+                received,
+                planned: planned_total,
+                max_total: self.max_total,
+            },
+        }
+    }
+
     pub(crate) fn validate(&self) -> Result<()> {
         if let Some(items) = &self.items {
             let mut names = BTreeSet::new();
@@ -147,6 +246,27 @@ impl GiftBudget<'_> {
 
     fn permits(&self, item: &str, quantity: u32) -> bool {
         self.check(item, quantity).is_ok()
+    }
+
+    /// Why no registered item fits: every item and total count, and the slots.
+    pub(crate) fn shortage(&self) -> String {
+        let mut parts: Vec<String> = self
+            .plan
+            .names()
+            .into_iter()
+            .filter_map(|item| {
+                let (_, _, total) = self.plan.limits(item)?;
+                let used = if self.plan.items.is_some() {
+                    self.received_items.get(item).copied().unwrap_or(0)
+                } else {
+                    self.received
+                };
+                Some(format!("{item} {used}/{total}"))
+            })
+            .collect();
+        parts.push(format!("合計 {}/{}", self.received, self.plan.max_total));
+        parts.push(format!("空き枠 {}", self.slots));
+        parts.join("、")
     }
 
     pub(crate) fn has_space(&self) -> bool {
@@ -273,10 +393,16 @@ impl Policy {
             .gift_count(state)
             .context("満杯画面からの移動が未確認です")?;
         let budget = plan.budget(slots, received, &state.received_items)?;
+        // Reading still reports the page as scrollable, so detection and
+        // arrival checks are unchanged. Only the move itself is refused.
+        ensure!(
+            budget.has_space(),
+            "受け取れる残りの上限または空き枠がありません（{}）",
+            budget.shortage()
+        );
         let mut seen = BTreeSet::new();
         ensure!(
-            budget.has_space()
-                && (1..=100).contains(&plan.max_scrolls)
+            (1..=100).contains(&plan.max_scrolls)
                 && rows.len() >= 2
                 && rows.iter().all(|row| !row.row.trim().is_empty()
                     && seen.insert(&row.row)
