@@ -218,6 +218,15 @@ extension FgaYamlCompilerTest {
                    && !on.contains("record_window") && !on.contains("record_scope") && !on.contains("diagnostic_frames"),
                    "recording on must write record_screen once:\n\(on)")
 
+        // The raid wait goes through the request the settings screen also builds.
+        var raid = unbound
+        raid.addRaidTurnDelay = true
+        raid.raidTurnDelaySeconds = 7
+        let raidYaml = try ready(FgaPrefs(), raid)
+        try expect(raidYaml.contains("raid_turn_delay_secs: 7"), "raid wait on:\n\(raidYaml)")
+        raid.addRaidTurnDelay = false
+        try expect(!(try ready(FgaPrefs(), raid)).contains("raid_turn_delay_secs"), "raid wait off writes nothing")
+
         // (g) An NP color floor without registered color templates fails the real check.
         let local = tmp.appendingPathComponent("registered/.local")
         try FileManager.default.createDirectory(at: local.appendingPathComponent("templates"), withIntermediateDirectories: true)

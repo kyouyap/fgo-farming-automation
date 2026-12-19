@@ -183,22 +183,23 @@ struct FgaFineTuneView: View {
                     FgaFineTuneCaptionText(caption: preview.caption { $0.gameAreaCaption() })
                 }
                 if coordinator.prefs.fineTune.gameAreaMode == .custom {
+                    FgaFineTuneCaptionText(caption: calibration.calibrationCaption)
                     Group {
                         stepperRow("左オフセット (gameOffsetLeft)", value: ftBinding(\.gameOffsetLeft), range: 0...400, step: 2, unit: "px")
                         stepperRow("上オフセット (gameOffsetTop)", value: ftBinding(\.gameOffsetTop), range: 0...400, step: 2, unit: "px")
                         stepperRow("右オフセット (gameOffsetRight)", value: ftBinding(\.gameOffsetRight), range: 0...400, step: 2, unit: "px")
                         stepperRow("下オフセット (gameOffsetBottom)", value: ftBinding(\.gameOffsetBottom), range: 0...400, step: 2, unit: "px")
                     }
-                    .disabled(calibratedMargins == nil)
+                    .disabled(calibration.calibratedMargins == nil)
                     Button("現在のキャリブレーションから読み込む") {
-                        guard let margins = calibratedMargins else { return }
+                        guard let margins = calibration.calibratedMargins else { return }
                         coordinator.prefs.fineTune.gameOffsetLeft = margins[0]
                         coordinator.prefs.fineTune.gameOffsetTop = margins[1]
                         coordinator.prefs.fineTune.gameOffsetRight = margins[2]
                         coordinator.prefs.fineTune.gameOffsetBottom = margins[3]
                         coordinator.persistPrefs()
                     }
-                    .disabled(calibratedMargins == nil)
+                    .disabled(calibration.calibratedMargins == nil)
                 }
             }
 
@@ -215,20 +216,14 @@ struct FgaFineTuneView: View {
         .onChange(of: coordinator.prefs.fineTune) { refreshPreview() }
     }
 
-    /// The margins of the selected config's base calibration, when it has one.
-    private var calibratedMargins: [Int]? {
-        guard !calibration.failed, let area = calibration.report?.gameArea,
-              area.source == "base", let margins = area.margins, margins.count == 4 else { return nil }
-        return margins
-    }
-
     private func refreshPreview() {
         let request = FgaFineTuneRequest(prefs: coordinator.prefs, config: coordinator.selectedBattleConfigForCurrentServer())
-        var base = request
-        base.gameArea = nil
         let fgo = coordinator.workspaceRoot.appendingPathComponent("target/debug/fgo")
         preview.refresh(request: request, fgoBinary: fgo, workspaceRoot: coordinator.workspaceRoot)
-        calibration.refresh(request: base, fgoBinary: fgo, workspaceRoot: coordinator.workspaceRoot)
+        // The calibration is shown and loaded only beside custom margins.
+        if coordinator.prefs.fineTune.gameAreaMode == .custom {
+            calibration.refresh(request: request.withoutCustomArea, fgoBinary: fgo, workspaceRoot: coordinator.workspaceRoot)
+        }
     }
 
     /// Off leaves the engine default; on writes the value to the YAML.
@@ -259,12 +254,11 @@ struct FgaFineTuneView: View {
         }
     }
 
-    /// `field` is the adapter field; its last part is the timing key.
+    /// `field` is the adapter's timing field, such as `timing.gestures.tap_ms`.
     private func waitRow(_ field: String, value: Binding<Int>, range: ClosedRange<Int>, step: Int, unit: String) -> some View {
-        let key = String(field.split(separator: ".").last ?? "")
-        return VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 2) {
             stepperRow(FgaFineTuneSettings.title(for: field), value: value, range: range, step: step, unit: unit)
-            FgaFineTuneCaptionText(caption: preview.caption { $0.timingCaption(key) })
+            FgaFineTuneCaptionText(caption: preview.caption { $0.timingCaption(FgaFineTuneSettings.key(for: field)) })
         }
     }
 
@@ -324,13 +318,5 @@ private struct FgaFineTuneCaptionText: View {
             .font(.caption2)
             .foregroundColor(caption.category == .unsupported ? .red : .secondary)
             .fixedSize(horizontal: false, vertical: true)
-    }
-}
-
-private extension FgaFineTunePreviewModel {
-    /// Nothing is shown as effective until the adapter has answered.
-    func caption(_ make: (FgaFineTuneReport) -> FgaFineTuneCaption) -> FgaFineTuneCaption {
-        guard !failed, let report else { return FgaFineTuneSettings.unavailableCaption }
-        return make(report)
     }
 }

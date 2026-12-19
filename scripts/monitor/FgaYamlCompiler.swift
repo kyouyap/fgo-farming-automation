@@ -60,7 +60,7 @@ enum FgaYamlCompiler {
         }
 
         let binding = config.macBinding
-        let baseYamlText: String? = binding?.baseYamlPath.flatMap { try? String(contentsOfFile: $0, encoding: .utf8) }
+        let baseYamlText = FgaFineTuneRequest.baseYamlText(for: config)
 
         let resolvedPartyKey = binding?.partyKey?.trimmingCharacters(in: .whitespacesAndNewlines)
             .nilIfEmpty ?? extractTopLevelScalar("party", from: baseYamlText)
@@ -174,8 +174,7 @@ enum FgaYamlCompiler {
         let fineTune: FgaFineTuneReport
         do {
             fineTune = try FgaFineTuneAdapter.run(
-                FgaFineTuneRequest(prefs: prefs, baseYamlText: baseYamlText,
-                                   raidTurnDelaySecs: config.addRaidTurnDelay ? config.raidTurnDelaySeconds : 0),
+                FgaFineTuneRequest(prefs: prefs, config: config, baseYamlText: baseYamlText),
                 fgoBinary: fgoURL, workspaceRoot: workspaceRoot
             )
         } catch {

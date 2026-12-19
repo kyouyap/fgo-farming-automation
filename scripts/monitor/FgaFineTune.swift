@@ -107,14 +107,31 @@ struct FgaFineTuneRequest: Encodable, Equatable {
 }
 
 extension FgaFineTuneRequest {
-    /// The request the compiler sends for `config`, for the settings screen:
-    /// its base YAML and raid wait with the current prefs.
-    init(prefs: FgaPrefs, config: FgaBattleConfig?) {
+    /// The config's base YAML; `nil` when it has none or it cannot be read.
+    static func baseYamlText(for config: FgaBattleConfig?) -> String? {
+        config?.macBinding?.baseYamlPath.flatMap { try? String(contentsOfFile: $0, encoding: .utf8) }
+    }
+
+    /// The compiler's request for `config`, with the base YAML it already read.
+    init(prefs: FgaPrefs, config: FgaBattleConfig?, baseYamlText: String?) {
         self.init(
             prefs: prefs,
-            baseYamlText: config?.macBinding?.baseYamlPath.flatMap { try? String(contentsOfFile: $0, encoding: .utf8) },
+            baseYamlText: baseYamlText,
             raidTurnDelaySecs: config.map { $0.addRaidTurnDelay ? $0.raidTurnDelaySeconds : 0 } ?? 0
         )
+    }
+
+    /// The settings screen's request for `config`, read as the compiler reads it.
+    init(prefs: FgaPrefs, config: FgaBattleConfig?) {
+        self.init(prefs: prefs, config: config, baseYamlText: Self.baseYamlText(for: config))
+    }
+
+    /// The same request without custom margins, whose report shows the base
+    /// calibration alone.
+    var withoutCustomArea: FgaFineTuneRequest {
+        var request = self
+        request.gameArea = nil
+        return request
     }
 }
 
@@ -403,6 +420,12 @@ enum FgaFineTuneSettings {
     static let unavailableCaption = FgaFineTuneCaption(
         category: .unsupported, text: "実効値を確認できません（fgo を確認してください）")
 
+    /// The caption key of an adapter field: its last part, such as `tap_ms`
+    /// for `timing.gestures.tap_ms`.
+    static func key(for field: String) -> String {
+        String(field.split(separator: ".").last ?? Substring(field))
+    }
+
     /// The settings screen's name for a rejected adapter field.
     static func title(for field: String) -> String {
         switch field {
@@ -461,27 +484,84 @@ struct FgaFineTuneOverride {
     }
 
     func caption(in report: FgaFineTuneReport) -> FgaFineTuneCaption {
-        let key = String(field.drop { $0 != "." }.dropFirst())
+        let key = FgaFineTuneSettings.key(for: field)
         return field.hasPrefix("similarity.") ? report.similarityCaption(key) : report.timingCaption(key)
     }
 }
 
 /// Runs the adapter off the main thread for the settings screen. Call
-/// `refresh` on the main queue; only the latest request's result is shown.
+/// `refresh` on the main queue. At most one fgo runs per preview: a request
+/// made meanwhile waits, replacing any older waiting one, and a result is
+/// shown only when no newer request waits.
 final class FgaFineTunePreviewModel: ObservableObject {
     @Published private(set) var report: FgaFineTuneReport?
     @Published private(set) var failed = false
-    private var latest = 0
+
+    private struct Job {
+        let request: FgaFineTuneRequest
+        let fgoBinary: URL
+        let workspaceRoot: URL
+    }
+
+    private var running = false
+    private var waiting: Job?
 
     func refresh(request: FgaFineTuneRequest, fgoBinary: URL, workspaceRoot: URL) {
-        latest += 1
-        let generation = latest
+        let job = Job(request: request, fgoBinary: fgoBinary, workspaceRoot: workspaceRoot)
+        if running {
+            waiting = job
+        } else {
+            start(job)
+        }
+    }
+
+    private func start(_ job: Job) {
+        running = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let report = try? FgaFineTuneAdapter.run(request, fgoBinary: fgoBinary, workspaceRoot: workspaceRoot)
+            let report = try? FgaFineTuneAdapter.run(job.request, fgoBinary: job.fgoBinary, workspaceRoot: job.workspaceRoot)
             DispatchQueue.main.async {
-                guard let self, self.latest == generation else { return }
+                guard let self else { return }
+                if let next = self.waiting {
+                    self.waiting = nil
+                    self.start(next)
+                    return
+                }
+                self.running = false
                 self.report = report
                 self.failed = report == nil
+            }
+        }
+    }
+}
+
+extension FgaFineTunePreviewModel {
+    /// Nothing reads as effective until the adapter has answered.
+    func caption(_ make: (FgaFineTuneReport) -> FgaFineTuneCaption) -> FgaFineTuneCaption {
+        guard !failed, let report else { return FgaFineTuneSettings.unavailableCaption }
+        return make(report)
+    }
+
+    /// The base calibration's margins, from a preview of a request without
+    /// custom margins; `nil` without a valid calibration or a report.
+    var calibratedMargins: [Int]? {
+        guard !failed, let area = report?.gameArea, area.source == "base",
+              let margins = area.margins, margins.count == 4 else { return nil }
+        return margins
+    }
+
+    /// The base calibration shown beside custom margins, or why they cannot
+    /// be entered.
+    var calibrationCaption: FgaFineTuneCaption {
+        caption { report in
+            switch report.gameArea.source {
+            case "base", "rejected":
+                return report.gameAreaCaption()
+            case "none":
+                return FgaFineTuneCaption(
+                    category: .unsupported,
+                    text: "キャリブレーションがないため、余白を入力できません（周回設定のベースYAMLに mirror_canvas が必要です）")
+            default:
+                return FgaFineTuneSettings.unavailableCaption
             }
         }
     }

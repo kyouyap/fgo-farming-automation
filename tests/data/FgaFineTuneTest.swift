@@ -19,7 +19,11 @@ enum FgaFineTuneTest {
             try missingBinaryShowsNothingAsEffective()
             try failingAdapterExplainsItself()
             try overridesStartAtTheFgaValues(fgo)
+            try fieldKeysUseTheLastPart(fgo)
+            try requestReadsTheSelectedConfig()
             try previewKeepsOnlyTheLatestResult(fgo)
+            try previewRunsOneRequestAtATime(fgo)
+            try previewCaptionsFailClosed(fgo)
             print("FgaFineTuneTest passed")
         } catch {
             fputs("FgaFineTuneTest failed: \(error)\n", stderr)
@@ -353,8 +357,142 @@ enum FgaFineTuneTest {
         preview.refresh(request: request, fgoBinary: slow, workspaceRoot: root)
         preview.refresh(request: newer, fgoBinary: fgo, workspaceRoot: root)
         try expect(wait { preview.report?.recording.enabled == true }, "the newer request's report is shown")
-        _ = wait(seconds: 2.5) { false }
         try expect(!preview.failed && preview.report?.recording.enabled == true,
                    "the older, slower failure must not replace it: failed=\(preview.failed)")
+    }
+
+    /// Captions find their adapter key the same way for every field.
+    static func fieldKeysUseTheLastPart(_ fgo: URL) throws {
+        let keys = ["similarity.minimum", "similarity.np_card_type", "timing.skill_ms",
+                    "timing.gestures.tap_ms", "timing.gestures.swipe_ms", "game_area"].map(FgaFineTuneSettings.key(for:))
+        try expect(keys == ["minimum", "np_card_type", "skill_ms", "tap_ms", "swipe_ms", "game_area"], "keys: \(keys)")
+        var prefs = FgaPrefs()
+        prefs.fineTune.clickWaitTime = 5001
+        let rejected = try report(prefs, fgo)
+        let message = rejected.rejection("timing.gestures.tap_ms")
+        let caption = rejected.timingCaption(FgaFineTuneSettings.key(for: "timing.gestures.tap_ms"))
+        try expect(message != nil && caption.category == .unsupported && caption.text.contains(message ?? "-"),
+                   "a rejected tap wait reaches its row: \(caption)")
+    }
+
+    /// The settings screen and the compiler build the request alike.
+    static func requestReadsTheSelectedConfig() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fga-request-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let base = dir.appendingPathComponent("base.yaml")
+        let text = "party: p\nmirror_canvas: {window: [1024, 512], crop: [76, 32, 868, 440]}\n"
+        try text.write(to: base, atomically: true, encoding: .utf8)
+        var config = FgaBattleConfig()
+        config.macBinding = FgaMacBinding(baseYamlPath: base.path, partyKey: "p", apCost: nil)
+        config.addRaidTurnDelay = true
+        config.raidTurnDelaySeconds = 7
+        var prefs = FgaPrefs()
+        prefs.fineTune.gameAreaMode = .custom
+        let request = FgaFineTuneRequest(prefs: prefs, config: config)
+        try expect(FgaFineTuneRequest.baseYamlText(for: config) == text && request.baseYaml == text,
+                   "the base YAML is read from the config: \(String(describing: request.baseYaml))")
+        try expect(request.timing.raidTurnDelaySecs == 7, "the raid wait follows the config")
+        try expect(request == FgaFineTuneRequest(prefs: prefs, baseYamlText: text, raidTurnDelaySecs: 7), "same as the explicit request")
+        try expect(request.gameArea != nil && request.withoutCustomArea.gameArea == nil
+                   && request.withoutCustomArea.baseYaml == text, "the calibration request drops only the margins")
+        config.addRaidTurnDelay = false
+        try expect(FgaFineTuneRequest(prefs: prefs, config: config).timing.raidTurnDelaySecs == 0, "raid wait off")
+        config.macBinding?.baseYamlPath = dir.appendingPathComponent("missing.yaml").path
+        try expect(FgaFineTuneRequest.baseYamlText(for: config) == nil, "an unreadable base YAML reads as none")
+        let none = FgaFineTuneRequest(prefs: prefs, config: nil)
+        try expect(none.baseYaml == nil && none.timing.raidTurnDelaySecs == 0, "no config, no base and no raid wait")
+    }
+
+    /// Rapid refreshes run fgo one at a time; the waiting request is only the
+    /// latest, and the first published report is the last request's.
+    static func previewRunsOneRequestAtATime(_ fgo: URL) throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fga-wrapped-fgo-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let lock = dir.appendingPathComponent("lock").path
+        let runs = dir.appendingPathComponent("runs")
+        let overlaps = dir.appendingPathComponent("overlaps")
+        let wrapper = dir.appendingPathComponent("fgo")
+        try """
+        #!/bin/sh
+        mkdir '\(lock)' 2>/dev/null || echo overlap >> '\(overlaps.path)'
+        echo run >> '\(runs.path)'
+        sleep 0.3
+        '\(fgo.absoluteURL.path)' "$@"
+        status=$?
+        rmdir '\(lock)' 2>/dev/null
+        exit $status
+
+        """.write(to: wrapper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapper.path)
+
+        let preview = FgaFineTunePreviewModel()
+        for percent in [100, 150, 200, 250, 300] {
+            var prefs = FgaPrefs()
+            prefs.fineTune.waitMultiplier = percent
+            preview.refresh(request: FgaFineTuneRequest(prefs: prefs, baseYamlText: nil, raidTurnDelaySecs: 0),
+                            fgoBinary: wrapper, workspaceRoot: dir)
+        }
+        try expect(wait { preview.report != nil || preview.failed }, "the preview must settle")
+        try expect(!preview.failed && preview.report?.timing.waitPercent == 300,
+                   "the first published report is the last request's: \(String(describing: preview.report?.timing.waitPercent))")
+        _ = wait(seconds: 1) { false }
+        let started = (try? String(contentsOf: runs, encoding: .utf8))?.split(separator: "\n").count ?? 0
+        try expect(started == 2, "the first request and only the latest waiting one run: \(started) runs")
+        try expect(!FileManager.default.fileExists(atPath: overlaps.path), "no two fgo runs overlap")
+        try expect(preview.report?.timing.waitPercent == 300, "nothing later replaces the latest result")
+    }
+
+    /// Nothing reads as effective, and no margins load, until the adapter has
+    /// answered with a calibrated base YAML.
+    static func previewCaptionsFailClosed(_ fgo: URL) throws {
+        let root = FileManager.default.temporaryDirectory
+        let calibrated = "mirror_canvas: {window: [1024, 512], crop: [76, 32, 868, 440]}\n"
+        let effective = FgaFineTuneCaption(category: .effective, text: "x")
+        func settled(_ prefs: FgaPrefs = FgaPrefs(), base: String? = nil, _ binary: URL = fgo) throws -> FgaFineTunePreviewModel {
+            let preview = FgaFineTunePreviewModel()
+            preview.refresh(request: FgaFineTuneRequest(prefs: prefs, baseYamlText: base, raidTurnDelaySecs: 0),
+                            fgoBinary: binary, workspaceRoot: root)
+            try expect(wait { preview.report != nil || preview.failed }, "the preview must settle")
+            return preview
+        }
+
+        let pending = FgaFineTunePreviewModel()
+        try expect(pending.caption { _ in effective } == FgaFineTuneSettings.unavailableCaption
+                   && pending.calibratedMargins == nil && pending.calibrationCaption == FgaFineTuneSettings.unavailableCaption,
+                   "no report yet")
+        let failed = try settled(base: calibrated, root.appendingPathComponent("missing-\(UUID().uuidString)/fgo"))
+        try expect(failed.caption { _ in effective } == FgaFineTuneSettings.unavailableCaption
+                   && failed.calibratedMargins == nil && failed.calibrationCaption == FgaFineTuneSettings.unavailableCaption,
+                   "a failed preview")
+
+        let base = try settled(base: calibrated)
+        guard let baseReport = base.report else {
+            throw NSError(domain: "FgaFineTuneTest", code: 1, userInfo: [NSLocalizedDescriptionKey: "no base report"])
+        }
+        try expect(base.caption { $0.recordingCaption } == baseReport.recordingCaption, "a report passes through")
+        try expect(base.calibratedMargins == [76, 32, 80, 40], "base margins: \(String(describing: base.calibratedMargins))")
+        try expect(base.calibrationCaption == baseReport.gameAreaCaption()
+                   && base.calibrationCaption.text.hasPrefix("ベースYAMLのキャリブレーション: ")
+                   && base.calibrationCaption.text.contains("1024×512"), "base calibration: \(base.calibrationCaption)")
+
+        let none = try settled()
+        try expect(none.calibratedMargins == nil && none.calibrationCaption.category == .unsupported
+                   && none.calibrationCaption.text.contains("キャリブレーションがない"), "no calibration: \(none.calibrationCaption)")
+        let invalid = try settled(base: "mirror_canvas: {window: [1024, 512], crop: [0, 0, 2000, 440]}\n")
+        try expect(invalid.calibratedMargins == nil && invalid.calibrationCaption.category == .unsupported
+                   && invalid.report?.rejection("game_area").map { invalid.calibrationCaption.text.contains($0) } == true,
+                   "a rejected calibration: \(invalid.calibrationCaption)")
+        var custom = FgaPrefs()
+        custom.fineTune.gameAreaMode = .custom
+        custom.fineTune.gameOffsetLeft = 76
+        custom.fineTune.gameOffsetTop = 32
+        custom.fineTune.gameOffsetRight = 80
+        custom.fineTune.gameOffsetBottom = 40
+        let customArea = try settled(custom, base: calibrated)
+        try expect(customArea.report?.gameArea.source == "custom" && customArea.calibratedMargins == nil
+                   && customArea.calibrationCaption == FgaFineTuneSettings.unavailableCaption,
+                   "a custom area is not a calibration: \(customArea.calibrationCaption)")
     }
 }
