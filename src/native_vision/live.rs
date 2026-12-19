@@ -12,7 +12,6 @@ use std::io::Cursor;
 #[serde(rename_all = "snake_case")]
 enum Role {
     FruitDialog,
-    CompactGoldDialog,
     RefillBottom,
     RefillTop,
     RefillList,
@@ -353,8 +352,11 @@ impl Recognizer {
             }
             matched
         };
-        let compact_gold = probe(Role::CompactGoldDialog, &COMPACT_GOLD_TITLE);
-        let fruit = probe(Role::FruitDialog, &FRUIT_DIALOG) || compact_gold;
+        let compact_gold = has(&COMPACT_GOLD_TITLE);
+        let fruit = probe(
+            Role::FruitDialog,
+            if compact_gold { &COMPACT_GOLD_TITLE } else { &FRUIT_DIALOG },
+        );
         let bottom = probe(Role::RefillBottom, &REFILL_BOTTOM);
         let top = probe(Role::RefillTop, &REFILL_TOP) && probe(Role::RefillList, &REFILL_LIST);
         let support = probe(Role::Support, &SUPPORT);

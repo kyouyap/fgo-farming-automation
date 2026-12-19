@@ -122,12 +122,14 @@ const WIN: Anchor = Anchor {
     ..anchor("upstream-jp-bond", 38, 82, 175, 40)
 };
 const CONFIRM_BUTTON: Anchor = anchor("confirm-ok", 370, 294, 148, 43);
+// Spending dialogs use a fixed identity threshold, not stage-counter tuning.
+const COMPACT_GOLD_MIN_SCORE: f64 = 0.985;
 const COMPACT_GOLD_TITLE: Anchor = Anchor {
-    threshold: 0.985,
+    threshold: COMPACT_GOLD_MIN_SCORE,
     ..anchor("preview-gold-compact-title", 198, 89, 280, 54)
 };
 const COMPACT_GOLD_DECIDE: Anchor = Anchor {
-    threshold: 0.985,
+    threshold: COMPACT_GOLD_MIN_SCORE,
     ..anchor("preview-gold-compact-decide", 358, 280, 184, 52)
 };
 const CONFIRM_KINDS: [(Anchor, Fruit, &str); 5] = [
