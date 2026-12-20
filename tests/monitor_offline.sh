@@ -10,7 +10,7 @@ elif [[ "$#" != 0 ]]; then
 fi
 cd "$(dirname "$0")/.."
 bin="$(cd "${CARGO_TARGET_DIR:-target}/debug" && pwd -P)"
-for name in fgo panel-action; do
+for name in fgo panel-action support-crops; do
     if [[ ! -x "$bin/$name" ]]; then
         echo "Build the local helpers first with cargo build --locked --bins" >&2
         exit 1
@@ -51,8 +51,8 @@ compile_test FgaStoppedRecovery scripts/monitor/MonitorStart.swift
 
 compile_test FgaOverlayLogic scripts/monitor/{FgaModels,FgaOverlayController}.swift
 "$scratch/FgaOverlayLogic"
-compile_test SupportImages scripts/monitor/SupportImages.swift
-"$scratch/SupportImages" --mock-only
+compile_test SupportImages scripts/monitor/SupportImageLibrary.swift
+"$scratch/SupportImages" --mock-only "$bin/support-crops"
 echo "Monitor native checks passed (14 harnesses)"
 if ! "$native_only"; then
     FGA_TEST_CARD_YAML="$scratch/card-policy.yaml" cargo test --offline --locked --test card_order fga_compiled_card_policy_selects_differently_by_wave

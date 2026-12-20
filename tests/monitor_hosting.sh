@@ -12,6 +12,7 @@ cat "$repo/scripts/monitor/PanelResponse.swift" \
     "$repo/scripts/monitor/PanelSession.swift" \
     "$repo/scripts/monitor/PanelWindow.swift" \
     "$repo/scripts/monitor/PanelTaskEditor.swift" \
+    "$repo/scripts/monitor/SupportImageLibrary.swift" \
     "$repo/scripts/monitor/SupportImages.swift" \
     "$repo/scripts/monitor/ModeDetector.swift" \
     "$repo/tests/data/MonitorHostingTest.swift" > HostingTest.swift
