@@ -135,6 +135,10 @@ pub struct Runner {
     upper_page: Option<(Geometry, config::Fruit)>,
     empty_upper: Vec<config::Fruit>,
     natural_wait: recovery::NaturalWait,
+    /// Why the latest frame, a battle with unread digits, was not used.
+    unread: Option<&'static str>,
+    /// Pause epoch and window reacquisitions of the latest planned frame.
+    last_marks: (u64, u64),
 }
 impl Runner {
     // Only restore the support-search phase before any input was admitted.
@@ -215,6 +219,8 @@ impl Runner {
             upper_page: None,
             empty_upper: vec![],
             natural_wait: Default::default(),
+            unread: None,
+            last_marks: (0, 0),
         }
     }
     pub(crate) fn finished_batch_witness(q: &Quest, o: &Observation) -> bool {
@@ -410,6 +416,7 @@ impl Runner {
         Ok(())
     }
     pub(crate) fn recover_turn_one(&mut self, j: &mut Journal, o: &Observation) -> Result<()> {
+        anyhow::ensure!(o.screen != battle::stage::UNREAD, battle::stage::RESUMED);
         if !self.run.initial_support_pending {
             return self.resume_turn_one(o);
         }
@@ -465,6 +472,7 @@ impl Runner {
                 && q.shuffle.is_none_or(|r| r.wave != 1),
             "引継ぎは回復・令呪なしの1戦専用です"
         );
+        anyhow::ensure!(o.screen != battle::stage::UNREAD, battle::stage::RESUMED);
         anyhow::ensure!(
             o.screen == "battle"
                 && o.wave == Some(1)
@@ -490,8 +498,36 @@ impl Runner {
         self.phase = Phase::Playing;
     }
 
+    /// The Wave and turn of a battle frame: read, or attributed by the battle.
+    pub(crate) fn turn_stage(&self, o: &Observation) -> Option<(u8, u32)> {
+        match o.screen.as_str() {
+            "battle" => o.wave.zip(o.turn),
+            battle::stage::UNREAD => self.battle.attributed(o.id),
+            _ => None,
+        }
+    }
+
+    // Plan the battle on a frame with unread digits. A repeated departure
+    // enters its battle once the opening is attributed.
+    fn unread_battle(&mut self, j: &mut Journal, o: &Observation) -> Result<Decision> {
+        let decision = battle::next(&self.q, &mut self.battle, o);
+        if self.run.active
+            && self.run.repeat_support_pending
+            && self.battle.attributed(o.id).is_some()
+        {
+            self.record(j, Event::EnterBattle)?;
+        }
+        self.unread = if decision == Wait {
+            self.battle.unread_reason()
+        } else {
+            None
+        };
+        Ok(decision)
+    }
+
     pub fn resume_turn_one(&mut self, o: &Observation) -> Result<()> {
         anyhow::ensure!(self.run.active, "出撃済みの1ターン目を確認できません");
+        anyhow::ensure!(o.screen != battle::stage::UNREAD, battle::stage::RESUMED);
         self.prepare_turn_one(o)?;
         self.phase = Phase::Playing;
         Ok(())
@@ -888,7 +924,18 @@ impl Runner {
             SelectParty(_) => Event::ReservePartySwitch,
             _ => return Ok(()),
         };
-        self.record(j, event)
+        let departs = matches!(
+            event,
+            Event::Depart | Event::DepartParty(_) | Event::ReserveRepeatDeparture
+        );
+        self.record(j, event)?;
+        if departs {
+            // Only a departure this run recorded and sent may start an
+            // unread battle. Its frames are newer than the planning frame.
+            self.battle
+                .arm_opening(self.last_id.unwrap_or(0), self.last_marks);
+        }
+        Ok(())
     }
 
     pub fn step(
@@ -923,7 +970,9 @@ impl Runner {
         {
             Done
         } else if self.natural_wait_limit().is_none() && elapsed >= Duration::from_secs(120) {
-            if self.run.active {
+            if let Some(why) = self.unread {
+                Stop(why)
+            } else if self.run.active {
                 Stop("勝敗未確定。画面待機タイムアウト")
             } else {
                 Stop("画面待機タイムアウト")
@@ -939,6 +988,7 @@ impl Runner {
             }
         } else {
             self.last_id = Some(o.id);
+            self.last_marks = (o.pause_epoch, o.window_gap);
             self.decide(o, j, elapsed)?
         };
         match &d {
@@ -984,6 +1034,10 @@ impl Runner {
         Ok(d)
     }
     fn decide(&mut self, o: &Observation, j: &mut Journal, elapsed: Duration) -> Result<Decision> {
+        // Unread digits never start a battle outside a departure this run
+        // recorded. Keep why, in case the wait ends in a timeout.
+        self.unread =
+            (o.screen == battle::stage::UNREAD).then(|| self.battle.unread_waiting_reason());
         if self.support_refresh_view.as_ref().is_some_and(|view| {
             !matches!(
                 o.screen.as_str(),
@@ -1290,8 +1344,8 @@ impl Runner {
         }
         // During the opening animation the HUD appears before the target marker.
         if self.q.mirrored
-            && o.screen == "battle"
-            && o.turn == Some(1)
+            && ((o.screen == "battle" && o.turn == Some(1))
+                || (o.screen == battle::stage::UNREAD && self.battle.awaiting_opening()))
             && o.enemy_target.is_none()
             && (self.q.auto_choose_target
                 || self.q.turns.iter().flat_map(|t| &t.actions).any(|a| {
@@ -1462,6 +1516,7 @@ impl Runner {
                 o.screen.as_str(),
                 "support"
                     | "battle"
+                    | "battle_unread"
                     | "cards"
                     | "target"
                     | "order_change"
@@ -1650,6 +1705,13 @@ impl Runner {
                 self.phase = Phase::Playing;
                 battle::next(&self.q, &mut self.battle, o)
             }
+            battle::stage::UNREAD
+                if self.phase == Phase::Playing
+                    || (self.phase == Phase::Picked && self.repeat && self.run.active) =>
+            {
+                self.phase = Phase::Playing;
+                return self.unread_battle(j, o);
+            }
             "battle" | "cards" | "target" | "order_change" | "detail_info" | "detail_tab"
                 if self.phase == Phase::Playing =>
             {
@@ -1737,6 +1799,8 @@ impl Runner {
                 }
                 action
             }
+            // Unread digits outside a battle this run started: never input.
+            battle::stage::UNREAD => Wait,
             _ => Stop("画面・編成・進行が一致しません"),
         })
     }

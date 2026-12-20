@@ -159,6 +159,11 @@ pub enum CardWidget {
 pub struct Observation {
     #[serde(skip)]
     pub pause_epoch: u64,
+    /// How many times the mirroring window was acquired again (Mission
+    /// Control, hidden or missing) before this frame. Like `pause_epoch`,
+    /// it is not part of the pre-send comparison.
+    #[serde(skip)]
+    pub window_gap: u64,
     #[serde(skip)]
     pub detail_slot: Option<u8>,
     #[serde(skip)]
@@ -188,6 +193,14 @@ pub struct Observation {
     pub rows: Vec<Row>,
     pub wave: Option<u8>,
     pub turn: Option<u32>,
+    /// The Wave counter of a battle screen, to track stages without digits.
+    #[serde(skip)]
+    pub stage: Option<crate::native_vision::StageCounter>,
+    /// The digits of this battle came from a calibrated secondary reading
+    /// (the Wave 1 opening, or Wave 2/3 with a read turn). Like
+    /// `pause_epoch`, it is not part of the pre-send comparison.
+    #[serde(skip)]
+    pub stage_secondary: bool,
     pub ready: Vec<u8>,
     pub spent: Vec<u8>,
     pub spam_ready: Vec<u8>,
@@ -604,7 +617,7 @@ impl Observation {
         // Animated borders can hide unused icons. Keep every cooldown and
         // every planned skill in the three-frame pre-tap comparison.
         if catalog.battle_templates.is_some()
-            && self.screen == "battle"
+            && matches!(self.screen.as_str(), "battle" | "battle_unread")
             && !catalog.planned_skills.is_empty()
         {
             self.ready

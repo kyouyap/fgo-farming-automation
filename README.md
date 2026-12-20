@@ -120,6 +120,7 @@ cargo run --locked -- inspect examples/grand-indra.yaml --image /path/to/support
 - 戦闘画像では `preview.json` に `"battle":{"skills":43,"master":117,"cards":86}` のように領域ごとの左端を追加できます。各領域の上端・幅・高さは `viewport` と共通です。下表のスキル・宝具・選択済みの手本はそれぞれの領域を1920×1080に変換してから切り抜きます。
 - 戦闘画面の識別には原寸の `preview-hud.png`（戦闘情報）、`preview-cards.png`（カード選択の戻るボタン）を使います。メニューは `preview-menu.png`（開）、`preview-master.png`（閉）、`preview-master-cooldown.png`（閉・残りターン）で照合します。敵3枠の表示は `preview-enemy-N.png`、選択中の青枠は `preview-target-N.png` です。確認できない状態は不明のままにします。
 - `mirrored: true` でこの補正を実機にも適用します。Wave 1のJP画面に対応します。2ターン目以降の認識は868×440に補正された画面で行います。サイズの不一致はエラー、判別できない画面では入力せず最大120秒待機します。`preview-wave-1.png`、`preview-turn-1.png`、`preview-attack.png`、`preview-right-label.png` に戦闘情報、ターン、Attack、右の選択表示を登録します。リスト更新には `preview-refresh.png`、`preview-refresh-dialog.png`、`preview-refresh-yes.png` を使います。
+- 戦闘情報・Attack・スキルは一致するのに Wave・ターンの数字が手本の下限に届かず、[補助判定](docs/epic2/similarity.md)（Wave 1 の初回、Wave 2・3）でも確定しない画面は、`inspect` で `battle_unread` と表示します。この画面は、その実行が出撃を記録して送った直後に限り Wave 1・ターン1 として扱い、以後はカード3枚の送信と Wave 表示の変化で追跡します。`--turn-one` などの再開では扱わないため、現在の倍率で `preview-wave-1.png`・`preview-turn-1.png` を登録し直してください。一時停止やミラーリング画面の再取得の後は追跡しません。停止理由は、戦闘画面は見えるが確定できない `[BATTLE_STAGE_UNREAD]` と、ウインドウを特定できない `[MIRROR_WINDOW_HIDDEN]`・`[MIRROR_WINDOW_AMBIGUOUS]`・`[MIRROR_WINDOW_UNIDENTIFIED]` に分かれます。[検証範囲](docs/verification.md#初回waveターンの追跡と戦闘開始46)
 
 |ファイル|切り抜くもの|
 |---|---|

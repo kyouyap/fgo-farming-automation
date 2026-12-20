@@ -14,7 +14,13 @@ import numpy as np
 
 # Cases that start on the support list and move to the party screen after a tap.
 WINDOW_ID_CASES = {f"window-id-{mode}" for mode in ("transient", "persistent", "replaced", "moved", "startup")}
-TRANSPORT_CASES = {"recovered", "moved", "changed-dialog", "disconnected", "lost"} | WINDOW_ID_CASES
+# #46: window-id exit codes that only name the reason (76 hidden, 77 no phone
+# window, 78 several candidates). From the 7th status on, like "persistent";
+# "window-id-hidden-transient" is hidden for the 7th status only.
+WINDOW_REASON_CASES = {"window-id-hidden": 76, "window-id-nowindow": 77, "window-id-ambiguous": 78}
+TRANSPORT_CASES = ({"recovered", "moved", "changed-dialog", "disconnected", "lost",
+                    "window-id-hidden-transient"}
+                   | WINDOW_ID_CASES | set(WINDOW_REASON_CASES))
 # Cases on a calibrated 868x440 mirror whose first input is a routine scrollbar tap,
 # which the fast transport sends with "fgo_skip_report". The 4th status is the final
 # check before that tap.
@@ -181,6 +187,11 @@ window-id-replaced:8) echo 2; exit 0 ;;
 esac
 echo 1
 """ % case
+        if case in WINDOW_REASON_CASES:
+            window_probe = ("#!/bin/sh\n[ \"$(grep -c '^status$' events)\" -ge 7 ] && exit %d\necho 1\n"
+                            % WINDOW_REASON_CASES[case])
+        if case == "window-id-hidden-transient":
+            window_probe = "#!/bin/sh\n[ \"$(grep -c '^status$' events)\" -eq 7 ] && exit 76\necho 1\n"
         (prefix / "window-id").write_text(window_probe)
         (prefix / "window-id").chmod(0o755)
         (prefix / "catalog.json").write_text(json.dumps({"parties": {"p": "p.png"}}))
@@ -333,6 +344,19 @@ echo 1
             assert events[second_tap - 4:second_tap] == ["status", "screenshot"] * 2, events
             assert "Mission Control終了 画面を再確認" in run.stderr, run.stderr
             assert "ミラーリング未接続" in run.stderr, run.stderr
+        elif case in WINDOW_REASON_CASES:
+            # Re-read like a missing window, then the stop names the reason.
+            assert run.returncode != 0 and events.count("tap") == 1, (events, run.stderr)
+            assert events[-1] == "status" and events.count("status") == 10, (events, run.stderr)
+            tag = {76: "[MIRROR_WINDOW_HIDDEN]", 77: "[MIRROR_WINDOW_HIDDEN]",
+                   78: "[MIRROR_WINDOW_AMBIGUOUS]"}[WINDOW_REASON_CASES[case]]
+            assert tag in run.stderr and "ミラーリングウインドウを特定できません" in run.stderr, run.stderr
+        elif case == "window-id-hidden-transient":
+            # A briefly hidden window recovers like the transient missing one.
+            assert run.returncode != 0 and events.count("tap") == 2, (events, run.stderr)
+            second_tap = len(events) - 1 - events[::-1].index("tap")
+            assert events[second_tap - 5:second_tap] == ["status", "status", "screenshot", "status", "screenshot"], events
+            assert "同じミラーリングウインドウを再確認" in run.stderr, run.stderr
         elif case in WINDOW_ID_CASES:
             assert run.returncode != 0, (events, run.stderr)
             if case == "window-id-transient":

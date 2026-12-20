@@ -546,6 +546,8 @@ fn check_target(before: &Observation, now: &Observation, action: Option<&Intent>
     let mut prev = before.clone();
     prev.id = now.id;
     prev.pause_epoch = now.pause_epoch;
+    prev.window_gap = now.window_gap;
+    prev.stage_secondary = now.stage_secondary;
     // A cooldown expiring does not move the scrollbar. Never allow the
     // reverse transition (a refresh starting), or apply this to selection.
     if matches!(action, Some(Intent::Scroll | Intent::ScrollBack(_)))
@@ -637,6 +639,7 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
         rows,
         wave,
         turn,
+        stage,
         ready,
         spent,
         spell,
@@ -916,7 +919,13 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
                 | Bond
                 | Loot
         );
-    let pt = match (now.screen.as_str(), intent.clone()) {
+    // A battle with unread digits has the same controls. The battle has
+    // attributed its stage, and the pre-send check compares raw frames.
+    let screen = match now.screen.as_str() {
+        crate::battle::stage::UNREAD => "battle",
+        screen => screen,
+    };
+    let pt = match (screen, intent.clone()) {
         (screen, CommandSpell(stage, slot @ 1..=3)) if calibrated && !now.screen_overlap => {
             use crate::command_spell::Stage;
             ensure!(
@@ -1344,6 +1353,13 @@ fn wait_for_window<T>(
     unreachable!()
 }
 
+// The final stop names what the window probe saw, as far as it can tell.
+// Every reason keeps the phrase the monitor classifies.
+pub(crate) const WINDOW_HIDDEN: &str = "[MIRROR_WINDOW_HIDDEN] ミラーリングウインドウを特定できません（ミラーリングが起動していないか非表示です）。入力していません。次: iPhoneミラーリングを1つだけ前面に表示し、FGOの画面を確認してから再開してください。";
+pub(crate) const WINDOW_MISSING: &str = "[MIRROR_WINDOW_HIDDEN] ミラーリングウインドウを特定できません（電話の画面の窓が見つかりません）。入力していません。次: iPhoneミラーリングを1つだけ前面に表示し、FGOの画面を確認してから再開してください。";
+pub(crate) const WINDOW_AMBIGUOUS: &str = "[MIRROR_WINDOW_AMBIGUOUS] ミラーリングウインドウを特定できません（候補の窓が複数あります）。入力していません。次: 余分なミラーリングの窓を閉じて1つだけ表示し、FGOの画面を確認してから再開してください。";
+pub(crate) const WINDOW_UNIDENTIFIED: &str = "[MIRROR_WINDOW_UNIDENTIFIED] ミラーリングウインドウを特定できません（理由を区別できません）。入力していません。次: scripts/prepare.sh で window-id を作り直し、ミラーリングを1つだけ前面に表示してから再開してください。";
+
 // A watchdog can re-read the CG identity probe, not reuse its previous
 // answer. The independent MCP geometry only limits when re-reading is safe;
 // it does not itself identify the CG window or approve any input.
@@ -1360,7 +1376,8 @@ impl WindowWitness {
 }
 enum WindowProbe {
     Found(u32),
-    Missing,
+    /// Not found. The reason is the stop message if it stays missing.
+    Missing(&'static str),
     Dock,
 }
 const WINDOW_ID_RECHECKS: usize = 3;
@@ -1378,7 +1395,7 @@ fn recheck_window_identity(
                 known.matches_status(&status)
                     && match probe {
                         WindowProbe::Found(id) => id == known.id,
-                        WindowProbe::Missing => true,
+                        WindowProbe::Missing(_) => true,
                         WindowProbe::Dock => false,
                     },
                 "再確認中にミラーリングウインドウが変更されました"
@@ -1387,10 +1404,10 @@ fn recheck_window_identity(
         match probe {
             WindowProbe::Dock => return Ok((None, false)),
             WindowProbe::Found(id) => return Ok((Some((status, id)), attempt > 0)),
-            WindowProbe::Missing => {
+            WindowProbe::Missing(why) => {
                 ensure!(
                     attempt < WINDOW_ID_RECHECKS && previous.is_some_and(|w| w.matches_status(&status)),
-                    "ミラーリングウインドウを特定できません"
+                    "{why}"
                 );
                 pause()?;
             }
@@ -1409,6 +1426,8 @@ pub struct Mirror {
     last_window: Option<WindowWitness>,
     allow_input: bool,
     fast: bool,
+    /// Times the window was acquired again. Copied to every observation.
+    window_gaps: u64,
 }
 
 #[derive(serde::Deserialize)]
@@ -1464,6 +1483,7 @@ impl Mirror {
             last_window: None,
             allow_input,
             fast,
+            window_gaps: 0,
         };
         m.request("initialize",json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fgo","version":"0.1.0"}}))?;
         writeln!(
@@ -1567,11 +1587,15 @@ impl Mirror {
     fn sample_window(&mut self) -> Result<(String, WindowProbe)> {
         let status = self.tool("status", json!({}))?;
         let id = Command::new(".local/window-id").output()?;
+        // 76-78 only name the reason. They are re-read like any missing window.
         let probe = match id.status.code() {
             Some(75) => WindowProbe::Dock,
-            Some(1) => WindowProbe::Missing,
             Some(0) => WindowProbe::Found(std::str::from_utf8(&id.stdout)?.trim().parse()?),
-            _ => bail!("ミラーリングウインドウを特定できません"),
+            Some(1) => WindowProbe::Missing(WINDOW_UNIDENTIFIED),
+            Some(76) => WindowProbe::Missing(WINDOW_HIDDEN),
+            Some(77) => WindowProbe::Missing(WINDOW_MISSING),
+            Some(78) => WindowProbe::Missing(WINDOW_AMBIGUOUS),
+            _ => bail!(WINDOW_UNIDENTIFIED),
         };
         Ok((status[0]["text"].as_str().context("status")?.into(), probe))
     }
@@ -1662,6 +1686,7 @@ impl Mirror {
             }
             let ((status, id), waited) = status.inspect_err(|_| vision.observation_gap())?;
             if waited {
+                self.window_gaps += 1;
                 vision.observation_gap();
             }
             check(&status, id, waited).inspect_err(|_| vision.observation_gap())?;
@@ -1676,7 +1701,7 @@ impl Mirror {
                 vision.observation_gap();
                 continue;
             }
-            let o = match result {
+            let mut o = match result {
                 Err(err)
                     if catalog.mirrored
                         && calibration_retry < CALIBRATION_RETRIES.len()
@@ -1694,10 +1719,11 @@ impl Mirror {
                 other => other?,
             };
             calibration_retry = 0;
+            o.window_gap = self.window_gaps;
             // TARGET pulses. Read another entire frame, never merge detections.
             if target_retry == 5
                 || !catalog.mirrored
-                || o.screen != "battle"
+                || !matches!(o.screen.as_str(), "battle" | "battle_unread")
                 || o.enemies.is_empty()
                 || o.enemy_target.is_some()
             {
@@ -1972,6 +1998,41 @@ mod report_tests {
         assert!(wait_for_window::<()>(|| bail!("modal"), || panic!()).is_err());
         assert!(wait_for_window::<()>(|| Ok(None), || bail!("cancel")).is_err());
         assert!(wait_for_window::<()>(|| Ok(None), || Ok(())).is_err());
+    }
+
+    #[test]
+    fn a_missing_window_names_what_the_probe_saw() {
+        // A missing window is re-read like before; only the final stop names
+        // the reason of the probe. Every reason keeps the classified phrase.
+        let previous = Some(WindowWitness {
+            id: 9,
+            points: [868, 440],
+            origin: [20, 40],
+        });
+        let status = "Connected — mirroring active (window: 868x440 pt, pos=(20,40), landscape)";
+        for why in [
+            WINDOW_HIDDEN,
+            WINDOW_MISSING,
+            WINDOW_AMBIGUOUS,
+            WINDOW_UNIDENTIFIED,
+        ] {
+            assert!(
+                why.contains("ミラーリングウインドウを特定できません"),
+                "{why}"
+            );
+            let mut reads = 0;
+            let error = recheck_window_identity(
+                previous,
+                || {
+                    reads += 1;
+                    Ok((status.to_owned(), WindowProbe::Missing(why)))
+                },
+                || Ok(()),
+            )
+            .unwrap_err()
+            .to_string();
+            assert_eq!((error.as_str(), reads), (why, WINDOW_ID_RECHECKS + 1));
+        }
     }
 
     #[test]

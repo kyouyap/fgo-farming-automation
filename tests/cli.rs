@@ -158,6 +158,19 @@ fn disconnect_at_the_final_status_blocks_a_prepared_tap() {
 fn lost_tap_reply_is_never_resent() {
     offline_bridge("lost");
 }
+// #46: the stop names a hidden, missing or ambiguous mirroring window. The
+// probe is re-read exactly like a missing window, and nothing is resent.
+#[test]
+fn window_probe_reasons_never_change_the_recheck() {
+    for case in [
+        "window-id-hidden",
+        "window-id-nowindow",
+        "window-id-ambiguous",
+        "window-id-hidden-transient",
+    ] {
+        offline_bridge(case);
+    }
+}
 // Uncalibrated taps (Pick, Start) are identical on both transports.
 #[test]
 fn fast_transport_matches_standard_on_uncalibrated_taps() {
