@@ -9,10 +9,11 @@ enum FgaGameServer: String, Codable, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    /// The `server:` value the Rust quest YAML accepts (`config::GameServer`).
     var yamlCode: String {
         switch self {
         case .jp: return "jp"
-        case .en: return "na"
+        case .en: return "en"
         case .tw: return "tw"
         case .kr: return "kr"
         case .cn: return "cn"
@@ -22,7 +23,7 @@ enum FgaGameServer: String, Codable, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .jp: return "JP"
-        case .en: return "NA"
+        case .en: return "EN"
         case .tw: return "TW"
         case .kr: return "KR"
         case .cn: return "CN"
@@ -359,6 +360,111 @@ enum FgaLootSource: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// One value of an Android FGA battle config (`.fga`). The app stores only
+/// strings, booleans, numbers and string sets, so those are the only types a
+/// `.fga` round trip keeps.
+enum FgaWireValue: Equatable {
+    case string(String)
+    case bool(Bool)
+    case int(Int)
+    case double(Double)
+    case strings([String])
+
+    /// Reads a `JSONSerialization` value the way Android's `BattleConfigFile`
+    /// does: array items become their text, and objects or null are not
+    /// preferences at all.
+    init?(json: Any) {
+        if let text = json as? String {
+            self = .string(text)
+        } else if let number = json as? NSNumber {
+            if CFGetTypeID(number) == CFBooleanGetTypeID() {
+                self = .bool(number.boolValue)
+            } else if CFNumberIsFloatType(number) {
+                self = .double(number.doubleValue)
+            } else {
+                self = .int(number.intValue)
+            }
+        } else if let items = json as? [Any] {
+            var texts: [String] = []
+            for item in items {
+                guard let value = FgaWireValue(json: item) else { return nil }
+                switch value {
+                case .string(let text): texts.append(text)
+                case .bool(let flag): texts.append(flag ? "true" : "false")
+                case .int(let number): texts.append(String(number))
+                case .double(let number): texts.append(String(number))
+                case .strings: return nil
+                }
+            }
+            self = .strings(texts)
+        } else {
+            return nil
+        }
+    }
+
+    var json: Any {
+        switch self {
+        case .string(let text): return text
+        case .bool(let flag): return flag
+        case .int(let number): return number
+        case .double(let number): return number
+        case .strings(let texts): return texts
+        }
+    }
+
+    /// The value as the Android preference editor would show it.
+    var display: String {
+        switch self {
+        case .string(let text): return "\"\(text)\""
+        case .bool(let flag): return flag ? "true" : "false"
+        case .int(let number): return String(number)
+        case .double(let number): return String(number)
+        case .strings(let texts): return "[" + texts.map { "\"\($0)\"" }.joined(separator: ", ") + "]"
+        }
+    }
+}
+
+extension FgaWireValue: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case string, bool, int, double, strings
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        if let value = try c.decodeIfPresent(String.self, forKey: .string) {
+            self = .string(value)
+        } else if let value = try c.decodeIfPresent(Bool.self, forKey: .bool) {
+            self = .bool(value)
+        } else if let value = try c.decodeIfPresent(Int.self, forKey: .int) {
+            self = .int(value)
+        } else if let value = try c.decodeIfPresent(Double.self, forKey: .double) {
+            self = .double(value)
+        } else if let value = try c.decodeIfPresent([String].self, forKey: .strings) {
+            self = .strings(value)
+        } else {
+            throw DecodingError.dataCorrupted(.init(codingPath: c.codingPath, debugDescription: "empty FGA value"))
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .string(let value): try c.encode(value, forKey: .string)
+        case .bool(let value): try c.encode(value, forKey: .bool)
+        case .int(let value): try c.encode(value, forKey: .int)
+        case .double(let value): try c.encode(value, forKey: .double)
+        case .strings(let value): try c.encode(value, forKey: .strings)
+        }
+    }
+}
+
+/// An imported Android value the Mac cannot represent. While the Mac value
+/// still exports as `importedAs`, the export writes `raw` back instead.
+struct FgaWireOriginal: Codable, Equatable {
+    var raw: FgaWireValue
+    var importedAs: FgaWireValue
+}
+
 struct FgaBattleConfig: Codable, Equatable, Identifiable {
     var id: String = UUID().uuidString
     var name: String = "--"
@@ -385,6 +491,10 @@ struct FgaBattleConfig: Codable, Equatable, Identifiable {
     var addRaidTurnDelay: Bool = false
     var raidTurnDelaySeconds: Int = 3
     var macBinding: FgaMacBinding? = nil
+    /// Android keys the Mac does not use, written back on export.
+    var androidExtras: [String: FgaWireValue]? = nil
+    /// Android values the Mac read lossily, keyed by Android key.
+    var androidOriginals: [String: FgaWireOriginal]? = nil
 }
 
 struct FgaRefillPrefs: Codable, Equatable {

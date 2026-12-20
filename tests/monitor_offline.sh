@@ -46,6 +46,8 @@ FGA_TEST_CARD_YAML="$scratch/card-policy.yaml" FGA_TEST_FINE_TUNE_YAML="$scratch
     "$scratch/FgaYamlCompiler" "$bin/fgo" "$bin/panel-action"
 compile_test FgaLootSettings scripts/monitor/{FgaModels,FgaStore,FgaSkillCommand,FgaFineTune,FgaYamlCompiler}.swift
 "$scratch/FgaLootSettings" "$bin/fgo"
+compile_test FgaConfigTransfer scripts/monitor/{FgaModels,FgaStore,FgaSkillCommand,FgaFineTune,FgaYamlCompiler,FgaConfigTransfer}.swift
+FGA_TEST_LEGACY_ROUNDTRIP_DIR="$scratch/legacy-roundtrip" "$scratch/FgaConfigTransfer" "$bin/fgo"
 compile_test FgaStoppedRecovery scripts/monitor/MonitorStart.swift
 "$scratch/FgaStoppedRecovery"
 
@@ -55,10 +57,11 @@ compile_test FgaSetupChecklist scripts/monitor/{FgaModels,FgaOverlayController,M
 "$scratch/FgaSetupChecklist"
 compile_test SupportImages scripts/monitor/SupportImages.swift
 "$scratch/SupportImages" --mock-only
-echo "Monitor native checks passed (15 harnesses)"
+echo "Monitor native checks passed (16 harnesses)"
 if ! "$native_only"; then
     FGA_TEST_CARD_YAML="$scratch/card-policy.yaml" cargo test --offline --locked --test card_order fga_compiled_card_policy_selects_differently_by_wave
     FGA_TEST_FINE_TUNE_YAML="$scratch/fine-tune.yaml" cargo test --offline --locked --test fine_tune
+    FGA_TEST_LEGACY_ROUNDTRIP_DIR="$scratch/legacy-roundtrip" cargo test --offline --locked --test config_roundtrip
     # These harnesses launch Python stand-ins for services or helpers.
     /usr/bin/python3 tests/data/panel_mcp.py "$bin/panel-action" "$scratch/PanelTaskEditor" skill-ui
     .venv/bin/python tests/data/offline_mcp.py "$bin/fgo" crops-ui "$scratch/SupportImages"
