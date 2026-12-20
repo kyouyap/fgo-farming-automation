@@ -124,6 +124,13 @@ Issueの「サーバーと版を付けて保存」の版は、登録形式の版
 - `docs/superpowers/specs/2026-12-18-fga-ui-parity-design.md`：`support-crops` の既存オプションと `.local/support-library`・`servers/<code>/support-library` の配置を変えない（追加だけ）。既存の登録画像（付帯情報なし）はそのまま読む。
 - 判断変更：なし。新しい判断として「サポート画像の登録をRustの照合規則で一本化し、サーバーと登録形式の版をPNGに記録する」を decisions.tsv に追記する。
 
+## 実装中に加えた判断（2026-12-20）
+
+- `--server` を `--library` でも使えるようにした（`--quest` とは併用不可。優先順は `--server`、周回YAMLのサーバー、JP）。`--quest` なしの `--library` は JP 扱いのため、付帯情報付きの非JPライブラリを照合できなくなるため。テスト `library_check_follows_the_server_option`。
+- 付帯情報が食い違う登録画像は、保存だけでなく読み取り（保存PNG・ライブ）でも `read_library` が止める。GUIは読み取りの失敗でも原因（別サーバー・未対応の版・種類違い・付帯情報の不足・寸法違い）を固定文言で表示し、パスや未知の診断は表示しない（`RegistrationFailure.library`）。
+- GUIから送るPNGはRGBAのため、RGBAの画素と色形式を保ったまま付帯情報を付けて保存することをCLIテストで確認した。
+- 戦闘中の詳細の顔は、テストで欠陥が見つからず、本番コードを変えていない。
+
 ## 実機未検証として残す項目
 
 - 実機のミラーリング画面から読んだ候補を新しい登録経路で保存し、周回のサポート選択で一致すること。
