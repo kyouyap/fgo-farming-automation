@@ -77,6 +77,13 @@ enum SupportImageLibrary {
 
         var errorDescription: String? { rawValue }
 
+        /// A refused library image explains a failed read from either source;
+        /// otherwise the screen and settings text below.
+        static func error(from tail: Data, source: Source) -> any Error {
+            if let library = RegistrationFailure.library(tail) { return library }
+            return from(tail, source: source)
+        }
+
         static func from(_ tail: Data, source: Source) -> Self {
             let message = String(decoding: tail, as: UTF8.self)
             func has(_ fragments: String...) -> Bool {
@@ -109,7 +116,7 @@ enum SupportImageLibrary {
         private let source: Source
         private let lock = NSLock()
         private var cancelled = false
-        private var failure = ReadFailure.unknown
+        private var failure: any Error = ReadFailure.unknown
 
         init(root: URL, source: Source) {
             self.source = source
@@ -138,7 +145,7 @@ enum SupportImageLibrary {
             let drained = DispatchGroup()
             DispatchQueue.global(qos: .utility).async(group: drained) {
                 let diagnostic = SupportImageLibrary.diagnosticTail(self.errors.fileHandleForReading)
-                let failure = ReadFailure.from(diagnostic, source: self.source)
+                let failure = ReadFailure.error(from: diagnostic, source: self.source)
                 self.lock.withLock { self.failure = failure }
             }
 
@@ -273,16 +280,24 @@ enum SupportImageLibrary {
             if has("と一致するため保存できません") && has("別の登録名「") { return .otherName }
             if has("複数の登録名と一致するため保存できません") { return .ambiguous }
             if has("登録名が不正です") { return .invalidName }
-            if has("登録画像のサーバーが保存先と異なります") { return .otherServer }
-            if has("登録画像の版") && has("は未対応です") { return .format }
-            if has("登録画像の種類がファイル名と異なります") { return .kind }
-            if has("登録画像の付帯情報が不完全です") { return .tags }
-            if has("登録画像の寸法が異なります") { return has("登録画像の読み込み") ? .libraryImage : .size }
-            if has("登録画像が大きすぎます") { return .size }
+            if let library = library(tail) { return library }
+            if has("登録画像の寸法が異なります") || has("登録画像が大きすぎます") { return .size }
             if has("登録画像に十分な画像の特徴がありません") { return .texture }
             if has("登録先は実ディレクトリが必要です") { return .realDirectory }
             if has("別の画像登録が進行中です") { return .busy }
             return .unknown
+        }
+
+        /// Library images `read_library` refuses, which stop reads and saves alike.
+        static func library(_ tail: Data) -> Self? {
+            let message = String(decoding: tail, as: UTF8.self)
+            func has(_ fragment: String) -> Bool { message.contains(fragment) }
+            if has("登録画像のサーバーが保存先と異なります") { return .otherServer }
+            if has("登録画像の版") && has("は未対応です") { return .format }
+            if has("登録画像の種類がファイル名と異なります") { return .kind }
+            if has("登録画像の付帯情報が不完全です") { return .tags }
+            if has("登録画像の寸法が異なります") && has("登録画像の読み込み") { return .libraryImage }
+            return nil
         }
     }
 

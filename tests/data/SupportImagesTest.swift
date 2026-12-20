@@ -115,7 +115,8 @@ enum SupportImagesTest {
         print("2 rows, 12 previews, face and CE matched, other names refused, manual duplicate flagged")
     }
 
-    /// Install a stand-in reader that hands `--register` to the real helper.
+    /// Install a stand-in reader that hands `--register`, and every request
+    /// once `real-read` exists, to the real helper.
     private static func installHelper(_ executable: URL, real: URL, body: String) throws {
         let quoted = "'" + real.path.replacingOccurrences(of: "'", with: "'\\''") + "'"
         try """
@@ -126,6 +127,7 @@ enum SupportImagesTest {
                 exec \(quoted) "$@"
             fi
         done
+        if [ -e real-read ]; then exec \(quoted) "$@"; fi
         \(body)
         """.write(to: executable, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
@@ -226,6 +228,7 @@ enum SupportImagesTest {
                 precondition(!error.message.contains(leak), "Leaked \(leak) for \(diagnostic)")
             }
         }
+        precondition(Library.RegistrationFailure.library(Data("Error: 登録画像の寸法が異なります".utf8)) == nil)
         let named = Library.RegistrationError(diagnostic: Data("Error: この画像は別の登録名「前衛」と一致するため保存できません\n".utf8))
         precondition(named.message.contains("別の登録名「前衛」"))
         let unnamed = Library.RegistrationError(diagnostic: Data("Error: この画像は別の登録名「\(hidden)」と一致するため保存できません".utf8))
@@ -342,6 +345,9 @@ enum SupportImagesTest {
             ("周回設定が変わりました", "周回YAMLが変わりました"),
             ("読み取り中に画面または設定の候補が変わりました", "読み取り中に画面が変わりました"),
             ("Unrecognized diagnostic", "画面と周回YAMLを確認"),
+            // The text Rust prints when the library holds a refused image.
+            ("登録画像の読み込み: \(hidden)\n\nCaused by:\n    登録画像のサーバーが保存先と異なります", "別のサーバー用の画像"),
+            ("登録画像の読み込み: \(hidden)\n\nCaused by:\n    登録画像の版 2 は未対応です", "未対応の登録形式の版"),
         ] {
             try "\nError: \(diagnostic)\nprofile: \(hidden)\n".write(to: fault, atomically: true, encoding: .utf8)
             session.readLive()
@@ -470,6 +476,20 @@ enum SupportImagesTest {
             } catch {}
         }
         precondition(!fm.fileExists(atPath: dir.appendingPathComponent(".local/support-library").path))
+        // Reading a saved PNG through the real helper stops on an image moved
+        // in from another server's library and says why, without its path.
+        let movedJP = dir.appendingPathComponent(".local/support-library/moved")
+        try fm.createDirectory(at: movedJP, withIntermediateDirectories: true)
+        try fm.copyItem(at: savedEN!, to: movedJP.appendingPathComponent(savedEN!.lastPathComponent))
+        try Data().write(to: dir.appendingPathComponent("real-read"))
+        let session = SupportImageSession(root: dir, profile: nil)
+        session.readSaved(frame)
+        try await wait { !session.reading }
+        guard case .failed(let message) = session.phase else { fatalError("Read a library with a moved image") }
+        precondition(message.contains("別のサーバー用の画像"), message)
+        for leak in [dir.path, ".local", "portrait-", "moved", "Caused by", "Error:"] {
+            precondition(!message.contains(leak), "Leaked \(leak)")
+        }
         print("EN and KR crops register in separate libraries with guidance and unknown servers are rejected")
     }
 }
