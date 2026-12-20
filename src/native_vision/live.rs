@@ -186,7 +186,7 @@ impl LiveReader {
                 choices.observe(&dialog, &mut out);
             }
 
-            if out.screen == "battle"
+            if matches!(out.screen.as_str(), "battle" | "battle_unread")
                 && out.master_open == Some(false)
                 && !catalog.transformation_forms.is_empty()
             {
@@ -352,7 +352,11 @@ impl Recognizer {
             }
             matched
         };
-        let fruit = probe(Role::FruitDialog, &FRUIT_DIALOG);
+        let compact_gold = has(&COMPACT_GOLD_TITLE);
+        let fruit = probe(
+            Role::FruitDialog,
+            if compact_gold { &COMPACT_GOLD_TITLE } else { &FRUIT_DIALOG },
+        );
         let bottom = probe(Role::RefillBottom, &REFILL_BOTTOM);
         let top = probe(Role::RefillTop, &REFILL_TOP) && probe(Role::RefillList, &REFILL_LIST);
         let support = probe(Role::Support, &SUPPORT);
@@ -405,7 +409,7 @@ impl Recognizer {
                 out.refill_close_at = Some([x as f64 / 697.0, y as f64 / 392.0]);
             }
             let recovery = if fruit {
-                self.read_confirmation(&viewport)
+                self.read_refill_confirmation(&viewport, compact_gold)
             } else if bottom {
                 self.read_refill(&viewport)
             } else {
@@ -421,6 +425,7 @@ impl Recognizer {
                 out.after_ap = r.after_ap;
                 out.quantity = r.quantity;
                 out.quantity_max = r.quantity_max;
+                out.compact_gold = r.compact_gold;
                 out.bronze_required = r.bronze_required;
                 out.confirm_at = r.confirm_at;
             } else if bottom && out.refill_close_at.is_some() {

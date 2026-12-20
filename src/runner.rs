@@ -67,6 +67,42 @@ pub fn bounded_exp_resume_profile(q: &Quest, wins: u64) -> bool {
         && matches!(q.runs, Runs::Count(limit) if wins < limit)
 }
 
+/// An explicit bounded resume may re-enter AP recovery only after the same
+/// run recorded that it was entering repeat, and only for ordinary fruits.
+pub fn bounded_refill_resume_profile(q: &Quest, wins: u64, verified_repeat_from_victory: bool) -> bool {
+    verified_repeat_from_victory
+        && q.mirrored
+        && !q.confirm_departure
+        && !q.allow_quartz
+        && q.command_spell.is_none()
+        && q.apples.iter().all(|a| {
+            matches!(
+                a.kind,
+                config::Fruit::Bronze | config::Fruit::Silver | config::Fruit::Gold
+            )
+        })
+        && matches!(q.runs, Runs::Count(limit) if wins < limit)
+}
+
+/// Shared by the monitor and the CLI. Check the effective, per-fruit limits,
+/// not whether this run had to increase a limit before stopping.
+pub fn repeat_refill_available(
+    q: &Quest,
+    wins: u64,
+    verified_repeat_from_victory: bool,
+    legacy_budget_extension: bool,
+    apples: &[config::Apple],
+    usage: &recovery::Usage,
+) -> bool {
+    q.mirrored
+        && !q.confirm_departure
+        && (q.natural_ap_wait_secs.is_some()
+            || apples.iter().any(|apple| recovery::remaining(apple, usage) > 0))
+        && (matches!(q.runs, Runs::Unlimited)
+            || (legacy_budget_extension && bounded_exp_resume_profile(q, wins))
+            || bounded_refill_resume_profile(q, wins, verified_repeat_from_victory))
+}
+
 pub struct Runner {
     manual_party: Option<Box<Observation>>,
     pub q: Quest,
@@ -94,12 +130,34 @@ pub struct Runner {
     swipes: u32,
     adjusting_from: Option<u32>,
     debit_view: Option<CaptureView>,
+    gold_selection_view: Option<CaptureView>,
     saw_expected_stock: bool,
     upper_page: Option<(Geometry, config::Fruit)>,
     empty_upper: Vec<config::Fruit>,
     natural_wait: recovery::NaturalWait,
+    /// Why the latest frame, a battle with unread digits, was not used.
+    unread: Option<&'static str>,
+    /// Pause epoch and window reacquisitions of the latest planned frame.
+    last_marks: (u64, u64),
 }
 impl Runner {
+    // Only restore the support-search phase before any input was admitted.
+    pub(crate) fn first_pick_not_sent(&mut self) -> bool {
+        if self.phase != Phase::Picked
+            || !self.q.mirrored
+            || self.q.confirm_departure
+            || self.run.active
+            || self.run.initial_support_pending
+            || self.run.usage.pending.is_some()
+            || self.run.usage.selection.is_some()
+            || self.manual_party.is_some()
+        {
+            return false;
+        }
+        self.phase = Phase::Search;
+        true
+    }
+
     // step marks the page before the independent pre-send checks. If the
     // overlay changed before delivery, allow a fresh decision on that page.
     pub(crate) fn bond_not_sent(&mut self) {
@@ -156,10 +214,13 @@ impl Runner {
             swipes: 0,
             adjusting_from: None,
             debit_view: None,
+            gold_selection_view: None,
             saw_expected_stock: false,
             upper_page: None,
             empty_upper: vec![],
             natural_wait: Default::default(),
+            unread: None,
+            last_marks: (0, 0),
         }
     }
     pub(crate) fn finished_batch_witness(q: &Quest, o: &Observation) -> bool {
@@ -355,6 +416,7 @@ impl Runner {
         Ok(())
     }
     pub(crate) fn recover_turn_one(&mut self, j: &mut Journal, o: &Observation) -> Result<()> {
+        anyhow::ensure!(o.screen != battle::stage::UNREAD, battle::stage::RESUMED);
         if !self.run.initial_support_pending {
             return self.resume_turn_one(o);
         }
@@ -410,6 +472,7 @@ impl Runner {
                 && q.shuffle.is_none_or(|r| r.wave != 1),
             "引継ぎは回復・令呪なしの1戦専用です"
         );
+        anyhow::ensure!(o.screen != battle::stage::UNREAD, battle::stage::RESUMED);
         anyhow::ensure!(
             o.screen == "battle"
                 && o.wave == Some(1)
@@ -435,8 +498,36 @@ impl Runner {
         self.phase = Phase::Playing;
     }
 
+    /// The Wave and turn of a battle frame: read, or attributed by the battle.
+    pub(crate) fn turn_stage(&self, o: &Observation) -> Option<(u8, u32)> {
+        match o.screen.as_str() {
+            "battle" => o.wave.zip(o.turn),
+            battle::stage::UNREAD => self.battle.attributed(o.id),
+            _ => None,
+        }
+    }
+
+    // Plan the battle on a frame with unread digits. A repeated departure
+    // enters its battle once the opening is attributed.
+    fn unread_battle(&mut self, j: &mut Journal, o: &Observation) -> Result<Decision> {
+        let decision = battle::next(&self.q, &mut self.battle, o);
+        if self.run.active
+            && self.run.repeat_support_pending
+            && self.battle.attributed(o.id).is_some()
+        {
+            self.record(j, Event::EnterBattle)?;
+        }
+        self.unread = if decision == Wait {
+            self.battle.unread_reason()
+        } else {
+            None
+        };
+        Ok(decision)
+    }
+
     pub fn resume_turn_one(&mut self, o: &Observation) -> Result<()> {
         anyhow::ensure!(self.run.active, "出撃済みの1ターン目を確認できません");
+        anyhow::ensure!(o.screen != battle::stage::UNREAD, battle::stage::RESUMED);
         self.prepare_turn_one(o)?;
         self.phase = Phase::Playing;
         Ok(())
@@ -833,7 +924,18 @@ impl Runner {
             SelectParty(_) => Event::ReservePartySwitch,
             _ => return Ok(()),
         };
-        self.record(j, event)
+        let departs = matches!(
+            event,
+            Event::Depart | Event::DepartParty(_) | Event::ReserveRepeatDeparture
+        );
+        self.record(j, event)?;
+        if departs {
+            // Only a departure this run recorded and sent may start an
+            // unread battle. Its frames are newer than the planning frame.
+            self.battle
+                .arm_opening(self.last_id.unwrap_or(0), self.last_marks);
+        }
+        Ok(())
     }
 
     pub fn step(
@@ -868,7 +970,9 @@ impl Runner {
         {
             Done
         } else if self.natural_wait_limit().is_none() && elapsed >= Duration::from_secs(120) {
-            if self.run.active {
+            if let Some(why) = self.unread {
+                Stop(why)
+            } else if self.run.active {
                 Stop("勝敗未確定。画面待機タイムアウト")
             } else {
                 Stop("画面待機タイムアウト")
@@ -884,6 +988,7 @@ impl Runner {
             }
         } else {
             self.last_id = Some(o.id);
+            self.last_marks = (o.pause_epoch, o.window_gap);
             self.decide(o, j, elapsed)?
         };
         match &d {
@@ -906,6 +1011,10 @@ impl Runner {
                 self.entry_view = CaptureView::capture(o);
                 self.last = Some(o.screen.clone());
             }
+            Act(Apple(config::Fruit::Gold)) => {
+                self.gold_selection_view = CaptureView::capture(o);
+                self.last = Some(o.screen.clone());
+            }
             Act(Confirm(_)) => {
                 self.debit_view = CaptureView::capture(o);
                 self.last = Some(o.screen.clone());
@@ -925,6 +1034,10 @@ impl Runner {
         Ok(d)
     }
     fn decide(&mut self, o: &Observation, j: &mut Journal, elapsed: Duration) -> Result<Decision> {
+        // Unread digits never start a battle outside a departure this run
+        // recorded. Keep why, in case the wait ends in a timeout.
+        self.unread =
+            (o.screen == battle::stage::UNREAD).then(|| self.battle.unread_waiting_reason());
         if self.support_refresh_view.as_ref().is_some_and(|view| {
             !matches!(
                 o.screen.as_str(),
@@ -1231,8 +1344,8 @@ impl Runner {
         }
         // During the opening animation the HUD appears before the target marker.
         if self.q.mirrored
-            && o.screen == "battle"
-            && o.turn == Some(1)
+            && ((o.screen == "battle" && o.turn == Some(1))
+                || (o.screen == battle::stage::UNREAD && self.battle.awaiting_opening()))
             && o.enemy_target.is_none()
             && (self.q.auto_choose_target
                 || self.q.turns.iter().flat_map(|t| &t.actions).any(|a| {
@@ -1403,6 +1516,7 @@ impl Runner {
                 o.screen.as_str(),
                 "support"
                     | "battle"
+                    | "battle_unread"
                     | "cards"
                     | "target"
                     | "order_change"
@@ -1591,6 +1705,13 @@ impl Runner {
                 self.phase = Phase::Playing;
                 battle::next(&self.q, &mut self.battle, o)
             }
+            battle::stage::UNREAD
+                if self.phase == Phase::Playing
+                    || (self.phase == Phase::Picked && self.repeat && self.run.active) =>
+            {
+                self.phase = Phase::Playing;
+                return self.unread_battle(j, o);
+            }
             "battle" | "cards" | "target" | "order_change" | "detail_info" | "detail_tab"
                 if self.phase == Phase::Playing =>
             {
@@ -1656,6 +1777,9 @@ impl Runner {
                 if self.upper_page.is_some() && o.screen == "refill" {
                     return Ok(Wait);
                 }
+                if o.compact_gold && !self.gold_selection_view.as_ref().is_some_and(|view| view.continues(o)) {
+                    return Ok(Stop("黄金の確定画面と在庫を確認した画面が一致しません"));
+                }
                 let action = recovery::choose(&self.q, &self.run.usage, o, &self.empty_upper);
                 if self.q.mirrored
                     && matches!(action, Act(Confirm(_)))
@@ -1675,6 +1799,8 @@ impl Runner {
                 }
                 action
             }
+            // Unread digits outside a battle this run started: never input.
+            battle::stage::UNREAD => Wait,
             _ => Stop("画面・編成・進行が一致しません"),
         })
     }
@@ -1893,6 +2019,55 @@ mod recovery_pages {
             );
         }
     }
+    #[test]
+    fn compact_gold_requires_its_earlier_registered_stock_and_same_window() -> Result<()> {
+        use crate::vision::CaptureOrigins;
+        let q = config::parse("version: 1\nquest: q\nparty: p\nruns: unlimited\nmirrored: true\nap_cost: 40\nap_cap: 142\nsupport: {}\nturns: [{wave: 1, actions: []}]\napples: [{type: gold, limit: 1}]")?;
+        for (observed_prior_list, same_window) in [(true, true), (false, true), (true, false)] {
+            let tmp = tempfile::tempdir()?;
+            let mut journal = Journal::open(tmp.path())?;
+            let run = journal.start(std::path::Path::new("test"), "digest")?;
+            let mut runner = Runner::new(q.clone(), run, None);
+            runner.enter_refill()?;
+            runner.record(&mut journal, Event::PrepareRepeat)?;
+            let make = |id, screen: &str| Observation {
+                id,
+                screen: screen.into(),
+                capture_origins: Some(CaptureOrigins { skills: 43, master: 117, cards: 86 }),
+                geometry: Geometry {
+                    window: 11, pixels: [868, 440], points_size: [868, 440],
+                    rect: [98, 39, 697, 392], ..Default::default()
+                },
+                ..Default::default()
+            };
+            if observed_prior_list {
+                let lower = Observation { bronze_required: Some(3), ..make(1, "refill") };
+                assert_eq!(runner.plan(&lower, Duration::ZERO, &mut journal)?, Act(RefillTop));
+                let upper = Observation {
+                    stock: [(Gold, 616)].into(),
+                    items: [(Gold, [0.274, 0.454])].into(),
+                    ..make(2, "refill_top")
+                };
+                assert_eq!(runner.plan(&upper, Duration::ZERO, &mut journal)?, Act(Apple(Gold)));
+            }
+            runner.record(&mut journal, Event::Select(Gold, None, 616))?;
+            let mut dialog = Observation {
+                compact_gold: true, selected: Some(Gold), quantity: Some(1),
+                ap: Some(12), ap_cap: Some(142), after_ap: Some(154),
+                confirm_at: Some([0.637, 0.783]), ..make(3, "confirm")
+            };
+            if !same_window { dialog.geometry.window += 1; }
+            let decision = runner.plan(&dialog, Duration::ZERO, &mut journal)?;
+            if observed_prior_list && same_window {
+                assert_eq!(decision, Act(Confirm(Gold)));
+            } else {
+                assert!(matches!(decision, Stop(_)));
+            }
+            assert!(runner.run.usage.counts.is_empty());
+        }
+        Ok(())
+    }
+
     #[test]
     fn gold_needs_a_lower_page_shortage_and_a_fresh_top_row() {
         for (stock, changed) in [

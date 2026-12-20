@@ -186,8 +186,16 @@ pub(crate) fn confirm_amounts(o: &Observation, cost: u32) -> Option<(u32, u32, u
     };
     let kind = o.selected?;
     let n = o.quantity?;
-    let max = o.quantity_max?;
-    let (minimum, capacity) = ap.amounts(kind, cost, *o.stock.get(&kind)?)?;
+    let (max, stock) = if o.compact_gold {
+        if kind != Fruit::Gold || n != 1 || o.quantity_max.is_some() || !o.stock.is_empty() {
+            return None;
+        }
+        // No counter is rendered; this prompt explicitly offers just one.
+        (1, 1)
+    } else {
+        (o.quantity_max?, *o.stock.get(&kind)?)
+    };
+    let (minimum, capacity) = ap.amounts(kind, cost, stock)?;
     (o.confirm_at.is_some()
         && max <= capacity
         && (minimum..=max).contains(&n)
@@ -235,8 +243,9 @@ pub(crate) fn choose(q: &Quest, used: &Usage, o: &Observation, empty: &[Fruit]) 
         }
         if !matches!(o.ap_cap, Some(1..=999))
             || q.ap_cap.is_some_and(|cap| o.ap_cap != Some(cap))
-            || used.before_stock.is_none()
-            || o.stock.get(&kind).copied() != used.before_stock
+            || !used.before_stock.is_some_and(|stock| stock > 0)
+            || (o.compact_gold && (kind != Fruit::Gold || used.before_ap.is_some_and(|ap| o.ap != Some(ap))))
+            || (!o.compact_gold && o.stock.get(&kind).copied() != used.before_stock)
         {
             return Stop("AP上限または在庫が不一致");
         }

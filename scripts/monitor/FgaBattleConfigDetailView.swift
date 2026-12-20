@@ -24,6 +24,9 @@ struct FgaBattleConfigDetailView: View {
                         Text(srv.label).tag(FgaGameServer?.some(srv))
                     }
                 }
+                if let server = draft.server {
+                    FgaServerReadinessView(readiness: FgaServerReadiness.check(server, workspaceRoot: coordinator.workspaceRoot))
+                }
                 Picker("パーティ番号 (party)", selection: $draft.party) {
                     Text("切り替えなし").tag(-1)
                     ForEach(1...15, id: \.self) { num in

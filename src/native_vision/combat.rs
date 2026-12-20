@@ -144,18 +144,76 @@ pub(super) fn observe(
     if !attack {
         return Ok(());
     }
-    let Ok(Some(wave)) = reader.number(viewport, &super::WAVE, catalog.similarity) else {
+    let wave_read = reader.number(viewport, &super::WAVE, catalog.similarity);
+    let turn_read = reader.number(viewport, &super::TURN, catalog.similarity);
+    // Two matching digits, or a match below the configured floor, is a
+    // conflict. It stays unknown: no secondary reading, no unread battle.
+    if wave_read.is_err() || turn_read.is_err() {
         return Ok(());
+    }
+    let opening_verified = battle
+        && matches!(wave_read, Ok(None) | Ok(Some(1)))
+        && matches!(turn_read, Ok(None) | Ok(Some(1)))
+        && (matches!(wave_read, Ok(None)) || matches!(turn_read, Ok(None)))
+        && reader.verified_hud_digit(
+            viewport,
+            &super::WAVE,
+            1,
+            [0.965, 0.975],
+            catalog.similarity,
+        )
+        && reader.verified_hud_digit(
+            viewport,
+            &super::TURN,
+            1,
+            [0.965, 0.975],
+            catalog.similarity,
+        );
+    // The translucent battle counter can pick up moving terrain. If the raw
+    // read missed (never when it was conflicting), retry a Wave 2/3 glyph with
+    // a brightness-normalized corroboration and a separate raw turn read.
+    let later_wave = || {
+        let Ok(Some(turn @ 2..)) = turn_read else {
+            return None;
+        };
+        if !battle {
+            return None;
+        }
+        (2..=3).filter(|wave| *wave <= turn).find(|&wave| {
+            reader.verified_hud_digit(
+                viewport,
+                &super::WAVE,
+                wave,
+                [0.972, super::WAVE.threshold],
+                catalog.similarity,
+            )
+        })
     };
-    let turn = match reader.number(viewport, &super::TURN, catalog.similarity) {
+    let (wave, wave_secondary) = match wave_read {
+        Ok(Some(n)) => (Some(n), false),
+        Ok(None) if opening_verified => (Some(1), true),
+        Ok(None) => {
+            let wave = later_wave();
+            (wave, wave.is_some())
+        }
+        Err(_) => return Ok(()),
+    };
+    let turn = match turn_read {
         Ok(Some(n)) if battle => Some(u32::from(n)),
+        Ok(None) if opening_verified => Some(1),
         Ok(Some(1)) | Err(_) => None,
         Ok(Some(n)) => animation::later_turn(frame, rgb, root, catalog.similarity)
             .filter(|v| *v == u32::from(n)),
         Ok(None) => animation::later_turn(frame, rgb, root, catalog.similarity),
     };
-    let Some(turn) = turn.filter(|n| *n >= u32::from(wave)) else {
-        return Ok(());
+    // The calibrated readings come first. An operable battle (HUD and
+    // Attack) whose digits they still cannot settle keeps what was read;
+    // only the battle may attribute the rest (#46).
+    let unread = match (wave, turn) {
+        (Some(wave), Some(turn)) if turn >= u32::from(wave) => false,
+        (Some(_), Some(_)) => return Ok(()),
+        _ if battle => true,
+        _ => return Ok(()),
     };
     let origins = out
         .capture_origins
@@ -184,7 +242,9 @@ pub(super) fn observe(
     {
         return Ok(());
     }
-    out.screen = "battle".into();
+    out.screen = if unread { "battle_unread" } else { "battle" }.into();
+    out.stage = super::stage::StageCounter::read(frame, stage_digits(reader, viewport));
+    out.stage_secondary = !unread && (wave_secondary || opening_verified);
     if !catalog.spam.is_empty() {
         super::faces::observe_cast_actors(frame, root, &catalog.cast_actors, out)?;
         for (front, actor) in out.front_actors.iter().enumerate() {
@@ -209,8 +269,8 @@ pub(super) fn observe(
             }
         }
     }
-    out.wave = Some(wave);
-    out.turn = Some(turn);
+    out.wave = wave;
+    out.turn = turn;
     out.ready = ready;
     out.spent = spent;
     let menu = badge("menu", Rect(620, 184, 71, 51), 0.96);
@@ -253,6 +313,22 @@ pub(super) fn observe(
         _ => None,
     };
     Ok(())
+}
+
+/// Where the lowest registered Wave template best fits, in frame coordinates.
+/// This only places the counter region. It never reads a digit.
+fn stage_digits(reader: &super::Recognizer, viewport: &Pixels) -> Option<Rect> {
+    let template = (1..=9u8).find_map(|wave| {
+        ["", "-2x"].iter().find_map(|suffix| {
+            reader
+                .templates
+                .get(&format!("{}{wave}{suffix}", super::WAVE.label))
+        })
+    })?;
+    let hit = template.locate_best(viewport, super::WAVE.area, 0.80)?;
+    let [w, h] = template.size();
+    let [x, y] = hit.point;
+    Some(Rect(98 + x - w / 2, 39 + y - h / 2, w, h))
 }
 
 fn priority_slots(
@@ -490,4 +566,110 @@ fn danger_and_servant_labels_stay_with_the_visible_enemy() {
     assert_eq!(priority_slots(&game, &marks, &[2, 3]), [3]);
     marks.remove("preview-servant");
     assert!(priority_slots(&game, &marks, &[1, 2, 3]).is_empty());
+}
+
+#[test]
+fn digits_below_the_floor_leave_an_operable_unread_battle() {
+    use super::{
+        LiveReader, Recognizer, StageChange,
+        opening_fixture::{Rgb, scene},
+        stage::SAME,
+    };
+    use crate::{catalog::Catalog, mirror::Geometry, vision::Frame};
+    use std::io::Cursor;
+    let scene = scene();
+    let root = scene.templates.path();
+    let catalog = Catalog {
+        templates: root.into(),
+        mirrored: true,
+        ..Default::default()
+    };
+    // The device failure: the same template reads the registered rendering
+    // but neither digit of the live one reaches 0.985.
+    let reader = Recognizer::open(root).unwrap();
+    let digits = |image: &Rgb| {
+        let frame = Pixels::read(Cursor::new(image.png())).unwrap();
+        let viewport = frame.patch(Rect(98, 39, 770, 392)).unwrap();
+        [super::WAVE, super::TURN].map(|anchor| {
+            reader
+                .number(&viewport, &anchor, Default::default())
+                .unwrap()
+        })
+    };
+    assert_eq!(digits(&scene.registered), [Some(1), Some(1)]);
+    assert_eq!(digits(&scene.live), [None, None]);
+    assert_eq!(digits(&scene.recovered), [None, None]);
+    let frame = |id, image: &Rgb| Frame {
+        id,
+        png: image.png(),
+        geometry: Geometry {
+            window: 1,
+            points_size: [868, 440],
+            pixels: [image.width as u32, image.height as u32],
+            ..Default::default()
+        },
+    };
+    let mut vision = LiveReader::default();
+    let read = vision
+        .observe(&frame(1, &scene.registered), &catalog)
+        .unwrap();
+    assert_eq!(
+        (read.screen.as_str(), read.wave, read.turn),
+        ("battle", Some(1), Some(1))
+    );
+    assert!(!read.stage_secondary);
+    // The calibrated opening reading of main settles terrain behind the
+    // digits first: an ordinary battle, never handed to the tracking.
+    let recovered = vision
+        .observe(&frame(10, &scene.recovered), &catalog)
+        .unwrap();
+    assert_eq!(
+        (recovered.screen.as_str(), recovered.wave, recovered.turn),
+        ("battle", Some(1), Some(1))
+    );
+    assert!(recovered.stage_secondary);
+    // Only what it cannot settle becomes an unread battle.
+    let one = vision.observe(&frame(11, &scene.live), &catalog).unwrap();
+    assert_eq!(
+        (one.screen.as_str(), one.wave, one.turn),
+        ("battle_unread", None, None)
+    );
+    assert_eq!(one.master_open, Some(false));
+    assert!(one.ready.contains(&1) && one.spent.is_empty());
+    let stage = one.stage.clone().unwrap();
+    assert!(stage.visible() && stage.placed());
+    assert_eq!(
+        read.stage.as_ref().unwrap().compare(&stage, SAME),
+        StageChange::Same
+    );
+    // A Retina capture of the same window is the same observation.
+    let mut retina = vision
+        .observe(&frame(12, &scene.live.retina()), &catalog)
+        .unwrap();
+    assert_eq!(retina.geometry.pixels, [1736, 880]);
+    retina.id = one.id;
+    retina.geometry = one.geometry.clone();
+    retina.capture_origins = one.capture_origins.clone();
+    assert_eq!(retina, one);
+    let third = vision
+        .observe(&frame(13, &scene.third_stage), &catalog)
+        .unwrap();
+    assert_eq!(third.screen, "battle_unread");
+    // Compared in the digit region of the opening, which the battle keeps.
+    assert_eq!(
+        third.stage.as_ref().unwrap().compare(&stage, SAME),
+        StageChange::Changed
+    );
+    assert_ne!(third.stage, one.stage);
+    // Two digits above the floor are a conflict, never an unread battle.
+    std::fs::copy(
+        root.join("preview-wave-1.png"),
+        root.join("preview-wave-7.png"),
+    )
+    .unwrap();
+    let conflict = LiveReader::default()
+        .observe(&frame(14, &scene.registered), &catalog)
+        .unwrap();
+    assert_eq!(conflict.screen, "unknown");
+    assert!(conflict.stage.is_none());
 }

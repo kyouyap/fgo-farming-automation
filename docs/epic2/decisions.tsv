@@ -17,5 +17,7 @@ ts	phase	decision	why	evidence	result
 2026-12-15T15:11:00Z	#17	開始時に設定と履歴を再照合	確認後の変更と予算の重複を拒否	tests/data/offline_mcp.py	CLI checks passed
 2026-12-15T15:16:00Z	#6 #7	画像グループを同じ行で照合	他の行からの誤選択を防ぐ	tests/live_vision.rs	saved JP rows passed
 2026-12-15T15:19:00Z	#1 #8	合成した3 Waveを実行用CLIで再生	複数Waveと次の周回の順序を検査	tests/data/offline_replay.py	19 actions, 1 win, no device
+2026-12-19T07:11:06Z	#36	受取の内訳を判定と同じ処理で作り承認前に表示	表示と判定の理由の食い違いを防ぎ、範囲外の行と残り枠を確認できるようにする	tests/data/panel_mcp.py	mock MCP, mixed 3-row lists, no device
 2026-12-19T07:12:39Z	#25	Fine-Tune の実効値を Rust アダプタで生成・報告	画面・生成YAML・判定値の不一致を防ぐ	tests/data/FgaFineTuneTest.swift	min/max/default matched, no device
+2026-12-19T15:30:00Z	#27	周回設定の取込を確認と確定の2段階にし、Android の値を固定版の形式で往復	黙った欠落と既存設定・実行への上書きを防ぐ	tests/data/FgaConfigTransferTest.swift,tests/config_roundtrip.rs	7 server fixtures and 2 legacy YAML round-tripped, no device
 2026-12-20T02:46:04Z	#30	サポート画像の登録をRustの照合規則に一本化	別名・複数名に一致する画像を保存せず、サーバーと登録形式の版を記録する	tests/support_register.rs	other names refused, tags checked, no device

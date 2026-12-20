@@ -1,0 +1,52 @@
+# Old quest YAML for the round-trip check. Settings only; no personal data.
+version: 1
+quest: 素材集め（往復確認）
+server: jp
+party: 往復確認編成
+party_selection: 3
+ap_cost: 40
+ap_cap: 140
+notes: |
+  1行目: 宝具は2ターン目
+  2行目: 礼装は #付き の名前でも可
+mirrored: true
+runs: 10
+apples:
+  - { type: gold, limit: 2 }
+  - type: bronze
+    limit: 30
+natural_ap_wait_secs: 300
+batch_refill: true
+skip_servant_face_card_check: true
+diagnostic_frames: 3
+mirror_canvas: {window: [1024, 512], crop: [0, 0, 868, 440]}
+card_priority: [Arts, Buster, Quick]
+support:
+  mode: preferred
+  fallback: manual
+  class_tab: caster
+  also_check_all: true
+  max_refreshes: 3
+  fga_preferred:
+    servants: ["キャスター候補"]
+    friend_names: []
+    equipped_ces: ["礼装候補"]
+turns:
+  - wave: 1
+    actions:
+      - skill: { servant: 1, slot: 1 }
+      - skill: { servant: 2, slot: 2, target: 1 }
+      - enemy_target: 2
+  - wave: 1
+    actions:
+      - master_skill: { slot: 1, target: 2 }
+      - np: 1
+  - wave: 2
+    actions:
+      - np: 2
+  - wave: 3
+    actions:
+      - skill:
+          servant: 3
+          slot: 3
+      - np: 3

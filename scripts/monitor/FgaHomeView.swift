@@ -12,19 +12,18 @@ enum FgaRoute: Hashable {
 
 struct FgaRootView: View {
     @ObservedObject var coordinator: FgaAppCoordinator
-    @State private var path: [FgaRoute] = []
 
     var body: some View {
-        NavigationStack(path: $path) {
-            FgaHomeView(coordinator: coordinator, path: $path)
+        NavigationStack(path: $coordinator.navigationPath) {
+            FgaHomeView(coordinator: coordinator, path: $coordinator.navigationPath)
                 .navigationDestination(for: FgaRoute.self) { route in
                     switch route {
                     case .battleConfigs:
-                        FgaBattleConfigListView(coordinator: coordinator, path: $path)
+                        FgaBattleConfigListView(coordinator: coordinator, path: $coordinator.navigationPath)
                     case .battleConfigDetail(let id):
                         FgaBattleConfigDetailView(coordinator: coordinator, configId: id)
                     case .moreOptions:
-                        FgaMoreOptionsView(coordinator: coordinator, path: $path)
+                        FgaMoreOptionsView(coordinator: coordinator, path: $coordinator.navigationPath)
                     case .fineTune:
                         FgaFineTuneView(coordinator: coordinator)
                     case .troubleshooting:
@@ -118,9 +117,15 @@ struct FgaHomeView: View {
                     .padding(.vertical, 10)
                 }
 
-                // Exact FGA Home 4 Tiles
                 ScrollView {
                     VStack(spacing: 12) {
+                        let controls = coordinator.runControls
+                        if controls.isLive {
+                            runControlCard(controls)
+                        }
+                        setupChecklistCard(FgaSetupChecklist.pending(coordinator.setupFacts))
+
+                        // Exact FGA Home 4 Tiles
                         homeTile(
                             icon: "bolt.shield.fill",
                             tint: .blue,
@@ -152,7 +157,7 @@ struct FgaHomeView: View {
                             icon: "wrench.and.screwdriver.fill",
                             tint: .orange,
                             title: "トラブルシューティング / 権限診断",
-                            subtitle: mirroringStatusLine
+                            subtitle: FgaSetupChecklist.serviceLine(coordinator.setupFacts)
                         ) {
                             path.append(.troubleshooting)
                         }
@@ -182,6 +187,7 @@ struct FgaHomeView: View {
             .buttonStyle(.plain)
             .padding(20)
         }
+        .onAppear { coordinator.refreshSetupFacts() }
     }
 
     private var battleConfigSummary: String {
@@ -192,13 +198,66 @@ struct FgaHomeView: View {
         return "\(count)件の設定（新規作成・Android FGA JSON / YAML 取込）"
     }
 
-    private var mirroringStatusLine: String {
-        if overlay.state == .stopped {
-            return "iPhoneミラーリング接続・画面収録権限・更新チェック"
+    private func setupChecklistCard(_ pending: [FgaSetupItem]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("準備チェック").font(.headline)
+                Spacer()
+                Button("再確認") { coordinator.perform(.recheck) }
+                Button("準備ガイド") { coordinator.perform(.openGuide(.setup)) }
+            }
+            if pending.isEmpty {
+                Label("準備OK", systemImage: "checkmark.circle.fill")
+                    .font(.callout)
+                    .foregroundColor(.green)
+            } else {
+                ForEach(pending) { item in
+                    FgaSetupItemRow(item: item, perform: coordinator.perform)
+                }
+            }
         }
-        return overlay.mirrorFrame != nil
-            ? "サービス稼働中 — iPhoneミラーリング検出済み"
-            : "サービス稼働中 — iPhoneミラーリングウィンドウ待機中"
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color(NSColor.controlBackgroundColor)))
+    }
+
+    private func runControlCard(_ controls: FgaRunControls) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("実行中の周回").font(.headline)
+            if let snap = coordinator.activeSnapshot {
+                Text("\(snap.quest)  ·  \(snap.state)  ·  \(snap.wins)勝 / 出撃\(snap.departures)回")
+                    .font(.callout)
+            }
+            HStack(spacing: 8) {
+                Button("今すぐ停止", role: .destructive) { coordinator.stopActiveRun() }
+                    .disabled(!controls.canStop)
+                Button("一時停止") { coordinator.pauseActiveRun() }
+                    .disabled(!controls.canPause)
+                Button("周回を再開") { coordinator.resumeActiveRun() }
+                    .disabled(!controls.canResume)
+                if controls.stopAfterRunPending {
+                    Text("この周回で停止予定")
+                        .font(.callout)
+                        .foregroundColor(.orange)
+                } else {
+                    Button("この周回で停止") { coordinator.sendStopAfterThisRun(true) }
+                        .disabled(!controls.canStopAfterRun)
+                }
+            }
+            if coordinator.pendingSafetyPrompt != nil {
+                Button("安全確認を開く") { coordinator.reopenSafetyPrompt() }
+            }
+            if let note = controls.note {
+                Text(note)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color(NSColor.controlBackgroundColor)))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.red.opacity(0.35), lineWidth: 1))
     }
 
     private func homeTile(
@@ -241,6 +300,50 @@ struct FgaHomeView: View {
             )
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// One setup item with its status color and the button for its next action.
+struct FgaSetupItemRow: View {
+    let item: FgaSetupItem
+    let perform: @MainActor (FgaSetupAction) -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: symbol)
+                .foregroundColor(tint)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title)
+                    .font(.subheadline.bold())
+                    .foregroundColor(tint)
+                Text(item.detail)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            if let action = item.action {
+                Button(action.label) { perform(action) }
+                    .font(.caption)
+            }
+        }
+    }
+
+    private var tint: Color {
+        switch item.status {
+        case .blocked: return .red
+        case .warning: return .orange
+        case .info, .ready: return .secondary
+        }
+    }
+
+    private var symbol: String {
+        switch item.status {
+        case .blocked: return "xmark.octagon.fill"
+        case .warning: return "exclamationmark.triangle.fill"
+        case .info: return "info.circle.fill"
+        case .ready: return "checkmark.circle.fill"
+        }
     }
 }
 

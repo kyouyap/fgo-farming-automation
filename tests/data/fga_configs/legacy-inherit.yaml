@@ -1,0 +1,24 @@
+# Old quest YAML whose turns cannot become a skill command. Settings only.
+version: 1
+quest: 継承確認
+server: jp
+party: 往復確認編成
+mirrored: true
+runs: unlimited
+notes: 'メモ: 一行'
+support:
+  mode: first
+card_priority: [Buster, Arts, Quick]
+turns:
+- wave: 1
+  actions:
+  - skill:
+      servant: 1
+      slot: 2
+  - np: 1
+  if_enemies_remain:
+    max_turns: 1
+    card_priority: [Buster, Arts, Quick]
+- wave: 2
+  actions:
+  - np: 2

@@ -249,6 +249,47 @@ pub(crate) fn exp_transition(old: &Observation, new: &Observation) -> bool {
         && new.id > old.id
         && crate::vision::CaptureView::capture(old).is_some_and(|view| view.continues(new))
 }
+// The final guard discovered another first-row header before reserving or
+// sending anything. This carries the old view for a *new* support decision,
+// not permission to use the old tap or the new unverified frame.
+#[derive(Debug)]
+pub(crate) struct SupportHeadChanged {
+    source: Box<Observation>,
+    rejected_id: u64,
+}
+impl std::fmt::Display for SupportHeadChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("サポート先頭見出しが不一致（未送信）")
+    }
+}
+impl std::error::Error for SupportHeadChanged {}
+impl SupportHeadChanged {
+    pub(crate) fn permits_fresh_read(&self, live: &Observation) -> bool {
+        live.id > self.rejected_id && same_first_support_view(&self.source, live)
+    }
+}
+
+fn same_first_support_view(old: &Observation, live: &Observation) -> bool {
+    if old.screen != "support"
+        || live.screen != "support"
+        || live.id <= old.id
+        || old.support_empty
+        || live.support_empty
+        || !old.geometry.calibrated_viewport(old.mirror_canvas)
+        || !crate::support::at_top(old.scroll_position, true)
+        || !crate::vision::CaptureView::capture(old).is_some_and(|view| view.continues(live))
+    {
+        return false;
+    }
+    let mut projected = old.clone();
+    projected.id = live.id;
+    projected.rows.clone_from(&live.rows);
+    projected.end = live.end;
+    projected.last_level = live.last_level;
+    projected.refresh_ready = live.refresh_ready;
+    projected == *live
+}
+
 const MAX_REREADS: usize = 4;
 pub struct CheckedIntent {
     method: &'static str,
@@ -297,6 +338,74 @@ impl CheckedIntent {
         }
         lost && self.matching_pick_for(&probe).is_some()
     }
+    // The top-of-list frame can briefly contain inconsistent OCR values
+    // while support rows settle. This never accepts that frame for tapping:
+    // the original visual identity and all approved values still have to return.
+    fn first_pick_unsettled(&self, live: &Observation) -> bool {
+        let Some(Intent::PickFirst(index)) = self.intent else {
+            return false;
+        };
+        let old = &self.snapshot;
+        if old.screen != "support"
+            || old.capture_origins.is_none()
+            || old.geometry.window == 0
+            || live.id <= old.id
+            || !crate::support::at_top(old.scroll_position, true)
+        {
+            return false;
+        }
+        let Some((i, row)) = crate::support::first_row(&old.rows) else {
+            return false;
+        };
+        if i != index || row.fingerprint.as_ref().is_none_or(String::is_empty) {
+            return false;
+        }
+        let mut projected = (**old).clone();
+        projected.id = live.id;
+        projected.rows.clone_from(&live.rows);
+        projected.end = live.end;
+        projected.last_level = live.last_level;
+        projected.refresh_ready = live.refresh_ready;
+        if projected != *live {
+            return false;
+        }
+        let mut nearby = live.rows.iter().filter(|r| (r.y - row.y).abs() < 0.06);
+        match nearby.next() {
+            None => crate::support::first_row(&live.rows).is_none(),
+            Some(found) => {
+                nearby.next().is_none()
+                    && crate::support::first_row(&live.rows)
+                        .is_some_and(|(_, first)| std::ptr::eq(first, found))
+                    && same_header(row, found)
+                    && !same_row(row, found)
+            }
+        }
+    }
+
+    fn first_pick_mismatch(&self, live: &Observation) -> Option<String> {
+        let Some(Intent::PickFirst(index)) = self.intent else {
+            return None;
+        };
+        let old = self.snapshot.rows.get(index)?;
+        let Some((_, new)) = crate::support::first_row(&live.rows) else {
+            return Some("先頭行なし".into());
+        };
+        if old.y != new.y {
+            return Some("先頭行の位置が変化".into());
+        }
+        if !same_header(old, new) {
+            return Some("先頭見出しが不一致".into());
+        }
+        let a = serde_json::to_value(old).ok()?;
+        let b = serde_json::to_value(new).ok()?;
+        let (a, b) = (a.as_object()?, b.as_object()?);
+        let fields = a.keys().chain(b.keys())
+            .filter(|key| !matches!(key.as_str(), "y" | "fingerprint") && a.get(*key) != b.get(*key))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter().map(String::as_str).collect::<Vec<_>>();
+        // Include field labels only, never fingerprints, read values, or names.
+        (!fields.is_empty()).then(|| format!("先頭行の項目 [{}]", fields.join(",")))
+    }
     fn missing_cutoff_only(&self, live: &Observation) -> bool {
         let old = &self.snapshot;
         if self.intent != Some(Intent::Refresh)
@@ -325,6 +434,27 @@ impl CheckedIntent {
         }
         check_target(&self.snapshot, live, self.intent.as_ref())
     }
+    // A glowing mirrored NP portrait may fail recognition for one capture.
+    // This probe only permits another read; the actual send still requires
+    // the original NP, card picks, layout and window to match a fresh frame.
+    fn missing_np_only(&self, live: &Observation) -> bool {
+        let Some(Intent::Np(slot)) = self.intent else {
+            return false;
+        };
+        let old = &self.snapshot;
+        if old.screen != "cards"
+            || old.capture_origins.is_none()
+            || !old.nps.contains(&slot)
+            || live.nps.contains(&slot)
+            || live.nps.iter().any(|n| !old.nps.contains(n))
+        {
+            return false;
+        }
+        let mut probe = live.clone();
+        probe.nps.push(slot);
+        self.verify_latest(&probe).is_ok()
+    }
+
     fn animation(&self) -> bool {
         matches!(
             self.snapshot.screen.as_str(),
@@ -341,12 +471,32 @@ impl CheckedIntent {
             if !self.missing_cutoff_only(&latest)
                 && !self.pick_thumb_flicker(&latest)
                 && !self.pick_unread(&latest)
+                && !self.first_pick_unsettled(&latest)
+                && !self.missing_np_only(&latest)
             {
                 break;
             }
             latest = observe()?;
         }
         if let Err(error) = self.verify_latest(&latest) {
+            if let Some(Intent::PickFirst(index)) = self.intent
+                && same_first_support_view(&self.snapshot, &latest)
+                && let Some(old) = self.snapshot.rows.get(index)
+                && let Some((_, new)) = crate::support::first_row(&latest.rows)
+                && old.y == new.y
+                && old.fingerprint.as_ref().is_some_and(|p| !p.is_empty())
+                && new.fingerprint.as_ref().is_some_and(|p| !p.is_empty())
+                && !same_header(old, new)
+            {
+                eprintln!("[SUPPORT_PICK_UNSENT] 先頭見出しが不一致");
+                return Err(SupportHeadChanged {
+                    source: self.snapshot.clone(),
+                    rejected_id: latest.id,
+                }.into());
+            }
+            if let Some(note) = self.first_pick_mismatch(&latest) {
+                eprintln!("[SUPPORT_PICK_UNSENT] {note}");
+            }
             if bond_transition(&self.snapshot, &latest) {
                 return Err(anyhow::Error::msg(BondTransition));
             }
@@ -396,6 +546,8 @@ fn check_target(before: &Observation, now: &Observation, action: Option<&Intent>
     let mut prev = before.clone();
     prev.id = now.id;
     prev.pause_epoch = now.pause_epoch;
+    prev.window_gap = now.window_gap;
+    prev.stage_secondary = now.stage_secondary;
     // A cooldown expiring does not move the scrollbar. Never allow the
     // reverse transition (a refresh starting), or apply this to selection.
     if matches!(action, Some(Intent::Scroll | Intent::ScrollBack(_)))
@@ -487,6 +639,7 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
         rows,
         wave,
         turn,
+        stage,
         ready,
         spent,
         spell,
@@ -539,6 +692,7 @@ fn changed_fields(before: &Observation, now: &Observation) -> Vec<&'static str> 
         selected,
         quantity,
         quantity_max,
+        compact_gold,
         after_ap,
         bronze_required,
         loot,
@@ -765,7 +919,13 @@ fn prepare(now: &Observation, intent: Intent) -> Result<CheckedIntent> {
                 | Bond
                 | Loot
         );
-    let pt = match (now.screen.as_str(), intent.clone()) {
+    // A battle with unread digits has the same controls. The battle has
+    // attributed its stage, and the pre-send check compares raw frames.
+    let screen = match now.screen.as_str() {
+        crate::battle::stage::UNREAD => "battle",
+        screen => screen,
+    };
+    let pt = match (screen, intent.clone()) {
         (screen, CommandSpell(stage, slot @ 1..=3)) if calibrated && !now.screen_overlap => {
             use crate::command_spell::Stage;
             ensure!(
@@ -1193,6 +1353,69 @@ fn wait_for_window<T>(
     unreachable!()
 }
 
+// The final stop names what the window probe saw, as far as it can tell.
+// Every reason keeps the phrase the monitor classifies.
+pub(crate) const WINDOW_HIDDEN: &str = "[MIRROR_WINDOW_HIDDEN] ミラーリングウインドウを特定できません（ミラーリングが起動していないか非表示です）。入力していません。次: iPhoneミラーリングを1つだけ前面に表示し、FGOの画面を確認してから再開してください。";
+pub(crate) const WINDOW_MISSING: &str = "[MIRROR_WINDOW_HIDDEN] ミラーリングウインドウを特定できません（電話の画面の窓が見つかりません）。入力していません。次: iPhoneミラーリングを1つだけ前面に表示し、FGOの画面を確認してから再開してください。";
+pub(crate) const WINDOW_AMBIGUOUS: &str = "[MIRROR_WINDOW_AMBIGUOUS] ミラーリングウインドウを特定できません（候補の窓が複数あります）。入力していません。次: 余分なミラーリングの窓を閉じて1つだけ表示し、FGOの画面を確認してから再開してください。";
+pub(crate) const WINDOW_UNIDENTIFIED: &str = "[MIRROR_WINDOW_UNIDENTIFIED] ミラーリングウインドウを特定できません（理由を区別できません）。入力していません。次: scripts/prepare.sh で window-id を作り直し、ミラーリングを1つだけ前面に表示してから再開してください。";
+
+// A watchdog can re-read the CG identity probe, not reuse its previous
+// answer. The independent MCP geometry only limits when re-reading is safe;
+// it does not itself identify the CG window or approve any input.
+#[derive(Clone, Copy)]
+struct WindowWitness {
+    id: u32,
+    points: [u32; 2],
+    origin: [i32; 2],
+}
+impl WindowWitness {
+    fn matches_status(self, status: &str) -> bool {
+        Geometry::window(status, self.id).is_ok_and(|geometry| geometry == (self.points, self.origin))
+    }
+}
+enum WindowProbe {
+    Found(u32),
+    /// Not found. The reason is the stop message if it stays missing.
+    Missing(&'static str),
+    Dock,
+}
+const WINDOW_ID_RECHECKS: usize = 3;
+
+fn recheck_window_identity(
+    previous: Option<WindowWitness>,
+    mut read: impl FnMut() -> Result<(String, WindowProbe)>,
+    mut pause: impl FnMut() -> Result<()>,
+) -> Result<(Option<(String, u32)>, bool)> {
+    for attempt in 0..=WINDOW_ID_RECHECKS {
+        let (status, probe) = read()?;
+        if attempt > 0 {
+            let known = previous.expect("first attempt required a window witness");
+            ensure!(
+                known.matches_status(&status)
+                    && match probe {
+                        WindowProbe::Found(id) => id == known.id,
+                        WindowProbe::Missing(_) => true,
+                        WindowProbe::Dock => false,
+                    },
+                "再確認中にミラーリングウインドウが変更されました"
+            );
+        }
+        match probe {
+            WindowProbe::Dock => return Ok((None, false)),
+            WindowProbe::Found(id) => return Ok((Some((status, id)), attempt > 0)),
+            WindowProbe::Missing(why) => {
+                ensure!(
+                    attempt < WINDOW_ID_RECHECKS && previous.is_some_and(|w| w.matches_status(&status)),
+                    "{why}"
+                );
+                pause()?;
+            }
+        }
+    }
+    unreachable!()
+}
+
 pub struct Mirror {
     pub(crate) cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(crate) pause: Option<Gate>,
@@ -1200,8 +1423,11 @@ pub struct Mirror {
     child: Child,
     rx: Receiver<String>,
     seq: u64,
+    last_window: Option<WindowWitness>,
     allow_input: bool,
     fast: bool,
+    /// Times the window was acquired again. Copied to every observation.
+    window_gaps: u64,
 }
 
 #[derive(serde::Deserialize)]
@@ -1254,8 +1480,10 @@ impl Mirror {
             child,
             rx,
             seq: 0,
+            last_window: None,
             allow_input,
             fast,
+            window_gaps: 0,
         };
         m.request("initialize",json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fgo","version":"0.1.0"}}))?;
         writeln!(
@@ -1328,32 +1556,48 @@ impl Mirror {
     }
     fn status(&mut self) -> Result<((String, u32), bool)> {
         let cancel = self.cancel.clone();
-        wait_for_window(
-            || self.sample_window(),
+        let last_window = self.last_window;
+        let mut id_recovered = false;
+        let wait = |millis| {
+            ensure!(
+                !cancel.load(std::sync::atomic::Ordering::SeqCst),
+                "手動停止"
+            );
+            std::thread::sleep(Duration::from_millis(millis));
+            ensure!(
+                !cancel.load(std::sync::atomic::Ordering::SeqCst),
+                "手動停止"
+            );
+            Ok(())
+        };
+        let (sample, dock_waited) = wait_for_window(
             || {
-                ensure!(
-                    !cancel.load(std::sync::atomic::Ordering::SeqCst),
-                    "手動停止"
-                );
-                std::thread::sleep(Duration::from_millis(400));
-                Ok(())
+                let (sample, recovered) =
+                    recheck_window_identity(last_window, || self.sample_window(), || wait(120))?;
+                if recovered {
+                    eprintln!("同じミラーリングウインドウを再確認（読み取りのみ）");
+                    id_recovered = true;
+                }
+                Ok(sample)
             },
-        )
+            || wait(400),
+        )?;
+        Ok((sample, dock_waited || id_recovered))
     }
-    fn sample_window(&mut self) -> Result<Option<(String, u32)>> {
+    fn sample_window(&mut self) -> Result<(String, WindowProbe)> {
         let status = self.tool("status", json!({}))?;
         let id = Command::new(".local/window-id").output()?;
-        if id.status.code() == Some(75) {
-            return Ok(None);
-        }
-        ensure!(
-            id.status.success(),
-            "ミラーリングウインドウを特定できません"
-        );
-        Ok(Some((
-            status[0]["text"].as_str().context("status")?.into(),
-            std::str::from_utf8(&id.stdout)?.trim().parse()?,
-        )))
+        // 76-78 only name the reason. They are re-read like any missing window.
+        let probe = match id.status.code() {
+            Some(75) => WindowProbe::Dock,
+            Some(0) => WindowProbe::Found(std::str::from_utf8(&id.stdout)?.trim().parse()?),
+            Some(1) => WindowProbe::Missing(WINDOW_UNIDENTIFIED),
+            Some(76) => WindowProbe::Missing(WINDOW_HIDDEN),
+            Some(77) => WindowProbe::Missing(WINDOW_MISSING),
+            Some(78) => WindowProbe::Missing(WINDOW_AMBIGUOUS),
+            _ => bail!(WINDOW_UNIDENTIFIED),
+        };
+        Ok((status[0]["text"].as_str().context("status")?.into(), probe))
     }
     pub fn capture(&mut self) -> Result<Frame> {
         self.capture_for(false)
@@ -1383,11 +1627,13 @@ impl Mirror {
             window,
         )?;
         ensure!(content[1]["mimeType"] == "image/png", "PNG missing");
-        Ok(Frame {
-            id: self.seq,
-            png: STANDARD.decode(content[1]["data"].as_str().context("no image")?)?,
-            geometry,
-        })
+        let png = STANDARD.decode(content[1]["data"].as_str().context("no image")?)?;
+        self.last_window = Some(WindowWitness {
+            id: geometry.window,
+            points: geometry.points_size,
+            origin: geometry.origin,
+        });
+        Ok(Frame { id: self.seq, png, geometry })
     }
     pub fn observe_live(
         &mut self,
@@ -1440,6 +1686,7 @@ impl Mirror {
             }
             let ((status, id), waited) = status.inspect_err(|_| vision.observation_gap())?;
             if waited {
+                self.window_gaps += 1;
                 vision.observation_gap();
             }
             check(&status, id, waited).inspect_err(|_| vision.observation_gap())?;
@@ -1454,7 +1701,7 @@ impl Mirror {
                 vision.observation_gap();
                 continue;
             }
-            let o = match result {
+            let mut o = match result {
                 Err(err)
                     if catalog.mirrored
                         && calibration_retry < CALIBRATION_RETRIES.len()
@@ -1472,10 +1719,11 @@ impl Mirror {
                 other => other?,
             };
             calibration_retry = 0;
+            o.window_gap = self.window_gaps;
             // TARGET pulses. Read another entire frame, never merge detections.
             if target_retry == 5
                 || !catalog.mirrored
-                || o.screen != "battle"
+                || !matches!(o.screen.as_str(), "battle" | "battle_unread")
                 || o.enemies.is_empty()
                 || o.enemy_target.is_some()
             {
@@ -1570,11 +1818,11 @@ impl Mirror {
             };
             if interrupted {
                 if animation {
-                    eprintln!("演出タップ見送り Mission Control待機後");
+                    eprintln!("演出タップ見送り ウインドウ再確認後");
                     return Ok(None);
                 }
-                // The previous verification frame predates Mission Control.
-                ensure!(!rechecked, "Mission Controlが再度開きました");
+                // Re-validate after a Dock overlay or identity-probe interruption.
+                ensure!(!rechecked, "ウインドウの再確認が続いています");
                 rechecked = true;
                 continue;
             }
@@ -1753,6 +2001,41 @@ mod report_tests {
     }
 
     #[test]
+    fn a_missing_window_names_what_the_probe_saw() {
+        // A missing window is re-read like before; only the final stop names
+        // the reason of the probe. Every reason keeps the classified phrase.
+        let previous = Some(WindowWitness {
+            id: 9,
+            points: [868, 440],
+            origin: [20, 40],
+        });
+        let status = "Connected — mirroring active (window: 868x440 pt, pos=(20,40), landscape)";
+        for why in [
+            WINDOW_HIDDEN,
+            WINDOW_MISSING,
+            WINDOW_AMBIGUOUS,
+            WINDOW_UNIDENTIFIED,
+        ] {
+            assert!(
+                why.contains("ミラーリングウインドウを特定できません"),
+                "{why}"
+            );
+            let mut reads = 0;
+            let error = recheck_window_identity(
+                previous,
+                || {
+                    reads += 1;
+                    Ok((status.to_owned(), WindowProbe::Missing(why)))
+                },
+                || Ok(()),
+            )
+            .unwrap_err()
+            .to_string();
+            assert_eq!((error.as_str(), reads), (why, WINDOW_ID_RECHECKS + 1));
+        }
+    }
+
+    #[test]
     fn calibration_recovery_is_bounded_and_specific() {
         assert!(transient_calibration_error(
             &Geometry::window("Disconnected", 1).unwrap_err()
@@ -1803,6 +2086,37 @@ mod report_tests {
         frame.picks = 3;
         assert!(last.verify_latest(&frame).is_err());
         assert!(prepare_card(&frame, Intent::Card(1)).is_err());
+    }
+
+    #[test]
+    fn unread_np_rereads_but_never_sends_without_fresh_matching_evidence() {
+        let original: Observation = serde_json::from_str(r#"{"id":1,"screen":"cards","nps":[1],"capture_origins":{"skills":43,"master":117,"cards":86},"geometry":{"rect":[98,39,697,392],"window":1,"points_size":[868,440],"pixels":[868,440]}}"#).unwrap();
+        let tap = prepare_card(&original, Intent::Np(1)).unwrap();
+        let mut unread = original.clone();
+        unread.id = 2;
+        unread.nps.clear();
+        let mut recovered = original.clone();
+        recovered.id = 3;
+        let mut frames = vec![unread.clone(), recovered].into_iter();
+        let confirmed = tap.verify_for_send(|| Ok(frames.next().unwrap())).unwrap().unwrap();
+        assert_eq!(confirmed.id, 3);
+        assert_eq!(confirmed.nps, vec![1]);
+
+        let mut calls = 0;
+        assert!(tap.verify_for_send(|| {
+            calls += 1;
+            unread.id += 1;
+            Ok(unread.clone())
+        }).is_err());
+        assert_eq!(calls, 1 + MAX_REREADS);
+
+        unread.picks = 1;
+        let mut calls = 0;
+        assert!(tap.verify_for_send(|| {
+            calls += 1;
+            Ok(unread.clone())
+        }).is_err());
+        assert_eq!(calls, 1);
     }
 
     #[test]
@@ -2026,6 +2340,75 @@ mod report_tests {
         shifted.id += 1;
         shifted.rows.remove(0);
         assert!(pick.verify_latest(&shifted).is_err());
+    }
+
+    #[test]
+    fn first_pick_revalidates_a_transient_inconsistent_read_without_sending_it() {
+        let mut approved = two_row_list();
+        approved.scroll_position = Some(96);
+        approved.rows[0].y = 0.41;
+        approved.rows[1].y = 0.71;
+        let mut settled = approved.clone();
+        settled.id += 1;
+        let pick = guard(&approved, &settled, Intent::PickFirst(0)).unwrap();
+        let mut changed = settled.clone();
+        changed.id += 1;
+        // Some OCR flicker has a different value, not a missing one.
+        changed.rows[0].skills[0] = Some(1);
+        let mut restored = settled.clone();
+        restored.id += 2;
+        let mut missing = changed.clone();
+        missing.rows.remove(0);
+        restored.id += 1;
+        let mut captures = [missing, changed.clone(), restored].into_iter();
+        let verified = pick
+            .verify_for_send(|| Ok(captures.next().unwrap()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(verified.id, settled.id + 3);
+
+        let mut calls = 0;
+        assert!(
+            pick.verify_for_send(|| {
+                calls += 1;
+                Ok(changed.clone())
+            })
+            .is_err()
+        );
+        assert_eq!(calls, MAX_REREADS + 1);
+
+        // A different visible header isn't OCR jitter. Refuse immediately.
+        let mut replacement = changed;
+        replacement.rows[0].fingerprint = Some("different".into());
+        replacement.rows[0].header_pixels = vec![200; 32].into();
+        let mut calls = 0;
+        assert!(
+            pick.verify_for_send(|| {
+                calls += 1;
+                Ok(replacement.clone())
+            })
+            .is_err()
+        );
+        assert_eq!(calls, 1);
+
+        // A moved viewport or scrollbar is not an inconsistent read of the
+        // approved first row, even if that row also becomes unreadable.
+        for (move_window, scroll) in [(true, 96), (false, 127)] {
+            let mut wrong = settled.clone();
+            wrong.id += 1;
+            wrong.rows.clear();
+            wrong.geometry.window += u32::from(move_window);
+            wrong.scroll_position = Some(scroll);
+            let mut calls = 0;
+            assert!(
+                pick.verify_for_send(|| {
+                    calls += 1;
+                    Ok(wrong.clone())
+                })
+                .is_err()
+            );
+            assert_eq!(calls, 1);
+        }
     }
 
     #[test]
