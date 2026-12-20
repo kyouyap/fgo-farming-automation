@@ -563,3 +563,229 @@ mod splash_tests {
         assert!(splash.apply(&mut o).is_err());
     }
 }
+
+#[cfg(test)]
+mod tracking_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn noise(seed: u32, len: usize) -> Vec<u8> {
+        let mut state = seed;
+        (0..len)
+            .map(|_| {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                (state >> 24) as u8
+            })
+            .collect()
+    }
+    fn encode(w: usize, h: usize, data: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, w as u32, h as u32);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(data)
+            .unwrap();
+        bytes
+    }
+    struct Fixture {
+        open: [[usize; 4]; 3],
+        identity: [usize; 4],
+        tab: [usize; 4],
+        info: [usize; 4],
+        close: [usize; 4],
+        face: [usize; 2],
+    }
+    impl Fixture {
+        fn new() -> Self {
+            Self {
+                open: [[10, 10, 10, 10], [30, 10, 10, 10], [50, 10, 10, 10]],
+                identity: [100, 10, 10, 10],
+                tab: [120, 10, 10, 10],
+                info: [140, 10, 10, 10],
+                close: [160, 10, 10, 10],
+                face: [200, 100],
+            }
+        }
+        fn spec(&self) -> ServantDetails {
+            ServantDetails {
+                open: self.open,
+                identity: self.identity,
+                tab: self.tab,
+                info: self.info,
+                close: self.close,
+                face: self.face,
+                np_color: None,
+                np_change_turns: vec![],
+            }
+        }
+        fn write(&self, root: &Path) {
+            let files = [
+                ("open-1", self.open[0], 1),
+                ("open-2", self.open[1], 2),
+                ("open-3", self.open[2], 3),
+                ("identity-1", self.identity, 4),
+                ("identity-2", self.identity, 5),
+                ("identity-3", self.identity, 6),
+                ("tab", self.tab, 7),
+                ("info", self.info, 8),
+                ("close", self.close, 9),
+            ];
+            for (name, [_, _, w, h], seed) in files {
+                std::fs::write(
+                    root.join(format!("details-{name}.png")),
+                    encode(w, h, &noise(seed, w * h)),
+                )
+                .unwrap();
+            }
+        }
+        fn paint(&self, frame: &mut [u8], rect: [usize; 4], seed: u32) {
+            let [x, y, w, h] = rect;
+            let data = noise(seed, w * h);
+            for row in 0..h {
+                let at = (y + row) * 697 + x;
+                frame[at..at + w].copy_from_slice(&data[row * w..(row + 1) * w]);
+            }
+        }
+        fn pixels(&self, frame: &[u8]) -> Pixels {
+            Pixels::read(Cursor::new(encode(697, 392, frame))).unwrap()
+        }
+        fn battle_frame(&self, opens: &[usize]) -> Pixels {
+            let mut frame = vec![0u8; 697 * 392];
+            for &i in opens {
+                self.paint(&mut frame, self.open[i], 1 + i as u32);
+            }
+            self.pixels(&frame)
+        }
+        fn detail_frame(&self, identities: &[usize], face: u32) -> Pixels {
+            let mut frame = vec![0u8; 697 * 392];
+            for &i in identities {
+                self.paint(&mut frame, self.identity, 4 + i as u32);
+            }
+            self.paint(&mut frame, self.close, 9);
+            self.paint(&mut frame, self.info, 8);
+            let [x, y] = self.face;
+            self.paint(&mut frame, [x, y, 23, 25], face);
+            self.pixels(&frame)
+        }
+    }
+    fn battle(turn: u32, window: i32) -> Observation {
+        let mut out = Observation {
+            screen: "battle".into(),
+            master_open: Some(false),
+            wave: Some(1),
+            turn: Some(turn as _),
+            ..Default::default()
+        };
+        out.geometry.window = window as _;
+        out
+    }
+    fn detail(window: i32) -> Observation {
+        let mut out = Observation {
+            screen: "unknown".into(),
+            ..Default::default()
+        };
+        out.geometry.window = window as _;
+        out
+    }
+    fn face(seed: u32) -> Pixels {
+        Pixels::read(Cursor::new(encode(23, 25, &noise(seed, 23 * 25)))).unwrap()
+    }
+
+    #[test]
+    fn detail_faces_are_dropped_after_order_change_transform_and_turn_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fx = Fixture::new();
+        fx.write(tmp.path());
+        let mut reader = Reader::open(tmp.path(), &fx.spec()).unwrap();
+        let sim = Similarity::default();
+        let opens = fx.battle_frame(&[0, 1, 2]);
+        let (a, b, c, d) = (101, 102, 103, 104);
+        // Observes the battle screen and returns (portraits ready, detail_slot).
+        let watch = |reader: &mut Reader, turn: u32, window: i32, frame: &Pixels| {
+            let mut out = battle(turn, window);
+            let got = reader.observe(frame, &mut out, sim, false).unwrap();
+            (got.is_some(), out.detail_slot)
+        };
+        let read_face = |reader: &mut Reader, slot: usize, seed: u32, window: i32| {
+            let mut out = detail(window);
+            let frame = fx.detail_frame(&[slot], seed);
+            reader.observe(&frame, &mut out, sim, false).unwrap();
+            assert_eq!(out.screen, "detail_info");
+            assert_eq!(out.detail_slot, Some(slot as u8 + 1));
+        };
+
+        // Turn 1: faces A and B captured for front slots 1 and 2.
+        assert_eq!(watch(&mut reader, 1, 1, &opens), (false, Some(1)));
+        read_face(&mut reader, 0, a, 1);
+        assert_eq!(watch(&mut reader, 1, 1, &opens), (false, Some(2)));
+        read_face(&mut reader, 1, b, 1);
+        assert_eq!(watch(&mut reader, 1, 1, &opens), (false, Some(3)));
+
+        // An order change drops both faces: the next ask starts at slot 1, not 3.
+        let mut out = battle(1, 1);
+        out.screen = "order_change".into();
+        assert!(
+            reader
+                .observe(&opens, &mut out, sim, false)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(watch(&mut reader, 1, 1, &opens), (false, Some(1)));
+
+        // Re-capture C, B, D: the first returned portrait is C, never A.
+        read_face(&mut reader, 0, c, 1);
+        assert_eq!(watch(&mut reader, 1, 1, &opens), (false, Some(2)));
+        read_face(&mut reader, 1, b, 1);
+        assert_eq!(watch(&mut reader, 1, 1, &opens), (false, Some(3)));
+        read_face(&mut reader, 2, d, 1);
+        let mut out = battle(1, 1);
+        let portraits = reader
+            .observe(&opens, &mut out, sim, false)
+            .unwrap()
+            .expect("all three faces captured");
+        assert!(out.details_ready);
+        assert!(
+            portraits[0]
+                .locate(&face(c), Rect(0, 0, 23, 25), 0.99)
+                .is_some()
+        );
+        assert!(
+            portraits[0]
+                .locate(&face(a), Rect(0, 0, 23, 25), 0.99)
+                .is_none()
+        );
+
+        // A new turn forgets the full roster.
+        assert_eq!(watch(&mut reader, 2, 1, &opens), (false, Some(1)));
+
+        // A transformation hides the open buttons: captured faces are dropped.
+        read_face(&mut reader, 0, a, 1);
+        assert_eq!(watch(&mut reader, 2, 1, &opens), (false, Some(2)));
+        read_face(&mut reader, 1, b, 1);
+        assert_eq!(watch(&mut reader, 2, 1, &opens), (false, Some(3)));
+        let hidden = fx.battle_frame(&[]);
+        assert_eq!(watch(&mut reader, 2, 1, &hidden), (false, None));
+        assert_eq!(watch(&mut reader, 2, 1, &opens), (false, Some(1)));
+
+        // A changed window drops them too.
+        read_face(&mut reader, 0, a, 1);
+        assert_eq!(watch(&mut reader, 2, 1, &opens), (false, Some(2)));
+        assert_eq!(watch(&mut reader, 2, 2, &opens), (false, Some(1)));
+
+        // A detail screen matching two identity marks is rejected.
+        let ambiguous = tempfile::tempdir().unwrap();
+        fx.write(ambiguous.path());
+        std::fs::copy(
+            ambiguous.path().join("details-identity-1.png"),
+            ambiguous.path().join("details-identity-2.png"),
+        )
+        .unwrap();
+        let mut reader = Reader::open(ambiguous.path(), &fx.spec()).unwrap();
+        assert_eq!(watch(&mut reader, 1, 1, &opens), (false, Some(1)));
+        let mut out = detail(1);
+        let frame = fx.detail_frame(&[0], a);
+        assert!(reader.observe(&frame, &mut out, sim, false).is_err());
+    }
+}

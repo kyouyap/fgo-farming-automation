@@ -59,7 +59,7 @@ Swift側を確認するには、次のコマンドをリポジトリ直下で実
 swiftc -swift-version 5 scripts/monitor/*.swift -o .local/FarmMonitor-test
 swiftc -swift-version 5 scripts/monitor/QuestEditor.swift tests/data/QuestFileTest.swift -o .local/test-editor
 .local/test-editor "$PWD/target/debug/fgo"
-swiftc -swift-version 5 scripts/monitor/SupportImages.swift tests/data/SupportImagesTest.swift -o .local/test-crops
+swiftc -swift-version 5 scripts/monitor/SupportImageLibrary.swift tests/data/SupportImagesTest.swift -o .local/test-crops
 .local/test-crops "$PWD/target/debug/support-crops" "$PWD/.local/upstream" "$IMAGE"
 ```
 

@@ -20,3 +20,4 @@ ts	phase	decision	why	evidence	result
 2026-12-19T07:11:06Z	#36	受取の内訳を判定と同じ処理で作り承認前に表示	表示と判定の理由の食い違いを防ぎ、範囲外の行と残り枠を確認できるようにする	tests/data/panel_mcp.py	mock MCP, mixed 3-row lists, no device
 2026-12-19T07:12:39Z	#25	Fine-Tune の実効値を Rust アダプタで生成・報告	画面・生成YAML・判定値の不一致を防ぐ	tests/data/FgaFineTuneTest.swift	min/max/default matched, no device
 2026-12-19T15:30:00Z	#27	周回設定の取込を確認と確定の2段階にし、Android の値を固定版の形式で往復	黙った欠落と既存設定・実行への上書きを防ぐ	tests/data/FgaConfigTransferTest.swift,tests/config_roundtrip.rs	7 server fixtures and 2 legacy YAML round-tripped, no device
+2026-12-20T02:46:04Z	#30	サポート画像の登録をRustの照合規則に一本化	別名・複数名に一致する画像を保存せず、サーバーと登録形式の版を記録する	tests/support_register.rs	other names refused, tags checked, no device

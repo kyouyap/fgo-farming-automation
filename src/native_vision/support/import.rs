@@ -1,7 +1,7 @@
 //! Bind an FGA crop to a single complete row before registering fresh native pixels.
 use super::{
     CropKind, MIN_SIMILARITY, MatchStatus, SavedRow, SavedRows, encode_png, match_crop,
-    read_library, read_variant,
+    read_library, read_variant, tagged_png,
 };
 use crate::config::{GameServer, MirrorCanvas};
 use crate::native_vision::{Pixels, Rect, Template, rows};
@@ -69,10 +69,10 @@ impl FgaKind {
         }
     }
 
-    fn native(self, row: &SavedRow) -> (CropKind, [usize; 4], &'static str) {
+    fn native(self, row: &SavedRow) -> (CropKind, [usize; 4]) {
         match self {
-            Self::Servant => (CropKind::Portrait, row.crops.portrait, "portrait"),
-            Self::Friend => (CropKind::Player, row.crops.player, "player"),
+            Self::Servant => (CropKind::Portrait, row.crops.portrait),
+            Self::Friend => (CropKind::Player, row.crops.player),
         }
     }
 }
@@ -89,15 +89,7 @@ pub struct FgaImport<'a> {
 }
 
 pub fn import_fga(import: FgaImport<'_>, root: &Path) -> Result<PathBuf> {
-    let group: String = import.group.nfc().collect();
-    ensure!(
-        !group.trim().is_empty()
-            && group.trim() == group
-            && !group.starts_with('.')
-            && !group.contains(['/', '\\', ':'])
-            && !group.chars().any(char::is_control),
-        "登録名が不正です"
-    );
+    let group = registration_name(import.group)?;
     let original = import.kind.read_crop(import.fga_crop)?;
     let frame = Pixels::read(File::open(import.source)?)?;
     let sample = frame
@@ -117,7 +109,7 @@ pub fn import_fga(import: FgaImport<'_>, root: &Path) -> Result<PathBuf> {
     let viewport = saved.source_rect([0, 0, saved.image.width, saved.image.height]);
     let proof = verify_source(&frame, viewport, &saved.rows, row, import.kind, &original)?;
 
-    let (kind, area, prefix) = import.kind.native(&saved.rows[row]);
+    let (kind, area) = import.kind.native(&saved.rows[row]);
     let [left, top, w, h] = saved.source_rect(area);
     // Bind the proof to the identity crop used at run time. Some viewports
     // place the standard friend name outside the native registration crop.
@@ -143,19 +135,12 @@ pub fn import_fga(import: FgaImport<'_>, root: &Path) -> Result<PathBuf> {
         "登録範囲に十分な画像の特徴がありません"
     );
 
-    let profile = import.server.registration(root);
-    let library = profile.join("support-library");
-    ensure_directory(root)?;
-    if import.server != GameServer::Jp {
-        ensure_directory(&root.join("servers"))?;
-        ensure_directory(&profile)?;
-    }
-    ensure_directory(&library)?;
+    let library = library_directory(root, import.server)?;
     let lock = File::open(&library)?;
     lock.lock().context("別の画像登録が進行中です")?;
 
     // Check existing groups using exactly the run-time recognition rule.
-    let library_matches = read_library(&library)?.0;
+    let library_matches = read_library(&library, import.server)?.0;
     match match_crop(
         &saved.image,
         bounds,
@@ -166,35 +151,76 @@ pub fn import_fga(import: FgaImport<'_>, root: &Path) -> Result<PathBuf> {
         MatchStatus::Matched { group: existing } if existing == group => {}
         _ => anyhow::bail!("この行は別の登録名と一致するか、一意に確認できません"),
     }
-    let mut group_dir = None;
-    for entry in fs::read_dir(&library)? {
-        let entry = entry?;
-        if entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| name.nfc().eq(group.chars()))
-        {
-            ensure!(
-                group_dir.is_none(),
-                "同じ登録名のディレクトリが複数あります"
-            );
-            group_dir = Some(entry.path());
-        }
-    }
-    let group_dir = group_dir.unwrap_or_else(|| library.join(group));
+    let group_dir = group_directory(&library, &group)?;
     ensure_directory(&group_dir)?;
 
+    // Name by the untagged encoding, as before the tags, so a re-import of a
+    // crop saved by an earlier version still collides with it.
     let digest = Sha256::digest(&bytes);
-    let path = group_dir.join(format!("{prefix}-fga-{digest:x}.png"));
+    let path = group_dir.join(format!("{}fga-{digest:x}.png", kind.prefix()));
+    let size = [crop.width as u32, crop.height as u32];
+    let tagged = tagged_png(
+        size,
+        png::ColorType::Grayscale,
+        crop.bytes(),
+        kind,
+        import.server,
+    )?;
     let mut tmp = tempfile::NamedTempFile::new_in(group_dir)?;
-    tmp.write_all(&bytes)?;
+    tmp.write_all(&tagged)?;
     tmp.as_file().sync_all()?;
     tmp.persist_noclobber(&path)
         .context("登録画像を保存できません")?;
     Ok(path)
 }
 
-fn ensure_directory(path: &Path) -> Result<()> {
+/// Normalize a registration name to NFC and reject names that are not one
+/// plain directory entry.
+pub(super) fn registration_name(group: &str) -> Result<String> {
+    let group: String = group.nfc().collect();
+    ensure!(
+        !group.trim().is_empty()
+            && group.trim() == group
+            && !group.starts_with('.')
+            && !group.contains(['/', '\\', ':'])
+            && !group.chars().any(char::is_control),
+        "登録名が不正です"
+    );
+    Ok(group)
+}
+
+/// Create the server's library and each parent under `root` without
+/// following links.
+pub(super) fn library_directory(root: &Path, server: GameServer) -> Result<PathBuf> {
+    let profile = server.registration(root);
+    ensure_directory(root)?;
+    if server != GameServer::Jp {
+        ensure_directory(&root.join("servers"))?;
+        ensure_directory(&profile)?;
+    }
+    let library = profile.join("support-library");
+    ensure_directory(&library)?;
+    Ok(library)
+}
+
+/// The existing directory whose name is `group` in NFC, or the path to create.
+pub(super) fn group_directory(library: &Path, group: &str) -> Result<PathBuf> {
+    let mut found = None;
+    for entry in fs::read_dir(library)? {
+        let entry = entry?;
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.nfc().eq(group.chars()))
+        {
+            ensure!(found.is_none(), "同じ登録名のディレクトリが複数あります");
+            found = Some(entry.path());
+        }
+    }
+    Ok(found.unwrap_or_else(|| library.join(group)))
+}
+
+pub(super) fn ensure_directory(path: &Path) -> Result<()> {
     match fs::DirBuilder::new().mode(0o700).create(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {
@@ -315,18 +341,20 @@ mod tests {
         let button_x = left + (row.button[0] * width as f64).round() as usize;
         let button_y = top + (row.button[1] * height as f64).round() as usize;
 
-        for (kind, region, sizes, dimension) in [
+        for (kind, region, sizes, dimension, key) in [
             (
                 FgaKind::Servant,
                 Rect(button_x - 2072, button_y + 66, 250, 88),
                 [[125, 44], [375, 132]],
                 [85, 68],
+                "portrait",
             ),
             (
                 FgaKind::Friend,
                 Rect(button_x - 1410, button_y - 29, 400, 110),
                 [[200, 55], [600, 165]],
                 [180, 21],
+                "player",
             ),
         ] {
             let mut registered = Vec::new();
@@ -354,7 +382,23 @@ mod tests {
                 .with_context(|| format!("FGA fixture {width}×{height}"))?;
                 let saved = Pixels::read(File::open(&path)?)?;
                 assert_eq!([saved.width, saved.height], dimension);
-                registered.push(fs::read(path)?);
+                let bytes = fs::read(path)?;
+                let reader = png::Decoder::new(std::io::Cursor::new(&bytes)).read_info()?;
+                let tags: Vec<_> = reader
+                    .info()
+                    .uncompressed_latin1_text
+                    .iter()
+                    .map(|chunk| (chunk.keyword.as_str(), chunk.text.as_str()))
+                    .collect();
+                assert_eq!(
+                    tags,
+                    [
+                        ("fgo-support-server", "jp"),
+                        ("fgo-support-kind", key),
+                        ("fgo-support-format", "1"),
+                    ]
+                );
+                registered.push(bytes);
             }
             assert_eq!(registered[0], registered[1]);
         }
